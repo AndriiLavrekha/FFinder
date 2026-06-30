@@ -130,7 +130,20 @@ Consequences:
 - Windows API calls and raw buffer walking must stay inside the documented boundary.
 - The Phase 01 CLI POC may require elevation but remains disposable and is not the production privilege model.
 - Full volume GUID discovery, mounted folders, ReFS behavior, and journal replay remain later work.
-- The USN record-version scope remains open for the next parser slice.
+- The safe parser must be extended for USN_RECORD_V3 before broad live POC confidence.
+
+### 2026-06-30: MVP USN parser versions
+
+Decision: MVP safe USN parser support includes `USN_RECORD_V2` and `USN_RECORD_V3`; `USN_RECORD_V4` is deferred.
+
+Rationale: Microsoft documents V3 records with `FILE_ID_128` file and parent identifiers, and the Phase 01 POC should not fail on V3 records before the Windows boundary is introduced.
+
+Consequences:
+
+- `crates/core-model` includes a neutral 16-byte file-key variant for `FILE_ID_128` identities.
+- `crates/winfs-usn` parses V3 records from byte slices using only safe Rust.
+- V3 minor-version changes are accepted when the fields needed by the parser remain accessible through runtime filename offsets.
+- Unknown major versions remain unsupported and must return diagnostics.
 
 ## Decisions Still Required Before Coding
 

@@ -170,7 +170,7 @@ Parser requirements:
 - Validate UTF-16 conversion and filename bounds.
 - Convert file references, parent references, USN, timestamp, reason, source info, security ID, attributes, and filename to project-owned values.
 
-Current state: `USN_RECORD_V2` parsing exists in safe Rust. The API sequence blocker is resolved by this note and ADR, but the MVP decision on whether `USN_RECORD_V3` must be implemented before the POC is still open. `USN_RECORD_V4` is deferred unless range-tracking behavior is explicitly tested.
+Current state: `USN_RECORD_V2` and `USN_RECORD_V3` parsing exists in safe Rust. V3 records are converted to project-owned 16-byte `FILE_ID_128` file keys without Windows API calls or unsafe Rust. The parser accepts V3 minor-version changes by using runtime offsets for the filename fields. `USN_RECORD_V4` is deferred unless range-tracking behavior is explicitly tested.
 
 ### 9. Parent/Name Table Handoff
 

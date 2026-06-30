@@ -10,11 +10,13 @@ use ffinder_core_model::FileKey;
 
 const COMMON_HEADER_LEN: usize = 8;
 const V2_HEADER_LEN: usize = 60;
+const V3_HEADER_LEN: usize = 76;
 
 /// USN record versions accepted by the current safe parser scaffold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UsnRecordVersion {
     V2,
+    V3,
 }
 
 /// Project-owned representation of the USN fields needed by early indexing.
@@ -59,7 +61,7 @@ pub enum UsnParseError {
     InvalidUtf16Name,
 }
 
-/// Parse one USN_RECORD_V2-shaped byte slice into safe project-owned fields.
+/// Parse one USN record byte slice into safe project-owned fields.
 pub fn parse_usn_record(bytes: &[u8]) -> Result<UsnRecord, UsnParseError> {
     if bytes.len() < COMMON_HEADER_LEN {
         return Err(UsnParseError::BufferTooShort {
@@ -81,6 +83,7 @@ pub fn parse_usn_record(bytes: &[u8]) -> Result<UsnRecord, UsnParseError> {
 
     match major {
         2 => parse_usn_record_v2(&bytes[..record_length], minor),
+        3 => parse_usn_record_v3(&bytes[..record_length]),
         _ => Err(UsnParseError::UnsupportedVersion { major, minor }),
     }
 }
@@ -117,6 +120,39 @@ fn parse_usn_record_v2(bytes: &[u8], minor: u16) -> Result<UsnRecord, UsnParseEr
         usn: read_i64(bytes, 24),
         reason: read_u32(bytes, 40),
         file_attributes: read_u32(bytes, 52),
+        name,
+    })
+}
+
+fn parse_usn_record_v3(bytes: &[u8]) -> Result<UsnRecord, UsnParseError> {
+    let record_length = bytes.len();
+    if record_length < V3_HEADER_LEN {
+        return Err(UsnParseError::RecordLengthTooSmall {
+            record_length,
+            minimum: V3_HEADER_LEN,
+        });
+    }
+
+    let name_length = read_u16(bytes, 72) as usize;
+    let name_offset = read_u16(bytes, 74) as usize;
+    let name_end = name_offset
+        .checked_add(name_length)
+        .filter(|end| name_offset >= V3_HEADER_LEN && *end <= record_length)
+        .ok_or(UsnParseError::InvalidFileNameBounds {
+            offset: name_offset,
+            length: name_length,
+            record_length,
+        })?;
+
+    let name = decode_utf16_name(&bytes[name_offset..name_end])?;
+
+    Ok(UsnRecord {
+        version: UsnRecordVersion::V3,
+        file_key: FileKey::FileId128(read_file_id128(bytes, 8)),
+        parent_key: FileKey::FileId128(read_file_id128(bytes, 24)),
+        usn: read_i64(bytes, 40),
+        reason: read_u32(bytes, 56),
+        file_attributes: read_u32(bytes, 68),
         name,
     })
 }
@@ -160,6 +196,12 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
         bytes[offset + 6],
         bytes[offset + 7],
     ])
+}
+
+fn read_file_id128(bytes: &[u8], offset: usize) -> [u8; 16] {
+    let mut value = [0; 16];
+    value.copy_from_slice(&bytes[offset..offset + 16]);
+    value
 }
 
 fn read_i64(bytes: &[u8], offset: usize) -> i64 {

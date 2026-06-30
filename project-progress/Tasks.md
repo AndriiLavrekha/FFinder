@@ -23,4 +23,6 @@ updated: 2026-06-30
 - [x] Research official Microsoft API sources for the Phase 01 Windows boundary.
 - [x] Document the exact Phase 01 Windows API sequence before adding Windows API calls.
 - [x] Add unsafe-boundary ADR before introducing unsafe Rust.
-- [ ] Decide whether USN_RECORD_V3 support is required in the MVP parser scaffold.
+- [x] Add safe USN_RECORD_V3 support to the MVP parser scaffold.
+- [x] Verify USN_RECORD_V3 parser support with focused red/green tests.
+- [x] Update docs and progress notes for the resolved parser-version decision.

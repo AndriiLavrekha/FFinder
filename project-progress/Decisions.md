@@ -24,3 +24,7 @@ Use `scripts/verify-rust.ps1` for local verification on machines where PATH reso
 ## 2026-06-30: Phase 01 Windows Filesystem API Boundary
 
 Use the accepted drive-letter NTFS POC sequence in `docs/implementation-phases/01-windows-api-sequence.md`, governed by `docs/adr/0001-windows-filesystem-api-boundary.md`. Keep raw Windows handles, raw buffers, and unsafe FFI inside the boundary; return project-owned safe values to the CLI and parent/name table. Leave USN_RECORD_V3 parser scope as the next open implementation decision.
+
+## 2026-06-30: MVP USN Parser Versions
+
+Support `USN_RECORD_V2` and `USN_RECORD_V3` in the safe parser scaffold before the live POC. Model V3 `FILE_ID_128` values with a neutral 16-byte file-key variant. Defer `USN_RECORD_V4` until range-tracking behavior is deliberately tested.

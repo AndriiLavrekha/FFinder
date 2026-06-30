@@ -5,7 +5,7 @@ status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-06-30
-last_milestone: Phase 01 API-sequence blocker resolved and verified
+last_milestone: USN_RECORD_V3 parser support resolved and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The Phase 01 API-sequence blocker is resolved on branch `phase00-01-foundation-usn-scaffold`. ADR 0001 and `docs/implementation-phases/01-windows-api-sequence.md` accept a drive-letter NTFS POC using `GetLogicalDriveStringsW`, optional `GetDriveTypeW`, `GetVolumeInformationW`, `CreateFileW` on `\\.\X:`, `DeviceIoControl` with `FSCTL_QUERY_USN_JOURNAL`, then `FSCTL_ENUM_USN_DATA`. No Windows API code or unsafe Rust was added. The worker and controller both verified the documentation references and `scripts/verify-rust.ps1`.
+USN_RECORD_V3 parser support is resolved on branch `phase00-01-foundation-usn-scaffold`. `crates/core-model` now has a neutral 16-byte `FILE_ID_128` key shape, and `crates/winfs-usn` safely parses `USN_RECORD_V2` and `USN_RECORD_V3` from byte slices with no Windows API calls, FFI, or unsafe Rust. Focused red tests first failed for missing `FileId128`/`V3`; focused green tests and full Rust verification passed.
 
 ## Current State
 
@@ -28,11 +28,11 @@ Resolved the Phase 01 API-sequence blocker with a separate `gpt-5.5 high` worker
 
 ## Next Action
 
-Next implementation slice can extend `crates/winfs-usn` toward the documented Windows boundary or decide USN_RECORD_V3 parser support before the live POC.
+Next implementation slice can proceed toward the documented Windows filesystem boundary or start the next Phase 01 POC component.
 
 ## Remaining Work
 
-- Decide which USN record versions beyond USN_RECORD_V2 are in MVP scope.
+None for the V3 parser slice.
 
 ## Done
 
@@ -61,10 +61,16 @@ Next implementation slice can extend `crates/winfs-usn` toward the documented Wi
 - [x] Verified documentation references with `rg` scans.
 - [x] Verified the Rust workspace with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 - [x] Controller reran blocker-resolution verification before commit.
+- [x] Added neutral `FILE_ID_128` file-key support in `crates/core-model`.
+- [x] Added safe `USN_RECORD_V3` parser support in `crates/winfs-usn`.
+- [x] Added parser tests for valid V3 records, V3 minor-version parsing, filename bounds, odd filename length, and invalid UTF-16.
+- [x] Updated parser-version docs, project progress, and Obsidian notes.
+- [x] Verified V3 support with focused red/green tests, `rtk git diff --check`, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+- [x] Committed the V3 parser slice locally; branch was not pushed.
 
 ## Blockers
 
-None for the API-sequence blocker. The USN_RECORD_V3/MVP parser-version decision remains open before broad live POC confidence. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+None for the V3 parser slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -82,6 +88,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Remote branch verification succeeds.
 - [x] Phase 01 Windows API sequence blocker resolved.
 - [x] Unsafe-boundary ADR accepted before Windows API code.
+- [x] USN_RECORD_V3 parser support implemented and verified before Windows API code.
 
 ## Resume Instructions
 

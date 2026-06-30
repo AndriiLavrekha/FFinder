@@ -52,7 +52,7 @@ Phase 01 remains an elevated CLI proof of concept. It is allowed to require admi
 - Volume GUID paths, mounted folders, ReFS-specific behavior, and the production service privilege boundary remain separate work.
 - Unsafe code is allowed only inside the documented boundary and only after implementation adds safety comments and tests.
 - USN record parsing stays defensive: use `RecordLength`, `MajorVersion`, `FileNameLength`, and `FileNameOffset` at runtime, never compile-time assumptions about a trailing file name.
-- The MVP record-version decision is not fully closed by this ADR. `USN_RECORD_V2` is already scaffolded; `USN_RECORD_V3` is likely needed before broad Windows 10/11 confidence because Microsoft documents V3 records with 128-bit file identifiers and notes that range tracking causes NTFS to produce V3 records. `USN_RECORD_V4` can remain out of Phase 01 snapshot scope unless range-tracking behavior is explicitly tested.
+- The MVP safe parser supports `USN_RECORD_V2` and `USN_RECORD_V3`. V3 records use project-owned 16-byte `FILE_ID_128` identities and accept minor-version changes through runtime filename offsets. `USN_RECORD_V4` can remain out of Phase 01 snapshot scope unless range-tracking behavior is explicitly tested.
 
 ## Alternatives Considered
 

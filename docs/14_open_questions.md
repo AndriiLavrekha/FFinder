@@ -13,12 +13,13 @@ Open questions are grouped by the phase where they must be answered. Do not star
 - Release artifacts: portable ZIP, Windows installer, SHA-256 checksums, source-build instructions.
 - Repository URL: `https://github.com/AndriiLavrekha/FFinder`.
 - Phase 01 Windows API sequence: drive-letter NTFS POC using `GetLogicalDriveStringsW`, optional `GetDriveTypeW`, `GetVolumeInformationW`, `CreateFileW` on `\\.\X:`, `DeviceIoControl` with `FSCTL_QUERY_USN_JOURNAL`, and `FSCTL_ENUM_USN_DATA`; see [`implementation-phases/01-windows-api-sequence.md`](implementation-phases/01-windows-api-sequence.md) and [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md).
+- MVP USN parser versions: safe parser support includes `USN_RECORD_V2` and `USN_RECORD_V3`. V3 records use project-owned 16-byte `FILE_ID_128` identifiers. Unknown major versions remain rejected, and `USN_RECORD_V4` is deferred unless range-tracking behavior is deliberately tested.
 
 ## Must Answer Before Phase 1
 
 ### What USN record versions are supported in MVP?
 
-Recommended default: keep `USN_RECORD_V2` support, evaluate `USN_RECORD_V3` before the live POC because Microsoft documents V3 records with 128-bit file identifiers and notes that range tracking causes NTFS to produce V3 records. Reject unknown record versions with diagnostics and fixture tests. Defer `USN_RECORD_V4` unless range-tracking behavior is deliberately tested.
+Resolved: support `USN_RECORD_V2` and `USN_RECORD_V3` in the safe parser scaffold before the live POC. V3 minor versions are parsed through runtime `FileNameOffset` and `FileNameLength` rather than rejected solely for a nonzero minor version, matching Microsoft's compatibility guidance for minor version changes. Reject unknown major versions with diagnostics and fixture tests. Defer `USN_RECORD_V4` unless range-tracking behavior is deliberately tested.
 
 Owner: implementation lead.
 

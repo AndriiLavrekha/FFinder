@@ -55,3 +55,13 @@ updated: 2026-06-30
   - `rtk git diff --check`
   - `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`
 - Controller reran the same blocker-resolution verification commands successfully before committing.
+
+## 2026-06-30 USN_RECORD_V3 Parser Support
+
+- Read `AGENTS.md`, `project-progress/Progress.md`, and git status before editing; remained on branch `phase00-01-foundation-usn-scaffold` with a clean worktree.
+- Started a TDD pass to add safe USN_RECORD_V3 parsing without Windows API calls, FFI, or unsafe Rust.
+- Confirmed the active source is Microsoft Learn `USN_RECORD_V3`, which documents `FILE_ID_128` file identifiers, runtime filename offset/length handling, 64-bit buffer alignment, and minor-version compatibility expectations.
+- Red evidence: `rtk rustup run stable cargo test --target-dir target/stable-msvc -p ffinder-core-model file_key_supports_ntfs_and_refs_shapes` failed with missing `FileKey::FileId128`; `rtk rustup run stable cargo test --target-dir target/stable-msvc -p ffinder-winfs-usn --test usn_record_parser` failed with missing `UsnRecordVersion::V3` and `FileKey::FileId128`.
+- Implemented `FileKey::FileId128([u8; 16])`, `UsnRecordVersion::V3`, and safe V3 parser offsets for `FILE_ID_128`, USN, reason, file attributes, and UTF-16 filename.
+- Green evidence: focused parser tests passed (`11 passed`), `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 after fmt, clippy, workspace tests, and doctests.
+- Created a local commit with message `Add USN_RECORD_V3 parser support`; branch was not pushed.

@@ -43,6 +43,7 @@ impl VolumeId {
 pub enum FileKey {
     Ntfs64(u64),
     Refs128(u128),
+    FileId128([u8; 16]),
 }
 
 /// Project-owned volume identity.
@@ -85,6 +86,10 @@ mod tests {
     fn file_key_supports_ntfs_and_refs_shapes() {
         assert_eq!(FileKey::Ntfs64(5), FileKey::Ntfs64(5));
         assert_eq!(FileKey::Refs128(9), FileKey::Refs128(9));
+        assert_eq!(
+            FileKey::FileId128([0xAB; 16]),
+            FileKey::FileId128([0xAB; 16])
+        );
     }
 
     #[test]

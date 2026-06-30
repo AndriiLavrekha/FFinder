@@ -8,4 +8,4 @@ updated: 2026-06-30
 ## Phase 01 Windows API Boundary
 
 - The exact Windows API sequence and unsafe boundary are resolved by `docs/adr/0001-windows-filesystem-api-boundary.md` and `docs/implementation-phases/01-windows-api-sequence.md`.
-- The current safe scaffold does not resolve supported USN record versions for the MVP beyond the tested USN_RECORD_V2 parser surface. USN_RECORD_V3 should be evaluated before broad live POC confidence.
+- The MVP parser-version decision is resolved for Phase 01: safe parser support includes `USN_RECORD_V2` and `USN_RECORD_V3`; `USN_RECORD_V4` is deferred until range-tracking behavior is deliberately tested.

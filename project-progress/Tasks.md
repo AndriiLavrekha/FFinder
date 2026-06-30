@@ -32,4 +32,9 @@ updated: 2026-06-30
 - [x] Keep `CreateFileW`, `DeviceIoControl`, and USN journal query/enumeration out of this slice.
 - [x] Verify the discovery/filesystem slice with focused red/green tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Push discovery/filesystem boundary to `origin/phase00-01-foundation-usn-scaffold`.
-- [ ] Add read-only volume handle and USN journal query boundary.
+- [x] Add read-only volume handle and USN journal query boundary.
+- [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
+- [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
+- [x] Run focused red and green `ffinder-winfs-usn` tests.
+- [x] Confirm no `FSCTL_ENUM_USN_DATA` implementation exists under `crates/winfs-usn`.
+- [x] Run final repository Rust verification and commit without pushing.

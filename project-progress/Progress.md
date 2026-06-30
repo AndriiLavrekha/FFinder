@@ -5,7 +5,7 @@ status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-06-30
-last_milestone: Drive discovery and filesystem detection boundary implemented and verified
+last_milestone: Read-only volume-handle and USN journal query boundary implemented and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Drive-letter discovery and filesystem detection are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes safe owned APIs for `DriveRoot`, `DriveType`, `FilesystemMetadata`, `NtfsCandidate`, error mapping, `discover_drive_roots()`, `classify_drive_root()`, `query_volume_filesystem()`, and `discover_ntfs_candidates()`. Windows FFI is contained in `crates/winfs-usn/src/volume.rs` with safety comments and no raw handles, raw pointers, or borrowed OS buffers exposed above the boundary. This slice did not implement `CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA`. Controller reran focused discovery tests, confirmed the forbidden-symbol scan returned no matches, reran `scripts/verify-rust.ps1`, and pushed commit `5f877c4` to origin.
+Read-only volume-handle opening and USN journal metadata querying are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now converts `DriveRoot` to `\\.\X:`, opens the volume read-only with `CreateFileW`, owns the handle with RAII `CloseHandle`, calls `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)`, and converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata`. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. `FSCTL_ENUM_USN_DATA` record enumeration remains out of scope and is the next Phase 01 slice.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the discovery/filesystem slice with TDD. Red evidence: focused `drive_discovery` tests first failed with unresolved imports for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed, the ignored Windows smoke test passed when run explicitly, `rtk git diff --check` exited 0, crate-only forbidden-symbol scan found no `CreateFileW`/`DeviceIoControl`/`FSCTL_*` symbols, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller reran focused discovery tests and full verification before pushing.
+Implemented the read-only handle/journal-query slice with TDD. Red evidence: focused `journal_query` tests first failed with unresolved imports/methods/variants for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored, `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Next Phase 01 slice can add the read-only volume-handle and journal-query boundary (`CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`) using a new TDD pass and ADR 0001 safety constraints.
+Next Phase 01 slice can add `FSCTL_ENUM_USN_DATA` record enumeration using the read-only handle and journal metadata boundary now in place.
 
 ## Remaining Work
 
-None for the discovery/filesystem slice.
+None for the read-only handle/journal-query slice. Enumeration remains next.
 
 ## Done
 
@@ -74,10 +74,15 @@ None for the discovery/filesystem slice.
 - [x] Verified with focused tests, the ignored smoke test, `rtk git diff --check`, crate-only forbidden-symbol scan, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 - [x] Controller reran focused discovery tests and full Rust verification.
 - [x] Committed and pushed the discovery/filesystem boundary as `5f877c4`.
+- [x] Add read-only volume handle path/open boundary with RAII close.
+- [x] Add `FSCTL_QUERY_USN_JOURNAL` metadata query into owned project values.
+- [x] Add focused pure tests and ignored/manual Windows smoke test.
+- [x] Verify no `FSCTL_ENUM_USN_DATA` implementation was added.
+- [x] Run final Rust verification and commit without pushing.
 
 ## Blockers
 
-None for the discovery/filesystem slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+None for the current slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -97,6 +102,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Unsafe-boundary ADR accepted before Windows API code.
 - [x] USN_RECORD_V3 parser support implemented and verified before Windows API code.
 - [x] Drive-letter discovery and filesystem detection boundary implemented and verified.
+- [x] Read-only volume-handle opening and USN journal query boundary implemented and verified.
 
 ## Resume Instructions
 

@@ -32,3 +32,7 @@ Support `USN_RECORD_V2` and `USN_RECORD_V3` in the safe parser scaffold before t
 ## 2026-06-30: Discovery and Filesystem Detection Slice Boundary
 
 Implement the next Phase 01 Windows API slice as drive-letter root discovery, drive-type classification, and filesystem metadata detection only. Use `GetLogicalDriveStringsW`, `GetDriveTypeW`, and `GetVolumeInformationW` inside a narrow Windows-only boundary that returns owned project types. Defer volume handles, `DeviceIoControl`, and all USN journal query/enumeration control codes to the next slice.
+
+## 2026-06-30: Read-Only Journal Query Slice Boundary
+
+Implement the next Phase 01 Windows API slice as `DriveRoot` to `\\.\X:` path conversion, read-only `CreateFileW` volume-handle opening with RAII close, and `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)` metadata query only. Do not implement `FSCTL_ENUM_USN_DATA` or raw record enumeration in this slice.

@@ -83,3 +83,15 @@ updated: 2026-06-30
 - Controller reran `rtk rg -n "CreateFileW|DeviceIoControl|FSCTL_" crates/winfs-usn`; it returned no matches.
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `5f877c4` to `origin/phase00-01-foundation-usn-scaffold`.
+
+## 2026-06-30 Read-Only Volume Handle and Journal Query Slice
+
+- Read `AGENTS.md`, `project-progress/Progress.md`, RTK guidance, ADR 0001, and `docs/implementation-phases/01-windows-api-sequence.md` before editing.
+- Confirmed the active branch is `phase00-01-foundation-usn-scaffold` and the worktree was clean before edits.
+- Started a TDD pass for safe `DriveRoot` to `\\.\X:` conversion, read-only `CreateFileW` volume-handle opening, RAII close, and `FSCTL_QUERY_USN_JOURNAL` metadata querying.
+- Scope guard: do not implement `FSCTL_ENUM_USN_DATA` or USN record enumeration in this slice.
+- Red evidence: `rtk rustup run stable cargo test --target-dir target/journal-red -p ffinder-winfs-usn --test journal_query` failed with unresolved imports/methods/variants for `UsnJournalMetadata`, `open_volume_handle`, `query_usn_journal`, `volume_handle_path`, and journal error variants.
+- Implemented an opaque `VolumeHandle`, `VolumeHandlePath`, `UsnJournalMetadata`, read-only `CreateFileW`, RAII `CloseHandle`, and `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)` conversion to owned metadata.
+- Added pure tests for handle path conversion, journal metadata ownership/snapshot boundary, and Win32 error mapping. Added an ignored/manual Windows smoke test for querying the first NTFS candidate.
+- Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored after using the MSVC-pinned environment.
+- Verification passed: `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

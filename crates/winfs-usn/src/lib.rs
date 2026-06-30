@@ -1,8 +1,8 @@
-//! Safe scaffolding for NTFS USN proof-of-concept work.
+//! Safe boundary and scaffolding for NTFS USN proof-of-concept work.
 //!
-//! This crate intentionally contains no Windows API calls and no unsafe code.
-//! Future Windows boundary code should convert raw OS buffers into these
-//! project-owned types before crossing crate boundaries.
+//! Windows API calls and unsafe code stay inside this crate. Public APIs return
+//! owned project values and must not expose raw handles, raw pointers, or
+//! borrowed OS buffers above this boundary.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,9 +11,10 @@ use ffinder_core_model::FileKey;
 mod volume;
 
 pub use volume::{
-    DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate,
-    VolumeCandidateRejection, VolumeDiscoveryError, Win32Operation, classify_drive_root,
-    discover_drive_roots, discover_ntfs_candidates, query_volume_filesystem,
+    DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate, UsnJournalMetadata,
+    VolumeCandidateRejection, VolumeDiscoveryError, VolumeHandle, VolumeHandlePath, Win32Operation,
+    classify_drive_root, discover_drive_roots, discover_ntfs_candidates, open_volume_handle,
+    query_usn_journal, query_volume_filesystem,
 };
 
 const COMMON_HEADER_LEN: usize = 8;

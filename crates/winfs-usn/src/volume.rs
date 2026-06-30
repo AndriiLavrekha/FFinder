@@ -34,6 +34,34 @@ impl DriveRoot {
         self.drive_letter
     }
 
+    #[must_use]
+    pub fn volume_handle_path(&self) -> VolumeHandlePath {
+        VolumeHandlePath {
+            value: format!(r"\\.\{}:", self.drive_letter),
+        }
+    }
+
+    fn to_wide_null(&self) -> Vec<u16> {
+        self.value
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+}
+
+/// Owned path form used to open a volume handle, for example `\\.\C:`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VolumeHandlePath {
+    value: String,
+}
+
+impl VolumeHandlePath {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+
+    #[cfg(windows)]
     fn to_wide_null(&self) -> Vec<u16> {
         self.value
             .encode_utf16()
@@ -163,9 +191,11 @@ pub enum VolumeCandidateRejection {
 pub enum Win32Operation {
     GetLogicalDriveStrings,
     GetVolumeInformation,
+    OpenVolumeHandle,
+    QueryUsnJournal,
 }
 
-/// Stable error categories for the discovery/filesystem boundary.
+/// Stable error categories for the Windows filesystem boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VolumeDiscoveryError {
     UnsupportedPlatform,
@@ -190,6 +220,14 @@ pub enum VolumeDiscoveryError {
         operation: Win32Operation,
         code: u32,
     },
+    InvalidHandle {
+        operation: Win32Operation,
+        code: u32,
+    },
+    JournalUnavailable {
+        operation: Win32Operation,
+        code: u32,
+    },
     UnexpectedWin32 {
         operation: Win32Operation,
         code: u32,
@@ -200,10 +238,71 @@ impl VolumeDiscoveryError {
     #[must_use]
     pub const fn from_win32(operation: Win32Operation, code: u32) -> Self {
         match code {
-            5 => Self::AccessDenied { operation, code },
+            5 | 1314 => Self::AccessDenied { operation, code },
             32 => Self::SharingViolation { operation, code },
+            6 => Self::InvalidHandle { operation, code },
             3 | 21 => Self::OfflineOrNotReady { operation, code },
+            1178 | 1179 => Self::JournalUnavailable { operation, code },
             _ => Self::UnexpectedWin32 { operation, code },
+        }
+    }
+}
+
+/// Owned subset of `USN_JOURNAL_DATA_V0` used by Phase 01.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnJournalMetadata {
+    pub journal_id: u64,
+    pub first_usn: i64,
+    pub next_usn: i64,
+    pub lowest_valid_usn: i64,
+    pub max_usn: i64,
+    pub maximum_size: u64,
+    pub allocation_delta: u64,
+}
+
+impl UsnJournalMetadata {
+    #[must_use]
+    pub const fn new(
+        journal_id: u64,
+        first_usn: i64,
+        next_usn: i64,
+        lowest_valid_usn: i64,
+        max_usn: i64,
+        maximum_size: u64,
+        allocation_delta: u64,
+    ) -> Self {
+        Self {
+            journal_id,
+            first_usn,
+            next_usn,
+            lowest_valid_usn,
+            max_usn,
+            maximum_size,
+            allocation_delta,
+        }
+    }
+
+    #[must_use]
+    pub const fn snapshot_high_usn(&self) -> i64 {
+        self.next_usn
+    }
+}
+
+/// RAII owner for a Windows volume handle. The raw handle never crosses this boundary.
+pub struct VolumeHandle {
+    #[cfg(windows)]
+    raw: sys::Handle,
+}
+
+#[cfg(windows)]
+impl Drop for VolumeHandle {
+    fn drop(&mut self) {
+        if !sys::is_invalid_handle(self.raw) {
+            // SAFETY: self.raw is owned by this VolumeHandle and is not exposed
+            // outside this module. Drop runs at most once for this owner.
+            unsafe {
+                let _ = sys::CloseHandle(self.raw);
+            }
         }
     }
 }
@@ -353,6 +452,99 @@ pub fn discover_ntfs_candidates() -> Result<Vec<NtfsCandidate>, VolumeDiscoveryE
     Ok(candidates)
 }
 
+#[cfg(windows)]
+pub fn open_volume_handle(root: &DriveRoot) -> Result<VolumeHandle, VolumeDiscoveryError> {
+    let handle_path = root.volume_handle_path();
+    let handle_path_wide = handle_path.to_wide_null();
+    let handle = {
+        // SAFETY: handle_path_wide is an owned, NUL-terminated UTF-16 string in
+        // documented volume-handle form (`\\.\X:`). Null security attributes
+        // and template handle are accepted by CreateFileW. The requested access
+        // is read-only, sharing is read/write, and OPEN_EXISTING avoids create
+        // or modify behavior.
+        unsafe {
+            sys::CreateFileW(
+                handle_path_wide.as_ptr(),
+                sys::GENERIC_READ,
+                sys::FILE_SHARE_READ | sys::FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                sys::OPEN_EXISTING,
+                sys::FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+
+    if sys::is_invalid_handle(handle) {
+        return Err(last_win32_error(Win32Operation::OpenVolumeHandle));
+    }
+
+    Ok(VolumeHandle { raw: handle })
+}
+
+#[cfg(not(windows))]
+pub fn open_volume_handle(_root: &DriveRoot) -> Result<VolumeHandle, VolumeDiscoveryError> {
+    Err(VolumeDiscoveryError::UnsupportedPlatform)
+}
+
+#[cfg(windows)]
+pub fn query_usn_journal(
+    handle: &VolumeHandle,
+) -> Result<UsnJournalMetadata, VolumeDiscoveryError> {
+    let mut raw = sys::UsnJournalDataV0::default();
+    let mut bytes_returned = 0_u32;
+    let out_len = std::mem::size_of::<sys::UsnJournalDataV0>();
+
+    let ok = {
+        // SAFETY: handle.raw is a valid handle owned by VolumeHandle. The input
+        // buffer is null with zero length as required for FSCTL_QUERY_USN_JOURNAL.
+        // raw is owned writable storage exactly sized for USN_JOURNAL_DATA_V0,
+        // bytes_returned is writable DWORD storage, and no overlapped operation
+        // is requested for this synchronous Phase 01 boundary.
+        unsafe {
+            sys::DeviceIoControl(
+                handle.raw,
+                sys::FSCTL_QUERY_USN_JOURNAL,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::addr_of_mut!(raw).cast(),
+                out_len as u32,
+                &mut bytes_returned,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+
+    if ok == 0 {
+        return Err(last_win32_error(Win32Operation::QueryUsnJournal));
+    }
+
+    if (bytes_returned as usize) < out_len {
+        return Err(VolumeDiscoveryError::BufferTooSmall {
+            operation: Win32Operation::QueryUsnJournal,
+            required: out_len,
+            actual: bytes_returned as usize,
+        });
+    }
+
+    Ok(UsnJournalMetadata::new(
+        raw.usn_journal_id,
+        raw.first_usn,
+        raw.next_usn,
+        raw.lowest_valid_usn,
+        raw.max_usn,
+        raw.maximum_size,
+        raw.allocation_delta,
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn query_usn_journal(
+    _handle: &VolumeHandle,
+) -> Result<UsnJournalMetadata, VolumeDiscoveryError> {
+    Err(VolumeDiscoveryError::UnsupportedPlatform)
+}
+
 fn parse_logical_drive_strings(buffer: &[u16]) -> Result<Vec<DriveRoot>, VolumeDiscoveryError> {
     let mut roots = Vec::new();
 
@@ -382,7 +574,54 @@ fn last_win32_error(operation: Win32Operation) -> VolumeDiscoveryError {
 
 #[cfg(windows)]
 mod sys {
+    use std::ffi::c_void;
+
+    pub type Handle = *mut c_void;
+
+    pub const GENERIC_READ: u32 = 0x8000_0000;
+    pub const FILE_SHARE_READ: u32 = 0x0000_0001;
+    pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    pub const OPEN_EXISTING: u32 = 3;
+    pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+    pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct UsnJournalDataV0 {
+        pub usn_journal_id: u64,
+        pub first_usn: i64,
+        pub next_usn: i64,
+        pub lowest_valid_usn: i64,
+        pub max_usn: i64,
+        pub maximum_size: u64,
+        pub allocation_delta: u64,
+    }
+
+    pub fn is_invalid_handle(handle: Handle) -> bool {
+        handle == (-1_isize) as Handle
+    }
+
     unsafe extern "system" {
+        pub fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: Handle,
+        ) -> Handle;
+        pub fn CloseHandle(hObject: Handle) -> i32;
+        pub fn DeviceIoControl(
+            hDevice: Handle,
+            dwIoControlCode: u32,
+            lpInBuffer: *mut c_void,
+            nInBufferSize: u32,
+            lpOutBuffer: *mut c_void,
+            nOutBufferSize: u32,
+            lpBytesReturned: *mut u32,
+            lpOverlapped: *mut c_void,
+        ) -> i32;
         pub fn GetLogicalDriveStringsW(nBufferLength: u32, lpBuffer: *mut u16) -> u32;
         pub fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
         pub fn GetVolumeInformationW(

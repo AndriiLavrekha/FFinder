@@ -40,7 +40,7 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 - Error mapping for access denied, unsupported filesystem, offline volume, malformed record, and journal unavailable.
 - Compliance with the accepted Windows API sequence and unsafe-boundary ADR.
 
-Current state: the discovery/filesystem detection slice adds safe owned drive-root, drive-type, filesystem metadata, and NTFS candidate APIs in `crates/winfs-usn`. USN journal query and enumeration remain the next Phase 01 implementation step.
+Current state: `crates/winfs-usn` adds safe owned drive-root, drive-type, filesystem metadata, NTFS candidate, read-only volume-handle, and USN journal metadata query APIs. `FSCTL_ENUM_USN_DATA` enumeration remains the next Phase 01 implementation step.
 
 ## Implementation Tasks
 

@@ -63,7 +63,7 @@ Use the returned filesystem name to continue only for `NTFS` during Phase 01. Ca
 
 Record `FILE_SUPPORTS_USN_JOURNAL` when present. Treat it as diagnostic support; still call `FSCTL_QUERY_USN_JOURNAL` to learn whether the journal is currently available.
 
-Current implementation state: `crates/winfs-usn` exposes safe owned APIs for drive-letter discovery, drive-type classification, filesystem metadata detection, and fixed-drive NTFS candidate filtering. This state intentionally stops before volume handles and journal control codes.
+Current implementation state: `crates/winfs-usn` exposes safe owned APIs for drive-letter discovery, drive-type classification, filesystem metadata detection, fixed-drive NTFS candidate filtering, read-only volume-handle path conversion/opening, and `FSCTL_QUERY_USN_JOURNAL` metadata querying. It intentionally stops before `FSCTL_ENUM_USN_DATA` record enumeration.
 
 ### 4. Volume Handle Path
 
@@ -125,6 +125,8 @@ Expected output for Phase 01 is `USN_JOURNAL_DATA_V0`. Convert it to owned metad
 - allocation delta.
 
 Use `NextUsn` as the `HighUsn` boundary for the initial enumeration snapshot. If `LowestValidUsn` indicates a discontinuity relative to later checkpoints, record that as a dirty-volume condition in later phases.
+
+Current implementation state: this slice converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata` and exposes `NextUsn` as the snapshot high-USN boundary for the later enumeration slice. It does not walk journal/MFT record buffers.
 
 ### 7. USN Enumeration
 
@@ -207,7 +209,7 @@ Map Windows failures to stable project categories:
 
 ## Deferred Work
 
-- The next implementation slice should add the read-only `CreateFileW` volume-handle boundary and `DeviceIoControl` journal query/enumeration work after this discovery/filesystem slice.
+- The next implementation slice should add `FSCTL_ENUM_USN_DATA` enumeration using the read-only handle and journal-query boundary now in place.
 - Full volume GUID enumeration with `FindFirstVolumeW`, `FindNextVolumeW`, and `GetVolumePathNamesForVolumeNameW`.
 - Mounted-folder identity and duplicate mount-point handling.
 - ReFS indexing behavior and 128-bit file identity policy.

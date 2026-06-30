@@ -23,7 +23,7 @@ This records the Phase 00 foundation and governance checks performed before the 
 
 - Phase 00 governance artifacts are present and sufficient for a safe first Phase 01 scaffold.
 - The first Phase 01 slice is limited to safe Rust parser/path scaffolding. It does not add Windows API calls, raw pointer handling, or unsafe Rust, so no unsafe-boundary ADR is required for this pass.
-- The unresolved Phase 01 Windows API sequence question remains blocking before adding volume handles, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA` code.
+- At the time of this check, the unresolved Phase 01 Windows API sequence question remained blocking before adding volume handles, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA` code. This was later resolved by [`01-windows-api-sequence.md`](01-windows-api-sequence.md) and [`../adr/0001-windows-filesystem-api-boundary.md`](../adr/0001-windows-filesystem-api-boundary.md).
 - Plain `cargo test --workspace` is unreliable on this machine because PATH resolves Chocolatey GNU Rust and Octave MinGW before rustup stable MSVC tools. The project-owned verification path is `scripts/verify-rust.ps1`, which pins `RUSTC`, `RUSTDOC`, and `CARGO_TARGET_DIR` for local checks.
 
 ## Verification

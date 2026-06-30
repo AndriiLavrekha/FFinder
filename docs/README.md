@@ -29,6 +29,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `15_release_distribution.md` | GitHub Releases, Windows binary, installer, signing, and source-build distribution plan. |
 | `16_unsafe_code_policy.md` | Rules for unsafe Rust and Windows API boundary crates. |
 | `17_clean_room_policy.md` | Clean-room rules for docs, code, assets, protocols, and examples. |
+| `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 
 ## Core design assumption
 
@@ -55,7 +56,8 @@ The root workspace contains:
 - `Cargo.toml` with `crates/core-model`, `crates/winfs-usn`, and `crates/ffinder-cli`;
 - `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `NOTICE`, and license files;
 - `.github/workflows/ci.yml` for format, clippy, and tests on Windows;
-- `docs/adr/0000-template.md` for future architecture decisions.
+- `docs/adr/0000-template.md` for future architecture decisions;
+- `docs/adr/0001-windows-filesystem-api-boundary.md` for the accepted Phase 01 Windows API boundary.
 
 ## Non-goals
 

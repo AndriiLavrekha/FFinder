@@ -20,3 +20,7 @@ Start Phase 01 with safe Rust scaffolding for USN record parsing and parent/name
 ## 2026-06-30: Project-Owned Rust Verification Path
 
 Use `scripts/verify-rust.ps1` for local verification on machines where PATH resolves non-rustup Rust or MinGW tools first. The script pins rustup stable `RUSTC`, `RUSTDOC`, and a stable target directory without changing machine-global PATH.
+
+## 2026-06-30: Phase 01 Windows Filesystem API Boundary
+
+Use the accepted drive-letter NTFS POC sequence in `docs/implementation-phases/01-windows-api-sequence.md`, governed by `docs/adr/0001-windows-filesystem-api-boundary.md`. Keep raw Windows handles, raw buffers, and unsafe FFI inside the boundary; return project-owned safe values to the CLI and parent/name table. Leave USN_RECORD_V3 parser scope as the next open implementation decision.

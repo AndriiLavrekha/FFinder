@@ -40,3 +40,18 @@ updated: 2026-06-30
 - Controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; rustfmt check, clippy with `-D warnings`, workspace tests, and doctests passed.
 - Committed the bounded pass as `854d75f` with message `Start Phase 01 USN scaffold`.
 - Pushed `phase00-01-foundation-usn-scaffold` to `origin`.
+
+## 2026-06-30 Phase 01 API Boundary Decision
+
+- Read `AGENTS.md`, `project-progress/Progress.md`, and git status before editing; remained on branch `phase00-01-foundation-usn-scaffold`.
+- Researched official Microsoft Learn pages for drive discovery, drive type, volume information, `CreateFileW` volume handles, `DeviceIoControl`, USN query/enumeration control codes, MFT enumeration data, journal data, and USN record structures.
+- Added `docs/adr/0001-windows-filesystem-api-boundary.md`, accepting a drive-letter NTFS Phase 01 POC and narrow unsafe boundary.
+- Added `docs/implementation-phases/01-windows-api-sequence.md`, documenting the ordered sequence from logical drive discovery through parent/name table handoff and error mapping.
+- Updated the research map, open questions, decision log, Phase 01 references, project progress, and Obsidian notes.
+- Left USN_RECORD_V3 parser scope open for the next implementation decision.
+- Verification passed:
+  - `rtk rg -n "Windows API sequence|ADR 0001|FSCTL_ENUM_USN_DATA|FSCTL_QUERY_USN_JOURNAL|CreateFileW" docs project-progress`
+  - `rtk rg -n "USN_RECORD_V3|MVP parser|unsafe boundary|GetLogicalDriveStringsW|DeviceIoControl" docs project-progress`
+  - `rtk git diff --check`
+  - `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`
+- Controller reran the same blocker-resolution verification commands successfully before committing.

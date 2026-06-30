@@ -12,18 +12,13 @@ Open questions are grouped by the phase where they must be answered. Do not star
 - Distribution: GitHub repository plus GitHub Releases for Windows binaries.
 - Release artifacts: portable ZIP, Windows installer, SHA-256 checksums, source-build instructions.
 - Repository URL: `https://github.com/AndriiLavrekha/FFinder`.
+- Phase 01 Windows API sequence: drive-letter NTFS POC using `GetLogicalDriveStringsW`, optional `GetDriveTypeW`, `GetVolumeInformationW`, `CreateFileW` on `\\.\X:`, `DeviceIoControl` with `FSCTL_QUERY_USN_JOURNAL`, and `FSCTL_ENUM_USN_DATA`; see [`implementation-phases/01-windows-api-sequence.md`](implementation-phases/01-windows-api-sequence.md) and [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md).
 
 ## Must Answer Before Phase 1
 
-### Which exact Windows API sequence is used for initial NTFS enumeration?
-
-Recommended default: document the `CreateFile` volume handle path, `FSCTL_QUERY_USN_JOURNAL`, and `FSCTL_ENUM_USN_DATA` sequence in a dedicated Windows indexing design before coding.
-
-Owner: implementation lead.
-
 ### What USN record versions are supported in MVP?
 
-Recommended default: support modern NTFS records needed on Windows 10/11; reject unknown record versions with diagnostics and fixture tests.
+Recommended default: keep `USN_RECORD_V2` support, evaluate `USN_RECORD_V3` before the live POC because Microsoft documents V3 records with 128-bit file identifiers and notes that range tracking causes NTFS to produce V3 records. Reject unknown record versions with diagnostics and fixture tests. Defer `USN_RECORD_V4` unless range-tracking behavior is deliberately tested.
 
 Owner: implementation lead.
 

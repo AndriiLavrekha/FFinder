@@ -27,8 +27,22 @@ Use these only to understand public feature categories. Do not copy wording, ass
 
 ## Microsoft Windows filesystem/API documentation
 
+- GetLogicalDriveStringsW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getlogicaldrivestringsw
+- GetDriveTypeW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew
+- GetVolumeInformationW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw
+- CreateFileW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+- DeviceIoControl: https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-deviceiocontrol
+- FSCTL_QUERY_USN_JOURNAL: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_query_usn_journal
 - FSCTL_ENUM_USN_DATA: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_enum_usn_data
 - FSCTL_READ_USN_JOURNAL: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_read_usn_journal
+- MFT_ENUM_DATA_V0: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-mft_enum_data_v0
+- USN_JOURNAL_DATA_V0: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_journal_data_v0
+- USN_RECORD_V2: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2
+- USN_RECORD_V3: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v3
+- USN_RECORD_V4: https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v4
+- Walking a buffer of change journal records: https://learn.microsoft.com/en-us/windows/win32/fileio/walking-a-buffer-of-change-journal-records
+- FindFirstVolumeW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstvolumew
+- GetVolumePathNamesForVolumeNameW: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getvolumepathnamesforvolumenamew
 - USN journal command overview: https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-usn
 - READ_USN_JOURNAL_DATA: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-read_usn_journal_data_v0
 - ReadDirectoryChangesW: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw
@@ -54,7 +68,7 @@ Use these only to understand public feature categories. Do not copy wording, ass
 
 ### Filesystem and indexing
 
-1. What exact Windows API sequence is safest for NTFS initial enumeration?
+1. What follow-up volume GUID and mounted-folder discovery sequence is needed after the drive-letter Phase 01 POC?
 2. Which USN record versions must be supported for modern Windows 10/11?
 3. What is the best way to detect ReFS and handle 128-bit file IDs?
 4. How often do USN journals reset or become unusable in real workstations?

@@ -24,6 +24,8 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 - [`../04_technical_challenges_and_solutions.md`](../04_technical_challenges_and_solutions.md)
 - [`../08_backlog_epics_tasks.md`](../08_backlog_epics_tasks.md) Epic 2.
 - [`../16_unsafe_code_policy.md`](../16_unsafe_code_policy.md)
+- [`01-windows-api-sequence.md`](01-windows-api-sequence.md)
+- [`../adr/0001-windows-filesystem-api-boundary.md`](../adr/0001-windows-filesystem-api-boundary.md)
 - Public Microsoft documentation for volume handles, filesystem type queries, USN journal queries, and enumeration APIs.
 
 ## Deliverables
@@ -35,11 +37,12 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 - USN record parser for supported record versions.
 - Parent/name table and path reconstruction prototype.
 - Error mapping for access denied, unsupported filesystem, offline volume, malformed record, and journal unavailable.
+- Compliance with the accepted Windows API sequence and unsafe-boundary ADR.
 
 ## Implementation Tasks
 
 - Create a narrow Windows filesystem API boundary crate or prototype module.
-- Implement volume enumeration using documented APIs.
+- Implement volume enumeration using the accepted sequence in [`01-windows-api-sequence.md`](01-windows-api-sequence.md).
 - Open volumes read-only and report privilege or access errors clearly.
 - Detect filesystem type and continue only for NTFS in this phase.
 - Query the USN journal metadata and record journal identifiers.
@@ -77,7 +80,7 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 
 ## Documentation Updates
 
-- Add an ADR for the first unsafe Windows API boundary.
+- Keep the accepted unsafe Windows API boundary ADR current if implementation findings require changes.
 - Update the research map with the public Microsoft API pages used.
 - Update troubleshooting notes with common privilege and volume errors discovered during the proof of concept.
 

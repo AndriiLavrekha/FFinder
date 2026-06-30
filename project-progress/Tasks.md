@@ -20,6 +20,7 @@ updated: 2026-06-30
 - [x] Add safe Phase 01 NTFS USN scaffold with tests.
 - [x] Run and record final verification.
 - [x] Commit and push branch `phase00-01-foundation-usn-scaffold`.
-- [ ] Document the exact Phase 01 Windows API sequence before adding Windows API calls.
-- [ ] Add unsafe-boundary ADR before introducing unsafe Rust.
+- [x] Research official Microsoft API sources for the Phase 01 Windows boundary.
+- [x] Document the exact Phase 01 Windows API sequence before adding Windows API calls.
+- [x] Add unsafe-boundary ADR before introducing unsafe Rust.
 - [ ] Decide whether USN_RECORD_V3 support is required in the MVP parser scaffold.

@@ -27,6 +27,7 @@ The high-level strategy remains in [`../05_implementation_roadmap.md`](../05_imp
 
 - Phase 00 gates all implementation work.
 - Phase 01 proves documented Windows filesystem access before production service work depends on it.
+- Phase 01 Windows API work must follow [`01-windows-api-sequence.md`](01-windows-api-sequence.md) and [`../adr/0001-windows-filesystem-api-boundary.md`](../adr/0001-windows-filesystem-api-boundary.md).
 - Phase 02 provides the stable model and persistence rules used by Phases 03, 05, 06, and 07.
 - Phase 03 provides query semantics and search APIs needed by CLI and GUI clients.
 - Phase 04 establishes the service and IPC boundary required by Phases 05, 06, and 07.

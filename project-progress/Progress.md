@@ -5,7 +5,7 @@ status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-06-30
-last_milestone: bounded Phase 00/01 scaffold reviewed and verified
+last_milestone: Phase 01 API-sequence blocker resolved and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The bounded Phase 00/01 pass is complete on branch `phase00-01-foundation-usn-scaffold`. It recorded Phase 00 governance checks, added `scripts/verify-rust.ps1` for local Rust PATH/toolchain ambiguity, and started Phase 01 with a safe `crates/winfs-usn` scaffold for USN_RECORD_V2 parsing plus parent/name path reconstruction. No Windows API calls or unsafe Rust were added. A separate review agent approved the changes with no blocking findings, and the controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` successfully. Commit `854d75f` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+The Phase 01 API-sequence blocker is resolved on branch `phase00-01-foundation-usn-scaffold`. ADR 0001 and `docs/implementation-phases/01-windows-api-sequence.md` accept a drive-letter NTFS POC using `GetLogicalDriveStringsW`, optional `GetDriveTypeW`, `GetVolumeInformationW`, `CreateFileW` on `\\.\X:`, `DeviceIoControl` with `FSCTL_QUERY_USN_JOURNAL`, then `FSCTL_ENUM_USN_DATA`. No Windows API code or unsafe Rust was added. The worker and controller both verified the documentation references and `scripts/verify-rust.ps1`.
 
 ## Current State
 
@@ -24,16 +24,14 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Completed a bounded Phase 00/01 implementation pass on branch `phase00-01-foundation-usn-scaffold`, reviewed it with a separate agent, reran verification in the controller session, committed it, and pushed the branch to origin.
+Resolved the Phase 01 API-sequence blocker with a separate `gpt-5.5 high` worker, then reran the documented `rg` scans, `git diff --check`, and `scripts/verify-rust.ps1` in the controller session.
 
 ## Next Action
 
-Before adding Windows API calls, document the exact Phase 01 API sequence and add an unsafe-boundary ADR if unsafe Rust will be introduced. The next implementation slice can extend `crates/winfs-usn` toward volume discovery or additional USN record versions after that decision is recorded.
+Next implementation slice can extend `crates/winfs-usn` toward the documented Windows boundary or decide USN_RECORD_V3 parser support before the live POC.
 
 ## Remaining Work
 
-- Document the exact Windows API sequence for live volume discovery and USN enumeration.
-- Add an unsafe-boundary ADR before introducing Windows API calls or unsafe Rust.
 - Decide which USN record versions beyond USN_RECORD_V2 are in MVP scope.
 
 ## Done
@@ -56,10 +54,17 @@ Before adding Windows API calls, document the exact Phase 01 API sequence and ad
 - [x] Reran verification in the controller session before commit.
 - [x] Committed the bounded pass as `854d75f`.
 - [x] Pushed branch `phase00-01-foundation-usn-scaffold` to origin.
+- [x] Researched official Microsoft filesystem API pages for the Phase 01 Windows boundary.
+- [x] Added ADR 0001 for the Windows filesystem API boundary.
+- [x] Added the Phase 01 Windows API sequence design note.
+- [x] Updated the research map, open questions, decision log, phase docs, project progress, and Obsidian notes.
+- [x] Verified documentation references with `rg` scans.
+- [x] Verified the Rust workspace with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+- [x] Controller reran blocker-resolution verification before commit.
 
 ## Blockers
 
-None for the completed bounded pass. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+None for the API-sequence blocker. The USN_RECORD_V3/MVP parser-version decision remains open before broad live POC confidence. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -75,6 +80,8 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Initial commit exists locally.
 - [x] `main` is pushed to `origin`.
 - [x] Remote branch verification succeeds.
+- [x] Phase 01 Windows API sequence blocker resolved.
+- [x] Unsafe-boundary ADR accepted before Windows API code.
 
 ## Resume Instructions
 

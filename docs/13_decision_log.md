@@ -119,6 +119,19 @@ Consequences:
 - Cargo package metadata and source-build documentation should use this URL.
 - Future release automation should target this repository unless superseded by a later decision.
 
+### 2026-06-30: Phase 01 Windows filesystem API boundary
+
+Decision: Phase 01 uses the accepted drive-letter NTFS sequence in [`implementation-phases/01-windows-api-sequence.md`](implementation-phases/01-windows-api-sequence.md), governed by [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md).
+
+Rationale: The next implementation slice needs a documented API order and unsafe boundary before adding Windows FFI code. The selected path proves `GetLogicalDriveStringsW`, `GetVolumeInformationW`, `CreateFileW` volume handles, `FSCTL_QUERY_USN_JOURNAL`, and `FSCTL_ENUM_USN_DATA` with a narrow read-only elevated POC.
+
+Consequences:
+
+- Windows API calls and raw buffer walking must stay inside the documented boundary.
+- The Phase 01 CLI POC may require elevation but remains disposable and is not the production privilege model.
+- Full volume GUID discovery, mounted folders, ReFS behavior, and journal replay remain later work.
+- The USN record-version scope remains open for the next parser slice.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

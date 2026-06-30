@@ -38,3 +38,5 @@ updated: 2026-06-30
 - Verification passed with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`: rustfmt check, clippy with `-D warnings`, and workspace tests all exited 0. Test count observed: core-model 4 unit tests, winfs-usn 4 path tests, winfs-usn 5 parser tests, plus empty binary/lib doctest targets.
 - Review agent `Noether` approved the bounded Phase 00/01 changes with no blocking findings.
 - Controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; rustfmt check, clippy with `-D warnings`, workspace tests, and doctests passed.
+- Committed the bounded pass as `854d75f` with message `Start Phase 01 USN scaffold`.
+- Pushed `phase00-01-foundation-usn-scaffold` to `origin`.

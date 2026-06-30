@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The bounded Phase 00/01 pass is complete on branch `phase00-01-foundation-usn-scaffold`. It recorded Phase 00 governance checks, added `scripts/verify-rust.ps1` for local Rust PATH/toolchain ambiguity, and started Phase 01 with a safe `crates/winfs-usn` scaffold for USN_RECORD_V2 parsing plus parent/name path reconstruction. No Windows API calls or unsafe Rust were added. A separate review agent approved the changes with no blocking findings, and the controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` successfully.
+The bounded Phase 00/01 pass is complete on branch `phase00-01-foundation-usn-scaffold`. It recorded Phase 00 governance checks, added `scripts/verify-rust.ps1` for local Rust PATH/toolchain ambiguity, and started Phase 01 with a safe `crates/winfs-usn` scaffold for USN_RECORD_V2 parsing plus parent/name path reconstruction. No Windows API calls or unsafe Rust were added. A separate review agent approved the changes with no blocking findings, and the controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` successfully. Commit `854d75f` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Current State
 
@@ -24,7 +24,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Completed a bounded Phase 00/01 implementation pass on branch `phase00-01-foundation-usn-scaffold`, reviewed it with a separate agent, and reran verification in the controller session.
+Completed a bounded Phase 00/01 implementation pass on branch `phase00-01-foundation-usn-scaffold`, reviewed it with a separate agent, reran verification in the controller session, committed it, and pushed the branch to origin.
 
 ## Next Action
 
@@ -54,6 +54,8 @@ Before adding Windows API calls, document the exact Phase 01 API sequence and ad
 - [x] Verified the workspace with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 - [x] Reviewed the bounded pass with a separate `gpt-5.5 high` review agent.
 - [x] Reran verification in the controller session before commit.
+- [x] Committed the bounded pass as `854d75f`.
+- [x] Pushed branch `phase00-01-foundation-usn-scaffold` to origin.
 
 ## Blockers
 

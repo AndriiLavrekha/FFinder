@@ -10,7 +10,7 @@ updated: 2026-06-30
 - [x] Update cross-references in `docs/README.md` and `docs/05_implementation_roadmap.md`.
 - [x] Run required documentation verification commands.
 - [x] Record final status in project progress and Obsidian notes.
-- [ ] Run baseline checks before initial GitHub backup.
-- [ ] Create initial backup commit.
-- [ ] Push `main` to `https://github.com/AndriiLavrekha/FFinder`.
-- [ ] Verify the remote branch exists after push.
+- [x] Run baseline checks before initial GitHub backup.
+- [x] Create initial backup commit.
+- [x] Push `main` to `https://github.com/AndriiLavrekha/FFinder`.
+- [x] Verify the remote branch exists after push.

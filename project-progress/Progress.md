@@ -1,11 +1,11 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: active
+status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-06-30
-last_milestone: preparing initial GitHub backup
+last_milestone: initial GitHub backup complete
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,26 +16,23 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The documentation task is complete, and the repository is being prepared for initial backup to `https://github.com/AndriiLavrekha/FFinder`. Local `origin` already points to that URL, the current branch is `main`, and the remote has no heads at kickoff. Next action: run baseline checks, create the initial commit, push `main`, and verify the remote branch exists.
+The documentation task is complete, and the repository has been backed up to `https://github.com/AndriiLavrekha/FFinder`. Local `origin` points to that URL, the current branch is `main`, and remote verification confirmed `refs/heads/main` at commit `3f925cd9ded15f06549d725c9294818184a3317f`.
 
 ## Current State
 
-The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is in progress.
+The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is complete.
 
 ## Last Session
 
-Checked GitHub backup prerequisites. `origin` points to the requested repository and the remote appears empty.
+Created initial commit `3f925cd` and pushed `main` to `origin`. Verified the GitHub repository default branch is `main`.
 
 ## Next Action
 
-Run baseline checks, commit the repository contents, push `main` to `origin`, and verify the remote branch.
+Use `docs/implementation-phases/README.md` as the entry point when starting Phase 00 or Phase 01 implementation work.
 
 ## Remaining Work
 
-- [ ] Run baseline checks.
-- [ ] Create initial backup commit.
-- [ ] Push `main` to `origin`.
-- [ ] Verify remote branch exists.
+No remaining work for this backup task.
 
 ## Done
 
@@ -44,6 +41,10 @@ Run baseline checks, commit the repository contents, push `main` to `origin`, an
 - [x] Linked the new index from the existing docs index and high-level roadmap.
 - [x] Ran the required `rg` verification commands.
 - [x] Updated project progress and Obsidian notes with verification results.
+- [x] Ran baseline checks before backup.
+- [x] Created initial backup commit `3f925cd`.
+- [x] Pushed `main` to `origin`.
+- [x] Verified remote branch exists.
 
 ## Blockers
 
@@ -51,14 +52,14 @@ None.
 
 ## Deployment
 
-Backup target: `https://github.com/AndriiLavrekha/FFinder`.
+Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 
 ## Completion Criteria
 
-- [ ] Baseline checks complete.
-- [ ] Initial commit exists locally.
-- [ ] `main` is pushed to `origin`.
-- [ ] Remote branch verification succeeds.
+- [x] Baseline checks complete.
+- [x] Initial commit exists locally.
+- [x] `main` is pushed to `origin`.
+- [x] Remote branch verification succeeds.
 
 ## Resume Instructions
 

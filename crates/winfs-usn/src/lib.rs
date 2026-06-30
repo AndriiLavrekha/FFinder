@@ -8,6 +8,14 @@ use std::collections::{HashMap, HashSet};
 
 use ffinder_core_model::FileKey;
 
+mod volume;
+
+pub use volume::{
+    DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate,
+    VolumeCandidateRejection, VolumeDiscoveryError, Win32Operation, classify_drive_root,
+    discover_drive_roots, discover_ntfs_candidates, query_volume_filesystem,
+};
+
 const COMMON_HEADER_LEN: usize = 8;
 const V2_HEADER_LEN: usize = 60;
 const V3_HEADER_LEN: usize = 76;

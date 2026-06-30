@@ -28,3 +28,7 @@ Use the accepted drive-letter NTFS POC sequence in `docs/implementation-phases/0
 ## 2026-06-30: MVP USN Parser Versions
 
 Support `USN_RECORD_V2` and `USN_RECORD_V3` in the safe parser scaffold before the live POC. Model V3 `FILE_ID_128` values with a neutral 16-byte file-key variant. Defer `USN_RECORD_V4` until range-tracking behavior is deliberately tested.
+
+## 2026-06-30: Discovery and Filesystem Detection Slice Boundary
+
+Implement the next Phase 01 Windows API slice as drive-letter root discovery, drive-type classification, and filesystem metadata detection only. Use `GetLogicalDriveStringsW`, `GetDriveTypeW`, and `GetVolumeInformationW` inside a narrow Windows-only boundary that returns owned project types. Defer volume handles, `DeviceIoControl`, and all USN journal query/enumeration control codes to the next slice.

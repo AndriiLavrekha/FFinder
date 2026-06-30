@@ -5,7 +5,7 @@ status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-06-30
-last_milestone: USN_RECORD_V3 parser support resolved and verified
+last_milestone: Drive discovery and filesystem detection boundary implemented and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-USN_RECORD_V3 parser support is resolved on branch `phase00-01-foundation-usn-scaffold`. `crates/core-model` now has a neutral 16-byte `FILE_ID_128` key shape, and `crates/winfs-usn` safely parses `USN_RECORD_V2` and `USN_RECORD_V3` from byte slices with no Windows API calls, FFI, or unsafe Rust. Focused red tests first failed for missing `FileId128`/`V3`; focused green tests and full Rust verification passed. Controller reran clean focused checks plus `scripts/verify-rust.ps1`, and commit `7b41223` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Drive-letter discovery and filesystem detection are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes safe owned APIs for `DriveRoot`, `DriveType`, `FilesystemMetadata`, `NtfsCandidate`, error mapping, `discover_drive_roots()`, `classify_drive_root()`, `query_volume_filesystem()`, and `discover_ntfs_candidates()`. Windows FFI is contained in `crates/winfs-usn/src/volume.rs` with safety comments and no raw handles, raw pointers, or borrowed OS buffers exposed above the boundary. This slice did not implement `CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Added USN_RECORD_V3 parser support with a separate `gpt-5.5 high` worker, reran focused parser/model tests and `scripts/verify-rust.ps1` in the controller session, and pushed the implementation commit to origin.
+Implemented the discovery/filesystem slice with TDD. Red evidence: focused `drive_discovery` tests first failed with unresolved imports for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed, the ignored Windows smoke test passed when run explicitly, `rtk git diff --check` exited 0, crate-only forbidden-symbol scan found no `CreateFileW`/`DeviceIoControl`/`FSCTL_*` symbols, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Next implementation slice can proceed toward the documented Windows filesystem boundary or start the next Phase 01 POC component.
+Next Phase 01 slice can add the read-only volume-handle and journal-query boundary (`CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`) using a new TDD pass and ADR 0001 safety constraints.
 
 ## Remaining Work
 
-None for the V3 parser slice.
+None for the discovery/filesystem slice.
 
 ## Done
 
@@ -68,10 +68,14 @@ None for the V3 parser slice.
 - [x] Verified V3 support with focused red/green tests, `rtk git diff --check`, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 - [x] Controller reran clean focused tests and full verification.
 - [x] Committed and pushed the V3 parser slice as `7b41223`.
+- [x] Added safe drive-letter root discovery and filesystem detection APIs in `crates/winfs-usn`.
+- [x] Kept unsafe/FFI inside the documented Windows-only boundary and returned owned project values.
+- [x] Added focused unit tests and an ignored Windows smoke test for drive discovery.
+- [x] Verified with focused tests, the ignored smoke test, `rtk git diff --check`, crate-only forbidden-symbol scan, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
 ## Blockers
 
-None for the V3 parser slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+None for the discovery/filesystem slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -90,6 +94,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Phase 01 Windows API sequence blocker resolved.
 - [x] Unsafe-boundary ADR accepted before Windows API code.
 - [x] USN_RECORD_V3 parser support implemented and verified before Windows API code.
+- [x] Drive-letter discovery and filesystem detection boundary implemented and verified.
 
 ## Resume Instructions
 

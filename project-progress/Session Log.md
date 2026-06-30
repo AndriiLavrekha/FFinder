@@ -67,3 +67,15 @@ updated: 2026-06-30
 - Created a local commit with message `Add USN_RECORD_V3 parser support`; branch was not pushed.
 - Controller reran clean focused checks for `ffinder-core-model` and `ffinder-winfs-usn` after fixing PowerShell escaping, then reran `scripts/verify-rust.ps1`; all exited 0.
 - Pushed commit `7b41223` to `origin/phase00-01-foundation-usn-scaffold`.
+
+## 2026-06-30 Drive Discovery and Filesystem Detection Slice
+
+- Read `AGENTS.md`, `project-progress/Progress.md`, RTK guidance, current git status, ADR 0001, and `docs/implementation-phases/01-windows-api-sequence.md` before editing.
+- Confirmed the active branch is `phase00-01-foundation-usn-scaffold` and the worktree had no status entries before edits.
+- Started a TDD pass for safe drive-letter discovery and filesystem detection using only `GetLogicalDriveStringsW`, `GetDriveTypeW`, and `GetVolumeInformationW`.
+- Scope guard: no `CreateFileW`, no `DeviceIoControl`, and no `FSCTL_*` USN journal query/enumeration in this slice.
+- Red evidence: `rtk rustup run stable cargo test --target-dir target/discovery-red -p ffinder-winfs-usn --test drive_discovery` failed with unresolved imports for `DriveRoot`, `DriveType`, `FilesystemMetadata`, `NtfsCandidate`, error types, and `discover_drive_roots`.
+- Implemented `crates/winfs-usn/src/volume.rs` with safe owned public types and Windows-only FFI calls for `GetLogicalDriveStringsW`, `GetDriveTypeW`, `GetVolumeInformationW`, plus `GetLastError` mapping.
+- Added pure tests for drive-root normalization, drive-type mapping, NTFS candidate filtering, and Win32 error mapping. Added an ignored Windows smoke test for drive-root discovery.
+- Green evidence: focused `ffinder-winfs-usn` tests passed; the ignored Windows smoke test passed when explicitly run; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Boundary scan: `rtk rg -n "CreateFileW|DeviceIoControl|FSCTL_QUERY_USN_JOURNAL|FSCTL_ENUM_USN_DATA|FSCTL_" crates\winfs-usn` returned no matches.

@@ -145,6 +145,18 @@ Consequences:
 - V3 minor-version changes are accepted when the fields needed by the parser remain accessible through runtime filename offsets.
 - Unknown major versions remain unsupported and must return diagnostics.
 
+### 2026-06-30: Discovery/filesystem detection slice boundary
+
+Decision: the next Windows API implementation slice covers only drive-letter discovery, drive-type classification, filesystem metadata detection, and fixed-drive NTFS candidate filtering.
+
+Rationale: `GetLogicalDriveStringsW`, `GetDriveTypeW`, and `GetVolumeInformationW` can be proven behind a narrow safe owned boundary before introducing volume handles, `DeviceIoControl`, or USN journal control-code behavior. `CreateFileW`, `FSCTL_QUERY_USN_JOURNAL`, and `FSCTL_ENUM_USN_DATA` remain the next Phase 01 slice.
+
+Consequences:
+
+- `crates/winfs-usn` may contain Windows FFI and unsafe Rust only inside the documented boundary.
+- Public APIs return owned project types for roots, drive type, filesystem metadata, candidates, and mapped errors.
+- Later handle ownership and raw-buffer walking must be added in a separate TDD pass.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

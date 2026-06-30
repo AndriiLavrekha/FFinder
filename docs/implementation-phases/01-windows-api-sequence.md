@@ -63,6 +63,8 @@ Use the returned filesystem name to continue only for `NTFS` during Phase 01. Ca
 
 Record `FILE_SUPPORTS_USN_JOURNAL` when present. Treat it as diagnostic support; still call `FSCTL_QUERY_USN_JOURNAL` to learn whether the journal is currently available.
 
+Current implementation state: `crates/winfs-usn` exposes safe owned APIs for drive-letter discovery, drive-type classification, filesystem metadata detection, and fixed-drive NTFS candidate filtering. This state intentionally stops before volume handles and journal control codes.
+
 ### 4. Volume Handle Path
 
 Convert the root path to a volume handle path:
@@ -205,6 +207,7 @@ Map Windows failures to stable project categories:
 
 ## Deferred Work
 
+- The next implementation slice should add the read-only `CreateFileW` volume-handle boundary and `DeviceIoControl` journal query/enumeration work after this discovery/filesystem slice.
 - Full volume GUID enumeration with `FindFirstVolumeW`, `FindNextVolumeW`, and `GetVolumePathNamesForVolumeNameW`.
 - Mounted-folder identity and duplicate mount-point handling.
 - ReFS indexing behavior and 128-bit file identity policy.

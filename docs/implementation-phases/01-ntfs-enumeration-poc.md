@@ -30,6 +30,7 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 
 ## Deliverables
 
+- Safe drive-letter discovery and filesystem detection boundary before handle work.
 - Volume discovery prototype.
 - Volume handle opening and filesystem type detection.
 - USN journal query prototype.
@@ -38,6 +39,8 @@ Build a disposable elevated CLI proof of concept that performs read-only volume 
 - Parent/name table and path reconstruction prototype.
 - Error mapping for access denied, unsupported filesystem, offline volume, malformed record, and journal unavailable.
 - Compliance with the accepted Windows API sequence and unsafe-boundary ADR.
+
+Current state: the discovery/filesystem detection slice adds safe owned drive-root, drive-type, filesystem metadata, and NTFS candidate APIs in `crates/winfs-usn`. USN journal query and enumeration remain the next Phase 01 implementation step.
 
 ## Implementation Tasks
 

@@ -40,6 +40,7 @@ The high-level strategy remains in [`../05_implementation_roadmap.md`](../05_imp
 ## Required Gates Before Moving Forward
 
 - Every phase must end with passing `cargo fmt --all`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace`, unless the phase file lists a narrower documentation-only verification.
+- Local Windows verification can use `../../scripts/verify-rust.ps1` to pin rustup stable tools when PATH contains conflicting Rust or MinGW installations.
 - Windows API boundary work must comply with [`../16_unsafe_code_policy.md`](../16_unsafe_code_policy.md).
 - All examples, docs, UI copy, protocols, and data formats must comply with [`../17_clean_room_policy.md`](../17_clean_room_policy.md).
 - Security-impacting behavior must be captured in the decision log or an ADR before it becomes a release promise.

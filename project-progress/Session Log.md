@@ -21,3 +21,20 @@ updated: 2026-06-30
 - Updated repository metadata and release docs from `<owner>` to `AndriiLavrekha`.
 - Created initial commit `3f925cd` and pushed `main` to `origin`.
 - Verified remote `refs/heads/main` exists at `3f925cd9ded15f06549d725c9294818184a3317f`.
+
+## 2026-06-30 Phase 00/01 Kickoff
+
+- Read `AGENTS.md` and `project-progress/Progress.md` before changing files.
+- Confirmed the worktree was clean on `main`, then created branch `phase00-01-foundation-usn-scaffold`.
+- Read Phase 00 and Phase 01 implementation references, the unsafe code policy, workspace manifests, and existing Rust crates.
+- Reproduced the local Rust toolchain ambiguity: plain `cargo test --workspace` used Chocolatey GNU Rust and Octave MinGW, failing to link because `libpthread.a` was not found.
+- Bounded Phase 01 scope to safe parser/path-model scaffolding with no Windows API calls and no unsafe Rust in this pass.
+- Added red tests for the new `ffinder-winfs-usn` API. First focused run failed because `crates/winfs-usn/src/lib.rs` did not exist.
+- Implemented safe USN_RECORD_V2 parsing into project-owned fields and parent/name path reconstruction.
+- Added an additional failing bounds test proving filename offsets inside the fixed record header were incorrectly accepted, then fixed the parser to reject that range.
+- Added `scripts/verify-rust.ps1` after reproducing that plain `cargo test --workspace` resolves Chocolatey GNU Rust plus Octave MinGW and fails to link. The script pins `RUSTC`, `RUSTDOC`, and `CARGO_TARGET_DIR`.
+- Recorded Phase 00 checks in `docs/implementation-phases/00-foundation-governance-check-2026-06-30.md`.
+- Updated README, contributing, security, and phase docs for the new scaffold and verification path.
+- Verification passed with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`: rustfmt check, clippy with `-D warnings`, and workspace tests all exited 0. Test count observed: core-model 4 unit tests, winfs-usn 4 path tests, winfs-usn 5 parser tests, plus empty binary/lib doctest targets.
+- Review agent `Noether` approved the bounded Phase 00/01 changes with no blocking findings.
+- Controller reran `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; rustfmt check, clippy with `-D warnings`, workspace tests, and doctests passed.

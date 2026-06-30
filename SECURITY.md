@@ -8,7 +8,7 @@ No released versions are currently supported. Security handling will formalize b
 
 ## Reporting Security Issues
 
-Until a public GitHub repository is created, report issues privately to the project owner. After repository publication, this file should be updated with GitHub Security Advisory or private contact instructions.
+Report issues privately through GitHub private vulnerability reporting or GitHub Security Advisories when those repository features are enabled. If private reporting is unavailable, contact the project owner privately before public disclosure.
 
 Do not disclose security issues publicly until the project has had a reasonable chance to assess and respond.
 
@@ -27,4 +27,3 @@ Do not disclose security issues publicly until the project has had a reasonable 
 - `docs/12_phase_0_review.md`
 - `docs/13_decision_log.md`
 - `docs/16_unsafe_code_policy.md`
-

@@ -19,8 +19,8 @@ See `docs/17_clean_room_policy.md`.
 ## Code Standards
 
 - Rust edition: 2024.
-- Run `cargo fmt --all -- --check`.
-- Run `cargo test --workspace`.
+- Run `.\scripts\verify-rust.ps1` before opening a pull request.
+- CI-equivalent checks are `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 - Keep unsafe code out of new crates unless an ADR explicitly approves it.
 - Put Windows API unsafe boundaries in narrow crates with documented invariants.
 
@@ -37,4 +37,3 @@ Pull requests should include:
 ## Decision Records
 
 Use `docs/adr/0000-template.md` for architectural decisions that affect API contracts, persistence, security, release process, dependency choices, or MVP scope.
-

@@ -52,7 +52,7 @@ Before Rust implementation begins, treat `12_phase_0_review.md`, `13_decision_lo
 
 The root workspace contains:
 
-- `Cargo.toml` with `crates/core-model` and `crates/ffinder-cli`;
+- `Cargo.toml` with `crates/core-model`, `crates/winfs-usn`, and `crates/ffinder-cli`;
 - `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `NOTICE`, and license files;
 - `.github/workflows/ci.yml` for format, clippy, and tests on Windows;
 - `docs/adr/0000-template.md` for future architecture decisions.

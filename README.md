@@ -26,6 +26,7 @@ The repository currently contains design docs, governance files, and a minimal R
 
 - `docs/` - product, architecture, roadmap, security, testing, and Phase 0 decision docs.
 - `crates/core-model/` - foundational identity/model types.
+- `crates/winfs-usn/` - safe NTFS USN parser/path scaffolding for the Phase 01 proof of concept.
 - `crates/ffinder-cli/` - placeholder CLI entry point.
 - `.github/workflows/` - CI baseline.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
@@ -40,10 +41,19 @@ Prerequisites:
 Commands:
 
 ```powershell
-cargo fmt --all -- --check
-cargo test --workspace
+.\scripts\verify-rust.ps1
+```
+
+Equivalent individual commands:
+
+```powershell
+rustup run stable cargo fmt --all -- --check
+rustup run stable cargo clippy --workspace --all-targets -- -D warnings
+rustup run stable cargo test --workspace
 cargo run -p ffinder-cli
 ```
+
+On Windows machines where PATH resolves non-rustup Rust or MinGW tools first, use `scripts/verify-rust.ps1`; it pins rustup stable `RUSTC` and `RUSTDOC` and writes build artifacts under `target/stable-msvc`.
 
 ## Project Decisions
 
@@ -59,4 +69,3 @@ Read these before implementing:
 ## License
 
 FFinder is dual-licensed under MIT or Apache-2.0, at your option.
-

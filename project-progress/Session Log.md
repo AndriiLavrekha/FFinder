@@ -65,3 +65,5 @@ updated: 2026-06-30
 - Implemented `FileKey::FileId128([u8; 16])`, `UsnRecordVersion::V3`, and safe V3 parser offsets for `FILE_ID_128`, USN, reason, file attributes, and UTF-16 filename.
 - Green evidence: focused parser tests passed (`11 passed`), `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 after fmt, clippy, workspace tests, and doctests.
 - Created a local commit with message `Add USN_RECORD_V3 parser support`; branch was not pushed.
+- Controller reran clean focused checks for `ffinder-core-model` and `ffinder-winfs-usn` after fixing PowerShell escaping, then reran `scripts/verify-rust.ps1`; all exited 0.
+- Pushed commit `7b41223` to `origin/phase00-01-foundation-usn-scaffold`.

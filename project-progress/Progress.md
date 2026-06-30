@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-USN_RECORD_V3 parser support is resolved on branch `phase00-01-foundation-usn-scaffold`. `crates/core-model` now has a neutral 16-byte `FILE_ID_128` key shape, and `crates/winfs-usn` safely parses `USN_RECORD_V2` and `USN_RECORD_V3` from byte slices with no Windows API calls, FFI, or unsafe Rust. Focused red tests first failed for missing `FileId128`/`V3`; focused green tests and full Rust verification passed.
+USN_RECORD_V3 parser support is resolved on branch `phase00-01-foundation-usn-scaffold`. `crates/core-model` now has a neutral 16-byte `FILE_ID_128` key shape, and `crates/winfs-usn` safely parses `USN_RECORD_V2` and `USN_RECORD_V3` from byte slices with no Windows API calls, FFI, or unsafe Rust. Focused red tests first failed for missing `FileId128`/`V3`; focused green tests and full Rust verification passed. Controller reran clean focused checks plus `scripts/verify-rust.ps1`, and commit `7b41223` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Current State
 
@@ -24,7 +24,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Resolved the Phase 01 API-sequence blocker with a separate `gpt-5.5 high` worker, then reran the documented `rg` scans, `git diff --check`, and `scripts/verify-rust.ps1` in the controller session.
+Added USN_RECORD_V3 parser support with a separate `gpt-5.5 high` worker, reran focused parser/model tests and `scripts/verify-rust.ps1` in the controller session, and pushed the implementation commit to origin.
 
 ## Next Action
 
@@ -66,7 +66,8 @@ None for the V3 parser slice.
 - [x] Added parser tests for valid V3 records, V3 minor-version parsing, filename bounds, odd filename length, and invalid UTF-16.
 - [x] Updated parser-version docs, project progress, and Obsidian notes.
 - [x] Verified V3 support with focused red/green tests, `rtk git diff --check`, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
-- [x] Committed the V3 parser slice locally; branch was not pushed.
+- [x] Controller reran clean focused tests and full verification.
+- [x] Committed and pushed the V3 parser slice as `7b41223`.
 
 ## Blockers
 

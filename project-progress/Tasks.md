@@ -26,3 +26,4 @@ updated: 2026-06-30
 - [x] Add safe USN_RECORD_V3 support to the MVP parser scaffold.
 - [x] Verify USN_RECORD_V3 parser support with focused red/green tests.
 - [x] Update docs and progress notes for the resolved parser-version decision.
+- [x] Push USN_RECORD_V3 parser support to `origin/phase00-01-foundation-usn-scaffold`.

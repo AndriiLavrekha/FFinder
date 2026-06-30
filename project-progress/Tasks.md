@@ -31,3 +31,5 @@ updated: 2026-06-30
 - [x] Add Phase 01 drive classification and NTFS filesystem detection APIs in `crates/winfs-usn`.
 - [x] Keep `CreateFileW`, `DeviceIoControl`, and USN journal query/enumeration out of this slice.
 - [x] Verify the discovery/filesystem slice with focused red/green tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Push discovery/filesystem boundary to `origin/phase00-01-foundation-usn-scaffold`.
+- [ ] Add read-only volume handle and USN journal query boundary.

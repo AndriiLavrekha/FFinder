@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Drive-letter discovery and filesystem detection are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes safe owned APIs for `DriveRoot`, `DriveType`, `FilesystemMetadata`, `NtfsCandidate`, error mapping, `discover_drive_roots()`, `classify_drive_root()`, `query_volume_filesystem()`, and `discover_ntfs_candidates()`. Windows FFI is contained in `crates/winfs-usn/src/volume.rs` with safety comments and no raw handles, raw pointers, or borrowed OS buffers exposed above the boundary. This slice did not implement `CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA`.
+Drive-letter discovery and filesystem detection are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes safe owned APIs for `DriveRoot`, `DriveType`, `FilesystemMetadata`, `NtfsCandidate`, error mapping, `discover_drive_roots()`, `classify_drive_root()`, `query_volume_filesystem()`, and `discover_ntfs_candidates()`. Windows FFI is contained in `crates/winfs-usn/src/volume.rs` with safety comments and no raw handles, raw pointers, or borrowed OS buffers exposed above the boundary. This slice did not implement `CreateFileW`, `DeviceIoControl`, `FSCTL_QUERY_USN_JOURNAL`, or `FSCTL_ENUM_USN_DATA`. Controller reran focused discovery tests, confirmed the forbidden-symbol scan returned no matches, reran `scripts/verify-rust.ps1`, and pushed commit `5f877c4` to origin.
 
 ## Current State
 
@@ -24,7 +24,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the discovery/filesystem slice with TDD. Red evidence: focused `drive_discovery` tests first failed with unresolved imports for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed, the ignored Windows smoke test passed when run explicitly, `rtk git diff --check` exited 0, crate-only forbidden-symbol scan found no `CreateFileW`/`DeviceIoControl`/`FSCTL_*` symbols, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Implemented the discovery/filesystem slice with TDD. Red evidence: focused `drive_discovery` tests first failed with unresolved imports for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed, the ignored Windows smoke test passed when run explicitly, `rtk git diff --check` exited 0, crate-only forbidden-symbol scan found no `CreateFileW`/`DeviceIoControl`/`FSCTL_*` symbols, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller reran focused discovery tests and full verification before pushing.
 
 ## Next Action
 
@@ -72,6 +72,8 @@ None for the discovery/filesystem slice.
 - [x] Kept unsafe/FFI inside the documented Windows-only boundary and returned owned project values.
 - [x] Added focused unit tests and an ignored Windows smoke test for drive discovery.
 - [x] Verified with focused tests, the ignored smoke test, `rtk git diff --check`, crate-only forbidden-symbol scan, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+- [x] Controller reran focused discovery tests and full Rust verification.
+- [x] Committed and pushed the discovery/filesystem boundary as `5f877c4`.
 
 ## Blockers
 

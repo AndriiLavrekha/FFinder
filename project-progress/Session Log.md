@@ -79,3 +79,7 @@ updated: 2026-06-30
 - Added pure tests for drive-root normalization, drive-type mapping, NTFS candidate filtering, and Win32 error mapping. Added an ignored Windows smoke test for drive-root discovery.
 - Green evidence: focused `ffinder-winfs-usn` tests passed; the ignored Windows smoke test passed when explicitly run; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Boundary scan: `rtk rg -n "CreateFileW|DeviceIoControl|FSCTL_QUERY_USN_JOURNAL|FSCTL_ENUM_USN_DATA|FSCTL_" crates\winfs-usn` returned no matches.
+- Controller reran `drive_discovery` focused tests: 7 passed and 1 ignored.
+- Controller reran `rtk rg -n "CreateFileW|DeviceIoControl|FSCTL_" crates/winfs-usn`; it returned no matches.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `5f877c4` to `origin/phase00-01-foundation-usn-scaffold`.

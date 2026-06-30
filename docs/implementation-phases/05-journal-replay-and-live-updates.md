@@ -1,0 +1,108 @@
+# Phase 05: Journal Replay and Live Updates
+
+Status: planned execution reference
+
+## Purpose
+
+Keep the index fresh after the initial scan by applying USN journal updates and detecting conditions that require rebuild.
+
+## Primary Goal
+
+Harden USN replay, live updates, restart catch-up, journal mismatch handling, rename/move/delete behavior, and crash-order tests.
+
+## Non-Goals
+
+- Adding non-NTFS folder indexing.
+- Building GUI features.
+- Publishing release artifacts.
+- Implementing content indexing.
+
+## Inputs and Dependencies
+
+- Phase 01 Windows filesystem API findings.
+- Phase 02 persistence and checkpoint rules.
+- Phase 04 service lifecycle and IPC status contracts.
+- [`../08_backlog_epics_tasks.md`](../08_backlog_epics_tasks.md) Epic 5.
+
+## Deliverables
+
+- Stored journal checkpoint per indexed volume.
+- Replay loop from last durable USN.
+- Live journal reader loop.
+- Create, delete, rename, move, attribute, size, and timestamp update handling.
+- Directory descendant update strategy for moves and renames.
+- Journal mismatch detection.
+- Dirty-volume and rebuild-required states.
+- Batch apply pipeline and generation publication.
+- Restart catch-up behavior.
+
+## Implementation Tasks
+
+- Load volume checkpoints only after validating the durable snapshot generation.
+- Query current journal metadata and compare with stored identifiers.
+- Replay records from the stored checkpoint to current position.
+- Apply create and metadata update records to active items.
+- Apply delete records as tombstones.
+- Pair or reconcile rename old/new name records.
+- Handle moves by updating parent references and invalidating affected path cache entries.
+- Detect missing or truncated journal ranges and mark the volume dirty.
+- Batch updates into generation publications with clear ordering.
+- Resume replay after service restart without losing or double-applying records.
+- Surface volume freshness, dirty state, and rebuild requirements through status IPC.
+
+## Security and Clean-Room Requirements
+
+- Continue using documented Windows APIs only.
+- Keep unsafe parsing inside boundary crates.
+- Avoid logging user paths during high-volume replay except under explicit diagnostic settings.
+- Do not claim ACL-aware freshness or filtering.
+- Treat journal mismatch as a correctness condition, not a recoverable detail hidden from users.
+
+## Testing and Verification
+
+- Integration tests for create, delete, rename, move, size, timestamp, and attribute updates.
+- Service restart replay test.
+- Journal mismatch simulation.
+- Rename directory with descendants test.
+- Crash-order tests around checkpoint and generation publication.
+- High-change-rate stress test.
+- Dirty-volume status contract test.
+- Run `cargo fmt --all`.
+- Run `cargo clippy --workspace --all-targets`.
+- Run `cargo test --workspace`.
+
+## Performance or Reliability Gates
+
+- Replay must be idempotent across service restarts.
+- Batch publication must not expose partially applied generations.
+- High-change-rate workloads must preserve bounded memory growth.
+- Journal mismatch must force rebuild state instead of silently serving stale data.
+
+## Documentation Updates
+
+- Document replay ordering and checkpoint invariants.
+- Update troubleshooting docs for rebuild-required and dirty-volume states.
+- Record any unresolved filesystem-specific behavior in open questions.
+
+## Acceptance Criteria
+
+- Files created while the service is offline appear after replay.
+- Files renamed while the service is running update promptly.
+- Deletes become tombstones and disappear from normal search results.
+- Journal mismatch triggers visible rebuild state.
+- Crash-order tests prove checkpoints do not outrun durable generations.
+
+## Exit Criteria
+
+- The service can maintain a fresh NTFS index for normal create, rename, move, delete, and metadata changes.
+- CLI and GUI clients can rely on status fields that describe freshness and rebuild needs.
+
+## Risks and Mitigations
+
+- Risk: rename pairing edge cases corrupt paths. Mitigation: reconstruction tests and conservative dirty-state fallback.
+- Risk: checkpoint writes create false freshness. Mitigation: checkpoint only after durable generation publication.
+- Risk: high churn overwhelms clients. Mitigation: batch updates and expose generation-based paging.
+
+## Handoff to Next Phase
+
+Phase 06 receives service status, search, rebuild, volume, and freshness contracts that can be exposed through scriptable CLI commands.

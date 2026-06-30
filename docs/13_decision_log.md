@@ -1,0 +1,128 @@
+# Decision Log
+
+Status: active
+
+This file records architectural decisions that implementation agents should treat as authoritative unless superseded by a later dated entry.
+
+## Accepted Defaults
+
+### 2026-06-29: MVP security mode
+
+Decision: MVP uses explicit local system-wide metadata mode with no ACL-aware filtering.
+
+Rationale: NTFS enumeration requires elevated access and the first credible release must prove indexing/search correctness before enterprise ACL filtering. The product must warn users that names and paths may be visible to local clients allowed to query the service.
+
+Consequences:
+
+- No enterprise security claims in MVP.
+- Store optional security fingerprints where practical to avoid schema dead ends.
+- Add tests that verify the warning/configuration path exists.
+
+### 2026-06-29: Phase 1 execution model
+
+Decision: Phase 1 may use an elevated CLI proof of concept, but it is not the production architecture.
+
+Rationale: This isolates Windows API discovery while keeping the final service/client split intact.
+
+Consequences:
+
+- Phase 1 code must keep Windows API wrappers reusable.
+- Non-admin GUI/CLI behavior cannot be claimed until the service and IPC exist.
+
+### 2026-06-29: IPC baseline
+
+Decision: MVP local IPC uses Windows named pipes.
+
+Rationale: Named pipes are native, local-first, compatible with service/client boundaries, and fit the Windows-only MVP.
+
+Consequences:
+
+- IPC protocol must include version negotiation, client identity capture, request size limits, cancellation IDs, paging, generation IDs, and structured errors.
+- HTTP API is deferred.
+
+### 2026-06-29: Persistence baseline
+
+Decision: MVP uses project-owned snapshot directories, manifest pointer, WAL/update log, and generation-based journal checkpoints.
+
+Rationale: The index is rebuildable, but crash recovery must be deterministic and testable. A custom layout avoids prematurely binding the hot search path to a general database.
+
+Consequences:
+
+- Every snapshot schema gets a version.
+- Checkpoint persistence happens only after snapshot manifest publication.
+- Corruption falls back to last-good snapshot or dirty-volume rebuild.
+
+### 2026-06-29: MVP query scope
+
+Decision: MVP query language is intentionally small.
+
+Included: literals, quoted phrases, implicit AND, unary NOT, `ext:`, `path:`, `type:`, `size:`, and `modified:`.
+
+Deferred: regex, OR grouping, content/property fields, history-aware ranking, bookmarks, and public compatibility claims.
+
+### 2026-06-29: Product name
+
+Decision: the product name is **FFinder**.
+
+Rationale: The name is short, independent, and does not use Everything, Voidtools, or confusing derivative branding.
+
+Consequences:
+
+- User-facing docs, package names, binaries, release artifacts, and install paths should use `FFinder`.
+- Clean-room notices must still state that FFinder is independent and unaffiliated with other file-search products.
+
+### 2026-06-29: License
+
+Decision: use dual MIT/Apache-2.0 licensing.
+
+Rationale: This is the common permissive licensing posture in the Rust ecosystem, keeps adoption friction low, and Apache-2.0 adds explicit patent language.
+
+Consequences:
+
+- Root license files are `LICENSE`, `LICENSE-MIT`, and `LICENSE-APACHE`.
+- Source file headers are optional unless a future contribution policy requires them.
+- Third-party dependency review must reject dependencies that would force a stronger license on the core project without an explicit decision.
+
+### 2026-06-29: GUI toolkit for MVP
+
+Decision: use `egui`/`eframe` for the MVP GUI.
+
+Rationale: It is Rust-native, permissively licensed, fast to iterate, and adequate for an MVP that needs a virtualized search table, settings, and diagnostics. A more native Windows UI can be reconsidered after the core backend proves itself.
+
+Consequences:
+
+- GUI MVP should prioritize responsiveness and virtualized results over native visual polish.
+- The GUI must talk only through IPC contracts, so toolkit replacement remains possible.
+- A prototype must validate large-table rendering before GUI work is considered complete.
+
+### 2026-06-29: Release and distribution model
+
+Decision: host source code and releases on GitHub. Publish Windows binaries through GitHub Releases.
+
+Rationale: GitHub gives the project a familiar open-source workflow, release artifacts, checksums, issues, pull requests, and CI integration.
+
+Consequences:
+
+- Early releases provide a portable ZIP and a Windows installer.
+- Release artifacts include SHA-256 checksums.
+- Public alpha should use signed binaries/installer when practical; unsigned pre-alpha builds must be clearly labeled.
+- Users can either download binaries or build manually from the GitHub repository.
+
+### 2026-06-30: Repository URL
+
+Decision: use `https://github.com/AndriiLavrekha/FFinder` as the project repository URL.
+
+Rationale: the repository owner and URL have been selected for the initial backup.
+
+Consequences:
+
+- Cargo package metadata and source-build documentation should use this URL.
+- Future release automation should target this repository unless superseded by a later decision.
+
+## Decisions Still Required Before Coding
+
+### Code signing budget and certificate path
+
+Needed by: before public alpha release.
+
+Recommendation: ship unsigned pre-alpha builds only if clearly labeled; acquire a code-signing certificate before broad user-facing release.

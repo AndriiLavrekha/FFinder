@@ -1,0 +1,17 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.msi
+*.zip
+*.log
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+

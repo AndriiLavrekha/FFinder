@@ -1,0 +1,108 @@
+# Phase 08: Folder Indexing Fallback
+
+Status: planned execution reference
+
+## Purpose
+
+Support useful indexing for non-NTFS locations, removable paths, and network shares while being honest about freshness.
+
+## Primary Goal
+
+Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offline state, include/exclude rules, and clear CLI/GUI controls.
+
+## Non-Goals
+
+- Treating folder indexing as equally fresh as USN-backed NTFS indexing.
+- Enterprise remote indexing.
+- Content indexing.
+- Syncing data between machines.
+
+## Inputs and Dependencies
+
+- Phase 02 model and persistence.
+- Phase 03 search indexes.
+- Phase 04 IPC contracts.
+- Phase 06 CLI controls.
+- Phase 07 GUI settings and diagnostics.
+- [`../08_backlog_epics_tasks.md`](../08_backlog_epics_tasks.md) Epic 11.
+
+## Deliverables
+
+- Folder root configuration model.
+- Recursive folder scanner.
+- Watcher integration for supported locations.
+- Periodic reconciliation.
+- Include and exclude rules.
+- Offline and stale states.
+- CLI commands for adding, listing, removing, and rebuilding folder roots.
+- GUI settings and status for folder roots.
+
+## Implementation Tasks
+
+- Define folder root identity and persistence fields.
+- Implement recursive scanning with bounded memory and cancellation.
+- Add include/exclude rule parsing and validation.
+- Convert scanned entries into the same core model shape used by search.
+- Integrate filesystem watcher events where reliable.
+- Add periodic reconciliation for missed events.
+- Detect offline roots and mark state visible to clients.
+- Mark stale roots when watcher guarantees are insufficient.
+- Add CLI controls for root management and rebuild.
+- Add GUI settings for root management and status.
+- Ensure search results can identify their source volume or folder root.
+
+## Security and Clean-Room Requirements
+
+- Respect user-configured include and exclude rules before indexing metadata.
+- Do not claim real-time freshness for watcher-backed or scan-backed roots.
+- Avoid indexing hidden/system areas outside configured roots.
+- Treat network paths as sensitive and avoid verbose path logs.
+- Keep examples original and avoid copying another product's include/exclude syntax.
+
+## Testing and Verification
+
+- Local folder scan tests.
+- Include/exclude rule tests.
+- Watcher event tests where platform support is reliable.
+- Reconciliation tests for missed changes.
+- Offline path simulation.
+- Network path manual behavior checks.
+- CLI and GUI fake-state tests for stale and offline roots.
+- Run `cargo fmt --all`.
+- Run `cargo clippy --workspace --all-targets`.
+- Run `cargo test --workspace`.
+
+## Performance or Reliability Gates
+
+- Recursive scans must be cancellable.
+- Reconciliation must avoid unbounded CPU or IO loops.
+- Offline roots must not block service startup.
+- Search must indicate stale or offline source state when relevant.
+
+## Documentation Updates
+
+- Document differences between NTFS journal indexing and folder fallback indexing.
+- Add include/exclude rule reference.
+- Add troubleshooting notes for network shares and removable drives.
+
+## Acceptance Criteria
+
+- User can add a folder root and find files from that root in search.
+- Offline and stale states are visible through CLI and GUI.
+- Include and exclude rules affect indexing predictably.
+- Reconciliation can recover from missed watcher events.
+
+## Exit Criteria
+
+- Public alpha can support non-NTFS roots with honest limitations.
+- Phase 09 can document folder fallback behavior in user and troubleshooting guides.
+
+## Risks and Mitigations
+
+- Risk: users assume folder roots are as fresh as NTFS volumes. Mitigation: explicit stale/offline UX and docs.
+- Risk: network scans are expensive. Mitigation: throttling, cancellation, and clear manual checks.
+- Risk: include/exclude rules are ambiguous. Mitigation: rule tests and exact documentation.
+
+## Handoff to Next Phase
+
+Phase 09 receives a complete MVP feature set with known limitations ready for packaging, release notes, and install validation.

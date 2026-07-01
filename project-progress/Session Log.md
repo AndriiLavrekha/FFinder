@@ -245,4 +245,7 @@ updated: 2026-07-01
 - Implemented dependency-free project-owned value types and pure validation/recovery logic in `crates/core-model/src/lib.rs`.
 - Green evidence: focused `ffinder-core-model` passed with 21 tests under the MSVC-pinned environment.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
-- Next: continue Phase 02 only with an explicitly scoped persistence commit protocol or pure serialization boundary; disk I/O remains deferred.
+- Controller reran focused tests after commit `4eedcc7`: `ffinder-core-model` passed with 21 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `4eedcc7` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with persistence commit protocol modeling before serialization or disk I/O.

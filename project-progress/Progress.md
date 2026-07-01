@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Phase 02 snapshot segment and recovery model slice verified locally
+last_milestone: Phase 02 snapshot segment and recovery model slice verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -20,7 +20,7 @@ Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, a
 
 Phase 02 has started with conservative `crates/core-model` in-memory slices. Commit `aa9104b` added item kind/lifecycle, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` as project-owned values. Commit `9e4b394` adds `NameTable`, `VolumeTable`, volume-scoped `FileIdentity`, `VolumeRecord`, and `ParentGraph` path reconstruction from `ItemMetadata`. There is no disk serialization, filesystem I/O, raw OS buffer exposure, or Windows API coupling in `crates/core-model`.
 
-The current local slice adds in-memory snapshot layout identity, segment descriptor/manifest entry value types, pure manifest validation, checkpoint durability boundaries, and current/last-known-good recovery decisions in `crates/core-model`. The slice remains pre-I/O: no serde dependency, no file serialization, no manifest pointer, no WAL/checkpoint files, and no filesystem calls.
+Commit `4eedcc7` adds in-memory snapshot layout identity, segment descriptor/manifest entry value types, pure manifest validation, checkpoint durability boundaries, and current/last-known-good recovery decisions in `crates/core-model`. The slice remains pre-I/O: no serde dependency, no file serialization, no manifest pointer, no WAL/checkpoint files, and no filesystem calls.
 
 ## Current State
 
@@ -28,11 +28,11 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding the next conservative persistence-model slice to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotLayoutIdentity`, segment descriptor/entry APIs, manifest validation errors, `CheckpointDurability`, and recovery decision APIs. Green evidence: focused `ffinder-core-model` passed with 21 tests. Final verification passed locally: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Continued Phase 02 with TDD by adding the next conservative persistence-model slice to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotLayoutIdentity`, segment descriptor/entry APIs, manifest validation errors, `CheckpointDurability`, and recovery decision APIs. Controller verification after commit `4eedcc7` passed: focused `ffinder-core-model` passed with 21 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `4eedcc7` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
-Continue Phase 02 after the in-memory persistence model slice. Next conservative work should either document the persistence commit protocol or add pure serialization/roundtrip boundaries only when explicitly scoped; disk I/O, manifest publishing, WAL files, daemon/service, live replay, and GUI remain deferred.
+Continue Phase 02 with persistence commit protocol modeling before serialization or disk I/O. Disk I/O, manifest publishing, WAL files, daemon/service, live replay, and GUI remain deferred.
 
 ## Remaining Work
 
@@ -128,6 +128,8 @@ Phase 02 persistence work remains: actual segment serialization, WAL/update log,
 - [x] Added checkpoint durability and current/last-known-good recovery decision modeling without disk I/O.
 - [x] Covered required segment presence, duplicate segment rejection, schema mismatch, corrupt manifest metadata, checkpoint generation ordering, and recovery fallback with focused `ffinder-core-model` tests.
 - [x] Verified the Phase 02 snapshot segment/recovery slice with focused red/green tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused snapshot/recovery tests and full Rust verification.
+- [x] Pushed Phase 02 snapshot segment/recovery slice as `4eedcc7`.
 
 ## Blockers
 

@@ -1,7 +1,8 @@
 use ffinder_core_model::FileKey;
 use ffinder_winfs_usn::{
-    UsnEnumerationError, UsnEnumerationOptions, UsnJournalMetadata, UsnParseError,
-    UsnRecordVersion, VolumeDiscoveryError, Win32Operation, parse_usn_enumeration_response,
+    UsnEnumerationBatch, UsnEnumerationError, UsnEnumerationLimits, UsnEnumerationOptions,
+    UsnJournalMetadata, UsnParseError, UsnRecord, UsnRecordVersion, VolumeDiscoveryError,
+    Win32Operation, collect_usn_enumeration_batches, parse_usn_enumeration_response,
 };
 
 #[cfg(windows)]
@@ -85,6 +86,18 @@ fn enumeration_response(continuation: u64, records: &[Vec<u8>]) -> Vec<u8> {
         bytes.extend_from_slice(record);
     }
     bytes
+}
+
+fn owned_record(key: u64, name: &str) -> UsnRecord {
+    UsnRecord {
+        version: UsnRecordVersion::V2,
+        file_key: FileKey::Ntfs64(key),
+        parent_key: FileKey::Ntfs64(5),
+        usn: key as i64,
+        reason: 0,
+        file_attributes: 0,
+        name: name.to_string(),
+    }
 }
 
 #[test]
@@ -191,6 +204,85 @@ fn reports_malformed_record_with_response_offset() {
                 record_length: V2_HEADER_LEN + 14,
                 actual: V2_HEADER_LEN + 12,
             },
+        }
+    );
+}
+
+#[test]
+fn collects_batches_until_completion_and_advances_continuation() {
+    let journal = UsnJournalMetadata::new(10, 20, 30, 40, 50, 60, 70);
+    let initial = UsnEnumerationOptions::initial(&journal);
+    let mut requested_starts = Vec::new();
+    let mut batches = vec![
+        UsnEnumerationBatch {
+            continuation_file_reference_number: 100,
+            records: vec![owned_record(10, "first.txt")],
+            has_more_data: true,
+        },
+        UsnEnumerationBatch {
+            continuation_file_reference_number: 200,
+            records: vec![owned_record(11, "second.txt")],
+            has_more_data: false,
+        },
+    ]
+    .into_iter();
+
+    let result =
+        collect_usn_enumeration_batches(initial, UsnEnumerationLimits::new(4), |options| {
+            requested_starts.push(options.start_file_reference_number);
+            Ok(batches.next().unwrap())
+        })
+        .unwrap();
+
+    assert_eq!(requested_starts, vec![0, 100]);
+    assert_eq!(result.batches_processed, 2);
+    assert_eq!(result.records.len(), 2);
+    assert_eq!(result.continuation_file_reference_number, 200);
+    assert!(!result.has_more_data);
+    assert!(!result.limit_reached);
+}
+
+#[test]
+fn stops_at_max_batches_preserving_more_data_continuation() {
+    let journal = UsnJournalMetadata::new(10, 20, 30, 40, 50, 60, 70);
+    let initial = UsnEnumerationOptions::initial(&journal);
+    let mut calls = 0;
+
+    let result =
+        collect_usn_enumeration_batches(initial, UsnEnumerationLimits::new(1), |options| {
+            calls += 1;
+            assert_eq!(options.start_file_reference_number, 0);
+            Ok(UsnEnumerationBatch {
+                continuation_file_reference_number: 123,
+                records: vec![owned_record(10, "first.txt")],
+                has_more_data: true,
+            })
+        })
+        .unwrap();
+
+    assert_eq!(calls, 1);
+    assert_eq!(result.batches_processed, 1);
+    assert_eq!(result.records.len(), 1);
+    assert_eq!(result.continuation_file_reference_number, 123);
+    assert!(result.has_more_data);
+    assert!(result.limit_reached);
+}
+
+#[test]
+fn rejects_zero_max_batches_before_fetching_data() {
+    let journal = UsnJournalMetadata::new(10, 20, 30, 40, 50, 60, 70);
+    let initial = UsnEnumerationOptions::initial(&journal);
+
+    let err = collect_usn_enumeration_batches(initial, UsnEnumerationLimits::new(0), |_| {
+        panic!("collector must validate limits before fetching a batch")
+    })
+    .unwrap_err();
+
+    assert_eq!(
+        err,
+        UsnEnumerationError::InvalidLimit {
+            name: "max_batches",
+            value: 0,
         }
     );
 }

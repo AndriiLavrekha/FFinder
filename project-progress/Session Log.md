@@ -142,3 +142,14 @@ updated: 2026-07-01
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `7b7d460` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: safely bounded repeated enumeration loop and richer manual Windows smoke reporting, if needed.
+
+## 2026-07-01 Bounded Repeated Enumeration Loop Slice
+
+- Started on branch `phase00-01-foundation-usn-scaffold` with a clean worktree before edits.
+- Scope: add a pure/owned bounded repeated enumeration helper over the existing one-batch API and update the CLI scan report to distinguish one-batch versus bounded multi-batch behavior.
+- Constraints: TDD first; normal tests must remain pure and not require elevation or live NTFS; keep raw handles, pointers, and OS buffers inside `crates/winfs-usn`; do not add daemon, service, persistence, live replay, GUI, or production indexing claims.
+- Red evidence: focused `usn_enumeration` first failed with unresolved imports for `UsnEnumerationLimits`, `collect_usn_enumeration_batches`, and `InvalidLimit`; focused `scan_cli` then failed because `InvalidLimit` was not yet handled by the CLI.
+- Implemented `UsnEnumerationLimits`, `BoundedUsnEnumeration`, and pure `collect_usn_enumeration_batches`, then wired `ffinder scan <drive-root>` to use a conservative 4-batch Phase 01 limit.
+- CLI reporting now includes `mode`, `max_batches`, `batches_processed`, `records`, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a clear non-production limitation notice.
+- Focused green evidence: `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

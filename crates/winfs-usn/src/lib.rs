@@ -126,6 +126,40 @@ pub struct UsnEnumerationBatch {
     pub has_more_data: bool,
 }
 
+/// Explicit stop limits for a bounded repeated USN enumeration pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UsnEnumerationLimits {
+    pub max_batches: usize,
+}
+
+impl UsnEnumerationLimits {
+    #[must_use]
+    pub const fn new(max_batches: usize) -> Self {
+        Self { max_batches }
+    }
+
+    fn validate(self) -> Result<(), UsnEnumerationError> {
+        if self.max_batches == 0 {
+            return Err(UsnEnumerationError::InvalidLimit {
+                name: "max_batches",
+                value: self.max_batches,
+            });
+        }
+
+        Ok(())
+    }
+}
+
+/// Owned output from a bounded repeated USN enumeration pass.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundedUsnEnumeration {
+    pub batches_processed: usize,
+    pub records: Vec<UsnRecord>,
+    pub continuation_file_reference_number: u64,
+    pub has_more_data: bool,
+    pub limit_reached: bool,
+}
+
 /// Failures while issuing or parsing a USN enumeration batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UsnEnumerationError {
@@ -137,6 +171,10 @@ pub enum UsnEnumerationError {
     MalformedRecord {
         offset: usize,
         source: UsnParseError,
+    },
+    InvalidLimit {
+        name: &'static str,
+        value: usize,
     },
 }
 
@@ -154,6 +192,46 @@ impl UsnEnumerationError {
             code,
         ))
     }
+}
+
+/// Repeatedly fetch owned USN enumeration batches until completion or limits.
+pub fn collect_usn_enumeration_batches<F>(
+    initial_options: UsnEnumerationOptions,
+    limits: UsnEnumerationLimits,
+    mut fetch_batch: F,
+) -> Result<BoundedUsnEnumeration, UsnEnumerationError>
+where
+    F: FnMut(&UsnEnumerationOptions) -> Result<UsnEnumerationBatch, UsnEnumerationError>,
+{
+    limits.validate()?;
+
+    let mut options = initial_options;
+    let mut records = Vec::new();
+    let mut batches_processed = 0;
+    let mut continuation_file_reference_number = options.start_file_reference_number;
+    let mut has_more_data = false;
+
+    while batches_processed < limits.max_batches {
+        let batch = fetch_batch(&options)?;
+        batches_processed += 1;
+        continuation_file_reference_number = batch.continuation_file_reference_number;
+        has_more_data = batch.has_more_data;
+        records.extend(batch.records);
+
+        if !has_more_data {
+            break;
+        }
+
+        options = options.continue_from(continuation_file_reference_number);
+    }
+
+    Ok(BoundedUsnEnumeration {
+        batches_processed,
+        records,
+        continuation_file_reference_number,
+        has_more_data,
+        limit_reached: has_more_data && batches_processed == limits.max_batches,
+    })
 }
 
 /// Walk an owned `FSCTL_ENUM_USN_DATA` response buffer into safe records.

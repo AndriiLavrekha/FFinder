@@ -50,7 +50,13 @@ updated: 2026-07-01
   - [x] Commit locally.
   - [x] Controller rerun focused CLI/path/enumeration tests and full Rust verification.
   - [x] Push CLI scan path to `origin/phase00-01-foundation-usn-scaffold`.
-- [ ] Add safely bounded repeated enumeration loop and richer manual smoke reporting if Phase 01 needs a broader scan path.
+- [x] Add safely bounded repeated enumeration loop and richer manual smoke reporting if Phase 01 needs a broader scan path.
+  - [x] Write focused failing `ffinder-winfs-usn` loop tests first.
+  - [x] Implement minimal owned bounded enumeration helper without exposing raw handles or buffers.
+  - [x] Write focused failing `ffinder-cli` reporting tests first.
+  - [x] Wire `ffinder scan <drive-root>` to the bounded loop and honest limitation reporting.
+  - [x] Run focused tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Commit locally without pushing.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

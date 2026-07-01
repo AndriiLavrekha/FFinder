@@ -1,7 +1,8 @@
 use ffinder_cli::{CliCommand, CliError, ScanSnapshot, parse_args, run_with};
 use ffinder_core_model::FileKey;
 use ffinder_winfs_usn::{
-    DriveRoot, UsnEnumerationBatch, UsnJournalMetadata, UsnRecord, UsnRecordVersion,
+    BoundedUsnEnumeration, DriveRoot, UsnEnumerationLimits, UsnJournalMetadata, UsnRecord,
+    UsnRecordVersion,
 };
 
 fn record(key: u64, parent: u64, name: &str) -> UsnRecord {
@@ -16,15 +17,24 @@ fn record(key: u64, parent: u64, name: &str) -> UsnRecord {
     }
 }
 
-fn snapshot(records: Vec<UsnRecord>) -> ScanSnapshot {
+fn snapshot(
+    limits: UsnEnumerationLimits,
+    batches_processed: usize,
+    has_more_data: bool,
+    limit_reached: bool,
+    records: Vec<UsnRecord>,
+) -> ScanSnapshot {
     ScanSnapshot {
         filesystem_name: "NTFS".to_string(),
         supports_usn_journal_flag: true,
         journal: UsnJournalMetadata::new(7, 8, 9, 10, 11, 12, 13),
-        batch: UsnEnumerationBatch {
+        limits,
+        enumeration: BoundedUsnEnumeration {
+            batches_processed,
             continuation_file_reference_number: 42,
             records,
-            has_more_data: false,
+            has_more_data,
+            limit_reached,
         },
     }
 }
@@ -50,13 +60,19 @@ fn rejects_scan_command_without_drive_root() {
 }
 
 #[test]
-fn formats_one_batch_scan_report_and_counts_reconstructed_paths() {
+fn formats_bounded_multi_batch_scan_report_and_counts_reconstructed_paths() {
     let outcome = run_with(["ffinder", "scan", "C:\\"], |_| {
-        Ok(snapshot(vec![
-            record(10, 5, "Users"),
-            record(11, 10, "notes.txt"),
-            record(12, 99, "orphan.txt"),
-        ]))
+        Ok(snapshot(
+            UsnEnumerationLimits::new(4),
+            4,
+            true,
+            true,
+            vec![
+                record(10, 5, "Users"),
+                record(11, 10, "notes.txt"),
+                record(12, 99, "orphan.txt"),
+            ],
+        ))
     });
 
     assert_eq!(outcome.exit_code, 0);
@@ -64,24 +80,51 @@ fn formats_one_batch_scan_report_and_counts_reconstructed_paths() {
     assert!(outcome.stdout.contains("status=ok\n"));
     assert!(outcome.stdout.contains("command=scan\n"));
     assert!(outcome.stdout.contains("root=C:\\\n"));
-    assert!(outcome.stdout.contains("mode=phase01-one-batch\n"));
+    assert!(
+        outcome
+            .stdout
+            .contains("mode=phase01-bounded-multi-batch\n")
+    );
     assert!(outcome.stdout.contains("filesystem=NTFS\n"));
     assert!(outcome.stdout.contains("journal_next_usn=9\n"));
+    assert!(outcome.stdout.contains("max_batches=4\n"));
+    assert!(outcome.stdout.contains("batches_processed=4\n"));
     assert!(outcome.stdout.contains("records=3\n"));
     assert!(
         outcome
             .stdout
             .contains("continuation_file_reference_number=42\n")
     );
-    assert!(outcome.stdout.contains("has_more_data=false\n"));
+    assert!(outcome.stdout.contains("has_more_data=true\n"));
+    assert!(outcome.stdout.contains("limit_reached=true\n"));
     assert!(outcome.stdout.contains("path_entries=3\n"));
     assert!(outcome.stdout.contains("paths_resolved=2\n"));
     assert!(outcome.stdout.contains("paths_unresolved=1\n"));
     assert!(
         outcome
             .stdout
-            .contains("notice=one bounded enumeration batch only; not production indexing\n")
+            .contains("notice=bounded Phase 01 enumeration only; not production indexing\n")
     );
+}
+
+#[test]
+fn reports_one_batch_mode_when_limit_is_one_batch() {
+    let outcome = run_with(["ffinder", "scan", "C:\\"], |_| {
+        Ok(snapshot(
+            UsnEnumerationLimits::new(1),
+            1,
+            false,
+            false,
+            vec![record(10, 5, "Users")],
+        ))
+    });
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout.contains("mode=phase01-one-batch\n"));
+    assert!(outcome.stdout.contains("max_batches=1\n"));
+    assert!(outcome.stdout.contains("batches_processed=1\n"));
+    assert!(outcome.stdout.contains("has_more_data=false\n"));
+    assert!(outcome.stdout.contains("limit_reached=false\n"));
 }
 
 #[test]

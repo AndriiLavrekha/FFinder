@@ -1,11 +1,13 @@
 use ffinder_core_model::FileKey;
 use ffinder_winfs_usn::{
-    DriveRoot, PathEntry, PathTable, UsnEnumerationBatch, UsnEnumerationError,
-    UsnEnumerationOptions, UsnJournalMetadata, VolumeDiscoveryError, enumerate_usn_data_batch,
-    open_volume_handle, query_usn_journal, query_volume_filesystem,
+    BoundedUsnEnumeration, DriveRoot, PathEntry, PathTable, UsnEnumerationError,
+    UsnEnumerationLimits, UsnEnumerationOptions, UsnJournalMetadata, VolumeDiscoveryError,
+    collect_usn_enumeration_batches, enumerate_usn_data_batch, open_volume_handle,
+    query_usn_journal, query_volume_filesystem,
 };
 
 const NTFS_ROOT_FILE_REFERENCE: FileKey = FileKey::Ntfs64(5);
+const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CliCommand {
@@ -58,7 +60,8 @@ pub struct ScanSnapshot {
     pub filesystem_name: String,
     pub supports_usn_journal_flag: bool,
     pub journal: UsnJournalMetadata,
-    pub batch: UsnEnumerationBatch,
+    pub limits: UsnEnumerationLimits,
+    pub enumeration: BoundedUsnEnumeration,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,52 +136,69 @@ pub fn scan_drive_once(root: &DriveRoot) -> Result<ScanSnapshot, CliError> {
     let journal =
         query_usn_journal(&handle).map_err(|error| volume_error("query USN journal", error))?;
     let options = UsnEnumerationOptions::initial(&journal);
-    let batch = enumerate_usn_data_batch(&handle, &options)
-        .map_err(|error| enumeration_error("enumerate USN data", error))?;
+    let limits = UsnEnumerationLimits::new(PHASE01_SCAN_MAX_BATCHES);
+    let enumeration = collect_usn_enumeration_batches(options, limits, |options| {
+        enumerate_usn_data_batch(&handle, options)
+    })
+    .map_err(|error| enumeration_error("enumerate USN data", error))?;
 
     Ok(ScanSnapshot {
         filesystem_name: filesystem.name().to_string(),
         supports_usn_journal_flag: filesystem.supports_usn_journal(),
         journal,
-        batch,
+        limits,
+        enumeration,
     })
 }
 
 fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
-    let path_summary = summarize_path_handoff(root, &snapshot.batch);
+    let path_summary = summarize_path_handoff(root, &snapshot.enumeration);
+    let mode = if snapshot.limits.max_batches == 1 {
+        "phase01-one-batch"
+    } else {
+        "phase01-bounded-multi-batch"
+    };
+
     format!(
         concat!(
             "status=ok\n",
             "command=scan\n",
             "root={root}\n",
-            "mode=phase01-one-batch\n",
+            "mode={mode}\n",
             "filesystem={filesystem}\n",
             "supports_usn_journal_flag={supports_usn_journal_flag}\n",
             "journal_next_usn={journal_next_usn}\n",
+            "max_batches={max_batches}\n",
+            "batches_processed={batches_processed}\n",
             "records={records}\n",
             "continuation_file_reference_number={continuation}\n",
             "has_more_data={has_more_data}\n",
+            "limit_reached={limit_reached}\n",
             "path_entries={path_entries}\n",
             "paths_resolved={paths_resolved}\n",
             "paths_unresolved={paths_unresolved}\n",
-            "notice=one bounded enumeration batch only; not production indexing\n"
+            "notice=bounded Phase 01 enumeration only; not production indexing\n"
         ),
         root = root.as_str(),
+        mode = mode,
         filesystem = snapshot.filesystem_name,
         supports_usn_journal_flag = snapshot.supports_usn_journal_flag,
         journal_next_usn = snapshot.journal.snapshot_high_usn(),
-        records = snapshot.batch.records.len(),
-        continuation = snapshot.batch.continuation_file_reference_number,
-        has_more_data = snapshot.batch.has_more_data,
+        max_batches = snapshot.limits.max_batches,
+        batches_processed = snapshot.enumeration.batches_processed,
+        records = snapshot.enumeration.records.len(),
+        continuation = snapshot.enumeration.continuation_file_reference_number,
+        has_more_data = snapshot.enumeration.has_more_data,
+        limit_reached = snapshot.enumeration.limit_reached,
         path_entries = path_summary.entries,
         paths_resolved = path_summary.resolved,
         paths_unresolved = path_summary.unresolved,
     )
 }
 
-fn summarize_path_handoff(root: &DriveRoot, batch: &UsnEnumerationBatch) -> PathSummary {
+fn summarize_path_handoff(root: &DriveRoot, enumeration: &BoundedUsnEnumeration) -> PathSummary {
     let mut table = PathTable::new(NTFS_ROOT_FILE_REFERENCE);
-    for record in &batch.records {
+    for record in &enumeration.records {
         table.insert(PathEntry::new(
             record.file_key,
             record.parent_key,
@@ -190,7 +210,7 @@ fn summarize_path_handoff(root: &DriveRoot, batch: &UsnEnumerationBatch) -> Path
     let mut unresolved = 0;
     let volume_prefix = format!("{}:", root.drive_letter());
 
-    for record in &batch.records {
+    for record in &enumeration.records {
         match table.reconstruct_absolute_path(&volume_prefix, record.file_key) {
             Ok(_) => resolved += 1,
             Err(_) => unresolved += 1,
@@ -198,7 +218,7 @@ fn summarize_path_handoff(root: &DriveRoot, batch: &UsnEnumerationBatch) -> Path
     }
 
     PathSummary {
-        entries: batch.records.len(),
+        entries: enumeration.records.len(),
         resolved,
         unresolved,
     }
@@ -231,6 +251,9 @@ fn enumeration_error(operation: &str, error: UsnEnumerationError) -> CliError {
         ),
         UsnEnumerationError::MalformedRecord { offset, source } => CliError::scan_failed(format!(
             "{operation} failed: malformed USN record at response offset {offset}: {source:?}"
+        )),
+        UsnEnumerationError::InvalidLimit { name, value } => CliError::scan_failed(format!(
+            "{operation} failed: invalid enumeration limit {name}={value}"
         )),
     }
 }

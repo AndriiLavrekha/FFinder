@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: CLI/path reconstruction integration verified by controller and pushed
+last_milestone: Bounded repeated enumeration loop implemented and verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Current session added, controller-verified, and pushed a conservative `ffinder scan <drive-root>` CLI path as commit `7b7d460`. The CLI has pure tests for parsing, output formatting, path-table handoff, and scan error reporting. It performs one bounded batch, reports counts and limitations, and does not claim production indexing. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Current session extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_enumeration` tests first failed with unresolved imports for the missing enumeration API, then mapping tests failed with missing `validate` and `from_win32` helpers. Controller verification passed after the worker commit: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `c38478e` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Implemented the bounded repeated enumeration loop slice with TDD. Red evidence: focused `usn_enumeration` first failed with unresolved imports for `UsnEnumerationLimits`, `collect_usn_enumeration_batches`, and `InvalidLimit`; focused `scan_cli` then failed because the new error variant was not handled. Green evidence: focused `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed. Final verification passed with `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
 ## Next Action
 
-Next Phase 01 slice can add a safely bounded repeated enumeration loop and richer manual Windows smoke reporting, if needed, without widening the Windows boundary.
+Next Phase 01 work can run an elevated manual Windows smoke scan for the new bounded multi-batch report, then continue toward the next documented implementation slice without widening the Windows boundary.
 
 ## Remaining Work
 
-Future Phase 01 work can add an explicitly bounded repeated enumeration loop and richer smoke-test reporting if needed.
+Future Phase 01 work can add manual elevated smoke evidence for the bounded multi-batch scan and then move to the next planned indexing slice. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -95,6 +95,11 @@ Future Phase 01 work can add an explicitly bounded repeated enumeration loop and
 - [x] Verify the CLI slice with focused tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused CLI/path/enumeration tests and full Rust verification.
 - [x] Pushed CLI/path reconstruction integration as `7b7d460`.
+- [x] Added an owned bounded repeated USN enumeration loop over the existing batch API.
+- [x] Added pure loop tests for continuation, max-batch stopping, and zero-limit validation.
+- [x] Updated `ffinder scan <drive-root>` to use bounded multi-batch Phase 01 reporting.
+- [x] Added pure CLI tests for bounded multi-batch output, one-batch mode distinction, and path handoff counts.
+- [x] Verified focused CLI/winfs tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

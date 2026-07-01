@@ -5,6 +5,10 @@ version = 4
 [[package]]
 name = "ffinder-cli"
 version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+ "ffinder-winfs-usn",
+]
 
 [[package]]
 name = "ffinder-core-model"

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Bounded FSCTL_ENUM_USN_DATA enumeration boundary verified by controller and pushed
+last_milestone: CLI/path reconstruction integration verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` exposes owned `UsnEnumerationOptions`, `UsnEnumerationBatch`, `UsnEnumerationError`, a pure `parse_usn_enumeration_response` walker, and Windows-only `enumerate_usn_data_batch` that uses the existing read-only `VolumeHandle`, `UsnJournalMetadata::snapshot_high_usn()`, and safe V2/V3 parser. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. CLI integration, repeated streaming loops, and parent/name reconstruction handoff remain next.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Current session added a conservative `ffinder scan <drive-root>` CLI path over that API, with pure tests for parsing, output formatting, path-table handoff, and scan error reporting. The CLI performs one bounded batch, reports counts and limitations, and does not claim production indexing. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -28,11 +28,11 @@ Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_e
 
 ## Next Action
 
-Next Phase 01 slice should wire the bounded enumeration batch into a CLI path and parent/name reconstruction flow without widening the Windows boundary.
+Commit the verified CLI/path reconstruction integration slice locally without pushing.
 
 ## Remaining Work
 
-CLI/path reconstruction integration remains next.
+Future Phase 01 work can add an explicitly bounded repeated enumeration loop and richer smoke-test reporting if needed.
 
 ## Done
 
@@ -88,6 +88,11 @@ CLI/path reconstruction integration remains next.
 - [x] Add ignored/manual Windows smoke test for a bounded enumeration batch.
 - [x] Run focused green `ffinder-winfs-usn` tests.
 - [x] Run final `rtk git diff --check` and `scripts/verify-rust.ps1`.
+- [x] Add a scriptable `ffinder scan <drive-root>` Phase 01 CLI path.
+- [x] Add pure CLI tests for parsing, one-batch formatting, path-table handoff, and clear scan errors.
+- [x] Wire CLI scan to `DriveRoot -> query filesystem -> open volume handle -> query USN journal -> one bounded enumeration batch`.
+- [x] Report path reconstruction counts without printing full reconstructed user paths by default.
+- [x] Verify the CLI slice with focused tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 
@@ -115,7 +120,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Bounded `FSCTL_ENUM_USN_DATA` enumeration boundary implemented and verified.
 - [x] Controller reran focused enumeration tests and full Rust verification.
 - [x] Pushed bounded enumeration boundary as `c38478e`.
-- [ ] CLI/path reconstruction integration over the bounded enumeration API.
+- [x] CLI/path reconstruction integration over the bounded enumeration API.
 
 ## Resume Instructions
 

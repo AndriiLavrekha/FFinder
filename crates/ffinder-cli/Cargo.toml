@@ -10,3 +10,6 @@ rust-version.workspace = true
 name = "ffinder"
 path = "src/main.rs"
 
+[dependencies]
+ffinder-core-model = { path = "../core-model" }
+ffinder-winfs-usn = { path = "../winfs-usn" }

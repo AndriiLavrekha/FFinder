@@ -122,3 +122,19 @@ updated: 2026-07-01
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `c38478e` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: CLI/path reconstruction integration over the bounded enumeration API, without widening the Windows boundary.
+
+## 2026-07-01 CLI Path Reconstruction Integration Slice
+
+- Started on branch `phase00-01-foundation-usn-scaffold` with a clean worktree before edits.
+- Scope: add a scriptable `ffinder scan <drive-root>` Phase 01 POC path over the existing safe bounded enumeration API.
+- Constraints: TDD first; pure CLI tests for parsing, formatting, path-table handoff, and error handling; no daemon, persistence, GUI, production indexing claims, or widened unsafe boundary.
+- Red evidence:
+  - `rtk rustup run stable cargo test --target-dir target/cli-red -p ffinder-cli --test scan_cli` hit the known GNU linker issue, not a valid red test.
+  - Rerun with the MSVC-pinned environment failed as expected: `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-cli --test scan_cli"` reported `error[E0432]: unresolved import ffinder_cli`.
+- Implemented `crates/ffinder-cli/src/lib.rs` and wired `src/main.rs` to a testable outcome API.
+- The real scan path validates a drive root, queries filesystem metadata, opens the existing read-only volume handle, queries the USN journal, runs one bounded enumeration batch, and reports path reconstruction counts from `PathTable`.
+- Green/focused evidence:
+  - `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-cli --test scan_cli"` passed: 4 passed.
+  - `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-winfs-usn --test path_reconstruction"` passed: 4 passed.
+  - `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-winfs-usn --test usn_enumeration"` passed: 7 passed, 1 ignored.
+- Final verification passed before commit: `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

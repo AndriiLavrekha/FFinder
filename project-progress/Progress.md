@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: CLI/path reconstruction integration verified locally
+last_milestone: CLI/path reconstruction integration verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Current session added a conservative `ffinder scan <drive-root>` CLI path over that API, with pure tests for parsing, output formatting, path-table handoff, and scan error reporting. The CLI performs one bounded batch, reports counts and limitations, and does not claim production indexing. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Current session added, controller-verified, and pushed a conservative `ffinder scan <drive-root>` CLI path as commit `7b7d460`. The CLI has pure tests for parsing, output formatting, path-table handoff, and scan error reporting. It performs one bounded batch, reports counts and limitations, and does not claim production indexing. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -28,7 +28,7 @@ Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_e
 
 ## Next Action
 
-Commit the verified CLI/path reconstruction integration slice locally without pushing.
+Next Phase 01 slice can add a safely bounded repeated enumeration loop and richer manual Windows smoke reporting, if needed, without widening the Windows boundary.
 
 ## Remaining Work
 
@@ -93,6 +93,8 @@ Future Phase 01 work can add an explicitly bounded repeated enumeration loop and
 - [x] Wire CLI scan to `DriveRoot -> query filesystem -> open volume handle -> query USN journal -> one bounded enumeration batch`.
 - [x] Report path reconstruction counts without printing full reconstructed user paths by default.
 - [x] Verify the CLI slice with focused tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused CLI/path/enumeration tests and full Rust verification.
+- [x] Pushed CLI/path reconstruction integration as `7b7d460`.
 
 ## Blockers
 

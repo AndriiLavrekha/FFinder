@@ -47,7 +47,10 @@ updated: 2026-07-01
   - [x] Write focused failing `ffinder-cli` tests first.
   - [x] Implement minimal one-batch `scan` CLI path without widening the Windows boundary.
   - [x] Run focused CLI/winfs tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally.
+  - [x] Controller rerun focused CLI/path/enumeration tests and full Rust verification.
+  - [x] Push CLI scan path to `origin/phase00-01-foundation-usn-scaffold`.
+- [ ] Add safely bounded repeated enumeration loop and richer manual smoke reporting if Phase 01 needs a broader scan path.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

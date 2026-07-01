@@ -138,3 +138,7 @@ updated: 2026-07-01
   - `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-winfs-usn --test path_reconstruction"` passed: 4 passed.
   - `rtk powershell -NoProfile -ExecutionPolicy Bypass -Command "... cargo test -p ffinder-winfs-usn --test usn_enumeration"` passed: 7 passed, 1 ignored.
 - Final verification passed before commit: `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `7b7d460`: CLI `scan_cli` passed with 4 passed; `path_reconstruction` passed with 4 passed; `usn_enumeration` passed with 7 passed and 1 ignored.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `7b7d460` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: safely bounded repeated enumeration loop and richer manual Windows smoke reporting, if needed.

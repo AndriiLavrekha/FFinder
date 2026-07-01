@@ -80,6 +80,8 @@ updated: 2026-07-01
   - [x] Add focused failing `core-model` tests for missing parent, missing name, and cycle reporting.
   - [x] Implement minimal in-memory `NameTable`, `VolumeTable`, `FileIdentity`, `VolumeRecord`, and `ParentGraph` APIs.
   - [x] Verify the slice with focused `core-model` tests and full workspace Rust verification.
+  - [x] Controller rerun focused name/volume graph tests and full Rust verification.
+  - [x] Push Phase 02 name/volume graph slice as `9e4b394`.
 - [ ] Continue Phase 02 persistence modeling after the in-memory graph slice.
   - [ ] Define snapshot directory layout and segment format boundaries.
   - [ ] Define checkpoint/recovery invariants before implementing disk I/O.

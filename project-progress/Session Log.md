@@ -231,4 +231,7 @@ updated: 2026-07-01
 - Error handling is explicit for missing names, missing volumes, missing items/identities, missing parents, and cycles; reconstruction remains uncached and bounded to a single parent walk.
 - Green evidence: focused `ffinder-core-model` passed with 15 tests under the pinned MSVC target.
 - Pre-final workspace verification passed: `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `9e4b394`: `ffinder-core-model` passed with 15 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `9e4b394` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 persistence modeling with snapshot layout/segment/checkpoint invariants; disk I/O remains deferred.

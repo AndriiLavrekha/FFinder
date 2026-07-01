@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Phase 01 CLI reports file and directory counts
+last_milestone: Phase 01 CLI file and directory counts verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. The CLI now also reports explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Commit `ffcc0db` adds explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Closed the remaining Phase 01 CLI acceptance gap with TDD by adding explicit file and directory counts to the scriptable scan report. Red evidence: focused `scan_cli` passed 6 existing tests and failed the new file/directory assertion because `directories=1` was missing. Green evidence: focused `scan_cli` passed with 7 tests and focused `path_reconstruction` passed with 4 tests. Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Closed the remaining Phase 01 CLI acceptance gap with TDD by adding explicit file and directory counts to the scriptable scan report. Red evidence: focused `scan_cli` passed 6 existing tests and failed the new file/directory assertion because `directories=1` was missing. Controller verification passed after commit `ffcc0db`: focused `scan_cli` passed with 7 tests; focused `path_reconstruction` passed with 4 tests; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `ffcc0db` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
-Create the local commit for the verified file/directory count slice, then continue to the next implementation phase planning.
+Next implementation phase is Phase 02 core model and persistence. Phase 01 CLI proof-of-concept criteria are satisfied except any optional extra live smoke with the new file/directory keys.
 
 ## Remaining Work
 
-Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 core model and persistence remains next. Daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -108,6 +108,8 @@ Daemon, service, persistence, live update replay, GUI, and production privilege 
 - [x] User reran elevated bounded scan after `38901ed`; live NTFS scan returned `records=603`, `paths_resolved=4`, and `paths_unresolved=599`.
 - [x] Added explicit `directories=` and `files=` keys to `ffinder scan <drive-root>` output.
 - [x] Verified the file/directory count slice with focused CLI/path tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused file/directory count tests and full Rust verification.
+- [x] Pushed file/directory count slice as `ffcc0db`.
 
 ## Blockers
 

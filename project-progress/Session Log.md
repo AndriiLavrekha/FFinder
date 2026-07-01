@@ -190,7 +190,10 @@ updated: 2026-07-01
 - Implemented CLI-local counting from `file_attributes & 0x10`, with all non-directory records counted as files for the Phase 01 POC.
 - Focused green evidence: `scan_cli` passed with 7 tests; `path_reconstruction` passed with 4 tests.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
-- Next: commit locally without pushing.
+- Controller reran focused tests after commit `ffcc0db`: `scan_cli` passed with 7 tests and `path_reconstruction` passed with 4 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `ffcc0db` to `origin/phase00-01-foundation-usn-scaffold`.
+- Phase 01 CLI proof-of-concept acceptance criteria are covered by tests and live smoke evidence; next phase is Phase 02 core model and persistence.
 
 ## 2026-07-01 Sequenced NTFS Root Anchor Fix
 

@@ -68,7 +68,9 @@ updated: 2026-07-01
   - [x] Write a focused failing CLI test for `directories=` and `files=` from synthetic attributes.
   - [x] Implement minimal CLI report counting without widening the Windows boundary.
   - [x] Run focused CLI/path verification, diff check, and full Rust verification.
-  - [x] Commit locally without pushing.
+  - [x] Controller rerun focused file/directory count tests and full Rust verification.
+  - [x] Push file/directory count slice as `ffcc0db`.
+- [ ] Start Phase 02 core model and persistence planning/implementation.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

@@ -165,6 +165,15 @@ updated: 2026-07-01
 - Confirmed this shell is not elevated: `whoami /groups` reports `BUILTIN\Administrators` as deny-only, and the PowerShell administrator role check returned `False`.
 - Blocked next action: rerun the bounded scan from an elevated Windows shell and record the live NTFS result.
 
+## 2026-07-01 Root Anchor Fix After Elevated Smoke
+
+- User-provided elevated smoke reached live NTFS enumeration: `records=603`, `batches_processed=1`, `has_more_data=false`, but `paths_resolved=0` and `paths_unresolved=603`.
+- Added TDD regression for records whose root parent is `FileKey::Ntfs64(0x0001_0000_0000_0005)` rather than bare `5`.
+- Fixed CLI path handoff to infer the full NTFS root anchor from `Ntfs64` record or parent keys whose low 48-bit MFT entry index is `5`, preserving the bare-`5` fallback and ignoring 128-bit key variants.
+- Controller verification passed after commit `38901ed`: `scan_cli` passed with 6 passed, `path_reconstruction` passed with 4 passed, `rtk git diff --check` exited 0, and `scripts/verify-rust.ps1` exited 0.
+- Pushed commit `38901ed` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: rerun elevated `ffinder scan C:` and confirm `paths_resolved` is above zero.
+
 ## 2026-07-01 Sequenced NTFS Root Anchor Fix
 
 - Started a focused TDD bug fix on branch `phase00-01-foundation-usn-scaffold` after live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`.

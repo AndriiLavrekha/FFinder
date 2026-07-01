@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Sequenced NTFS root-anchor path handoff fix verified
+last_milestone: Sequenced NTFS root-anchor path handoff fix verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. A local follow-up fix now infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`, so live sequenced root references can anchor representative path reconstruction. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`, so live sequenced root references can anchor representative path reconstruction. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Fixed the CLI path handoff root-anchor inference with TDD. Red evidence: focused `scan_cli resolves_paths_when_ntfs_root_reference_includes_sequence_number` failed because `paths_resolved=2` was absent when records used parent root `0x0001_0000_0000_0005`. Green evidence: the same focused test passed after inferring a full `Ntfs64` root reference from records/parents whose low 48-bit MFT entry index is `5`. Focused `scan_cli` passed with 6 passed, focused `path_reconstruction` passed with 4 passed, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Fixed the CLI path handoff root-anchor inference with TDD after the elevated smoke scan returned `records=603`, `paths_resolved=0`, and `paths_unresolved=603`. Red evidence: focused `scan_cli resolves_paths_when_ntfs_root_reference_includes_sequence_number` failed because `paths_resolved=2` was absent when records used parent root `0x0001_0000_0000_0005`. Controller verification passed after commit `38901ed`: focused `scan_cli` passed with 6 passed; focused `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `38901ed` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
-Rerun the bounded multi-batch smoke scan from an elevated Windows shell, for example `ffinder scan C:` after building with the MSVC-pinned toolchain, and record whether representative paths now resolve.
+Rerun the bounded multi-batch smoke scan from an elevated Windows shell and record whether representative paths now resolve above zero after commit `38901ed`.
 
 ## Remaining Work
 
-Live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`, likely because CLI path handoff anchored `PathTable` at bare `FileKey::Ntfs64(5)` while live NTFS records use full 64-bit file references with sequence numbers. The focused code fix is verified locally; elevated live re-smoke remains.
+Elevated live re-smoke remains after the root-anchor fix. The prior live smoke proved enumeration access works and returned `records=603`, but exposed `paths_resolved=0`; commit `38901ed` addresses the likely sequenced-root-reference cause.
 
 ## Done
 
@@ -103,10 +103,12 @@ Live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unres
 - [x] Controller reran focused bounded-loop tests and full Rust verification.
 - [x] Pushed bounded repeated enumeration loop as `d775558`.
 - [x] Fix CLI path handoff root-anchor inference for sequenced NTFS root file references.
+- [x] Controller reran focused root-anchor tests and full Rust verification.
+- [x] Pushed root-anchor fix as `38901ed`.
 
 ## Blockers
 
-Manual live NTFS smoke is blocked in this session because the shell is not elevated. Evidence: `ffinder scan C:` returns `open volume handle failed: access denied (Win32 5); administrator/elevation may be required`, `whoami /groups` shows `BUILTIN\Administrators` as deny-only, and the PowerShell administrator role check returned `False`.
+Manual live NTFS re-smoke is blocked in this controller session because the shell is not elevated. The user-provided elevated run succeeded through enumeration but needs to be rerun after `38901ed` to confirm `paths_resolved` is above zero.
 
 Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
@@ -134,7 +136,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Pushed bounded enumeration boundary as `c38478e`.
 - [x] CLI/path reconstruction integration over the bounded enumeration API.
 - [x] Bounded repeated enumeration loop over the batch API.
-- [ ] Manual elevated bounded scan smoke verified against a real NTFS drive-letter volume.
+- [ ] Manual elevated bounded scan smoke verified with representative path resolution above zero.
 
 ## Resume Instructions
 

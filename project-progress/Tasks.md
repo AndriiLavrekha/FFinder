@@ -59,7 +59,11 @@ updated: 2026-07-01
   - [x] Commit locally.
   - [x] Controller rerun focused bounded-loop tests and full Rust verification.
   - [x] Push bounded loop to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Run elevated/manual Windows smoke scan from an administrator shell; current medium-integrity shell gets Win32 5 access denied.
+  - [x] Run elevated/manual Windows smoke scan from an administrator shell; enumeration succeeded but path resolution returned zero.
+  - [x] Fix sequenced NTFS root-anchor inference after live smoke.
+  - [x] Controller rerun focused root-anchor tests and full Rust verification.
+  - [x] Push root-anchor fix to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Rerun elevated/manual Windows smoke scan after `38901ed` and confirm path resolution above zero.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

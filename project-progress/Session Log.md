@@ -118,3 +118,7 @@ updated: 2026-07-01
 - Added pure tests for initial snapshot options, continuation plus V2/V3 records, truncated continuation response, malformed record offset/source propagation, `ERROR_MORE_DATA` continuation behavior, buffer-too-small validation, and unexpected Win32 mapping. Added an ignored/manual Windows smoke test for the first NTFS candidate.
 - Green evidence: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; crate-level `ffinder-winfs-usn` tests passed with 32 passed and 3 ignored.
 - Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 after fmt check, clippy with `-D warnings`, workspace tests, and doctests.
+- Controller reran focused `usn_enumeration` tests: 7 passed and 1 ignored.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `c38478e` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: CLI/path reconstruction integration over the bounded enumeration API, without widening the Windows boundary.

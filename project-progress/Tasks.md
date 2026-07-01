@@ -40,6 +40,10 @@ updated: 2026-07-01
 - [x] Implement owned enumeration options, batch output, and error mapping.
 - [x] Add ignored/manual Windows smoke test for a bounded enumeration batch.
 - [x] Run focused green `ffinder-winfs-usn` tests.
+- [x] Controller rerun focused `usn_enumeration` tests.
+- [x] Controller rerun `rtk git diff --check` and `scripts/verify-rust.ps1`.
+- [x] Push bounded enumeration boundary to `origin/phase00-01-foundation-usn-scaffold`.
+- [ ] Add CLI/path reconstruction integration over the bounded enumeration API.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

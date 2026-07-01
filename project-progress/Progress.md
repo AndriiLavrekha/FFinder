@@ -1,11 +1,11 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: done
+status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Bounded FSCTL_ENUM_USN_DATA enumeration boundary implemented and verified
+last_milestone: Bounded FSCTL_ENUM_USN_DATA enumeration boundary verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes owned `UsnEnumerationOptions`, `UsnEnumerationBatch`, `UsnEnumerationError`, a pure `parse_usn_enumeration_response` walker, and Windows-only `enumerate_usn_data_batch` that uses the existing read-only `VolumeHandle`, `UsnJournalMetadata::snapshot_high_usn()`, and safe V2/V3 parser. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. CLI integration, repeated streaming loops, and parent/name reconstruction handoff remain next.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` exposes owned `UsnEnumerationOptions`, `UsnEnumerationBatch`, `UsnEnumerationError`, a pure `parse_usn_enumeration_response` walker, and Windows-only `enumerate_usn_data_batch` that uses the existing read-only `VolumeHandle`, `UsnJournalMetadata::snapshot_high_usn()`, and safe V2/V3 parser. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. CLI integration, repeated streaming loops, and parent/name reconstruction handoff remain next.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_enumeration` tests first failed with unresolved imports for the missing enumeration API, then mapping tests failed with missing `validate` and `from_win32` helpers. Green evidence: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; `ffinder-winfs-usn` crate tests passed with 32 passed and 3 ignored; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_enumeration` tests first failed with unresolved imports for the missing enumeration API, then mapping tests failed with missing `validate` and `from_win32` helpers. Controller verification passed after the worker commit: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `c38478e` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
-Next Phase 01 slice can wire the bounded enumeration batch into a CLI path and parent/name reconstruction flow without widening the Windows boundary.
+Next Phase 01 slice should wire the bounded enumeration batch into a CLI path and parent/name reconstruction flow without widening the Windows boundary.
 
 ## Remaining Work
 
-None for the bounded enumeration boundary slice. CLI/path reconstruction integration remains next.
+CLI/path reconstruction integration remains next.
 
 ## Done
 
@@ -113,6 +113,9 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Drive-letter discovery and filesystem detection boundary implemented and verified.
 - [x] Read-only volume-handle opening and USN journal query boundary implemented and verified.
 - [x] Bounded `FSCTL_ENUM_USN_DATA` enumeration boundary implemented and verified.
+- [x] Controller reran focused enumeration tests and full Rust verification.
+- [x] Pushed bounded enumeration boundary as `c38478e`.
+- [ ] CLI/path reconstruction integration over the bounded enumeration API.
 
 ## Resume Instructions
 

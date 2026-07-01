@@ -89,9 +89,14 @@ updated: 2026-07-01
   - [x] Verify the slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
   - [x] Controller rerun focused snapshot/recovery tests and full Rust verification.
   - [x] Push Phase 02 snapshot segment/recovery slice as `4eedcc7`.
-- [ ] Continue Phase 02 persistence after the in-memory snapshot/recovery model.
-  - [ ] Document or model the persistence commit protocol before adding disk writes.
-  - [ ] Keep actual file serialization, manifest publishing, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, and GUI out of scope until explicitly scoped.
+- [x] Continue Phase 02 persistence after the in-memory snapshot/recovery model.
+  - [x] Model the persistence commit protocol before adding disk writes.
+  - [x] Add pure staged, pending, current, and last-known-good generation transition APIs.
+  - [x] Add checkpoint write eligibility decisions gated by durable manifest generation.
+  - [x] Add commit recovery decisions for pending completion, current/LKG fallback, and rebuild.
+  - [x] Keep actual file serialization, manifest publishing, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, and GUI out of scope.
+- [ ] Continue Phase 02 only with an explicitly scoped next persistence boundary.
+  - [ ] Keep disk I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

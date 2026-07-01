@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Phase 02 snapshot segment and recovery model slice verified by controller and pushed
+last_milestone: Phase 02 in-memory persistence commit protocol model verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -22,21 +22,23 @@ Phase 02 has started with conservative `crates/core-model` in-memory slices. Com
 
 Commit `4eedcc7` adds in-memory snapshot layout identity, segment descriptor/manifest entry value types, pure manifest validation, checkpoint durability boundaries, and current/last-known-good recovery decisions in `crates/core-model`. The slice remains pre-I/O: no serde dependency, no file serialization, no manifest pointer, no WAL/checkpoint files, and no filesystem calls.
 
+The current local slice adds a pure in-memory persistence commit protocol model in `crates/core-model`: staged, pending, current, and last-known-good generation pointers; staged-manifest durability transitions; pending-to-current promotion; checkpoint write eligibility only at or behind the durable manifest generation; and recovery decisions that complete valid pending commits or fall back to current/LKG/rebuild. It remains pre-I/O: no serde dependency, no filesystem calls, no manifest pointer files, no WAL files, and no daemon/service/live replay/GUI.
+
 ## Current State
 
 The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is complete. The first conservative Phase 01 scaffold compiles and is covered by focused tests.
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding the next conservative persistence-model slice to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotLayoutIdentity`, segment descriptor/entry APIs, manifest validation errors, `CheckpointDurability`, and recovery decision APIs. Controller verification after commit `4eedcc7` passed: focused `ffinder-core-model` passed with 21 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `4eedcc7` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Continued Phase 02 with TDD by adding the pure in-memory persistence commit protocol model to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotCommitState`, `ManifestPointerSet`, checkpoint write decision, and commit recovery APIs. Green evidence: focused `ffinder-core-model` passed with 24 tests. Verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 02 with persistence commit protocol modeling before serialization or disk I/O. Disk I/O, manifest publishing, WAL files, daemon/service, live replay, and GUI remain deferred.
+Continue Phase 02 only with an explicitly scoped persistence boundary, such as pure serialization format modeling. Disk I/O, manifest publishing to the filesystem, WAL files, daemon/service, live replay, and GUI remain deferred.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: actual segment serialization, WAL/update log, manifest publishing, crash-order tests around durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: actual segment serialization, WAL/update log, filesystem-backed manifest publishing, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -130,6 +132,10 @@ Phase 02 persistence work remains: actual segment serialization, WAL/update log,
 - [x] Verified the Phase 02 snapshot segment/recovery slice with focused red/green tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused snapshot/recovery tests and full Rust verification.
 - [x] Pushed Phase 02 snapshot segment/recovery slice as `4eedcc7`.
+- [x] Added pure in-memory Phase 02 persistence commit protocol modeling for staged, pending, current, and last-known-good generation transitions.
+- [x] Added checkpoint write eligibility decisions that require the checkpoint generation to be no newer than the durable manifest generation.
+- [x] Added commit recovery decisions for valid pending completion, current fallback, last-known-good fallback, and rebuild when only staged/corrupt candidates remain.
+- [x] Verified the commit protocol slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

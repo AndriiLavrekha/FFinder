@@ -249,3 +249,13 @@ updated: 2026-07-01
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `4eedcc7` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with persistence commit protocol modeling before serialization or disk I/O.
+
+## 2026-07-01 Phase 02 Persistence Commit Protocol Model
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` with a pure `crates/core-model` persistence commit protocol model.
+- Scope: in-memory staged, pending, current, and last-known-good generation pointers; staged-manifest durability transitions; pending-to-current promotion; checkpoint write eligibility after durable manifest generation; and recovery decisions for pending completion, current/LKG fallback, and rebuild.
+- Deferred: no serde dependency, disk serialization, filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing `SnapshotCommitState`, `ManifestPointerSet`, checkpoint write decision, and commit recovery APIs.
+- Green evidence: focused `ffinder-core-model` passed with 24 tests under the MSVC-pinned environment.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with an explicitly scoped pure persistence boundary; disk I/O remains deferred.

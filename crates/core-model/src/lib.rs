@@ -898,6 +898,324 @@ pub fn choose_snapshot_for_recovery(
     SnapshotRecoveryDecision::Rebuild
 }
 
+/// In-memory manifest pointer observations for the future commit protocol.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ManifestPointerSet {
+    staged: Option<SnapshotGeneration>,
+    pending: Option<SnapshotGeneration>,
+    current: Option<SnapshotGeneration>,
+    last_known_good: Option<SnapshotGeneration>,
+}
+
+impl ManifestPointerSet {
+    #[must_use]
+    pub const fn new(
+        staged: Option<SnapshotGeneration>,
+        pending: Option<SnapshotGeneration>,
+        current: Option<SnapshotGeneration>,
+        last_known_good: Option<SnapshotGeneration>,
+    ) -> Self {
+        Self {
+            staged,
+            pending,
+            current,
+            last_known_good,
+        }
+    }
+
+    #[must_use]
+    pub const fn staged(self) -> Option<SnapshotGeneration> {
+        self.staged
+    }
+
+    #[must_use]
+    pub const fn pending(self) -> Option<SnapshotGeneration> {
+        self.pending
+    }
+
+    #[must_use]
+    pub const fn current(self) -> Option<SnapshotGeneration> {
+        self.current
+    }
+
+    #[must_use]
+    pub const fn last_known_good(self) -> Option<SnapshotGeneration> {
+        self.last_known_good
+    }
+}
+
+/// Pure commit protocol state before any manifest pointer file exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotCommitState {
+    durable_manifest_generation: Option<SnapshotGeneration>,
+    pointers: ManifestPointerSet,
+}
+
+impl SnapshotCommitState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            durable_manifest_generation: None,
+            pointers: ManifestPointerSet::new(None, None, None, None),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_pointers(pointers: ManifestPointerSet) -> Self {
+        Self {
+            durable_manifest_generation: None,
+            pointers,
+        }
+    }
+
+    #[must_use]
+    pub const fn durable_manifest_generation(self) -> Option<SnapshotGeneration> {
+        self.durable_manifest_generation
+    }
+
+    #[must_use]
+    pub const fn pointers(self) -> ManifestPointerSet {
+        self.pointers
+    }
+
+    pub fn stage_manifest(
+        mut self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> Result<Self, SnapshotCommitError> {
+        manifest
+            .validate(expected_schema)
+            .map_err(SnapshotCommitError::InvalidManifest)?;
+
+        if let Some(current) = self.pointers.current() {
+            if manifest.generation() <= current {
+                return Err(SnapshotCommitError::GenerationNotNewer {
+                    candidate: manifest.generation(),
+                    current: Some(current),
+                });
+            }
+        }
+
+        self.pointers.staged = Some(manifest.generation());
+        Ok(self)
+    }
+
+    pub fn mark_staged_manifest_durable(
+        mut self,
+        generation: SnapshotGeneration,
+    ) -> Result<Self, SnapshotCommitError> {
+        if self.pointers.staged() != Some(generation) {
+            return Err(SnapshotCommitError::StagedGenerationMismatch {
+                expected: self.pointers.staged(),
+                actual: generation,
+            });
+        }
+
+        self.durable_manifest_generation = Some(generation);
+        self.pointers.staged = None;
+        Ok(self)
+    }
+
+    pub fn publish_pending(
+        mut self,
+        generation: SnapshotGeneration,
+    ) -> Result<Self, SnapshotCommitError> {
+        if !manifest_generation_is_durable(generation, self.durable_manifest_generation) {
+            return Err(SnapshotCommitError::ManifestGenerationNotDurable {
+                requested: generation,
+                durable: self.durable_manifest_generation,
+            });
+        }
+
+        self.pointers.pending = Some(generation);
+        Ok(self)
+    }
+
+    pub fn promote_pending_to_current(mut self) -> Result<Self, SnapshotCommitError> {
+        let pending = self
+            .pointers
+            .pending()
+            .ok_or(SnapshotCommitError::NoPendingManifest)?;
+        if !manifest_generation_is_durable(pending, self.durable_manifest_generation) {
+            return Err(SnapshotCommitError::ManifestGenerationNotDurable {
+                requested: pending,
+                durable: self.durable_manifest_generation,
+            });
+        }
+
+        if let Some(current) = self.pointers.current() {
+            self.pointers.last_known_good = Some(current);
+        }
+        self.pointers.current = Some(pending);
+        self.pointers.pending = None;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn checkpoint_write_decision(
+        self,
+        checkpoint_generation: SnapshotGeneration,
+    ) -> CheckpointWriteDecision {
+        match self.durable_manifest_generation {
+            None => CheckpointWriteDecision::Blocked(CheckpointWriteBlocker::NoDurableManifest),
+            Some(durable_manifest) if checkpoint_generation > durable_manifest => {
+                CheckpointWriteDecision::Blocked(
+                    CheckpointWriteBlocker::CheckpointAfterDurableManifest {
+                        checkpoint: checkpoint_generation,
+                        durable_manifest,
+                    },
+                )
+            }
+            Some(_) => CheckpointWriteDecision::Eligible,
+        }
+    }
+}
+
+impl Default for SnapshotCommitState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Pure commit protocol transition failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotCommitError {
+    InvalidManifest(SnapshotManifestError),
+    GenerationNotNewer {
+        candidate: SnapshotGeneration,
+        current: Option<SnapshotGeneration>,
+    },
+    StagedGenerationMismatch {
+        expected: Option<SnapshotGeneration>,
+        actual: SnapshotGeneration,
+    },
+    ManifestGenerationNotDurable {
+        requested: SnapshotGeneration,
+        durable: Option<SnapshotGeneration>,
+    },
+    NoPendingManifest,
+}
+
+/// Decision for whether a future checkpoint write would be valid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckpointWriteDecision {
+    Eligible,
+    Blocked(CheckpointWriteBlocker),
+}
+
+/// Reason checkpoint publication is not yet allowed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckpointWriteBlocker {
+    NoDurableManifest,
+    CheckpointAfterDurableManifest {
+        checkpoint: SnapshotGeneration,
+        durable_manifest: SnapshotGeneration,
+    },
+}
+
+/// In-memory manifest candidates observed during commit recovery.
+#[derive(Clone, Copy, Debug)]
+pub struct CommitRecoveryManifests<'a> {
+    staged: Option<&'a SnapshotManifest>,
+    pending: Option<&'a SnapshotManifest>,
+    current: Option<&'a SnapshotManifest>,
+    last_known_good: Option<&'a SnapshotManifest>,
+}
+
+impl<'a> CommitRecoveryManifests<'a> {
+    #[must_use]
+    pub const fn new(
+        staged: Option<&'a SnapshotManifest>,
+        pending: Option<&'a SnapshotManifest>,
+        current: Option<&'a SnapshotManifest>,
+        last_known_good: Option<&'a SnapshotManifest>,
+    ) -> Self {
+        Self {
+            staged,
+            pending,
+            current,
+            last_known_good,
+        }
+    }
+
+    #[must_use]
+    pub const fn staged(self) -> Option<&'a SnapshotManifest> {
+        self.staged
+    }
+
+    #[must_use]
+    pub const fn pending(self) -> Option<&'a SnapshotManifest> {
+        self.pending
+    }
+
+    #[must_use]
+    pub const fn current(self) -> Option<&'a SnapshotManifest> {
+        self.current
+    }
+
+    #[must_use]
+    pub const fn last_known_good(self) -> Option<&'a SnapshotManifest> {
+        self.last_known_good
+    }
+}
+
+/// Recovery action for an interrupted pure commit protocol.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitRecoveryDecision {
+    CompletePending {
+        pending: SnapshotGeneration,
+        previous_current: Option<SnapshotGeneration>,
+    },
+    UseCurrent(SnapshotGeneration),
+    UseLastKnownGood(SnapshotGeneration),
+    Rebuild,
+}
+
+#[must_use]
+pub fn decide_commit_recovery(
+    manifests: CommitRecoveryManifests<'_>,
+    expected_schema: SnapshotSchemaVersion,
+) -> CommitRecoveryDecision {
+    let current = valid_manifest_generation(manifests.current(), expected_schema);
+    if let Some(pending) = valid_manifest_generation(manifests.pending(), expected_schema) {
+        if current.is_none_or(|current| pending > current) {
+            return CommitRecoveryDecision::CompletePending {
+                pending,
+                previous_current: current,
+            };
+        }
+    }
+
+    if let Some(current) = current {
+        return CommitRecoveryDecision::UseCurrent(current);
+    }
+
+    if let Some(last_known_good) =
+        valid_manifest_generation(manifests.last_known_good(), expected_schema)
+    {
+        return CommitRecoveryDecision::UseLastKnownGood(last_known_good);
+    }
+
+    let _ = manifests.staged();
+    CommitRecoveryDecision::Rebuild
+}
+
+fn manifest_generation_is_durable(
+    generation: SnapshotGeneration,
+    durable_manifest_generation: Option<SnapshotGeneration>,
+) -> bool {
+    durable_manifest_generation.is_some_and(|durable| generation <= durable)
+}
+
+fn valid_manifest_generation(
+    manifest: Option<&SnapshotManifest>,
+    expected_schema: SnapshotSchemaVersion,
+) -> Option<SnapshotGeneration> {
+    manifest
+        .filter(|manifest| manifest.validate(expected_schema).is_ok())
+        .map(SnapshotManifest::generation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,6 +1501,161 @@ mod tests {
         assert_eq!(
             choose_snapshot_for_recovery(Some(&corrupt_current), None, expected_schema),
             SnapshotRecoveryDecision::Rebuild
+        );
+    }
+
+    #[test]
+    fn commit_protocol_orders_staged_durable_pending_and_current_generations() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let manifest = manifest_with_segments(expected_schema, 6, required_segments(6));
+        let current = manifest_with_segments(expected_schema, 5, required_segments(5));
+        let state = SnapshotCommitState::from_pointers(ManifestPointerSet::new(
+            None,
+            None,
+            Some(current.generation()),
+            Some(SnapshotGeneration::new(4)),
+        ));
+
+        assert_eq!(
+            state
+                .publish_pending(SnapshotGeneration::new(6))
+                .unwrap_err(),
+            SnapshotCommitError::ManifestGenerationNotDurable {
+                requested: SnapshotGeneration::new(6),
+                durable: None,
+            }
+        );
+
+        let staged = state
+            .stage_manifest(&manifest, expected_schema)
+            .expect("valid newer manifest can be staged");
+        assert_eq!(staged.pointers().staged(), Some(SnapshotGeneration::new(6)));
+
+        assert_eq!(
+            staged
+                .stage_manifest(&current, expected_schema)
+                .unwrap_err(),
+            SnapshotCommitError::GenerationNotNewer {
+                candidate: SnapshotGeneration::new(5),
+                current: Some(SnapshotGeneration::new(5)),
+            }
+        );
+
+        let durable = staged
+            .mark_staged_manifest_durable(SnapshotGeneration::new(6))
+            .expect("staged generation can become durable");
+        assert_eq!(
+            durable.durable_manifest_generation(),
+            Some(SnapshotGeneration::new(6))
+        );
+        assert_eq!(durable.pointers().staged(), None);
+
+        let pending = durable
+            .publish_pending(SnapshotGeneration::new(6))
+            .expect("durable generation can be published as pending");
+        assert_eq!(
+            pending.pointers().pending(),
+            Some(SnapshotGeneration::new(6))
+        );
+
+        let committed = pending
+            .promote_pending_to_current()
+            .expect("pending generation can become current");
+        assert_eq!(
+            committed.pointers().current(),
+            Some(SnapshotGeneration::new(6))
+        );
+        assert_eq!(
+            committed.pointers().last_known_good(),
+            Some(SnapshotGeneration::new(5))
+        );
+        assert_eq!(committed.pointers().pending(), None);
+    }
+
+    #[test]
+    fn checkpoint_writes_wait_for_matching_durable_manifest_generation() {
+        let state = SnapshotCommitState::new();
+        assert_eq!(
+            state.checkpoint_write_decision(SnapshotGeneration::new(6)),
+            CheckpointWriteDecision::Blocked(CheckpointWriteBlocker::NoDurableManifest)
+        );
+
+        let durable_five = SnapshotCommitState::new()
+            .stage_manifest(
+                &manifest_with_segments(SnapshotSchemaVersion::new(1), 5, required_segments(5)),
+                SnapshotSchemaVersion::new(1),
+            )
+            .unwrap()
+            .mark_staged_manifest_durable(SnapshotGeneration::new(5))
+            .unwrap();
+        assert_eq!(
+            durable_five.checkpoint_write_decision(SnapshotGeneration::new(6)),
+            CheckpointWriteDecision::Blocked(
+                CheckpointWriteBlocker::CheckpointAfterDurableManifest {
+                    checkpoint: SnapshotGeneration::new(6),
+                    durable_manifest: SnapshotGeneration::new(5),
+                }
+            )
+        );
+        assert_eq!(
+            durable_five.checkpoint_write_decision(SnapshotGeneration::new(5)),
+            CheckpointWriteDecision::Eligible
+        );
+    }
+
+    #[test]
+    fn recovery_completes_valid_pending_and_ignores_staged_only_generation() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let pending = manifest_with_segments(expected_schema, 6, required_segments(6));
+        let current = manifest_with_segments(expected_schema, 5, required_segments(5));
+        let last_known_good = manifest_with_segments(expected_schema, 4, required_segments(4));
+        let staged = manifest_with_segments(expected_schema, 7, required_segments(7));
+
+        assert_eq!(
+            decide_commit_recovery(
+                CommitRecoveryManifests::new(
+                    Some(&staged),
+                    Some(&pending),
+                    Some(&current),
+                    Some(&last_known_good),
+                ),
+                expected_schema,
+            ),
+            CommitRecoveryDecision::CompletePending {
+                pending: SnapshotGeneration::new(6),
+                previous_current: Some(SnapshotGeneration::new(5)),
+            }
+        );
+
+        let corrupt_pending = manifest_with_segments(
+            expected_schema,
+            6,
+            vec![
+                segment(SnapshotSegmentKind::Items, 6, ""),
+                segment(SnapshotSegmentKind::Names, 6, "names.seg"),
+                segment(SnapshotSegmentKind::Volumes, 6, "volumes.seg"),
+                segment(SnapshotSegmentKind::Metadata, 6, "metadata.seg"),
+            ],
+        );
+        assert_eq!(
+            decide_commit_recovery(
+                CommitRecoveryManifests::new(
+                    None,
+                    Some(&corrupt_pending),
+                    Some(&current),
+                    Some(&last_known_good),
+                ),
+                expected_schema,
+            ),
+            CommitRecoveryDecision::UseCurrent(SnapshotGeneration::new(5))
+        );
+
+        assert_eq!(
+            decide_commit_recovery(
+                CommitRecoveryManifests::new(Some(&staged), None, None, None),
+                expected_schema,
+            ),
+            CommitRecoveryDecision::Rebuild
         );
     }
 

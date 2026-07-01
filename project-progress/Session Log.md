@@ -204,3 +204,14 @@ updated: 2026-07-01
 - Implemented CLI-local NTFS root inference: prefer a `FileKey::Ntfs64` record key with low 48-bit MFT entry index `5`, fall back to a parent key with that index, otherwise keep bare `FileKey::Ntfs64(5)`. `FileId128` is not interpreted with NTFS64 rules.
 - Green evidence: the focused regression passed; full `scan_cli` passed with 6 tests; `path_reconstruction` passed with 4 tests.
 - Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+
+## 2026-07-01 Phase 02 Core-Model Value Types Kickoff
+
+- Started the first conservative Phase 02 slice on branch `phase00-01-foundation-usn-scaffold`.
+- Scope: add project-owned model value types in `crates/core-model` for item metadata, item kind/lifecycle, dirty-volume state, journal checkpoint identity, and snapshot manifest identity.
+- Deferred: no disk serialization, filesystem I/O, WAL/checkpoint files, segment formats, manifest publishing, daemon/service/live replay/GUI work, or Windows API coupling in this crate.
+- TDD plan: write focused public API tests first, watch them fail for missing types/accessors, then implement minimal owned Rust types to pass.
+- Red evidence: focused `ffinder-core-model` failed with missing public types and constructors/accessors for the new model API.
+- Implemented `ItemKind`, `ItemLifecycle`, `ItemMetadataInput`, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeReason`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` in `crates/core-model/src/lib.rs`.
+- Green evidence: focused `ffinder-core-model` passed with 9 tests under the pinned Rust environment.
+- Final verification before closeout: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Phase 01 CLI file and directory counts verified by controller and pushed
+last_milestone: Phase 02 core-model value-type slice verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,9 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Commit `ffcc0db` adds explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Commit `ffcc0db` adds explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC.
+
+Phase 02 has started with a conservative `crates/core-model` value-type slice. The slice adds item kind/lifecycle, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` as project-owned in-memory values only. There is no disk serialization, filesystem I/O, raw OS buffer exposure, or Windows API coupling in `crates/core-model`.
 
 ## Current State
 
@@ -24,15 +26,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Closed the remaining Phase 01 CLI acceptance gap with TDD by adding explicit file and directory counts to the scriptable scan report. Red evidence: focused `scan_cli` passed 6 existing tests and failed the new file/directory assertion because `directories=1` was missing. Controller verification passed after commit `ffcc0db`: focused `scan_cli` passed with 7 tests; focused `path_reconstruction` passed with 4 tests; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `ffcc0db` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Started Phase 02 with TDD by adding the first conservative model value types to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` tests failed with missing `ItemMetadataInput`, `ItemMetadata`, `ItemKind`, `ItemLifecycle`, `JournalCheckpoint`, `DirtyVolumeState`, `DirtyVolumeReason`, `SnapshotManifest`, `SnapshotSchemaVersion`, and `SnapshotGeneration`. Green evidence: focused `ffinder-core-model` passed with 9 tests. Final verification passed before progress closeout: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Next implementation phase is Phase 02 core model and persistence. Phase 01 CLI proof-of-concept criteria are satisfied except any optional extra live smoke with the new file/directory keys.
+Continue Phase 02 with the next conservative persistence-model step, likely path graph/name/volume table modeling or persistence protocol design before any disk I/O.
 
 ## Remaining Work
 
-Phase 02 core model and persistence remains next. Daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: name table, volume table, parent graph updates, path reconstruction model integration, snapshot directory layout, segment formats, WAL/update log, checkpoint rules, last-known-good fallback, corrupt snapshot handling, schema mismatch tests, and crash-order tests. Disk serialization, WAL/checkpoint files, segment formats, manifest publishing, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -110,6 +112,9 @@ Phase 02 core model and persistence remains next. Daemon, service, live update r
 - [x] Verified the file/directory count slice with focused CLI/path tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused file/directory count tests and full Rust verification.
 - [x] Pushed file/directory count slice as `ffcc0db`.
+- [x] Started Phase 02 with project-owned `core-model` value types for item metadata, item kind/lifecycle, dirty-volume state, journal checkpoint identity, and snapshot manifest identity.
+- [x] Verified the Phase 02 value-type slice with focused red/green `ffinder-core-model` tests.
+- [x] Ran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` for the Phase 02 value-type slice.
 
 ## Blockers
 

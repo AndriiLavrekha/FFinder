@@ -71,6 +71,10 @@ updated: 2026-07-01
   - [x] Controller rerun focused file/directory count tests and full Rust verification.
   - [x] Push file/directory count slice as `ffcc0db`.
 - [ ] Start Phase 02 core model and persistence planning/implementation.
+  - [x] Add first conservative `core-model` value types for item metadata, lifecycle/kind, dirty-volume state, journal checkpoint identity, and snapshot manifests.
+  - [x] Prove the public API with focused failing tests before implementation.
+  - [x] Verify the slice with focused `core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Commit locally without pushing.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

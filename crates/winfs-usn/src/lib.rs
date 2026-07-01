@@ -13,13 +13,15 @@ mod volume;
 pub use volume::{
     DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate, UsnJournalMetadata,
     VolumeCandidateRejection, VolumeDiscoveryError, VolumeHandle, VolumeHandlePath, Win32Operation,
-    classify_drive_root, discover_drive_roots, discover_ntfs_candidates, open_volume_handle,
-    query_usn_journal, query_volume_filesystem,
+    classify_drive_root, discover_drive_roots, discover_ntfs_candidates, enumerate_usn_data_batch,
+    open_volume_handle, query_usn_journal, query_volume_filesystem,
 };
 
 const COMMON_HEADER_LEN: usize = 8;
+const ENUM_CONTINUATION_LEN: usize = 8;
 const V2_HEADER_LEN: usize = 60;
 const V3_HEADER_LEN: usize = 76;
+const DEFAULT_ENUM_OUTPUT_BUFFER_SIZE: usize = 64 * 1024;
 
 /// USN record versions accepted by the current safe parser scaffold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,6 +70,121 @@ pub enum UsnParseError {
         length: usize,
     },
     InvalidUtf16Name,
+}
+
+/// Input options for one bounded `FSCTL_ENUM_USN_DATA` batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnEnumerationOptions {
+    pub start_file_reference_number: u64,
+    pub low_usn: i64,
+    pub high_usn: i64,
+    pub output_buffer_size: usize,
+}
+
+impl UsnEnumerationOptions {
+    #[must_use]
+    pub fn initial(journal: &UsnJournalMetadata) -> Self {
+        Self {
+            start_file_reference_number: 0,
+            low_usn: 0,
+            high_usn: journal.snapshot_high_usn(),
+            output_buffer_size: DEFAULT_ENUM_OUTPUT_BUFFER_SIZE,
+        }
+    }
+
+    #[must_use]
+    pub fn continue_from(mut self, continuation_file_reference_number: u64) -> Self {
+        self.start_file_reference_number = continuation_file_reference_number;
+        self
+    }
+
+    #[must_use]
+    pub fn with_output_buffer_size(mut self, output_buffer_size: usize) -> Self {
+        self.output_buffer_size = output_buffer_size;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), UsnEnumerationError> {
+        if self.output_buffer_size < ENUM_CONTINUATION_LEN {
+            return Err(VolumeDiscoveryError::BufferTooSmall {
+                operation: Win32Operation::EnumUsnData,
+                required: ENUM_CONTINUATION_LEN,
+                actual: self.output_buffer_size,
+            }
+            .into());
+        }
+
+        Ok(())
+    }
+}
+
+/// Owned output from one USN enumeration call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnEnumerationBatch {
+    pub continuation_file_reference_number: u64,
+    pub records: Vec<UsnRecord>,
+    pub has_more_data: bool,
+}
+
+/// Failures while issuing or parsing a USN enumeration batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsnEnumerationError {
+    Boundary(VolumeDiscoveryError),
+    MalformedResponse {
+        actual: usize,
+        minimum: usize,
+    },
+    MalformedRecord {
+        offset: usize,
+        source: UsnParseError,
+    },
+}
+
+impl From<VolumeDiscoveryError> for UsnEnumerationError {
+    fn from(error: VolumeDiscoveryError) -> Self {
+        Self::Boundary(error)
+    }
+}
+
+impl UsnEnumerationError {
+    #[must_use]
+    pub const fn from_win32(code: u32) -> Self {
+        Self::Boundary(VolumeDiscoveryError::from_win32(
+            Win32Operation::EnumUsnData,
+            code,
+        ))
+    }
+}
+
+/// Walk an owned `FSCTL_ENUM_USN_DATA` response buffer into safe records.
+pub fn parse_usn_enumeration_response(
+    bytes: &[u8],
+    has_more_data: bool,
+) -> Result<UsnEnumerationBatch, UsnEnumerationError> {
+    if bytes.len() < ENUM_CONTINUATION_LEN {
+        return Err(UsnEnumerationError::MalformedResponse {
+            actual: bytes.len(),
+            minimum: ENUM_CONTINUATION_LEN,
+        });
+    }
+
+    let continuation_file_reference_number = read_u64(bytes, 0);
+    let mut offset = ENUM_CONTINUATION_LEN;
+    let mut records = Vec::new();
+
+    while offset < bytes.len() {
+        let record = parse_usn_record(&bytes[offset..])
+            .map_err(|source| UsnEnumerationError::MalformedRecord { offset, source })?;
+        let record_len = read_u32(&bytes[offset..], 0) as usize;
+        records.push(record);
+        offset += record_len;
+    }
+
+    Ok(UsnEnumerationBatch {
+        continuation_file_reference_number,
+        records,
+        has_more_data,
+    })
 }
 
 /// Parse one USN record byte slice into safe project-owned fields.

@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-06-30
+updated: 2026-07-01
 ---
 
 # Decisions
@@ -36,3 +36,7 @@ Implement the next Phase 01 Windows API slice as drive-letter root discovery, dr
 ## 2026-06-30: Read-Only Journal Query Slice Boundary
 
 Implement the next Phase 01 Windows API slice as `DriveRoot` to `\\.\X:` path conversion, read-only `CreateFileW` volume-handle opening with RAII close, and `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)` metadata query only. Do not implement `FSCTL_ENUM_USN_DATA` or raw record enumeration in this slice.
+
+## 2026-07-01: Bounded USN Enumeration Batch Boundary
+
+Implement the next Phase 01 enumeration slice as one bounded `FSCTL_ENUM_USN_DATA` batch call plus a pure owned response walker. Initial options use `StartFileReferenceNumber = 0`, `LowUsn = 0`, and `HighUsn = UsnJournalMetadata::snapshot_high_usn()`. Return owned continuation and parsed `UsnRecord` values; leave CLI wiring, repeated streaming loops, and parent/name table integration for the next slice.

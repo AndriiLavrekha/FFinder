@@ -63,7 +63,7 @@ Use the returned filesystem name to continue only for `NTFS` during Phase 01. Ca
 
 Record `FILE_SUPPORTS_USN_JOURNAL` when present. Treat it as diagnostic support; still call `FSCTL_QUERY_USN_JOURNAL` to learn whether the journal is currently available.
 
-Current implementation state: `crates/winfs-usn` exposes safe owned APIs for drive-letter discovery, drive-type classification, filesystem metadata detection, fixed-drive NTFS candidate filtering, read-only volume-handle path conversion/opening, and `FSCTL_QUERY_USN_JOURNAL` metadata querying. It intentionally stops before `FSCTL_ENUM_USN_DATA` record enumeration.
+Current implementation state: `crates/winfs-usn` exposes safe owned APIs for drive-letter discovery, drive-type classification, filesystem metadata detection, fixed-drive NTFS candidate filtering, read-only volume-handle path conversion/opening, `FSCTL_QUERY_USN_JOURNAL` metadata querying, and one bounded `FSCTL_ENUM_USN_DATA` enumeration batch.
 
 ### 4. Volume Handle Path
 
@@ -126,7 +126,7 @@ Expected output for Phase 01 is `USN_JOURNAL_DATA_V0`. Convert it to owned metad
 
 Use `NextUsn` as the `HighUsn` boundary for the initial enumeration snapshot. If `LowestValidUsn` indicates a discontinuity relative to later checkpoints, record that as a dirty-volume condition in later phases.
 
-Current implementation state: this slice converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata` and exposes `NextUsn` as the snapshot high-USN boundary for the later enumeration slice. It does not walk journal/MFT record buffers.
+Current implementation state: `USN_JOURNAL_DATA_V0` is converted into owned `UsnJournalMetadata`, and `NextUsn` is exposed as the snapshot high-USN boundary used by the initial enumeration options.
 
 ### 7. USN Enumeration
 
@@ -154,6 +154,8 @@ For each successful response:
 
 If `DeviceIoControl` reports `ERROR_MORE_DATA` with usable bytes, process the returned records and retry from the returned continuation value. If it reports an insufficient buffer condition before any record can be read, grow the buffer up to a documented cap and retry.
 
+Current implementation state: `crates/winfs-usn` provides an owned `UsnEnumerationOptions::initial(&journal)` with `StartFileReferenceNumber = 0`, `LowUsn = 0`, and `HighUsn = journal.snapshot_high_usn()`. `enumerate_usn_data_batch` performs one synchronous bounded call and returns an owned `UsnEnumerationBatch` containing the continuation file reference, parsed V2/V3 records, and a `has_more_data` flag when `ERROR_MORE_DATA` returned usable bytes. The CLI command, repeated streaming loop, and parent/name table handoff remain the next integration slice.
+
 ### 8. Parsing Boundary
 
 Raw records must be parsed in the Windows filesystem boundary or in the existing safe parser crate before data crosses to higher layers.
@@ -174,7 +176,7 @@ Parser requirements:
 - Validate UTF-16 conversion and filename bounds.
 - Convert file references, parent references, USN, timestamp, reason, source info, security ID, attributes, and filename to project-owned values.
 
-Current state: `USN_RECORD_V2` and `USN_RECORD_V3` parsing exists in safe Rust. V3 records are converted to project-owned 16-byte `FILE_ID_128` file keys without Windows API calls or unsafe Rust. The parser accepts V3 minor-version changes by using runtime offsets for the filename fields. `USN_RECORD_V4` is deferred unless range-tracking behavior is explicitly tested.
+Current state: `USN_RECORD_V2` and `USN_RECORD_V3` parsing exists in safe Rust and is reused by the enumeration response walker. V3 records are converted to project-owned 16-byte `FILE_ID_128` file keys without exposing Win32 structs. The parser accepts V3 minor-version changes by using runtime offsets for the filename fields. `USN_RECORD_V4` is deferred unless range-tracking behavior is explicitly tested.
 
 ### 9. Parent/Name Table Handoff
 
@@ -209,7 +211,7 @@ Map Windows failures to stable project categories:
 
 ## Deferred Work
 
-- The next implementation slice should add `FSCTL_ENUM_USN_DATA` enumeration using the read-only handle and journal-query boundary now in place.
+- The next implementation slice should add CLI/path reconstruction integration on top of the bounded `FSCTL_ENUM_USN_DATA` batch boundary.
 - Full volume GUID enumeration with `FindFirstVolumeW`, `FindNextVolumeW`, and `GetVolumePathNamesForVolumeNameW`.
 - Mounted-folder identity and duplicate mount-point handling.
 - ReFS indexing behavior and 128-bit file identity policy.

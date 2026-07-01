@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-06-30
+updated: 2026-07-01
 ---
 
 # Session Log
@@ -107,3 +107,14 @@ updated: 2026-06-30
 - Added pure tests for handle path conversion, journal metadata ownership/snapshot boundary, and Win32 error mapping. Added an ignored/manual Windows smoke test for querying the first NTFS candidate.
 - Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored after using the MSVC-pinned environment.
 - Verification passed: `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+
+## 2026-07-01 FSCTL_ENUM_USN_DATA Enumeration Boundary
+
+- Read `AGENTS.md`, `project-progress/Progress.md`, RTK guidance, and current git status before editing; remained on branch `phase00-01-foundation-usn-scaffold`.
+- Consulted official Microsoft Learn docs for `FSCTL_ENUM_USN_DATA`, `MFT_ENUM_DATA_V0`, `DeviceIoControl`, walking change journal buffers, and `USN_RECORD_V2`/`USN_RECORD_V3`.
+- Scope: add a bounded one-batch `FSCTL_ENUM_USN_DATA` boundary plus pure synthetic response walker tests. Do not add a CLI command, repeated streaming loop, or parent/name reconstruction integration in this slice.
+- Red evidence: focused `usn_enumeration` tests first failed with unresolved imports for `UsnEnumerationError`, `UsnEnumerationOptions`, `parse_usn_enumeration_response`, and `enumerate_usn_data_batch`. A second red cycle for mapping failed on missing `UsnEnumerationOptions::validate` and `UsnEnumerationError::from_win32`.
+- Implemented owned `UsnEnumerationOptions`, `UsnEnumerationBatch`, `UsnEnumerationError`, pure `parse_usn_enumeration_response`, and Windows-only `enumerate_usn_data_batch` using `MFT_ENUM_DATA_V0` and `DeviceIoControl(FSCTL_ENUM_USN_DATA)`.
+- Added pure tests for initial snapshot options, continuation plus V2/V3 records, truncated continuation response, malformed record offset/source propagation, `ERROR_MORE_DATA` continuation behavior, buffer-too-small validation, and unexpected Win32 mapping. Added an ignored/manual Windows smoke test for the first NTFS candidate.
+- Green evidence: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; crate-level `ffinder-winfs-usn` tests passed with 32 passed and 3 ignored.
+- Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 after fmt check, clippy with `-D warnings`, workspace tests, and doctests.

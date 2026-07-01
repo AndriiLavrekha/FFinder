@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: done
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-06-30
-last_milestone: Read-only volume-handle and USN journal query boundary implemented and verified
+updated: 2026-07-01
+last_milestone: Bounded FSCTL_ENUM_USN_DATA enumeration boundary implemented and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Read-only volume-handle opening and USN journal metadata querying are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now converts `DriveRoot` to `\\.\X:`, opens the volume read-only with `CreateFileW`, owns the handle with RAII `CloseHandle`, calls `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)`, and converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata`. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. `FSCTL_ENUM_USN_DATA` record enumeration remains out of scope and is the next Phase 01 slice. Controller reran focused journal tests, confirmed the enumeration scan returned no matches, reran `scripts/verify-rust.ps1`, and pushed commit `4734168` to origin.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now exposes owned `UsnEnumerationOptions`, `UsnEnumerationBatch`, `UsnEnumerationError`, a pure `parse_usn_enumeration_response` walker, and Windows-only `enumerate_usn_data_batch` that uses the existing read-only `VolumeHandle`, `UsnJournalMetadata::snapshot_high_usn()`, and safe V2/V3 parser. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. CLI integration, repeated streaming loops, and parent/name reconstruction handoff remain next.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the read-only handle/journal-query slice with TDD. Red evidence: focused `journal_query` tests first failed with unresolved imports/methods/variants for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored, `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller reran focused journal tests and full verification before pushing.
+Implemented the bounded enumeration slice with TDD. Red evidence: focused `usn_enumeration` tests first failed with unresolved imports for the missing enumeration API, then mapping tests failed with missing `validate` and `from_win32` helpers. Green evidence: focused `usn_enumeration` tests passed with 7 passed and 1 ignored; `ffinder-winfs-usn` crate tests passed with 32 passed and 3 ignored; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Next Phase 01 slice can add `FSCTL_ENUM_USN_DATA` record enumeration using the read-only handle and journal metadata boundary now in place.
+Next Phase 01 slice can wire the bounded enumeration batch into a CLI path and parent/name reconstruction flow without widening the Windows boundary.
 
 ## Remaining Work
 
-None for the read-only handle/journal-query slice. Enumeration remains next.
+None for the bounded enumeration boundary slice. CLI/path reconstruction integration remains next.
 
 ## Done
 
@@ -81,10 +81,17 @@ None for the read-only handle/journal-query slice. Enumeration remains next.
 - [x] Run final Rust verification and commit without pushing.
 - [x] Controller reran focused journal tests and full Rust verification.
 - [x] Pushed read-only journal-query boundary as `4734168`.
+- [x] Add `FSCTL_ENUM_USN_DATA` record enumeration boundary.
+- [x] Add pure tests for walking synthetic enumeration response buffers.
+- [x] Verify focused enumeration tests fail before implementation.
+- [x] Implement owned enumeration options, batch output, and error mapping.
+- [x] Add ignored/manual Windows smoke test for a bounded enumeration batch.
+- [x] Run focused green `ffinder-winfs-usn` tests.
+- [x] Run final `rtk git diff --check` and `scripts/verify-rust.ps1`.
 
 ## Blockers
 
-None for the current slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+None for the current enumeration slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -105,6 +112,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] USN_RECORD_V3 parser support implemented and verified before Windows API code.
 - [x] Drive-letter discovery and filesystem detection boundary implemented and verified.
 - [x] Read-only volume-handle opening and USN journal query boundary implemented and verified.
+- [x] Bounded `FSCTL_ENUM_USN_DATA` enumeration boundary implemented and verified.
 
 ## Resume Instructions
 

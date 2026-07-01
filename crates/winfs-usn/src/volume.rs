@@ -1,4 +1,9 @@
+use crate::{
+    UsnEnumerationBatch, UsnEnumerationError, UsnEnumerationOptions, parse_usn_enumeration_response,
+};
+
 const FILE_SUPPORTS_USN_JOURNAL_FLAG: u32 = 0x0200_0000;
+const ENUM_CONTINUATION_LEN: usize = 8;
 
 /// Normalized drive-letter root path, for example `C:\`.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -193,6 +198,7 @@ pub enum Win32Operation {
     GetVolumeInformation,
     OpenVolumeHandle,
     QueryUsnJournal,
+    EnumUsnData,
 }
 
 /// Stable error categories for the Windows filesystem boundary.
@@ -545,6 +551,82 @@ pub fn query_usn_journal(
     Err(VolumeDiscoveryError::UnsupportedPlatform)
 }
 
+#[cfg(windows)]
+pub fn enumerate_usn_data_batch(
+    handle: &VolumeHandle,
+    options: &UsnEnumerationOptions,
+) -> Result<UsnEnumerationBatch, UsnEnumerationError> {
+    options.validate()?;
+
+    let mut input = sys::MftEnumDataV0 {
+        start_file_reference_number: options.start_file_reference_number,
+        low_usn: options.low_usn,
+        high_usn: options.high_usn,
+    };
+    let mut output = vec![0_u8; options.output_buffer_size];
+    let mut bytes_returned = 0_u32;
+
+    let ok = {
+        // SAFETY: handle.raw is owned by VolumeHandle and not exposed outside
+        // this module. input is an owned MFT_ENUM_DATA_V0 value with the
+        // documented fields for FSCTL_ENUM_USN_DATA. output is an owned,
+        // writable byte buffer whose size is passed in bytes. bytes_returned is
+        // writable DWORD storage, and this boundary uses synchronous I/O.
+        unsafe {
+            sys::DeviceIoControl(
+                handle.raw,
+                sys::FSCTL_ENUM_USN_DATA,
+                std::ptr::addr_of_mut!(input).cast(),
+                std::mem::size_of::<sys::MftEnumDataV0>() as u32,
+                output.as_mut_ptr().cast(),
+                output.len() as u32,
+                &mut bytes_returned,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+
+    let returned_len = bytes_returned as usize;
+    if returned_len > output.len() {
+        return Err(VolumeDiscoveryError::BufferTooSmall {
+            operation: Win32Operation::EnumUsnData,
+            required: returned_len,
+            actual: output.len(),
+        }
+        .into());
+    }
+    output.truncate(returned_len);
+
+    if ok == 0 {
+        let code = {
+            // SAFETY: GetLastError has no preconditions and reads the
+            // thread-local Win32 error from the DeviceIoControl failure above.
+            unsafe { sys::GetLastError() }
+        };
+
+        return match code {
+            sys::ERROR_MORE_DATA => parse_usn_enumeration_response(&output, true),
+            sys::ERROR_INSUFFICIENT_BUFFER => Err(VolumeDiscoveryError::BufferTooSmall {
+                operation: Win32Operation::EnumUsnData,
+                required: ENUM_CONTINUATION_LEN,
+                actual: output.len(),
+            }
+            .into()),
+            _ => Err(UsnEnumerationError::from_win32(code)),
+        };
+    }
+
+    parse_usn_enumeration_response(&output, false)
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_usn_data_batch(
+    _handle: &VolumeHandle,
+    _options: &UsnEnumerationOptions,
+) -> Result<UsnEnumerationBatch, UsnEnumerationError> {
+    Err(VolumeDiscoveryError::UnsupportedPlatform.into())
+}
+
 fn parse_logical_drive_strings(buffer: &[u16]) -> Result<Vec<DriveRoot>, VolumeDiscoveryError> {
     let mut roots = Vec::new();
 
@@ -584,6 +666,16 @@ mod sys {
     pub const OPEN_EXISTING: u32 = 3;
     pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
     pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
+    pub const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
+    pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    pub const ERROR_MORE_DATA: u32 = 234;
+
+    #[repr(C)]
+    pub struct MftEnumDataV0 {
+        pub start_file_reference_number: u64,
+        pub low_usn: i64,
+        pub high_usn: i64,
+    }
 
     #[repr(C)]
     #[derive(Default)]

@@ -157,3 +157,10 @@ updated: 2026-07-01
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `d775558` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: elevated/manual Windows smoke scan for the bounded multi-batch report if needed.
+
+## 2026-07-01 Live Smoke Blocker
+
+- Tried `ffinder scan C:` through the MSVC-pinned cargo path after the bounded loop push.
+- The CLI reached the live scan path and returned `status=error` with `open volume handle failed: access denied (Win32 5); administrator/elevation may be required`.
+- Confirmed this shell is not elevated: `whoami /groups` reports `BUILTIN\Administrators` as deny-only, and the PowerShell administrator role check returned `False`.
+- Blocked next action: rerun the bounded scan from an elevated Windows shell and record the live NTFS result.

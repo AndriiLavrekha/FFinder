@@ -59,7 +59,7 @@ updated: 2026-07-01
   - [x] Commit locally.
   - [x] Controller rerun focused bounded-loop tests and full Rust verification.
   - [x] Push bounded loop to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Run elevated/manual Windows smoke scan if needed.
+  - [ ] Run elevated/manual Windows smoke scan from an administrator shell; current medium-integrity shell gets Win32 5 access denied.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

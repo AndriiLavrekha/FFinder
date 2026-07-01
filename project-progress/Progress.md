@@ -1,7 +1,7 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: in_progress
+status: blocked
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
@@ -28,11 +28,11 @@ Implemented the bounded repeated enumeration loop slice with TDD. Red evidence: 
 
 ## Next Action
 
-Next Phase 01 work can run an elevated manual Windows smoke scan for the new bounded multi-batch report, then continue toward the next documented implementation slice without widening the Windows boundary.
+Run the bounded multi-batch smoke scan from an elevated Windows shell, for example `ffinder scan C:` after building with the MSVC-pinned toolchain, then record the live NTFS result.
 
 ## Remaining Work
 
-Future Phase 01 work can add manual elevated smoke evidence for the bounded multi-batch scan and then move to the next planned indexing slice. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
+Manual elevated smoke evidence for the bounded multi-batch scan remains. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -105,7 +105,9 @@ Future Phase 01 work can add manual elevated smoke evidence for the bounded mult
 
 ## Blockers
 
-None for the current enumeration slice. Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
+Manual live NTFS smoke is blocked in this session because the shell is not elevated. Evidence: `ffinder scan C:` returns `open volume handle failed: access denied (Win32 5); administrator/elevation may be required`, `whoami /groups` shows `BUILTIN\Administrators` as deny-only, and the PowerShell administrator role check returned `False`.
+
+Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
 ## Deployment
 
@@ -131,6 +133,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Pushed bounded enumeration boundary as `c38478e`.
 - [x] CLI/path reconstruction integration over the bounded enumeration API.
 - [x] Bounded repeated enumeration loop over the batch API.
+- [ ] Manual elevated bounded scan smoke verified against a real NTFS drive-letter volume.
 
 ## Resume Instructions
 

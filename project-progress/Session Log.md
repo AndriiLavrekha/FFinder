@@ -181,6 +181,17 @@ updated: 2026-07-01
 - Path handoff improved after `38901ed`: `paths_resolved=4`, `paths_unresolved=599`, satisfying the representative path-resolution smoke check.
 - Remaining Phase 01 acceptance gap: scan output reports total `records` but not separate file and directory counts.
 
+## 2026-07-01 CLI File/Directory Count Slice
+
+- Started on branch `phase00-01-foundation-usn-scaffold` with a clean worktree.
+- Scope: add explicit scriptable `directories=` and `files=` counts to `ffinder scan <drive-root>` output using `USN_RECORD.file_attributes`.
+- Constraints: TDD first, pure focused CLI tests, preserve existing output keys, do not print full real user paths by default, and do not add daemon/service/persistence/live replay/GUI work.
+- Red evidence: focused `scan_cli` passed 6 existing tests and failed the new `reports_file_and_directory_counts_from_record_attributes` assertion because `directories=1` was absent.
+- Implemented CLI-local counting from `file_attributes & 0x10`, with all non-directory records counted as files for the Phase 01 POC.
+- Focused green evidence: `scan_cli` passed with 7 tests; `path_reconstruction` passed with 4 tests.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: commit locally without pushing.
+
 ## 2026-07-01 Sequenced NTFS Root Anchor Fix
 
 - Started a focused TDD bug fix on branch `phase00-01-foundation-usn-scaffold` after live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`.

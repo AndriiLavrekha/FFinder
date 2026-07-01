@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Elevated NTFS smoke verified path resolution after root-anchor fix
+last_milestone: Phase 01 CLI reports file and directory counts
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. The CLI now also reports explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Fixed the CLI path handoff root-anchor inference with TDD after the elevated smoke scan returned `records=603`, `paths_resolved=0`, and `paths_unresolved=603`. Controller verification passed after commit `38901ed`: focused `scan_cli` passed with 6 passed; focused `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `38901ed` was pushed. User-provided elevated re-smoke then passed the path-resolution check with `paths_resolved=4`.
+Closed the remaining Phase 01 CLI acceptance gap with TDD by adding explicit file and directory counts to the scriptable scan report. Red evidence: focused `scan_cli` passed 6 existing tests and failed the new file/directory assertion because `directories=1` was missing. Green evidence: focused `scan_cli` passed with 7 tests and focused `path_reconstruction` passed with 4 tests. Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Add explicit Phase 01 file and directory counts to the scriptable scan report, since the phase acceptance criteria call for file and directory counts and the current output only reports total `records`.
+Create the local commit for the verified file/directory count slice, then continue to the next implementation phase planning.
 
 ## Remaining Work
 
-File and directory count reporting remains for Phase 01 acceptance. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
+Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -106,6 +106,8 @@ File and directory count reporting remains for Phase 01 acceptance. Daemon, serv
 - [x] Controller reran focused root-anchor tests and full Rust verification.
 - [x] Pushed root-anchor fix as `38901ed`.
 - [x] User reran elevated bounded scan after `38901ed`; live NTFS scan returned `records=603`, `paths_resolved=4`, and `paths_unresolved=599`.
+- [x] Added explicit `directories=` and `files=` keys to `ffinder scan <drive-root>` output.
+- [x] Verified the file/directory count slice with focused CLI/path tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 
@@ -138,7 +140,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] CLI/path reconstruction integration over the bounded enumeration API.
 - [x] Bounded repeated enumeration loop over the batch API.
 - [x] Manual elevated bounded scan smoke verified with representative path resolution above zero.
-- [ ] File and directory counts reported by the Phase 01 CLI scan.
+- [x] File and directory counts reported by the Phase 01 CLI scan.
 
 ## Resume Instructions
 

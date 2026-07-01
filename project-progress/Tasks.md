@@ -64,7 +64,11 @@ updated: 2026-07-01
   - [x] Controller rerun focused root-anchor tests and full Rust verification.
   - [x] Push root-anchor fix to `origin/phase00-01-foundation-usn-scaffold`.
   - [x] Rerun elevated/manual Windows smoke scan after `38901ed` and confirm path resolution above zero.
-- [ ] Add explicit file and directory counts to `ffinder scan <drive-root>` output.
+- [x] Add explicit file and directory counts to `ffinder scan <drive-root>` output.
+  - [x] Write a focused failing CLI test for `directories=` and `files=` from synthetic attributes.
+  - [x] Implement minimal CLI report counting without widening the Windows boundary.
+  - [x] Run focused CLI/path verification, diff check, and full Rust verification.
+  - [x] Commit locally without pushing.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

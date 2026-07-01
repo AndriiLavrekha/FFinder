@@ -9,6 +9,7 @@ use ffinder_winfs_usn::{
 const NTFS_ROOT_MFT_ENTRY_INDEX: u64 = 5;
 const NTFS_MFT_ENTRY_INDEX_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
 const NTFS_ROOT_FILE_REFERENCE: FileKey = FileKey::Ntfs64(NTFS_ROOT_MFT_ENTRY_INDEX);
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,6 +72,12 @@ struct PathSummary {
     entries: usize,
     resolved: usize,
     unresolved: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RecordKindSummary {
+    directories: usize,
+    files: usize,
 }
 
 pub fn parse_args<I, S>(args: I) -> Result<CliCommand, CliError>
@@ -154,6 +161,7 @@ pub fn scan_drive_once(root: &DriveRoot) -> Result<ScanSnapshot, CliError> {
 }
 
 fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
+    let record_summary = summarize_record_kinds(&snapshot.enumeration);
     let path_summary = summarize_path_handoff(root, &snapshot.enumeration);
     let mode = if snapshot.limits.max_batches == 1 {
         "phase01-one-batch"
@@ -173,6 +181,8 @@ fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
             "max_batches={max_batches}\n",
             "batches_processed={batches_processed}\n",
             "records={records}\n",
+            "directories={directories}\n",
+            "files={files}\n",
             "continuation_file_reference_number={continuation}\n",
             "has_more_data={has_more_data}\n",
             "limit_reached={limit_reached}\n",
@@ -189,6 +199,8 @@ fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
         max_batches = snapshot.limits.max_batches,
         batches_processed = snapshot.enumeration.batches_processed,
         records = snapshot.enumeration.records.len(),
+        directories = record_summary.directories,
+        files = record_summary.files,
         continuation = snapshot.enumeration.continuation_file_reference_number,
         has_more_data = snapshot.enumeration.has_more_data,
         limit_reached = snapshot.enumeration.limit_reached,
@@ -196,6 +208,19 @@ fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
         paths_resolved = path_summary.resolved,
         paths_unresolved = path_summary.unresolved,
     )
+}
+
+fn summarize_record_kinds(enumeration: &BoundedUsnEnumeration) -> RecordKindSummary {
+    let directories = enumeration
+        .records
+        .iter()
+        .filter(|record| record.file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0)
+        .count();
+
+    RecordKindSummary {
+        directories,
+        files: enumeration.records.len() - directories,
+    }
 }
 
 fn summarize_path_handoff(root: &DriveRoot, enumeration: &BoundedUsnEnumeration) -> PathSummary {

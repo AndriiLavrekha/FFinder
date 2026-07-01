@@ -5,14 +5,20 @@ use ffinder_winfs_usn::{
     UsnRecordVersion,
 };
 
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
 fn record(key: u64, parent: u64, name: &str) -> UsnRecord {
+    record_with_attributes(key, parent, name, 0)
+}
+
+fn record_with_attributes(key: u64, parent: u64, name: &str, file_attributes: u32) -> UsnRecord {
     UsnRecord {
         version: UsnRecordVersion::V2,
         file_key: FileKey::Ntfs64(key),
         parent_key: FileKey::Ntfs64(parent),
         usn: key as i64,
         reason: 0,
-        file_attributes: 0,
+        file_attributes,
         name: name.to_string(),
     }
 }
@@ -130,6 +136,28 @@ fn resolves_paths_when_ntfs_root_reference_includes_sequence_number() {
     assert!(outcome.stdout.contains("records=2\n"));
     assert!(outcome.stdout.contains("paths_resolved=2\n"));
     assert!(outcome.stdout.contains("paths_unresolved=0\n"));
+}
+
+#[test]
+fn reports_file_and_directory_counts_from_record_attributes() {
+    let outcome = run_with(["ffinder", "scan", "C:\\"], |_| {
+        Ok(snapshot(
+            UsnEnumerationLimits::new(4),
+            1,
+            false,
+            false,
+            vec![
+                record_with_attributes(10, 5, "Users", FILE_ATTRIBUTE_DIRECTORY),
+                record(11, 10, "notes.txt"),
+                record(12, 10, "photo.jpg"),
+            ],
+        ))
+    });
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout.contains("records=3\n"));
+    assert!(outcome.stdout.contains("directories=1\n"));
+    assert!(outcome.stdout.contains("files=2\n"));
 }
 
 #[test]

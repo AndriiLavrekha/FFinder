@@ -219,3 +219,16 @@ updated: 2026-07-01
 - Implemented `ItemKind`, `ItemLifecycle`, `ItemMetadataInput`, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeReason`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` in `crates/core-model/src/lib.rs`.
 - Green evidence: focused `ffinder-core-model` passed with 9 tests under the pinned Rust environment.
 - Final verification before closeout: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+
+## 2026-07-01 Phase 02 Name Volume Graph Kickoff
+
+- Started the next conservative Phase 02 in-memory model slice on `phase00-01-foundation-usn-scaffold`.
+- Scope: add project-owned `core-model` name/volume tables plus parent graph/path reconstruction over `ItemMetadata`.
+- Deferred: no disk serialization, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, GUI, or production privilege behavior.
+- TDD plan: add focused failing `ffinder-core-model` tests first for table interning, path reconstruction, cycle reporting, and missing-parent/name reporting; then implement the minimal API.
+- Red evidence: focused `ffinder-core-model` failed with missing `NameTable`, `NameId`, `VolumeTable`, `VolumeRecord`, `FileIdentity`, `ParentGraph`, `PathModelError`, `NameTableError`, and `VolumeTableError`.
+- Implemented deterministic in-memory name and volume interning, volume-scoped file identity, and a simple `ParentGraph` that reconstructs paths from `ItemMetadata` by `ItemId` or file identity.
+- Error handling is explicit for missing names, missing volumes, missing items/identities, missing parents, and cycles; reconstruction remains uncached and bounded to a single parent walk.
+- Green evidence: focused `ffinder-core-model` passed with 15 tests under the pinned MSVC target.
+- Pre-final workspace verification passed: `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 persistence modeling with snapshot layout/segment/checkpoint invariants; disk I/O remains deferred.

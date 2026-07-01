@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Phase 02 core-model value-type slice verified by controller and pushed
+last_milestone: Phase 02 core-model name/volume graph slice verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -18,7 +18,7 @@ commit_progress: true
 
 Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Commit `ffcc0db` adds explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC.
 
-Phase 02 has started with a conservative `crates/core-model` value-type slice pushed as commit `aa9104b`. The slice adds item kind/lifecycle, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` as project-owned in-memory values only. There is no disk serialization, filesystem I/O, raw OS buffer exposure, or Windows API coupling in `crates/core-model`.
+Phase 02 has started with conservative `crates/core-model` in-memory slices. Commit `aa9104b` added item kind/lifecycle, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` as project-owned values. The current local slice adds `NameTable`, `VolumeTable`, volume-scoped `FileIdentity`, `VolumeRecord`, and `ParentGraph` path reconstruction from `ItemMetadata`. There is no disk serialization, filesystem I/O, raw OS buffer exposure, or Windows API coupling in `crates/core-model`.
 
 ## Current State
 
@@ -26,15 +26,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Started Phase 02 with TDD by adding the first conservative model value types to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` tests failed with missing `ItemMetadataInput`, `ItemMetadata`, `ItemKind`, `ItemLifecycle`, `JournalCheckpoint`, `DirtyVolumeState`, `DirtyVolumeReason`, `SnapshotManifest`, `SnapshotSchemaVersion`, and `SnapshotGeneration`. Controller verification passed after commit `aa9104b`: focused `ffinder-core-model` passed with 9 tests; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `aa9104b` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Continued Phase 02 with TDD by adding the next conservative in-memory model slice to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` tests failed with missing `NameTable`, `NameId`, `VolumeTable`, `VolumeRecord`, `FileIdentity`, `ParentGraph`, and path/table error enums. Green evidence: focused `ffinder-core-model` passed with 15 tests under the pinned MSVC target. Workspace verification passed before final progress updates with `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
 ## Next Action
 
-Continue Phase 02 with the next conservative persistence-model step: name/volume table and parent graph/path model integration before any disk I/O.
+Continue Phase 02 with the next conservative persistence-model step after the in-memory graph slice: snapshot layout/segment format design and checkpoint/recovery invariants, still before any production daemon/service/GUI work.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: name table, volume table, parent graph updates, path reconstruction model integration, snapshot directory layout, segment formats, WAL/update log, checkpoint rules, last-known-good fallback, corrupt snapshot handling, schema mismatch tests, and crash-order tests. Disk serialization, WAL/checkpoint files, segment formats, manifest publishing, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: snapshot directory layout, segment formats, WAL/update log, checkpoint rules, last-known-good fallback, corrupt snapshot handling, schema mismatch tests, and crash-order tests. Disk serialization, WAL/checkpoint files, segment formats, manifest publishing, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -117,6 +117,9 @@ Phase 02 persistence work remains: name table, volume table, parent graph update
 - [x] Ran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` for the Phase 02 value-type slice.
 - [x] Controller reran focused Phase 02 value-type tests and full Rust verification.
 - [x] Pushed Phase 02 value-type slice as `aa9104b`.
+- [x] Added Phase 02 in-memory `NameTable`, `VolumeTable`, `FileIdentity`, `VolumeRecord`, and `ParentGraph` path reconstruction in `crates/core-model`.
+- [x] Covered deterministic duplicate interning, path reconstruction by `ItemId` and file identity, missing parent/name reporting, and cycle reporting with focused `ffinder-core-model` tests.
+- [x] Verified the Phase 02 name/volume graph slice with focused red/green `ffinder-core-model` tests and full workspace verification.
 
 ## Blockers
 

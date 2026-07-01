@@ -74,11 +74,15 @@ updated: 2026-07-01
   - [x] Add project-owned in-memory value types for item metadata, lifecycle, dirty volume state, journal checkpoint identity, and snapshot manifest identity.
   - [x] Controller rerun focused Phase 02 value-type tests and full Rust verification.
   - [x] Push Phase 02 value-type slice as `aa9104b`.
-- [ ] Add Phase 02 name/volume table and parent graph/path model integration before disk I/O.
-  - [x] Add first conservative `core-model` value types for item metadata, lifecycle/kind, dirty-volume state, journal checkpoint identity, and snapshot manifests.
-  - [x] Prove the public API with focused failing tests before implementation.
-  - [x] Verify the slice with focused `core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+- [x] Add Phase 02 name/volume table and parent graph/path model integration before disk I/O.
+  - [x] Add focused failing `core-model` tests for deterministic name and volume interning.
+  - [x] Add focused failing `core-model` tests for path reconstruction by `ItemId` and volume-scoped file identity.
+  - [x] Add focused failing `core-model` tests for missing parent, missing name, and cycle reporting.
+  - [x] Implement minimal in-memory `NameTable`, `VolumeTable`, `FileIdentity`, `VolumeRecord`, and `ParentGraph` APIs.
+  - [x] Verify the slice with focused `core-model` tests and full workspace Rust verification.
+- [ ] Continue Phase 02 persistence modeling after the in-memory graph slice.
+  - [ ] Define snapshot directory layout and segment format boundaries.
+  - [ ] Define checkpoint/recovery invariants before implementing disk I/O.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

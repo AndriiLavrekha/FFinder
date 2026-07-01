@@ -3,6 +3,8 @@
 //! This crate intentionally contains no Windows API calls. Platform-specific
 //! crates convert raw filesystem records into these project-owned types.
 
+use std::collections::{HashMap, HashSet};
+
 /// Dense internal identifier for an indexed item row.
 ///
 /// `ItemId` is not a stable external identity and must not be serialized as a
@@ -18,6 +20,22 @@ impl ItemId {
 
     #[must_use]
     pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Dense internal identifier for an interned item name.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct NameId(u32);
+
+impl NameId {
+    #[must_use]
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
         self.0
     }
 }
@@ -46,6 +64,33 @@ pub enum FileKey {
     FileId128([u8; 16]),
 }
 
+/// Project-owned file identity scoped to one known volume.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FileIdentity {
+    volume_id: VolumeId,
+    file_key: FileKey,
+}
+
+impl FileIdentity {
+    #[must_use]
+    pub const fn new(volume_id: VolumeId, file_key: FileKey) -> Self {
+        Self {
+            volume_id,
+            file_key,
+        }
+    }
+
+    #[must_use]
+    pub const fn volume_id(self) -> VolumeId {
+        self.volume_id
+    }
+
+    #[must_use]
+    pub const fn file_key(self) -> FileKey {
+        self.file_key
+    }
+}
+
 /// Project-owned volume identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct VolumeKey {
@@ -64,6 +109,136 @@ impl VolumeKey {
     pub fn as_str(&self) -> &str {
         &self.value
     }
+}
+
+/// In-memory table of interned item names.
+#[derive(Clone, Debug, Default)]
+pub struct NameTable {
+    names: Vec<String>,
+    by_name: HashMap<String, NameId>,
+}
+
+impl NameTable {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&mut self, name: impl Into<String>) -> NameId {
+        let name = name.into();
+        if let Some(id) = self.by_name.get(&name) {
+            return *id;
+        }
+
+        let id = NameId::new((self.names.len() + 1) as u32);
+        self.names.push(name.clone());
+        self.by_name.insert(name, id);
+        id
+    }
+
+    pub fn get(&self, id: NameId) -> Result<&str, NameTableError> {
+        let index = id
+            .get()
+            .checked_sub(1)
+            .ok_or(NameTableError::MissingName(id))? as usize;
+        self.names
+            .get(index)
+            .map(String::as_str)
+            .ok_or(NameTableError::MissingName(id))
+    }
+}
+
+/// Name table lookup failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameTableError {
+    MissingName(NameId),
+}
+
+/// Project-owned volume row used by in-memory path reconstruction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VolumeRecord {
+    key: VolumeKey,
+    root_path_prefix: String,
+    root_file_key: FileKey,
+}
+
+impl VolumeRecord {
+    #[must_use]
+    pub fn new(
+        key: VolumeKey,
+        root_path_prefix: impl Into<String>,
+        root_file_key: FileKey,
+    ) -> Self {
+        Self {
+            key,
+            root_path_prefix: root_path_prefix.into(),
+            root_file_key,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(&self) -> &VolumeKey {
+        &self.key
+    }
+
+    #[must_use]
+    pub fn root_path_prefix(&self) -> &str {
+        &self.root_path_prefix
+    }
+
+    #[must_use]
+    pub const fn root_file_key(&self) -> FileKey {
+        self.root_file_key
+    }
+
+    fn root_path(&self) -> String {
+        if self.root_path_prefix.ends_with('\\') {
+            self.root_path_prefix.clone()
+        } else {
+            format!("{}\\", self.root_path_prefix)
+        }
+    }
+}
+
+/// In-memory table of known volumes.
+#[derive(Clone, Debug, Default)]
+pub struct VolumeTable {
+    records: Vec<VolumeRecord>,
+    by_key: HashMap<VolumeKey, VolumeId>,
+}
+
+impl VolumeTable {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn intern(&mut self, record: VolumeRecord) -> Result<VolumeId, VolumeTableError> {
+        if let Some(id) = self.by_key.get(record.key()) {
+            return Ok(*id);
+        }
+
+        let id = VolumeId::new((self.records.len() + 1) as u32);
+        self.by_key.insert(record.key().clone(), id);
+        self.records.push(record);
+        Ok(id)
+    }
+
+    pub fn get(&self, id: VolumeId) -> Result<&VolumeRecord, VolumeTableError> {
+        let index = id
+            .get()
+            .checked_sub(1)
+            .ok_or(VolumeTableError::MissingVolume(id))? as usize;
+        self.records
+            .get(index)
+            .ok_or(VolumeTableError::MissingVolume(id))
+    }
+}
+
+/// Volume table lookup failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VolumeTableError {
+    MissingVolume(VolumeId),
 }
 
 /// Coarse item kind derived by boundary crates from platform-specific metadata.
@@ -171,6 +346,126 @@ impl ItemMetadata {
     pub const fn lifecycle(&self) -> ItemLifecycle {
         self.lifecycle
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ParentEntry {
+    name_id: NameId,
+    parent: Option<FileIdentity>,
+}
+
+/// In-memory parent/name graph for reconstructing paths from item metadata.
+#[derive(Clone, Debug, Default)]
+pub struct ParentGraph {
+    names: NameTable,
+    by_item_id: HashMap<ItemId, FileIdentity>,
+    by_identity: HashMap<FileIdentity, ParentEntry>,
+}
+
+impl ParentGraph {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert_metadata(&mut self, metadata: ItemMetadata) {
+        let identity = FileIdentity::new(metadata.volume_id(), metadata.file_key());
+        let parent = metadata
+            .parent_file_key()
+            .map(|file_key| FileIdentity::new(metadata.volume_id(), file_key));
+        let name_id = self.names.intern(metadata.name());
+
+        self.by_item_id.insert(metadata.item_id(), identity);
+        self.by_identity
+            .insert(identity, ParentEntry { name_id, parent });
+    }
+
+    pub fn reconstruct_path_by_item_id(
+        &self,
+        volumes: &VolumeTable,
+        item_id: ItemId,
+    ) -> Result<String, PathModelError> {
+        let identity = self
+            .by_item_id
+            .get(&item_id)
+            .copied()
+            .ok_or(PathModelError::MissingItem(item_id))?;
+        self.reconstruct_path_by_identity(volumes, identity)
+    }
+
+    pub fn reconstruct_path_by_identity(
+        &self,
+        volumes: &VolumeTable,
+        identity: FileIdentity,
+    ) -> Result<String, PathModelError> {
+        let volume = volumes
+            .get(identity.volume_id())
+            .map_err(|_| PathModelError::MissingVolume(identity.volume_id()))?;
+
+        if identity.file_key() == volume.root_file_key() {
+            return Ok(volume.root_path());
+        }
+
+        let mut current = identity;
+        let mut visited = HashSet::new();
+        let mut components = Vec::new();
+
+        loop {
+            if current.file_key() == volume.root_file_key() {
+                break;
+            }
+
+            if !visited.insert(current) {
+                return Err(PathModelError::Cycle(current));
+            }
+
+            let entry = self
+                .by_identity
+                .get(&current)
+                .ok_or(PathModelError::MissingIdentity(current))?;
+            let name = self
+                .names
+                .get(entry.name_id)
+                .map_err(|_| PathModelError::MissingName(current))?;
+            if name.is_empty() {
+                return Err(PathModelError::MissingName(current));
+            }
+            components.push(name);
+
+            let parent = entry.parent.ok_or(PathModelError::MissingParent {
+                child: current,
+                parent: None,
+            })?;
+            if parent.file_key() != volume.root_file_key()
+                && !self.by_identity.contains_key(&parent)
+            {
+                return Err(PathModelError::MissingParent {
+                    child: current,
+                    parent: Some(parent),
+                });
+            }
+            current = parent;
+        }
+
+        components.reverse();
+        let mut path = volume.root_path();
+        path.push_str(&components.join("\\"));
+        Ok(path)
+    }
+}
+
+/// Parent graph and path reconstruction failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathModelError {
+    MissingItem(ItemId),
+    MissingIdentity(FileIdentity),
+    MissingParent {
+        child: FileIdentity,
+        parent: Option<FileIdentity>,
+    },
+    MissingName(FileIdentity),
+    MissingVolume(VolumeId),
+    Cycle(FileIdentity),
 }
 
 /// Durable journal position associated with a known volume identity.
@@ -432,5 +727,233 @@ mod tests {
         assert_eq!(manifest.schema_version(), SnapshotSchemaVersion::new(1));
         assert_eq!(manifest.generation(), SnapshotGeneration::new(12));
         assert_eq!(manifest.journal_checkpoints(), &[checkpoint]);
+    }
+
+    #[test]
+    fn name_table_interns_duplicate_names_with_deterministic_ids() {
+        let mut names = NameTable::new();
+
+        let first_notes = names.intern("notes.txt");
+        let users = names.intern("Users");
+        let second_notes = names.intern("notes.txt");
+
+        assert_eq!(first_notes, NameId::new(1));
+        assert_eq!(users, NameId::new(2));
+        assert_eq!(second_notes, first_notes);
+        assert_eq!(names.get(first_notes).unwrap(), "notes.txt");
+        assert_eq!(
+            names.get(NameId::new(99)).unwrap_err(),
+            NameTableError::MissingName(NameId::new(99))
+        );
+    }
+
+    #[test]
+    fn volume_table_interns_duplicate_volume_keys_with_deterministic_ids() {
+        let mut volumes = VolumeTable::new();
+
+        let first = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume-a"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let duplicate = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume-a"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let second = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume-b"),
+                "W:",
+                FileKey::Ntfs64(9),
+            ))
+            .unwrap();
+
+        assert_eq!(first, VolumeId::new(1));
+        assert_eq!(duplicate, first);
+        assert_eq!(second, VolumeId::new(2));
+
+        let record = volumes.get(first).unwrap();
+        assert_eq!(record.key().as_str(), "fixture-volume-a");
+        assert_eq!(record.root_path_prefix(), "V:");
+        assert_eq!(record.root_file_key(), FileKey::Ntfs64(5));
+        assert_eq!(
+            volumes.get(VolumeId::new(99)).unwrap_err(),
+            VolumeTableError::MissingVolume(VolumeId::new(99))
+        );
+    }
+
+    #[test]
+    fn parent_graph_reconstructs_paths_by_item_id_and_file_identity() {
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let mut graph = ParentGraph::new();
+        graph.insert_metadata(metadata(
+            ItemId::new(10),
+            volume_id,
+            FileKey::Ntfs64(10),
+            Some(FileKey::Ntfs64(5)),
+            "Users",
+        ));
+        graph.insert_metadata(metadata(
+            ItemId::new(11),
+            volume_id,
+            FileKey::Ntfs64(11),
+            Some(FileKey::Ntfs64(10)),
+            "alice",
+        ));
+        graph.insert_metadata(metadata(
+            ItemId::new(12),
+            volume_id,
+            FileKey::Ntfs64(12),
+            Some(FileKey::Ntfs64(11)),
+            "notes.txt",
+        ));
+
+        assert_eq!(
+            graph
+                .reconstruct_path_by_item_id(&volumes, ItemId::new(12))
+                .unwrap(),
+            r"V:\Users\alice\notes.txt"
+        );
+        assert_eq!(
+            graph
+                .reconstruct_path_by_identity(
+                    &volumes,
+                    FileIdentity::new(volume_id, FileKey::Ntfs64(12))
+                )
+                .unwrap(),
+            r"V:\Users\alice\notes.txt"
+        );
+        assert_eq!(
+            graph
+                .reconstruct_path_by_identity(
+                    &volumes,
+                    FileIdentity::new(volume_id, FileKey::Ntfs64(5))
+                )
+                .unwrap(),
+            r"V:\"
+        );
+    }
+
+    #[test]
+    fn parent_graph_reports_missing_parent_without_panicking() {
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let mut graph = ParentGraph::new();
+        graph.insert_metadata(metadata(
+            ItemId::new(12),
+            volume_id,
+            FileKey::Ntfs64(12),
+            Some(FileKey::Ntfs64(11)),
+            "notes.txt",
+        ));
+
+        assert_eq!(
+            graph
+                .reconstruct_path_by_item_id(&volumes, ItemId::new(12))
+                .unwrap_err(),
+            PathModelError::MissingParent {
+                child: FileIdentity::new(volume_id, FileKey::Ntfs64(12)),
+                parent: Some(FileIdentity::new(volume_id, FileKey::Ntfs64(11))),
+            }
+        );
+    }
+
+    #[test]
+    fn parent_graph_reports_parent_cycle_without_panicking() {
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let mut graph = ParentGraph::new();
+        graph.insert_metadata(metadata(
+            ItemId::new(10),
+            volume_id,
+            FileKey::Ntfs64(10),
+            Some(FileKey::Ntfs64(11)),
+            "loop-a",
+        ));
+        graph.insert_metadata(metadata(
+            ItemId::new(11),
+            volume_id,
+            FileKey::Ntfs64(11),
+            Some(FileKey::Ntfs64(10)),
+            "loop-b",
+        ));
+
+        assert_eq!(
+            graph
+                .reconstruct_path_by_item_id(&volumes, ItemId::new(10))
+                .unwrap_err(),
+            PathModelError::Cycle(FileIdentity::new(volume_id, FileKey::Ntfs64(10)))
+        );
+    }
+
+    #[test]
+    fn parent_graph_reports_missing_name_without_panicking() {
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                "V:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let mut graph = ParentGraph::new();
+        graph.insert_metadata(metadata(
+            ItemId::new(10),
+            volume_id,
+            FileKey::Ntfs64(10),
+            Some(FileKey::Ntfs64(5)),
+            "",
+        ));
+
+        assert_eq!(
+            graph
+                .reconstruct_path_by_item_id(&volumes, ItemId::new(10))
+                .unwrap_err(),
+            PathModelError::MissingName(FileIdentity::new(volume_id, FileKey::Ntfs64(10)))
+        );
+    }
+
+    fn metadata(
+        item_id: ItemId,
+        volume_id: VolumeId,
+        file_key: FileKey,
+        parent_file_key: Option<FileKey>,
+        name: &str,
+    ) -> ItemMetadata {
+        ItemMetadata::new(ItemMetadataInput {
+            item_id,
+            volume_id,
+            file_key,
+            parent_file_key,
+            name: name.to_owned(),
+            kind: ItemKind::File,
+            size_bytes: 0,
+            attributes: 0,
+            lifecycle: ItemLifecycle::Active,
+        })
     }
 }

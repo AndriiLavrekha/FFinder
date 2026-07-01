@@ -33,6 +33,8 @@ updated: 2026-06-30
 - [x] Verify the discovery/filesystem slice with focused red/green tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Push discovery/filesystem boundary to `origin/phase00-01-foundation-usn-scaffold`.
 - [x] Add read-only volume handle and USN journal query boundary.
+- [x] Push read-only journal-query boundary to `origin/phase00-01-foundation-usn-scaffold`.
+- [ ] Add `FSCTL_ENUM_USN_DATA` record enumeration boundary.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

@@ -84,6 +84,18 @@ updated: 2026-06-30
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `5f877c4` to `origin/phase00-01-foundation-usn-scaffold`.
 
+## 2026-07-01 Read-Only Journal Query Boundary
+
+- Added read-only volume handle path conversion, `CreateFileW` opening, RAII `CloseHandle`, and `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)` metadata query.
+- Kept raw handles and buffers inside `crates/winfs-usn`; no enumeration control code was added.
+- TDD red evidence from the worker: focused `journal_query` test initially failed on unresolved imports/methods/variants for the missing API.
+- Controller verification:
+  - focused `journal_query` tests passed: 3 passed and 1 ignored manual smoke.
+  - `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches.
+  - `rtk git diff --check` exited 0.
+  - `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Pushed commit `4734168` to `origin/phase00-01-foundation-usn-scaffold`.
+
 ## 2026-06-30 Read-Only Volume Handle and Journal Query Slice
 
 - Read `AGENTS.md`, `project-progress/Progress.md`, RTK guidance, ADR 0001, and `docs/implementation-phases/01-windows-api-sequence.md` before editing.

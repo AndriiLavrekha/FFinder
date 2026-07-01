@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Read-only volume-handle opening and USN journal metadata querying are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now converts `DriveRoot` to `\\.\X:`, opens the volume read-only with `CreateFileW`, owns the handle with RAII `CloseHandle`, calls `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)`, and converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata`. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. `FSCTL_ENUM_USN_DATA` record enumeration remains out of scope and is the next Phase 01 slice.
+Read-only volume-handle opening and USN journal metadata querying are implemented on branch `phase00-01-foundation-usn-scaffold`. `crates/winfs-usn` now converts `DriveRoot` to `\\.\X:`, opens the volume read-only with `CreateFileW`, owns the handle with RAII `CloseHandle`, calls `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)`, and converts `USN_JOURNAL_DATA_V0` into owned `UsnJournalMetadata`. Raw Windows handles, raw pointers, and OS buffers stay inside the crate boundary. `FSCTL_ENUM_USN_DATA` record enumeration remains out of scope and is the next Phase 01 slice. Controller reran focused journal tests, confirmed the enumeration scan returned no matches, reran `scripts/verify-rust.ps1`, and pushed commit `4734168` to origin.
 
 ## Current State
 
@@ -24,7 +24,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the read-only handle/journal-query slice with TDD. Red evidence: focused `journal_query` tests first failed with unresolved imports/methods/variants for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored, `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Implemented the read-only handle/journal-query slice with TDD. Red evidence: focused `journal_query` tests first failed with unresolved imports/methods/variants for the missing public API. Green evidence: focused `ffinder-winfs-usn` tests passed with 25 passed and 2 ignored, `rtk rg -n "FSCTL_ENUM_USN_DATA" crates/winfs-usn` returned no matches, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller reran focused journal tests and full verification before pushing.
 
 ## Next Action
 
@@ -79,6 +79,8 @@ None for the read-only handle/journal-query slice. Enumeration remains next.
 - [x] Add focused pure tests and ignored/manual Windows smoke test.
 - [x] Verify no `FSCTL_ENUM_USN_DATA` implementation was added.
 - [x] Run final Rust verification and commit without pushing.
+- [x] Controller reran focused journal tests and full Rust verification.
+- [x] Pushed read-only journal-query boundary as `4734168`.
 
 ## Blockers
 

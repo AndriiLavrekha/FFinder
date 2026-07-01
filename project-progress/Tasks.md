@@ -70,7 +70,11 @@ updated: 2026-07-01
   - [x] Run focused CLI/path verification, diff check, and full Rust verification.
   - [x] Controller rerun focused file/directory count tests and full Rust verification.
   - [x] Push file/directory count slice as `ffcc0db`.
-- [ ] Start Phase 02 core model and persistence planning/implementation.
+- [x] Start Phase 02 core model and persistence planning/implementation.
+  - [x] Add project-owned in-memory value types for item metadata, lifecycle, dirty volume state, journal checkpoint identity, and snapshot manifest identity.
+  - [x] Controller rerun focused Phase 02 value-type tests and full Rust verification.
+  - [x] Push Phase 02 value-type slice as `aa9104b`.
+- [ ] Add Phase 02 name/volume table and parent graph/path model integration before disk I/O.
   - [x] Add first conservative `core-model` value types for item metadata, lifecycle/kind, dirty-volume state, journal checkpoint identity, and snapshot manifests.
   - [x] Prove the public API with focused failing tests before implementation.
   - [x] Verify the slice with focused `core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.

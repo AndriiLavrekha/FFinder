@@ -6,7 +6,9 @@ use ffinder_winfs_usn::{
     query_usn_journal, query_volume_filesystem,
 };
 
-const NTFS_ROOT_FILE_REFERENCE: FileKey = FileKey::Ntfs64(5);
+const NTFS_ROOT_MFT_ENTRY_INDEX: u64 = 5;
+const NTFS_MFT_ENTRY_INDEX_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+const NTFS_ROOT_FILE_REFERENCE: FileKey = FileKey::Ntfs64(NTFS_ROOT_MFT_ENTRY_INDEX);
 const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -197,7 +199,7 @@ fn render_scan_report(root: &DriveRoot, snapshot: &ScanSnapshot) -> String {
 }
 
 fn summarize_path_handoff(root: &DriveRoot, enumeration: &BoundedUsnEnumeration) -> PathSummary {
-    let mut table = PathTable::new(NTFS_ROOT_FILE_REFERENCE);
+    let mut table = PathTable::new(infer_ntfs_root_anchor(enumeration));
     for record in &enumeration.records {
         table.insert(PathEntry::new(
             record.file_key,
@@ -221,6 +223,31 @@ fn summarize_path_handoff(root: &DriveRoot, enumeration: &BoundedUsnEnumeration)
         entries: enumeration.records.len(),
         resolved,
         unresolved,
+    }
+}
+
+fn infer_ntfs_root_anchor(enumeration: &BoundedUsnEnumeration) -> FileKey {
+    enumeration
+        .records
+        .iter()
+        .find_map(|record| ntfs_root_reference(record.file_key))
+        .or_else(|| {
+            enumeration
+                .records
+                .iter()
+                .find_map(|record| ntfs_root_reference(record.parent_key))
+        })
+        .unwrap_or(NTFS_ROOT_FILE_REFERENCE)
+}
+
+fn ntfs_root_reference(key: FileKey) -> Option<FileKey> {
+    match key {
+        FileKey::Ntfs64(reference)
+            if reference & NTFS_MFT_ENTRY_INDEX_MASK == NTFS_ROOT_MFT_ENTRY_INDEX =>
+        {
+            Some(key)
+        }
+        FileKey::Ntfs64(_) | FileKey::Refs128(_) | FileKey::FileId128(_) => None,
     }
 }
 

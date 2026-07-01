@@ -60,6 +60,11 @@ updated: 2026-07-01
   - [x] Controller rerun focused bounded-loop tests and full Rust verification.
   - [x] Push bounded loop to `origin/phase00-01-foundation-usn-scaffold`.
   - [ ] Run elevated/manual Windows smoke scan from an administrator shell; current medium-integrity shell gets Win32 5 access denied.
+- [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
+  - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
+  - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.
+  - [x] Run focused CLI/path tests and final Rust verification.
+  - [x] Commit locally without pushing.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

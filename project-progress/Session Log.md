@@ -164,3 +164,13 @@ updated: 2026-07-01
 - The CLI reached the live scan path and returned `status=error` with `open volume handle failed: access denied (Win32 5); administrator/elevation may be required`.
 - Confirmed this shell is not elevated: `whoami /groups` reports `BUILTIN\Administrators` as deny-only, and the PowerShell administrator role check returned `False`.
 - Blocked next action: rerun the bounded scan from an elevated Windows shell and record the live NTFS result.
+
+## 2026-07-01 Sequenced NTFS Root Anchor Fix
+
+- Started a focused TDD bug fix on branch `phase00-01-foundation-usn-scaffold` after live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`.
+- Suspected root cause: CLI path handoff anchors `PathTable` at bare `FileKey::Ntfs64(5)`, while live NTFS records can reference the root as a full 64-bit file reference such as `0x0001_0000_0000_0005`.
+- Scope remains narrow: fix CLI root-anchor inference/reporting only, preserve scriptable key/value output, do not print full real user paths, and do not widen into daemon/service/persistence/live replay/GUI work.
+- Red evidence: after adding `resolves_paths_when_ntfs_root_reference_includes_sequence_number`, the focused CLI test failed because `paths_resolved=2` was absent.
+- Implemented CLI-local NTFS root inference: prefer a `FileKey::Ntfs64` record key with low 48-bit MFT entry index `5`, fall back to a parent key with that index, otherwise keep bare `FileKey::Ntfs64(5)`. `FileId128` is not interpreted with NTFS64 rules.
+- Green evidence: the focused regression passed; full `scan_cli` passed with 6 tests; `path_reconstruction` passed with 4 tests.
+- Final verification: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

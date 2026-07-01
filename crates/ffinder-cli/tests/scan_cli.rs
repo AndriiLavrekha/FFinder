@@ -108,6 +108,31 @@ fn formats_bounded_multi_batch_scan_report_and_counts_reconstructed_paths() {
 }
 
 #[test]
+fn resolves_paths_when_ntfs_root_reference_includes_sequence_number() {
+    let root = 0x0001_0000_0000_0005;
+    let users = 0x0001_0000_0000_0010;
+    let notes = 0x0001_0000_0000_0011;
+
+    let outcome = run_with(["ffinder", "scan", "C:\\"], |_| {
+        Ok(snapshot(
+            UsnEnumerationLimits::new(4),
+            1,
+            false,
+            false,
+            vec![
+                record(users, root, "Users"),
+                record(notes, users, "notes.txt"),
+            ],
+        ))
+    });
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout.contains("records=2\n"));
+    assert!(outcome.stdout.contains("paths_resolved=2\n"));
+    assert!(outcome.stdout.contains("paths_unresolved=0\n"));
+}
+
+#[test]
 fn reports_one_batch_mode_when_limit_is_one_batch() {
     let outcome = run_with(["ffinder", "scan", "C:\\"], |_| {
         Ok(snapshot(

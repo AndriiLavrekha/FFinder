@@ -1,11 +1,11 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: blocked
+status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Bounded repeated enumeration loop verified by controller and pushed
+last_milestone: Sequenced NTFS root-anchor path handoff fix verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. A local follow-up fix now infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`, so live sequenced root references can anchor representative path reconstruction. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the bounded repeated enumeration loop slice with TDD. Red evidence: focused `usn_enumeration` first failed with unresolved imports for `UsnEnumerationLimits`, `collect_usn_enumeration_batches`, and `InvalidLimit`; focused `scan_cli` then failed because the new error variant was not handled. Controller verification passed after commit `d775558`: focused `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `d775558` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Fixed the CLI path handoff root-anchor inference with TDD. Red evidence: focused `scan_cli resolves_paths_when_ntfs_root_reference_includes_sequence_number` failed because `paths_resolved=2` was absent when records used parent root `0x0001_0000_0000_0005`. Green evidence: the same focused test passed after inferring a full `Ntfs64` root reference from records/parents whose low 48-bit MFT entry index is `5`. Focused `scan_cli` passed with 6 passed, focused `path_reconstruction` passed with 4 passed, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Run the bounded multi-batch smoke scan from an elevated Windows shell, for example `ffinder scan C:` after building with the MSVC-pinned toolchain, then record the live NTFS result.
+Rerun the bounded multi-batch smoke scan from an elevated Windows shell, for example `ffinder scan C:` after building with the MSVC-pinned toolchain, and record whether representative paths now resolve.
 
 ## Remaining Work
 
-Manual elevated smoke evidence for the bounded multi-batch scan remains. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
+Live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`, likely because CLI path handoff anchored `PathTable` at bare `FileKey::Ntfs64(5)` while live NTFS records use full 64-bit file references with sequence numbers. The focused code fix is verified locally; elevated live re-smoke remains.
 
 ## Done
 
@@ -102,6 +102,7 @@ Manual elevated smoke evidence for the bounded multi-batch scan remains. Daemon,
 - [x] Verified focused CLI/winfs tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused bounded-loop tests and full Rust verification.
 - [x] Pushed bounded repeated enumeration loop as `d775558`.
+- [x] Fix CLI path handoff root-anchor inference for sequenced NTFS root file references.
 
 ## Blockers
 

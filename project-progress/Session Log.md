@@ -235,3 +235,14 @@ updated: 2026-07-01
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `9e4b394` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 persistence modeling with snapshot layout/segment/checkpoint invariants; disk I/O remains deferred.
+
+## 2026-07-01 Phase 02 Snapshot Segment Recovery Model
+
+- Started the next conservative Phase 02 persistence-model slice on `phase00-01-foundation-usn-scaffold` with a clean worktree.
+- Scope: model snapshot layout identity, item/name/volume/metadata segment descriptors, manifest segment entries, manifest validation, checkpoint durability, and current/last-known-good recovery decisions in memory.
+- Deferred: no serde dependency, disk serialization, filesystem I/O, manifest pointer, WAL/checkpoint files, daemon/service/live replay/GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing `SnapshotLayoutIdentity`, `SnapshotSegmentKind`, `SnapshotSegmentDescriptor`, `SnapshotManifestSegment`, `SnapshotManifestError`, `CorruptManifestReason`, `CheckpointDurability`, and recovery decision APIs.
+- Implemented dependency-free project-owned value types and pure validation/recovery logic in `crates/core-model/src/lib.rs`.
+- Green evidence: focused `ffinder-core-model` passed with 21 tests under the MSVC-pinned environment.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with an explicitly scoped persistence commit protocol or pure serialization boundary; disk I/O remains deferred.

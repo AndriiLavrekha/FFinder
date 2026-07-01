@@ -579,11 +579,160 @@ impl SnapshotGeneration {
     }
 }
 
+/// Identity for one future snapshot layout.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SnapshotLayoutIdentity {
+    schema_version: SnapshotSchemaVersion,
+    generation: SnapshotGeneration,
+}
+
+impl SnapshotLayoutIdentity {
+    #[must_use]
+    pub const fn new(
+        schema_version: SnapshotSchemaVersion,
+        generation: SnapshotGeneration,
+    ) -> Self {
+        Self {
+            schema_version,
+            generation,
+        }
+    }
+
+    #[must_use]
+    pub const fn schema_version(self) -> SnapshotSchemaVersion {
+        self.schema_version
+    }
+
+    #[must_use]
+    pub const fn generation(self) -> SnapshotGeneration {
+        self.generation
+    }
+}
+
+/// Version of an individual snapshot segment's future project-owned format.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SegmentFormatVersion(u16);
+
+impl SegmentFormatVersion {
+    #[must_use]
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// Logical segment kinds expected in a complete snapshot manifest.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SnapshotSegmentKind {
+    Items,
+    Names,
+    Volumes,
+    Metadata,
+}
+
+impl SnapshotSegmentKind {
+    const REQUIRED: [Self; 4] = [Self::Items, Self::Names, Self::Volumes, Self::Metadata];
+}
+
+/// Format boundary for a single logical snapshot segment.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SnapshotSegmentDescriptor {
+    kind: SnapshotSegmentKind,
+    generation: SnapshotGeneration,
+    format_version: SegmentFormatVersion,
+}
+
+impl SnapshotSegmentDescriptor {
+    #[must_use]
+    pub const fn new(
+        kind: SnapshotSegmentKind,
+        generation: SnapshotGeneration,
+        format_version: SegmentFormatVersion,
+    ) -> Self {
+        Self {
+            kind,
+            generation,
+            format_version,
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> SnapshotSegmentKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn generation(self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn format_version(self) -> SegmentFormatVersion {
+        self.format_version
+    }
+}
+
+/// Manifest entry for one segment. The logical name is not opened here.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotManifestSegment {
+    descriptor: SnapshotSegmentDescriptor,
+    logical_name: String,
+}
+
+impl SnapshotManifestSegment {
+    #[must_use]
+    pub fn new(descriptor: SnapshotSegmentDescriptor, logical_name: impl Into<String>) -> Self {
+        Self {
+            descriptor,
+            logical_name: logical_name.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn descriptor(&self) -> SnapshotSegmentDescriptor {
+        self.descriptor
+    }
+
+    #[must_use]
+    pub fn logical_name(&self) -> &str {
+        &self.logical_name
+    }
+}
+
+/// Categories for malformed in-memory manifest metadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CorruptManifestReason {
+    EmptySegmentName(SnapshotSegmentKind),
+    ZeroSegmentFormatVersion(SnapshotSegmentKind),
+    SegmentGenerationMismatch {
+        kind: SnapshotSegmentKind,
+        expected: SnapshotGeneration,
+        actual: SnapshotGeneration,
+    },
+}
+
+/// Pure manifest validation failures used before any disk I/O exists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotManifestError {
+    SchemaMismatch {
+        expected: SnapshotSchemaVersion,
+        actual: SnapshotSchemaVersion,
+    },
+    MissingRequiredSegment(SnapshotSegmentKind),
+    DuplicateSegment(SnapshotSegmentKind),
+    CorruptManifest(CorruptManifestReason),
+}
+
 /// In-memory manifest identity for a future durable snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotManifest {
     schema_version: SnapshotSchemaVersion,
     generation: SnapshotGeneration,
+    segments: Vec<SnapshotManifestSegment>,
     journal_checkpoints: Vec<JournalCheckpoint>,
 }
 
@@ -597,6 +746,22 @@ impl SnapshotManifest {
         Self {
             schema_version,
             generation,
+            segments: Vec::new(),
+            journal_checkpoints,
+        }
+    }
+
+    #[must_use]
+    pub fn with_segments(
+        schema_version: SnapshotSchemaVersion,
+        generation: SnapshotGeneration,
+        segments: Vec<SnapshotManifestSegment>,
+        journal_checkpoints: Vec<JournalCheckpoint>,
+    ) -> Self {
+        Self {
+            schema_version,
+            generation,
+            segments,
             journal_checkpoints,
         }
     }
@@ -612,9 +777,125 @@ impl SnapshotManifest {
     }
 
     #[must_use]
+    pub fn segments(&self) -> &[SnapshotManifestSegment] {
+        &self.segments
+    }
+
+    #[must_use]
     pub fn journal_checkpoints(&self) -> &[JournalCheckpoint] {
         &self.journal_checkpoints
     }
+
+    pub fn validate(
+        &self,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> Result<(), SnapshotManifestError> {
+        if self.schema_version != expected_schema {
+            return Err(SnapshotManifestError::SchemaMismatch {
+                expected: expected_schema,
+                actual: self.schema_version,
+            });
+        }
+
+        let mut seen = HashSet::new();
+        for segment in &self.segments {
+            let descriptor = segment.descriptor();
+            if segment.logical_name().is_empty() {
+                return Err(SnapshotManifestError::CorruptManifest(
+                    CorruptManifestReason::EmptySegmentName(descriptor.kind()),
+                ));
+            }
+            if descriptor.format_version().get() == 0 {
+                return Err(SnapshotManifestError::CorruptManifest(
+                    CorruptManifestReason::ZeroSegmentFormatVersion(descriptor.kind()),
+                ));
+            }
+            if descriptor.generation() != self.generation {
+                return Err(SnapshotManifestError::CorruptManifest(
+                    CorruptManifestReason::SegmentGenerationMismatch {
+                        kind: descriptor.kind(),
+                        expected: self.generation,
+                        actual: descriptor.generation(),
+                    },
+                ));
+            }
+            if !seen.insert(descriptor.kind()) {
+                return Err(SnapshotManifestError::DuplicateSegment(descriptor.kind()));
+            }
+        }
+
+        for required in SnapshotSegmentKind::REQUIRED {
+            if !seen.contains(&required) {
+                return Err(SnapshotManifestError::MissingRequiredSegment(required));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Pure checkpoint durability boundary for future checkpoint persistence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckpointDurability {
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+}
+
+impl CheckpointDurability {
+    #[must_use]
+    pub const fn new(
+        checkpoint_generation: SnapshotGeneration,
+        durable_snapshot_generation: SnapshotGeneration,
+    ) -> Self {
+        Self {
+            checkpoint_generation,
+            durable_snapshot_generation,
+        }
+    }
+
+    #[must_use]
+    pub const fn checkpoint_generation(self) -> SnapshotGeneration {
+        self.checkpoint_generation
+    }
+
+    #[must_use]
+    pub const fn durable_snapshot_generation(self) -> SnapshotGeneration {
+        self.durable_snapshot_generation
+    }
+
+    #[must_use]
+    pub fn is_durable(self) -> bool {
+        self.checkpoint_generation <= self.durable_snapshot_generation
+    }
+}
+
+/// In-memory recovery decision before any manifest pointer or file loading exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotRecoveryDecision {
+    UseCurrent(SnapshotGeneration),
+    UseLastKnownGood(SnapshotGeneration),
+    Rebuild,
+}
+
+#[must_use]
+pub fn choose_snapshot_for_recovery(
+    current: Option<&SnapshotManifest>,
+    last_known_good: Option<&SnapshotManifest>,
+    expected_schema: SnapshotSchemaVersion,
+) -> SnapshotRecoveryDecision {
+    if let Some(current) = current {
+        if current.validate(expected_schema).is_ok() {
+            return SnapshotRecoveryDecision::UseCurrent(current.generation());
+        }
+    }
+
+    if let Some(last_known_good) = last_known_good {
+        if last_known_good.validate(expected_schema).is_ok() {
+            return SnapshotRecoveryDecision::UseLastKnownGood(last_known_good.generation());
+        }
+    }
+
+    SnapshotRecoveryDecision::Rebuild
 }
 
 #[cfg(test)]
@@ -727,6 +1008,182 @@ mod tests {
         assert_eq!(manifest.schema_version(), SnapshotSchemaVersion::new(1));
         assert_eq!(manifest.generation(), SnapshotGeneration::new(12));
         assert_eq!(manifest.journal_checkpoints(), &[checkpoint]);
+    }
+
+    #[test]
+    fn snapshot_layout_identity_records_schema_and_generation() {
+        let identity =
+            SnapshotLayoutIdentity::new(SnapshotSchemaVersion::new(1), SnapshotGeneration::new(42));
+
+        assert_eq!(identity.schema_version(), SnapshotSchemaVersion::new(1));
+        assert_eq!(identity.generation(), SnapshotGeneration::new(42));
+    }
+
+    #[test]
+    fn snapshot_manifest_validates_required_unique_segments() {
+        let manifest =
+            manifest_with_segments(SnapshotSchemaVersion::new(1), 7, required_segments(7));
+
+        assert_eq!(manifest.validate(SnapshotSchemaVersion::new(1)), Ok(()));
+        assert_eq!(
+            manifest
+                .segments()
+                .iter()
+                .map(|segment| segment.descriptor().kind())
+                .collect::<Vec<_>>(),
+            vec![
+                SnapshotSegmentKind::Items,
+                SnapshotSegmentKind::Names,
+                SnapshotSegmentKind::Volumes,
+                SnapshotSegmentKind::Metadata,
+            ]
+        );
+    }
+
+    #[test]
+    fn snapshot_manifest_rejects_missing_duplicate_or_mismatched_segments() {
+        let missing_metadata = manifest_with_segments(
+            SnapshotSchemaVersion::new(1),
+            7,
+            vec![
+                segment(SnapshotSegmentKind::Items, 7, "items.seg"),
+                segment(SnapshotSegmentKind::Names, 7, "names.seg"),
+                segment(SnapshotSegmentKind::Volumes, 7, "volumes.seg"),
+            ],
+        );
+        assert_eq!(
+            missing_metadata
+                .validate(SnapshotSchemaVersion::new(1))
+                .unwrap_err(),
+            SnapshotManifestError::MissingRequiredSegment(SnapshotSegmentKind::Metadata)
+        );
+
+        let duplicate_names = manifest_with_segments(
+            SnapshotSchemaVersion::new(1),
+            7,
+            vec![
+                segment(SnapshotSegmentKind::Items, 7, "items.seg"),
+                segment(SnapshotSegmentKind::Names, 7, "names-a.seg"),
+                segment(SnapshotSegmentKind::Names, 7, "names-b.seg"),
+                segment(SnapshotSegmentKind::Volumes, 7, "volumes.seg"),
+                segment(SnapshotSegmentKind::Metadata, 7, "metadata.seg"),
+            ],
+        );
+        assert_eq!(
+            duplicate_names
+                .validate(SnapshotSchemaVersion::new(1))
+                .unwrap_err(),
+            SnapshotManifestError::DuplicateSegment(SnapshotSegmentKind::Names)
+        );
+
+        let mismatched_schema =
+            manifest_with_segments(SnapshotSchemaVersion::new(2), 7, required_segments(7));
+        assert_eq!(
+            mismatched_schema
+                .validate(SnapshotSchemaVersion::new(1))
+                .unwrap_err(),
+            SnapshotManifestError::SchemaMismatch {
+                expected: SnapshotSchemaVersion::new(1),
+                actual: SnapshotSchemaVersion::new(2),
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_manifest_reports_corrupt_segment_metadata() {
+        let empty_segment_name = manifest_with_segments(
+            SnapshotSchemaVersion::new(1),
+            7,
+            vec![
+                segment(SnapshotSegmentKind::Items, 7, ""),
+                segment(SnapshotSegmentKind::Names, 7, "names.seg"),
+                segment(SnapshotSegmentKind::Volumes, 7, "volumes.seg"),
+                segment(SnapshotSegmentKind::Metadata, 7, "metadata.seg"),
+            ],
+        );
+        assert_eq!(
+            empty_segment_name
+                .validate(SnapshotSchemaVersion::new(1))
+                .unwrap_err(),
+            SnapshotManifestError::CorruptManifest(CorruptManifestReason::EmptySegmentName(
+                SnapshotSegmentKind::Items
+            ))
+        );
+
+        let wrong_generation = manifest_with_segments(
+            SnapshotSchemaVersion::new(1),
+            7,
+            vec![
+                segment(SnapshotSegmentKind::Items, 6, "items.seg"),
+                segment(SnapshotSegmentKind::Names, 7, "names.seg"),
+                segment(SnapshotSegmentKind::Volumes, 7, "volumes.seg"),
+                segment(SnapshotSegmentKind::Metadata, 7, "metadata.seg"),
+            ],
+        );
+        assert_eq!(
+            wrong_generation
+                .validate(SnapshotSchemaVersion::new(1))
+                .unwrap_err(),
+            SnapshotManifestError::CorruptManifest(
+                CorruptManifestReason::SegmentGenerationMismatch {
+                    kind: SnapshotSegmentKind::Items,
+                    expected: SnapshotGeneration::new(7),
+                    actual: SnapshotGeneration::new(6),
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn checkpoint_durability_requires_checkpoint_generation_not_newer_than_snapshot() {
+        assert!(
+            CheckpointDurability::new(SnapshotGeneration::new(7), SnapshotGeneration::new(7))
+                .is_durable()
+        );
+        assert!(
+            CheckpointDurability::new(SnapshotGeneration::new(6), SnapshotGeneration::new(7))
+                .is_durable()
+        );
+        assert!(
+            !CheckpointDurability::new(SnapshotGeneration::new(8), SnapshotGeneration::new(7))
+                .is_durable()
+        );
+    }
+
+    #[test]
+    fn recovery_prefers_valid_current_then_last_known_good_then_rebuild() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let current = manifest_with_segments(expected_schema, 8, required_segments(8));
+        let last_known_good = manifest_with_segments(expected_schema, 7, required_segments(7));
+
+        assert_eq!(
+            choose_snapshot_for_recovery(Some(&current), Some(&last_known_good), expected_schema),
+            SnapshotRecoveryDecision::UseCurrent(SnapshotGeneration::new(8))
+        );
+
+        let corrupt_current = manifest_with_segments(
+            expected_schema,
+            8,
+            vec![
+                segment(SnapshotSegmentKind::Items, 8, ""),
+                segment(SnapshotSegmentKind::Names, 8, "names.seg"),
+                segment(SnapshotSegmentKind::Volumes, 8, "volumes.seg"),
+                segment(SnapshotSegmentKind::Metadata, 8, "metadata.seg"),
+            ],
+        );
+        assert_eq!(
+            choose_snapshot_for_recovery(
+                Some(&corrupt_current),
+                Some(&last_known_good),
+                expected_schema,
+            ),
+            SnapshotRecoveryDecision::UseLastKnownGood(SnapshotGeneration::new(7))
+        );
+
+        assert_eq!(
+            choose_snapshot_for_recovery(Some(&corrupt_current), None, expected_schema),
+            SnapshotRecoveryDecision::Rebuild
+        );
     }
 
     #[test]
@@ -955,5 +1412,42 @@ mod tests {
             attributes: 0,
             lifecycle: ItemLifecycle::Active,
         })
+    }
+
+    fn manifest_with_segments(
+        schema_version: SnapshotSchemaVersion,
+        generation: u64,
+        segments: Vec<SnapshotManifestSegment>,
+    ) -> SnapshotManifest {
+        SnapshotManifest::with_segments(
+            schema_version,
+            SnapshotGeneration::new(generation),
+            segments,
+            Vec::new(),
+        )
+    }
+
+    fn required_segments(generation: u64) -> Vec<SnapshotManifestSegment> {
+        vec![
+            segment(SnapshotSegmentKind::Items, generation, "items.seg"),
+            segment(SnapshotSegmentKind::Names, generation, "names.seg"),
+            segment(SnapshotSegmentKind::Volumes, generation, "volumes.seg"),
+            segment(SnapshotSegmentKind::Metadata, generation, "metadata.seg"),
+        ]
+    }
+
+    fn segment(
+        kind: SnapshotSegmentKind,
+        generation: u64,
+        logical_name: &str,
+    ) -> SnapshotManifestSegment {
+        SnapshotManifestSegment::new(
+            SnapshotSegmentDescriptor::new(
+                kind,
+                SnapshotGeneration::new(generation),
+                SegmentFormatVersion::new(1),
+            ),
+            logical_name,
+        )
     }
 }

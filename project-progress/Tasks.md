@@ -82,9 +82,14 @@ updated: 2026-07-01
   - [x] Verify the slice with focused `core-model` tests and full workspace Rust verification.
   - [x] Controller rerun focused name/volume graph tests and full Rust verification.
   - [x] Push Phase 02 name/volume graph slice as `9e4b394`.
-- [ ] Continue Phase 02 persistence modeling after the in-memory graph slice.
-  - [ ] Define snapshot directory layout and segment format boundaries.
-  - [ ] Define checkpoint/recovery invariants before implementing disk I/O.
+- [x] Continue Phase 02 persistence modeling after the in-memory graph slice.
+  - [x] Define snapshot layout identity and segment format boundaries as in-memory value types.
+  - [x] Add pure manifest validation for required segments, duplicate segments, schema mismatch, and corrupt segment metadata.
+  - [x] Define checkpoint/recovery invariants before implementing disk I/O.
+  - [x] Verify the slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [ ] Continue Phase 02 persistence after the in-memory snapshot/recovery model.
+  - [ ] Document or model the persistence commit protocol before adding disk writes.
+  - [ ] Keep actual file serialization, manifest publishing, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, and GUI out of scope until explicitly scoped.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Sequenced NTFS root-anchor path handoff fix verified by controller and pushed
+last_milestone: Elevated NTFS smoke verified path resolution after root-anchor fix
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`, so live sequenced root references can anchor representative path reconstruction. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,15 +24,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Fixed the CLI path handoff root-anchor inference with TDD after the elevated smoke scan returned `records=603`, `paths_resolved=0`, and `paths_unresolved=603`. Red evidence: focused `scan_cli resolves_paths_when_ntfs_root_reference_includes_sequence_number` failed because `paths_resolved=2` was absent when records used parent root `0x0001_0000_0000_0005`. Controller verification passed after commit `38901ed`: focused `scan_cli` passed with 6 passed; focused `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `38901ed` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Fixed the CLI path handoff root-anchor inference with TDD after the elevated smoke scan returned `records=603`, `paths_resolved=0`, and `paths_unresolved=603`. Controller verification passed after commit `38901ed`: focused `scan_cli` passed with 6 passed; focused `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `38901ed` was pushed. User-provided elevated re-smoke then passed the path-resolution check with `paths_resolved=4`.
 
 ## Next Action
 
-Rerun the bounded multi-batch smoke scan from an elevated Windows shell and record whether representative paths now resolve above zero after commit `38901ed`.
+Add explicit Phase 01 file and directory counts to the scriptable scan report, since the phase acceptance criteria call for file and directory counts and the current output only reports total `records`.
 
 ## Remaining Work
 
-Elevated live re-smoke remains after the root-anchor fix. The prior live smoke proved enumeration access works and returned `records=603`, but exposed `paths_resolved=0`; commit `38901ed` addresses the likely sequenced-root-reference cause.
+File and directory count reporting remains for Phase 01 acceptance. Daemon, service, persistence, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -105,10 +105,11 @@ Elevated live re-smoke remains after the root-anchor fix. The prior live smoke p
 - [x] Fix CLI path handoff root-anchor inference for sequenced NTFS root file references.
 - [x] Controller reran focused root-anchor tests and full Rust verification.
 - [x] Pushed root-anchor fix as `38901ed`.
+- [x] User reran elevated bounded scan after `38901ed`; live NTFS scan returned `records=603`, `paths_resolved=4`, and `paths_unresolved=599`.
 
 ## Blockers
 
-Manual live NTFS re-smoke is blocked in this controller session because the shell is not elevated. The user-provided elevated run succeeded through enumeration but needs to be rerun after `38901ed` to confirm `paths_resolved` is above zero.
+No current implementation blocker. The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
 
 Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 
@@ -136,7 +137,8 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Pushed bounded enumeration boundary as `c38478e`.
 - [x] CLI/path reconstruction integration over the bounded enumeration API.
 - [x] Bounded repeated enumeration loop over the batch API.
-- [ ] Manual elevated bounded scan smoke verified with representative path resolution above zero.
+- [x] Manual elevated bounded scan smoke verified with representative path resolution above zero.
+- [ ] File and directory counts reported by the Phase 01 CLI scan.
 
 ## Resume Instructions
 

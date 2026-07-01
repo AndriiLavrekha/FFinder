@@ -63,12 +63,13 @@ updated: 2026-07-01
   - [x] Fix sequenced NTFS root-anchor inference after live smoke.
   - [x] Controller rerun focused root-anchor tests and full Rust verification.
   - [x] Push root-anchor fix to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Rerun elevated/manual Windows smoke scan after `38901ed` and confirm path resolution above zero.
+  - [x] Rerun elevated/manual Windows smoke scan after `38901ed` and confirm path resolution above zero.
+- [ ] Add explicit file and directory counts to `ffinder scan <drive-root>` output.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.
   - [x] Run focused CLI/path tests and final Rust verification.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally and push as `38901ed`.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

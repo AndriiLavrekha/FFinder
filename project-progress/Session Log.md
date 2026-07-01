@@ -174,6 +174,13 @@ updated: 2026-07-01
 - Pushed commit `38901ed` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: rerun elevated `ffinder scan C:` and confirm `paths_resolved` is above zero.
 
+## 2026-07-01 Elevated Re-Smoke After Root Anchor Fix
+
+- User reran the MSVC-pinned elevated command: `rustup run stable cargo run --target-dir target/stable-msvc -p ffinder-cli -- scan C:\`.
+- Live NTFS scan succeeded with `status=ok`, `records=603`, `batches_processed=1`, `has_more_data=false`, and `limit_reached=false`.
+- Path handoff improved after `38901ed`: `paths_resolved=4`, `paths_unresolved=599`, satisfying the representative path-resolution smoke check.
+- Remaining Phase 01 acceptance gap: scan output reports total `records` but not separate file and directory counts.
+
 ## 2026-07-01 Sequenced NTFS Root Anchor Fix
 
 - Started a focused TDD bug fix on branch `phase00-01-foundation-usn-scaffold` after live elevated smoke reported `records=603`, `paths_resolved=0`, and `paths_unresolved=603`.

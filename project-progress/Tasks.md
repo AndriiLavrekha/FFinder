@@ -56,7 +56,10 @@ updated: 2026-07-01
   - [x] Write focused failing `ffinder-cli` reporting tests first.
   - [x] Wire `ffinder scan <drive-root>` to the bounded loop and honest limitation reporting.
   - [x] Run focused tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally.
+  - [x] Controller rerun focused bounded-loop tests and full Rust verification.
+  - [x] Push bounded loop to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Run elevated/manual Windows smoke scan if needed.
 - [x] Add pure tests for volume handle path conversion, journal metadata ownership, and journal Win32 error mapping.
 - [x] Add ignored/manual Windows smoke test for querying a likely NTFS candidate.
 - [x] Run focused red and green `ffinder-winfs-usn` tests.

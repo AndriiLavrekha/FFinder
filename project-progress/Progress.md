@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-01
-last_milestone: Bounded repeated enumeration loop implemented and verified locally
+last_milestone: Bounded repeated enumeration loop verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Current session extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
+Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. The CLI now defaults to a 4-batch Phase 01 scan, reports batches processed, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a non-production limitation notice. Raw Windows handles, raw pointers, and OS buffers stay inside `crates/winfs-usn`.
 
 ## Current State
 
@@ -24,7 +24,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Implemented the bounded repeated enumeration loop slice with TDD. Red evidence: focused `usn_enumeration` first failed with unresolved imports for `UsnEnumerationLimits`, `collect_usn_enumeration_batches`, and `InvalidLimit`; focused `scan_cli` then failed because the new error variant was not handled. Green evidence: focused `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed. Final verification passed with `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+Implemented the bounded repeated enumeration loop slice with TDD. Red evidence: focused `usn_enumeration` first failed with unresolved imports for `UsnEnumerationLimits`, `collect_usn_enumeration_batches`, and `InvalidLimit`; focused `scan_cli` then failed because the new error variant was not handled. Controller verification passed after commit `d775558`: focused `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed; `rtk git diff --check` exited 0; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `d775558` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -100,6 +100,8 @@ Future Phase 01 work can add manual elevated smoke evidence for the bounded mult
 - [x] Updated `ffinder scan <drive-root>` to use bounded multi-batch Phase 01 reporting.
 - [x] Added pure CLI tests for bounded multi-batch output, one-batch mode distinction, and path handoff counts.
 - [x] Verified focused CLI/winfs tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused bounded-loop tests and full Rust verification.
+- [x] Pushed bounded repeated enumeration loop as `d775558`.
 
 ## Blockers
 
@@ -128,6 +130,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Controller reran focused enumeration tests and full Rust verification.
 - [x] Pushed bounded enumeration boundary as `c38478e`.
 - [x] CLI/path reconstruction integration over the bounded enumeration API.
+- [x] Bounded repeated enumeration loop over the batch API.
 
 ## Resume Instructions
 

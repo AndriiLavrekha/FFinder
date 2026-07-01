@@ -153,3 +153,7 @@ updated: 2026-07-01
 - CLI reporting now includes `mode`, `max_batches`, `batches_processed`, `records`, continuation, `has_more_data`, `limit_reached`, path handoff counts, and a clear non-production limitation notice.
 - Focused green evidence: `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `d775558`: CLI `scan_cli` passed with 5 passed; `usn_enumeration` passed with 10 passed and 1 ignored; `path_reconstruction` passed with 4 passed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `d775558` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: elevated/manual Windows smoke scan for the bounded multi-batch report if needed.

@@ -302,4 +302,7 @@ updated: 2026-07-02
 - Implemented dependency-free update sequence numbers, upsert/tombstone/rename/checkpoint boundary entries, strict positive/increasing sequence validation, checkpoint boundary generation validation against a durable snapshot generation, and replay planning over ordered entries.
 - Green evidence: focused `ffinder-core-model` update-log tests passed with 4 tests under the MSVC-pinned environment.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `d54f64a`: `ffinder-core-model` passed with 34 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `d54f64a` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped pure persistence boundary, such as row-level segment content serialization over in-memory buffers; disk I/O remains deferred.

@@ -116,7 +116,8 @@ updated: 2026-07-02
   - [x] Implement dependency-free in-memory update sequence numbers, entries, validation, and replay decisions.
   - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+  - [x] Controller rerun focused update-log model tests and full Rust verification.
+  - [x] Push Phase 02 update-log model as `d54f64a`.
 - [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
   - [ ] Consider row-level segment content serialization over in-memory buffers or additional pure recovery planning.
   - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.

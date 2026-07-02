@@ -104,7 +104,13 @@ updated: 2026-07-02
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
   - [x] Controller rerun focused serialization format tests and full Rust verification.
   - [x] Push Phase 02 serialization format model as `1836066`.
+- [x] Continue Phase 02 with dependency-free segment byte encoding/decoding over in-memory buffers.
+  - [x] Add focused failing `core-model` tests for owned byte roundtrip and borrowed-slice decode/validation errors.
+  - [x] Implement fixed segment header encoding with magic, kind, generation, format version, payload length, and checksum.
+  - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
+  - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
+  - [ ] Consider WAL/update-log modeling or row-level segment content serialization over in-memory buffers.
   - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.

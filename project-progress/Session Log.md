@@ -277,3 +277,14 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `1836066` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as dependency-free segment byte encoding/decoding over in-memory buffers; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Segment Byte Codec
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` after pushed checkpoint `1836066`.
+- Scope: dependency-free segment payload byte encoding/decoding over `Vec<u8>` and `&[u8]` only in `crates/core-model`.
+- Deferred: no serde dependency, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing segment byte header length, owned encoder, borrowed decoder, borrowed segment view, and decode error APIs.
+- Implemented a fixed little-endian segment header carrying magic, kind, format version, generation, payload length, and checksum; decode validates short headers, unknown kind codes, zero format versions, length mismatches, and checksum mismatches.
+- Green evidence: `rtk powershell -NoProfile -Command '$env:RUSTC = (& rustup which rustc).Trim(); $env:RUSTDOC = (& rustup which rustdoc).Trim(); $env:CARGO_TARGET_DIR = (Join-Path target stable-msvc); rustup run stable cargo test -p ffinder-core-model segment_byte --lib'` exited 0 with 2 tests.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as WAL/update-log modeling or row-level segment content serialization over in-memory buffers; disk I/O remains deferred.

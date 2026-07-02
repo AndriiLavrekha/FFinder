@@ -706,6 +706,25 @@ impl SnapshotSegmentKind {
             Self::Metadata => 3,
         }
     }
+
+    const fn byte_code(self) -> u8 {
+        match self {
+            Self::Items => 1,
+            Self::Names => 2,
+            Self::Volumes => 3,
+            Self::Metadata => 4,
+        }
+    }
+
+    const fn from_byte_code(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Items),
+            2 => Some(Self::Names),
+            3 => Some(Self::Volumes),
+            4 => Some(Self::Metadata),
+            _ => None,
+        }
+    }
 }
 
 /// Format boundary for a single logical snapshot segment.
@@ -892,6 +911,106 @@ pub enum SegmentPayloadValidationError {
         expected: SegmentPayloadChecksum,
         actual: SegmentPayloadChecksum,
     },
+}
+
+/// Fixed byte length of a project-owned snapshot segment header.
+pub const SNAPSHOT_SEGMENT_BYTE_HEADER_LEN: usize = 8 + 1 + 2 + 8 + 8 + 8;
+
+/// Borrowed view of a decoded snapshot segment byte buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BorrowedSnapshotSegmentBytes<'a> {
+    envelope: SnapshotSegmentPayloadEnvelope,
+    payload: &'a [u8],
+}
+
+impl<'a> BorrowedSnapshotSegmentBytes<'a> {
+    #[must_use]
+    pub const fn envelope(self) -> SnapshotSegmentPayloadEnvelope {
+        self.envelope
+    }
+
+    #[must_use]
+    pub const fn payload(self) -> &'a [u8] {
+        self.payload
+    }
+}
+
+/// Encode one segment descriptor and payload into an owned in-memory byte buffer.
+#[must_use]
+pub fn encode_snapshot_segment_bytes(
+    descriptor: SnapshotSegmentDescriptor,
+    payload: &[u8],
+) -> Vec<u8> {
+    let envelope = SnapshotSegmentPayloadEnvelope::from_payload(descriptor, payload);
+    let mut bytes = Vec::with_capacity(SNAPSHOT_SEGMENT_BYTE_HEADER_LEN + payload.len());
+
+    bytes.extend_from_slice(&envelope.magic().bytes());
+    bytes.push(descriptor.kind().byte_code());
+    bytes.extend_from_slice(&descriptor.format_version().get().to_le_bytes());
+    bytes.extend_from_slice(&descriptor.generation().get().to_le_bytes());
+    bytes.extend_from_slice(&envelope.byte_len().to_le_bytes());
+    bytes.extend_from_slice(&envelope.checksum().get().to_le_bytes());
+    bytes.extend_from_slice(payload);
+
+    bytes
+}
+
+/// Decode and validate one borrowed in-memory segment byte buffer.
+pub fn decode_snapshot_segment_bytes(
+    bytes: &[u8],
+) -> Result<BorrowedSnapshotSegmentBytes<'_>, SnapshotSegmentByteDecodeError> {
+    if bytes.len() < SNAPSHOT_SEGMENT_BYTE_HEADER_LEN {
+        return Err(SnapshotSegmentByteDecodeError::HeaderTooShort {
+            expected: SNAPSHOT_SEGMENT_BYTE_HEADER_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let mut magic = [0_u8; 8];
+    magic.copy_from_slice(&bytes[0..8]);
+
+    let kind_code = bytes[8];
+    let kind = SnapshotSegmentKind::from_byte_code(kind_code).ok_or(
+        SnapshotSegmentByteDecodeError::UnknownSegmentKind(kind_code),
+    )?;
+
+    let format_version = u16::from_le_bytes(bytes[9..11].try_into().expect("fixed header range"));
+    if format_version == 0 {
+        return Err(SnapshotSegmentByteDecodeError::ZeroSegmentFormatVersion(
+            kind,
+        ));
+    }
+
+    let generation = u64::from_le_bytes(bytes[11..19].try_into().expect("fixed header range"));
+    let byte_len = u64::from_le_bytes(bytes[19..27].try_into().expect("fixed header range"));
+    let checksum = u64::from_le_bytes(bytes[27..35].try_into().expect("fixed header range"));
+    let descriptor = SnapshotSegmentDescriptor::new(
+        kind,
+        SnapshotGeneration::new(generation),
+        SegmentFormatVersion::new(format_version),
+    );
+    let envelope = SnapshotSegmentPayloadEnvelope::new(
+        SnapshotSegmentMagic::new(magic),
+        descriptor,
+        byte_len,
+        SegmentPayloadChecksum::new(checksum),
+    );
+    let payload = &bytes[SNAPSHOT_SEGMENT_BYTE_HEADER_LEN..];
+
+    envelope
+        .validate_payload(payload)
+        .map_err(SnapshotSegmentByteDecodeError::InvalidPayload)?;
+
+    Ok(BorrowedSnapshotSegmentBytes { envelope, payload })
+}
+
+/// Segment byte parsing or validation failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSegmentByteDecodeError {
+    HeaderTooShort { expected: usize, actual: usize },
+    UnknownSegmentKind(u8),
+    ZeroSegmentFormatVersion(SnapshotSegmentKind),
+    InvalidPayload(SegmentPayloadValidationError),
 }
 
 /// Manifest entry for one segment. The logical name is not opened here.
@@ -1961,6 +2080,93 @@ mod tests {
                 expected: SegmentPayloadChecksum::new(checksum.get() ^ 1),
                 actual: checksum,
             }
+        );
+    }
+
+    #[test]
+    fn segment_bytes_roundtrip_descriptor_and_payload_without_filesystem_io() {
+        let descriptor = SnapshotSegmentDescriptor::new(
+            SnapshotSegmentKind::Metadata,
+            SnapshotGeneration::new(42),
+            SegmentFormatVersion::new(3),
+        );
+        let payload = b"metadata rows encoded by a later layer";
+
+        let bytes = encode_snapshot_segment_bytes(descriptor, payload);
+        assert_eq!(
+            bytes.len(),
+            SNAPSHOT_SEGMENT_BYTE_HEADER_LEN + payload.len()
+        );
+
+        let parsed = decode_snapshot_segment_bytes(&bytes).expect("encoded bytes parse");
+        assert_eq!(parsed.envelope().descriptor(), descriptor);
+        assert_eq!(parsed.envelope().magic(), SnapshotSegmentMagic::CURRENT);
+        assert_eq!(parsed.envelope().byte_len(), payload.len() as u64);
+        assert_eq!(
+            parsed.envelope().checksum(),
+            SegmentPayloadChecksum::from_bytes(payload)
+        );
+        assert_eq!(parsed.payload(), payload);
+    }
+
+    #[test]
+    fn segment_byte_decoder_rejects_truncated_unknown_and_corrupt_buffers() {
+        let descriptor = SnapshotSegmentDescriptor::new(
+            SnapshotSegmentKind::Items,
+            SnapshotGeneration::new(7),
+            SegmentFormatVersion::new(1),
+        );
+        let payload = b"item bytes";
+        let bytes = encode_snapshot_segment_bytes(descriptor, payload);
+
+        assert_eq!(
+            decode_snapshot_segment_bytes(&bytes[..SNAPSHOT_SEGMENT_BYTE_HEADER_LEN - 1])
+                .unwrap_err(),
+            SnapshotSegmentByteDecodeError::HeaderTooShort {
+                expected: SNAPSHOT_SEGMENT_BYTE_HEADER_LEN,
+                actual: SNAPSHOT_SEGMENT_BYTE_HEADER_LEN - 1,
+            }
+        );
+
+        let mut unknown_kind = bytes.clone();
+        unknown_kind[8] = 99;
+        assert_eq!(
+            decode_snapshot_segment_bytes(&unknown_kind).unwrap_err(),
+            SnapshotSegmentByteDecodeError::UnknownSegmentKind(99)
+        );
+
+        let mut zero_format = bytes.clone();
+        zero_format[9..11].copy_from_slice(&0_u16.to_le_bytes());
+        assert_eq!(
+            decode_snapshot_segment_bytes(&zero_format).unwrap_err(),
+            SnapshotSegmentByteDecodeError::ZeroSegmentFormatVersion(SnapshotSegmentKind::Items)
+        );
+
+        let mut truncated_payload = bytes.clone();
+        truncated_payload.pop();
+        assert_eq!(
+            decode_snapshot_segment_bytes(&truncated_payload).unwrap_err(),
+            SnapshotSegmentByteDecodeError::InvalidPayload(
+                SegmentPayloadValidationError::ByteLengthMismatch {
+                    expected: payload.len() as u64,
+                    actual: payload.len() as u64 - 1,
+                }
+            )
+        );
+
+        let mut corrupt_payload = bytes.clone();
+        let last = corrupt_payload.last_mut().unwrap();
+        *last ^= 0xff;
+        assert_eq!(
+            decode_snapshot_segment_bytes(&corrupt_payload).unwrap_err(),
+            SnapshotSegmentByteDecodeError::InvalidPayload(
+                SegmentPayloadValidationError::ChecksumMismatch {
+                    expected: SegmentPayloadChecksum::from_bytes(payload),
+                    actual: SegmentPayloadChecksum::from_bytes(
+                        &corrupt_payload[SNAPSHOT_SEGMENT_BYTE_HEADER_LEN..]
+                    ),
+                }
+            )
         );
     }
 

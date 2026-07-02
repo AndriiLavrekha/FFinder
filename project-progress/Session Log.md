@@ -317,4 +317,7 @@ updated: 2026-07-02
 - Implemented a deterministic binary name-row payload: `u32` row count, then ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes.
 - Green evidence: focused `ffinder-core-model` name-table segment tests passed with 2 tests.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `3df2db2`: `ffinder-core-model` passed with 36 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `3df2db2` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary, such as volume-row or metadata-row segment content serialization; disk I/O remains deferred.

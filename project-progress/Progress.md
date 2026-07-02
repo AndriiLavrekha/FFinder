@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory name-table row serialization verified locally
+last_milestone: Phase 02 in-memory name-table row serialization verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -30,7 +30,7 @@ Commit `d7ea686` continues Phase 02 with dependency-free segment byte encoding/d
 
 Commit `d54f64a` continues Phase 02 with pure in-memory WAL/update-log modeling only. `crates/core-model` now has project-owned update sequence numbers, entry classes/kinds for upsert/tombstone/rename/checkpoint boundaries, per-entry item identity where applicable, checkpoint boundary validation against durable snapshot generation, strict sequence validation, and replay planning from a snapshot generation plus ordered entries. Checkpoint commit `b21d3a8` records and pushes that update-log work. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
 
-The current local slice adds dependency-free name-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic name rows as `u32` row count followed by ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes, and decodes them back into a `NameTable` with explicit malformed-row errors. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
+Commit `3df2db2` adds dependency-free name-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic name rows as `u32` row count followed by ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes, and decodes them back into a `NameTable` with explicit malformed-row errors. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
 
 ## Current State
 
@@ -38,7 +38,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory name-table row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_name_table_segment_rows`, `decode_name_table_segment_rows`, and `NameTableSegmentDecodeError`. Green verification passed: focused `ffinder-core-model` name-table segment tests passed with 2 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 with 36 `ffinder-core-model` tests and workspace tests passing.
+Continued Phase 02 with TDD by adding pure in-memory name-table row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_name_table_segment_rows`, `decode_name_table_segment_rows`, and `NameTableSegmentDecodeError`. Controller verification after commit `3df2db2` passed: focused `ffinder-core-model` passed with 36 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `3df2db2` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -163,6 +163,8 @@ Phase 02 persistence work remains: additional row-level segment content serializ
 - [x] Added pure Phase 02 in-memory name-table row content serialization in `crates/core-model`.
 - [x] Covered deterministic row ordering, decode roundtrip, and malformed row errors.
 - [x] Verified the name-row serialization slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused name-row serialization tests and full Rust verification.
+- [x] Pushed Phase 02 name-row serialization as `3df2db2`.
 
 ## Blockers
 

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory snapshot segment set assembly pushed
+last_milestone: Phase 02 item-row segment serialization pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -46,7 +46,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory snapshot segment set assembly and borrowed validation in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_snapshot_segment_set`, `decode_snapshot_segment_set`, and `SnapshotSegmentSetDecodeError`. Green/final verification passed locally: focused `snapshot_segment_set` tests passed with 3 tests, full `ffinder-core-model --lib` passed with 43 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller verification after commit `83da3c5` passed: focused `ffinder-core-model` passed with 43 tests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `83da3c5` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Continued Phase 02 with TDD by adding pure item-row segment content serialization and snapshot segment set Items payload wiring in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model item_segment` failed with missing `ItemRecord`, item row encode/decode APIs, item row error types, and segment-set item-row wiring. Green/final verification passed locally: focused item-row tests passed with 3 tests, full `ffinder-core-model` passed with 46 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller verification after commit `c28371c` passed: focused item-row tests passed with 3 tests, full `ffinder-core-model` passed with 46 tests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `c28371c` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Current Session Kickoff
 
@@ -199,6 +199,8 @@ Phase 02 persistence work remains: manifest-to-segment consistency modeling, fil
 - [x] Added pure Phase 02 item-row segment content serialization in `crates/core-model`.
 - [x] Covered deterministic dense item-row ordering, current `FileKey` variants, malformed item-row buffers, duplicate file identity validation, and snapshot segment set Items payload wiring.
 - [x] Verified the item-row slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused item-row tests and full Rust verification.
+- [x] Pushed Phase 02 item-row segment serialization as `c28371c`.
 
 ## Blockers
 

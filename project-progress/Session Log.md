@@ -383,3 +383,11 @@ updated: 2026-07-02
 - Verification note: first full `scripts/verify-rust.ps1` run failed on clippy `clone_on_copy` in an item-row test assertion; fixed by copying `ItemRecord` values directly.
 - Final verification passed: focused item-row tests passed with 3 tests, full `ffinder-core-model` passed with 46 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Next: continue Phase 02 only with another explicit persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Item Row Serialization Controller Checkpoint
+
+- Controller reran focused tests after commit `c28371c`: `ffinder-core-model item_segment` passed with 3 tests and 43 filtered.
+- Controller reran full `ffinder-core-model`: 46 unit tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `c28371c` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.

@@ -188,4 +188,8 @@ updated: 2026-07-02
   - [x] Require target `generation-<n>` directory to exist before publishing a pointer.
   - [x] Reject malformed pointer contents with structured parse errors.
   - [x] Verify with focused RED/GREEN, full crate, full repo, and `rtk git diff --check`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally as `ba8476b`.
+  - [x] Fix current-pointer replacement to avoid remove-before-rename on Windows.
+  - [x] Commit replacement fix locally as `9ada082`.
+  - [x] Controller rerun focused pointer tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+  - [x] Push Phase 02 current-generation pointer commits to `origin/phase00-01-foundation-usn-scaffold`.

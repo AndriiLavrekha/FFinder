@@ -445,4 +445,8 @@ updated: 2026-07-02
 - Publishing requires the corresponding `snapshots/generation-<n>` directory and uses a same-directory `.current-generation-...` temp file with best-effort cleanup on failure.
 - RED evidence: focused `ffinder-index-store pointer` failed with missing pointer APIs, `CurrentGenerationPointerParseError`, pointer error variant, and pointer I/O operation variants.
 - GREEN/final verification passed: focused pointer tests passed with 4 tests and 4 filtered; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0; `rtk git diff --check` exited 0.
-- Concern: this slice does not fsync files/directories. On Windows, standard-library rename replacement cannot provide the same single-operation replace semantics without a platform-specific API, so the existing-pointer fallback removes `current` before renaming the temp pointer.
+- Controller review identified the remove-before-rename fallback as an unacceptable crash window for replacing `snapshots/current`.
+- Follow-up commit `9ada082` added a private Windows `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` helper for current-pointer replacement, kept POSIX replacement on `std::fs::rename`, and added regression tests proving failed replacement keeps the old pointer intact.
+- Controller verification after commits `ba8476b` and `9ada082` passed: focused pointer tests passed with 6 tests and 4 filtered, full `ffinder-index-store` passed with 10 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0.
+- Pushed `ba8476b` and `9ada082` to `origin/phase00-01-foundation-usn-scaffold`.
+- Remaining caveat: this slice does not fsync files/directories.

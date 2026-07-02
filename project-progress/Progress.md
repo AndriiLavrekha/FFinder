@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 index-store generation publish boundary pushed
+last_milestone: Phase 02 index-store current pointer boundary pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -44,7 +44,7 @@ This session continues Phase 02 after pushed checkpoint `88fdf19` with pure in-m
 
 This session continues Phase 02 after pushed checkpoint `93a30c6` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. `SnapshotStore` validates a `SnapshotManifest` against borrowed encoded segment bytes, validates logical segment names for conservative filesystem safety, writes exact Items/Names/Volumes/Metadata byte buffers to a unique staging directory under `snapshots`, and publishes deterministic `generation-<n>` directories by rename. It remains narrow: no manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, Windows API coupling, serde, or third-party dependencies.
 
-This session continues Phase 02 after pushed checkpoint `cc199aa` with a filesystem-backed current-generation pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads a project-owned text pointer at `snapshots/current` using exact format `generation=<n>\n`, requires the target `generation-<n>` directory to exist before publishing, writes through a same-directory temp pointer, and strictly rejects malformed pointer contents with structured parse errors. It remains narrow: no WAL/checkpoint files, recovery loading beyond reading the pointer value, service/daemon, live replay, GUI, Windows API coupling, serde, or fsync/durable flush semantics.
+This session continues Phase 02 after pushed checkpoint `cc199aa` with a filesystem-backed current-generation pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads a project-owned text pointer at `snapshots/current` using exact format `generation=<n>\n`, requires the target `generation-<n>` directory to exist before publishing, writes through a same-directory temp pointer, and strictly rejects malformed pointer contents with structured parse errors. Commit `9ada082` fixes current-pointer replacement on Windows by using a private `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` helper rather than remove-before-rename. It remains narrow: no WAL/checkpoint files, recovery loading beyond reading the pointer value, service/daemon, live replay, GUI, NTFS/USN API coupling, serde, or fsync/durable flush semantics.
 
 ## Current State
 
@@ -60,7 +60,7 @@ Continuing Phase 02 after pushed checkpoint `cc199aa` with the next narrow `crat
 
 ## Current Session Result
 
-Added the filesystem-backed current-generation pointer boundary with TDD. RED: focused `ffinder-index-store pointer` failed with missing `CurrentGenerationPointerParseError`, pointer publish/read APIs, pointer error variants, and I/O operation variants. GREEN/final verification: focused `ffinder-index-store pointer` passed with 4 tests and 4 filtered after formatting; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. Known caveats: fsync/durable flushing is deferred, and pointer replacement uses standard-library rename behavior with a Windows fallback that removes the existing pointer before rename rather than a platform-specific atomic replace API.
+Added the filesystem-backed current-generation pointer boundary with TDD. RED: focused `ffinder-index-store pointer` failed with missing `CurrentGenerationPointerParseError`, pointer publish/read APIs, pointer error variants, and I/O operation variants. GREEN/final verification: focused `ffinder-index-store pointer` passed with 4 tests and 4 filtered after formatting; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. Follow-up commit `9ada082` removed the remove-before-rename replacement gap by adding a private Windows `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` helper plus regression tests. Controller verification after commits `ba8476b` and `9ada082` passed: focused pointer tests passed with 6 tests and 4 filtered, full `ffinder-index-store` passed with 10 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commits `ba8476b` and `9ada082` are pushed to `origin/phase00-01-foundation-usn-scaffold`. Fsync/durable flushing remains deferred.
 
 ## Next Action
 
@@ -220,7 +220,9 @@ Phase 02 persistence work remains: recovery loading, last-known-good pointer han
 - [x] Pushed Phase 02 index-store generation publish boundary as `766a8e0`.
 - [x] Added filesystem-backed `SnapshotStore` current-generation pointer boundary at `snapshots/current`.
 - [x] Covered pointer publish/read, unpublished generation rejection, pointer replacement, strict malformed-content parse errors, and temp pointer cleanup assertions.
-- [x] Verified with focused red/green `ffinder-index-store pointer`, full `ffinder-index-store`, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Fixed current-pointer replacement to avoid remove-before-rename on Windows via private `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` FFI.
+- [x] Controller reran focused pointer tests, full `ffinder-index-store`, and full Rust verification.
+- [x] Pushed Phase 02 current pointer commits `ba8476b` and `9ada082`.
 
 ## Blockers
 

@@ -371,3 +371,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `83da3c5` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Item Row Serialization
+
+- Continued Phase 02 after local checkpoint `90257ad` on `phase00-01-foundation-usn-scaffold`.
+- Scope: dependency-free item-row segment content serialization over `Vec<u8>` and `&[u8]` only in `crates/core-model`, plus snapshot segment set Items payload wiring.
+- Planned TDD: focused failing `ffinder-core-model` tests first for deterministic dense `ItemId` rows containing only `FileIdentity`, malformed decode errors, duplicate identity validation, and segment-set decode exposure.
+- Deferred: no serde dependency, filesystem I/O, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model item_segment` failed with missing `ItemRecord`, item row encode/decode APIs, item row error types, and snapshot segment set item-row wiring.
+- Implemented `ItemRecord`, deterministic item-row payloads, current `FileKey` variant support, dense id validation, duplicate `FileIdentity` validation, decoded `item_rows()`, and real Items payload assembly/decoding.
+- Verification note: first full `scripts/verify-rust.ps1` run failed on clippy `clone_on_copy` in an item-row test assertion; fixed by copying `ItemRecord` values directly.
+- Final verification passed: focused item-row tests passed with 3 tests, full `ffinder-core-model` passed with 46 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with another explicit persistence boundary; disk I/O remains deferred.

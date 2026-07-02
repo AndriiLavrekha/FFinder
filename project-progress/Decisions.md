@@ -40,3 +40,7 @@ Implement the next Phase 01 Windows API slice as `DriveRoot` to `\\.\X:` path co
 ## 2026-07-01: Bounded USN Enumeration Batch Boundary
 
 Implement the next Phase 01 enumeration slice as one bounded `FSCTL_ENUM_USN_DATA` batch call plus a pure owned response walker. Initial options use `StartFileReferenceNumber = 0`, `LowUsn = 0`, and `HighUsn = UsnJournalMetadata::snapshot_high_usn()`. Return owned continuation and parsed `UsnRecord` values; leave CLI wiring, repeated streaming loops, and parent/name table integration for the next slice.
+
+## 2026-07-02: Items Segment Stores Durable Identity Rows Only
+
+Keep the Items segment separate from metadata rows. Encode only dense `ItemId` plus `FileIdentity` (`VolumeId` and `FileKey`) in `ItemRecord`; keep names, parentage, kind, lifecycle, size, and attributes in metadata rows. Validate dense item ids and duplicate file identities during item-row encode/decode so future disk-backed loaders can reject ambiguous identity mappings before rebuilding higher-level indexes.

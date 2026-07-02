@@ -91,6 +91,34 @@ impl FileIdentity {
     }
 }
 
+/// Durable identity row for one dense snapshot item.
+///
+/// Names, parentage, kind, size, attributes, and lifecycle remain in
+/// `ItemMetadata`; this row only binds a dense `ItemId` to a stable file
+/// identity within a volume.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ItemRecord {
+    item_id: ItemId,
+    identity: FileIdentity,
+}
+
+impl ItemRecord {
+    #[must_use]
+    pub const fn new(item_id: ItemId, identity: FileIdentity) -> Self {
+        Self { item_id, identity }
+    }
+
+    #[must_use]
+    pub const fn item_id(self) -> ItemId {
+        self.item_id
+    }
+
+    #[must_use]
+    pub const fn identity(self) -> FileIdentity {
+        self.identity
+    }
+}
+
 /// Project-owned volume identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct VolumeKey {
@@ -1039,9 +1067,8 @@ impl OwnedSnapshotSegmentBytes {
 
 /// Complete in-memory snapshot segment set for the current pure model boundary.
 ///
-/// `Items` is intentionally encoded as an empty segment placeholder until a
-/// distinct item-row payload exists. Names, volumes, and metadata carry the
-/// current row payload formats.
+/// Items carry dense durable identity rows. Names, volumes, and metadata carry
+/// their distinct row payload formats.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotSegmentSet {
     generation: SnapshotGeneration,
@@ -1078,6 +1105,7 @@ impl SnapshotSegmentSet {
 pub struct DecodedSnapshotSegmentSet {
     generation: SnapshotGeneration,
     format_version: SegmentFormatVersion,
+    item_rows: Vec<ItemRecord>,
     names: NameTable,
     volumes: VolumeTable,
     metadata_rows: Vec<ItemMetadata>,
@@ -1105,6 +1133,11 @@ impl DecodedSnapshotSegmentSet {
     }
 
     #[must_use]
+    pub fn item_rows(&self) -> &[ItemRecord] {
+        &self.item_rows
+    }
+
+    #[must_use]
     pub fn metadata_rows(&self) -> &[ItemMetadata] {
         &self.metadata_rows
     }
@@ -1113,6 +1146,7 @@ impl DecodedSnapshotSegmentSet {
 /// Segment set assembly failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotSegmentSetEncodeError {
+    ItemRows(ItemSegmentEncodeError),
     MetadataRows(MetadataSegmentEncodeError),
 }
 
@@ -1132,10 +1166,7 @@ pub enum SnapshotSegmentSetDecodeError {
         expected: SegmentFormatVersion,
         actual: SegmentFormatVersion,
     },
-    UnexpectedItemsPayload {
-        expected: usize,
-        actual: usize,
-    },
+    ItemRows(ItemSegmentDecodeError),
     NameRows(NameTableSegmentDecodeError),
     VolumeRows(VolumeTableSegmentDecodeError),
     MetadataRows(MetadataSegmentDecodeError),
@@ -1145,11 +1176,13 @@ pub enum SnapshotSegmentSetDecodeError {
 pub fn encode_snapshot_segment_set(
     generation: SnapshotGeneration,
     format_version: SegmentFormatVersion,
+    item_rows: &[ItemRecord],
     names: &NameTable,
     volumes: &VolumeTable,
     metadata_rows: &[ItemMetadata],
 ) -> Result<SnapshotSegmentSet, SnapshotSegmentSetEncodeError> {
-    let items_payload = Vec::new();
+    let items_payload =
+        encode_item_segment_rows(item_rows).map_err(SnapshotSegmentSetEncodeError::ItemRows)?;
     let names_payload = encode_name_table_segment_rows(names);
     let volumes_payload = encode_volume_table_segment_rows(volumes);
     let metadata_payload = encode_metadata_segment_rows(metadata_rows)
@@ -1227,16 +1260,11 @@ where
     let volumes = required_borrowed_segment(volumes, SnapshotSegmentKind::Volumes)?;
     let metadata = required_borrowed_segment(metadata, SnapshotSegmentKind::Metadata)?;
 
-    if !items.payload().is_empty() {
-        return Err(SnapshotSegmentSetDecodeError::UnexpectedItemsPayload {
-            expected: 0,
-            actual: items.payload().len(),
-        });
-    }
-
     Ok(DecodedSnapshotSegmentSet {
         generation: expected_generation,
         format_version: expected_format_version,
+        item_rows: decode_item_segment_rows(items.payload())
+            .map_err(SnapshotSegmentSetDecodeError::ItemRows)?,
         names: decode_name_table_segment_rows(names.payload())
             .map_err(SnapshotSegmentSetDecodeError::NameRows)?,
         volumes: decode_volume_table_segment_rows(volumes.payload())
@@ -1728,6 +1756,243 @@ pub enum VolumeTableSegmentDecodeError {
     DuplicateVolumeKey {
         volume_id: VolumeId,
         existing: VolumeId,
+    },
+    TrailingBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
+/// Fixed byte length of the item segment row-count prefix.
+pub const ITEM_SEGMENT_ROW_COUNT_LEN: usize = 4;
+
+/// Fixed byte length of one item row header before file-key bytes.
+pub const ITEM_SEGMENT_ROW_HEADER_LEN: usize = 8 + 4 + 1;
+
+/// Encode item identity rows into deterministic segment content bytes.
+///
+/// The returned payload contains no segment envelope. It is intended to be
+/// wrapped by `encode_snapshot_segment_bytes` when a full segment buffer is
+/// needed. Rows must form dense `ItemId` values starting at 1; unordered input
+/// is sorted by `ItemId` before encoding.
+pub fn encode_item_segment_rows(rows: &[ItemRecord]) -> Result<Vec<u8>, ItemSegmentEncodeError> {
+    let mut ordered = rows.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|row| row.item_id());
+
+    let mut identities = HashMap::with_capacity(ordered.len());
+    for (index, row) in ordered.iter().enumerate() {
+        let expected = ItemId::new((index + 1).try_into().expect("item row id must fit in u64"));
+        if row.item_id() != expected {
+            return Err(ItemSegmentEncodeError::NonSequentialItemId {
+                expected,
+                actual: row.item_id(),
+            });
+        }
+        if let Some(existing) = identities.insert(row.identity(), row.item_id()) {
+            return Err(ItemSegmentEncodeError::DuplicateFileIdentity {
+                item_id: row.item_id(),
+                existing,
+                identity: row.identity(),
+            });
+        }
+    }
+
+    let row_count: u32 = ordered
+        .len()
+        .try_into()
+        .expect("item row count must fit in u32");
+    let byte_len = ITEM_SEGMENT_ROW_COUNT_LEN
+        + ordered
+            .iter()
+            .map(|row| ITEM_SEGMENT_ROW_HEADER_LEN + file_key_byte_len(row.identity().file_key()))
+            .sum::<usize>();
+    let mut bytes = Vec::with_capacity(byte_len);
+
+    bytes.extend_from_slice(&row_count.to_le_bytes());
+    for row in ordered {
+        let identity = row.identity();
+        bytes.extend_from_slice(&row.item_id().get().to_le_bytes());
+        bytes.extend_from_slice(&identity.volume_id().get().to_le_bytes());
+        bytes.push(file_key_tag(identity.file_key()));
+        write_file_key_bytes(identity.file_key(), &mut bytes);
+    }
+
+    Ok(bytes)
+}
+
+/// Decode item identity rows from deterministic segment content bytes.
+pub fn decode_item_segment_rows(bytes: &[u8]) -> Result<Vec<ItemRecord>, ItemSegmentDecodeError> {
+    if bytes.len() < ITEM_SEGMENT_ROW_COUNT_LEN {
+        return Err(ItemSegmentDecodeError::HeaderTooShort {
+            expected: ITEM_SEGMENT_ROW_COUNT_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let row_count = u32::from_le_bytes(bytes[0..4].try_into().expect("fixed u32 byte range"));
+    let mut offset = ITEM_SEGMENT_ROW_COUNT_LEN;
+    let mut rows = Vec::with_capacity(row_count as usize);
+    let mut identities = HashMap::with_capacity(row_count as usize);
+
+    for row_index in 0..row_count as usize {
+        let expected = ItemId::new(
+            (row_index + 1)
+                .try_into()
+                .expect("decoded item row id must fit in u64"),
+        );
+        if bytes.len().saturating_sub(offset) < ITEM_SEGMENT_ROW_HEADER_LEN {
+            return Err(ItemSegmentDecodeError::RowHeaderTooShort {
+                item_id: expected,
+                expected: ITEM_SEGMENT_ROW_HEADER_LEN,
+                actual: bytes.len().saturating_sub(offset),
+            });
+        }
+
+        let item_id = ItemId::new(read_item_row_u64(bytes, offset));
+        offset += 8;
+        if item_id != expected {
+            return Err(ItemSegmentDecodeError::NonSequentialItemId {
+                expected,
+                actual: item_id,
+            });
+        }
+
+        let volume_id = VolumeId::new(read_item_row_u32(bytes, offset));
+        offset += 4;
+        let file_key_tag = bytes[offset];
+        offset += 1;
+
+        if file_key_len_for_tag(file_key_tag).is_none() {
+            return Err(ItemSegmentDecodeError::UnknownFileKeyTag {
+                item_id,
+                tag: file_key_tag,
+            });
+        }
+
+        let (file_key, file_key_len) =
+            read_item_file_key_bytes(bytes, offset, item_id, file_key_tag)?;
+        offset += file_key_len;
+        let identity = FileIdentity::new(volume_id, file_key);
+        if let Some(existing) = identities.insert(identity, item_id) {
+            return Err(ItemSegmentDecodeError::DuplicateFileIdentity {
+                item_id,
+                existing,
+                identity,
+            });
+        }
+        rows.push(ItemRecord::new(item_id, identity));
+    }
+
+    if offset != bytes.len() {
+        return Err(ItemSegmentDecodeError::TrailingBytes {
+            expected_end: offset,
+            actual_len: bytes.len(),
+        });
+    }
+
+    Ok(rows)
+}
+
+fn read_item_row_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(
+        bytes[offset..offset + 4]
+            .try_into()
+            .expect("fixed u32 byte range"),
+    )
+}
+
+fn read_item_row_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(
+        bytes[offset..offset + 8]
+            .try_into()
+            .expect("fixed u64 byte range"),
+    )
+}
+
+fn read_item_file_key_bytes(
+    bytes: &[u8],
+    offset: usize,
+    item_id: ItemId,
+    tag: u8,
+) -> Result<(FileKey, usize), ItemSegmentDecodeError> {
+    let expected = file_key_len_for_tag(tag)
+        .ok_or(ItemSegmentDecodeError::UnknownFileKeyTag { item_id, tag })?;
+    let actual = bytes.len().saturating_sub(offset);
+    if actual < expected {
+        return Err(ItemSegmentDecodeError::TruncatedFileKey {
+            item_id,
+            tag,
+            expected,
+            actual,
+        });
+    }
+
+    let file_key = match tag {
+        FILE_KEY_TAG_NTFS64 => FileKey::Ntfs64(u64::from_le_bytes(
+            bytes[offset..offset + 8]
+                .try_into()
+                .expect("fixed u64 byte range"),
+        )),
+        FILE_KEY_TAG_REFS128 => FileKey::Refs128(u128::from_le_bytes(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed u128 byte range"),
+        )),
+        FILE_KEY_TAG_FILE_ID_128 => FileKey::FileId128(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed 128-bit file id byte range"),
+        ),
+        _ => unreachable!("unknown file key tags are rejected before decoding"),
+    };
+
+    Ok((file_key, expected))
+}
+
+/// Item segment content encoding failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemSegmentEncodeError {
+    NonSequentialItemId {
+        expected: ItemId,
+        actual: ItemId,
+    },
+    DuplicateFileIdentity {
+        item_id: ItemId,
+        existing: ItemId,
+        identity: FileIdentity,
+    },
+}
+
+/// Item segment content parsing or validation failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ItemSegmentDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    RowHeaderTooShort {
+        item_id: ItemId,
+        expected: usize,
+        actual: usize,
+    },
+    NonSequentialItemId {
+        expected: ItemId,
+        actual: ItemId,
+    },
+    UnknownFileKeyTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    TruncatedFileKey {
+        item_id: ItemId,
+        tag: u8,
+        expected: usize,
+        actual: usize,
+    },
+    DuplicateFileIdentity {
+        item_id: ItemId,
+        existing: ItemId,
+        identity: FileIdentity,
     },
     TrailingBytes {
         expected_end: usize,
@@ -3781,12 +4046,17 @@ mod tests {
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })];
+        let item_rows = vec![ItemRecord::new(
+            ItemId::new(1),
+            FileIdentity::new(volume_id, FileKey::Ntfs64(42)),
+        )];
         let generation = SnapshotGeneration::new(12);
         let format_version = SegmentFormatVersion::new(1);
 
         let segment_set = encode_snapshot_segment_set(
             generation,
             format_version,
+            &item_rows,
             &names,
             &volumes,
             &metadata_rows,
@@ -3816,7 +4086,10 @@ mod tests {
                 .bytes(),
         )
         .expect("items segment envelope decodes");
-        assert_eq!(items.payload(), b"");
+        assert_eq!(
+            decode_item_segment_rows(items.payload()).expect("items payload decodes"),
+            item_rows
+        );
 
         let decoded = decode_snapshot_segment_set(
             segment_set.segments().iter().map(|segment| segment.bytes()),
@@ -3833,6 +4106,7 @@ mod tests {
         assert_eq!(decoded_volume.key().as_str(), "fixture-volume");
         assert_eq!(decoded_volume.root_path_prefix(), r"C:");
         assert_eq!(decoded_volume.root_file_key(), FileKey::Ntfs64(5));
+        assert_eq!(decoded.item_rows(), item_rows.as_slice());
         assert_eq!(decoded.metadata_rows(), metadata_rows.as_slice());
     }
 
@@ -3844,7 +4118,7 @@ mod tests {
             SnapshotSegmentKind::Items,
             generation,
             format_version,
-            &[],
+            &encode_item_segment_rows(&[]).expect("item rows encode"),
         );
         let names = encode_test_snapshot_segment(
             SnapshotSegmentKind::Names,
@@ -3942,14 +4216,14 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_segment_set_decoder_rejects_items_placeholder_and_row_payload_errors() {
+    fn snapshot_segment_set_decoder_rejects_row_payload_errors() {
         let generation = SnapshotGeneration::new(7);
         let format_version = SegmentFormatVersion::new(1);
         let items = encode_test_snapshot_segment(
             SnapshotSegmentKind::Items,
             generation,
             format_version,
-            b"x",
+            &[1, 0, 0],
         );
         let names = encode_test_snapshot_segment(
             SnapshotSegmentKind::Names,
@@ -3982,10 +4256,10 @@ mod tests {
                 format_version,
             )
             .unwrap_err(),
-            SnapshotSegmentSetDecodeError::UnexpectedItemsPayload {
-                expected: 0,
-                actual: 1,
-            }
+            SnapshotSegmentSetDecodeError::ItemRows(ItemSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            })
         );
 
         let malformed_names = encode_test_snapshot_segment(
@@ -3998,7 +4272,7 @@ mod tests {
             SnapshotSegmentKind::Items,
             generation,
             format_version,
-            &[],
+            &encode_item_segment_rows(&[]).expect("item rows encode"),
         );
         assert_eq!(
             decode_snapshot_segment_set(
@@ -4016,6 +4290,172 @@ mod tests {
                 expected: 4,
                 actual: 3,
             })
+        );
+    }
+
+    #[test]
+    fn item_segment_rows_roundtrip_in_deterministic_item_id_order() {
+        let rows = vec![
+            ItemRecord::new(
+                ItemId::new(2),
+                FileIdentity::new(
+                    VolumeId::new(1),
+                    FileKey::Refs128(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00),
+                ),
+            ),
+            ItemRecord::new(
+                ItemId::new(1),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+            ),
+            ItemRecord::new(
+                ItemId::new(3),
+                FileIdentity::new(
+                    VolumeId::new(2),
+                    FileKey::FileId128([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+                ),
+            ),
+        ];
+
+        let bytes = encode_item_segment_rows(&rows).expect("item rows encode");
+
+        assert_eq!(bytes[0..4], 3_u32.to_le_bytes());
+        assert_eq!(bytes[4..12], 1_u64.to_le_bytes());
+        assert_eq!(bytes[12..16], 1_u32.to_le_bytes());
+        assert_eq!(bytes[16], FILE_KEY_TAG_NTFS64);
+
+        let decoded = decode_item_segment_rows(&bytes).expect("item rows decode");
+        assert_eq!(decoded, vec![rows[1], rows[0], rows[2]]);
+    }
+
+    #[test]
+    fn item_segment_rows_reject_non_dense_and_duplicate_encode_input() {
+        assert_eq!(
+            encode_item_segment_rows(&[
+                ItemRecord::new(
+                    ItemId::new(1),
+                    FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42))
+                ),
+                ItemRecord::new(
+                    ItemId::new(3),
+                    FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(43))
+                ),
+            ])
+            .unwrap_err(),
+            ItemSegmentEncodeError::NonSequentialItemId {
+                expected: ItemId::new(2),
+                actual: ItemId::new(3),
+            }
+        );
+        assert_eq!(
+            encode_item_segment_rows(&[
+                ItemRecord::new(
+                    ItemId::new(1),
+                    FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42))
+                ),
+                ItemRecord::new(
+                    ItemId::new(2),
+                    FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42))
+                ),
+            ])
+            .unwrap_err(),
+            ItemSegmentEncodeError::DuplicateFileIdentity {
+                item_id: ItemId::new(2),
+                existing: ItemId::new(1),
+                identity: FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+            }
+        );
+    }
+
+    #[test]
+    fn item_segment_rows_reject_malformed_buffers() {
+        assert_eq!(
+            decode_item_segment_rows(&[1, 0, 0]).unwrap_err(),
+            ItemSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            }
+        );
+
+        let mut non_sequential =
+            encode_item_segment_rows(&[single_item_record()]).expect("item rows encode");
+        non_sequential[4..12].copy_from_slice(&2_u64.to_le_bytes());
+        assert_eq!(
+            decode_item_segment_rows(&non_sequential).unwrap_err(),
+            ItemSegmentDecodeError::NonSequentialItemId {
+                expected: ItemId::new(1),
+                actual: ItemId::new(2),
+            }
+        );
+
+        let truncated_header = vec![1, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+        assert_eq!(
+            decode_item_segment_rows(&truncated_header).unwrap_err(),
+            ItemSegmentDecodeError::RowHeaderTooShort {
+                item_id: ItemId::new(1),
+                expected: ITEM_SEGMENT_ROW_HEADER_LEN,
+                actual: 6,
+            }
+        );
+
+        let mut unknown_file_key_tag =
+            encode_item_segment_rows(&[single_item_record()]).expect("item rows encode");
+        unknown_file_key_tag[4 + 8 + 4] = 99;
+        assert_eq!(
+            decode_item_segment_rows(&unknown_file_key_tag).unwrap_err(),
+            ItemSegmentDecodeError::UnknownFileKeyTag {
+                item_id: ItemId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut truncated_file_key =
+            encode_item_segment_rows(&[single_item_record()]).expect("item rows encode");
+        truncated_file_key.truncate(ITEM_SEGMENT_ROW_COUNT_LEN + ITEM_SEGMENT_ROW_HEADER_LEN + 7);
+        assert_eq!(
+            decode_item_segment_rows(&truncated_file_key).unwrap_err(),
+            ItemSegmentDecodeError::TruncatedFileKey {
+                item_id: ItemId::new(1),
+                tag: FILE_KEY_TAG_NTFS64,
+                expected: 8,
+                actual: 7,
+            }
+        );
+
+        let mut duplicate_identity = encode_item_segment_rows(&[
+            ItemRecord::new(
+                ItemId::new(1),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+            ),
+            ItemRecord::new(
+                ItemId::new(2),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(43)),
+            ),
+        ])
+        .expect("item rows encode");
+        let second_file_key_start = ITEM_SEGMENT_ROW_COUNT_LEN
+            + ITEM_SEGMENT_ROW_HEADER_LEN
+            + 8
+            + ITEM_SEGMENT_ROW_HEADER_LEN;
+        duplicate_identity[second_file_key_start..second_file_key_start + 8]
+            .copy_from_slice(&42_u64.to_le_bytes());
+        assert_eq!(
+            decode_item_segment_rows(&duplicate_identity).unwrap_err(),
+            ItemSegmentDecodeError::DuplicateFileIdentity {
+                item_id: ItemId::new(2),
+                existing: ItemId::new(1),
+                identity: FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+            }
+        );
+
+        let mut trailing =
+            encode_item_segment_rows(&[single_item_record()]).expect("item rows encode");
+        trailing.push(0);
+        assert_eq!(
+            decode_item_segment_rows(&trailing).unwrap_err(),
+            ItemSegmentDecodeError::TrailingBytes {
+                expected_end: trailing.len() - 1,
+                actual_len: trailing.len(),
+            }
         );
     }
 
@@ -4914,6 +5354,13 @@ mod tests {
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })
+    }
+
+    fn single_item_record() -> ItemRecord {
+        ItemRecord::new(
+            ItemId::new(1),
+            FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+        )
     }
 
     fn encode_test_snapshot_segment(

@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-01
+updated: 2026-07-02
 ---
 
 # Session Log
@@ -258,4 +258,7 @@ updated: 2026-07-01
 - Red evidence: focused `ffinder-core-model` failed with missing `SnapshotCommitState`, `ManifestPointerSet`, checkpoint write decision, and commit recovery APIs.
 - Green evidence: focused `ffinder-core-model` passed with 24 tests under the MSVC-pinned environment.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `534c80f`: `ffinder-core-model` passed with 24 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `534c80f` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with an explicitly scoped pure persistence boundary; disk I/O remains deferred.

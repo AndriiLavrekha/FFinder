@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-01
+updated: 2026-07-02
 ---
 
 # Tasks
@@ -95,6 +95,8 @@ updated: 2026-07-01
   - [x] Add checkpoint write eligibility decisions gated by durable manifest generation.
   - [x] Add commit recovery decisions for pending completion, current/LKG fallback, and rebuild.
   - [x] Keep actual file serialization, manifest publishing, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, and GUI out of scope.
+  - [x] Controller rerun focused commit protocol tests and full Rust verification.
+  - [x] Push Phase 02 persistence commit protocol model as `534c80f`.
 - [ ] Continue Phase 02 only with an explicitly scoped next persistence boundary.
   - [ ] Keep disk I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.

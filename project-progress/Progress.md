@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-01
-last_milestone: Phase 02 in-memory persistence commit protocol model verified locally
+updated: 2026-07-02
+last_milestone: Phase 02 in-memory persistence commit protocol model verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -22,7 +22,7 @@ Phase 02 has started with conservative `crates/core-model` in-memory slices. Com
 
 Commit `4eedcc7` adds in-memory snapshot layout identity, segment descriptor/manifest entry value types, pure manifest validation, checkpoint durability boundaries, and current/last-known-good recovery decisions in `crates/core-model`. The slice remains pre-I/O: no serde dependency, no file serialization, no manifest pointer, no WAL/checkpoint files, and no filesystem calls.
 
-The current local slice adds a pure in-memory persistence commit protocol model in `crates/core-model`: staged, pending, current, and last-known-good generation pointers; staged-manifest durability transitions; pending-to-current promotion; checkpoint write eligibility only at or behind the durable manifest generation; and recovery decisions that complete valid pending commits or fall back to current/LKG/rebuild. It remains pre-I/O: no serde dependency, no filesystem calls, no manifest pointer files, no WAL files, and no daemon/service/live replay/GUI.
+Commit `534c80f` adds a pure in-memory persistence commit protocol model in `crates/core-model`: staged, pending, current, and last-known-good generation pointers; staged-manifest durability transitions; pending-to-current promotion; checkpoint write eligibility only at or behind the durable manifest generation; and recovery decisions that complete valid pending commits or fall back to current/LKG/rebuild. It remains pre-I/O: no serde dependency, no filesystem calls, no manifest pointer files, no WAL files, and no daemon/service/live replay/GUI.
 
 ## Current State
 
@@ -30,7 +30,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding the pure in-memory persistence commit protocol model to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotCommitState`, `ManifestPointerSet`, checkpoint write decision, and commit recovery APIs. Green evidence: focused `ffinder-core-model` passed with 24 tests. Verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Continued Phase 02 with TDD by adding the pure in-memory persistence commit protocol model to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SnapshotCommitState`, `ManifestPointerSet`, checkpoint write decision, and commit recovery APIs. Controller verification after commit `534c80f` passed: focused `ffinder-core-model` passed with 24 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `534c80f` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -136,6 +136,8 @@ Phase 02 persistence work remains: actual segment serialization, WAL/update log,
 - [x] Added checkpoint write eligibility decisions that require the checkpoint generation to be no newer than the durable manifest generation.
 - [x] Added commit recovery decisions for valid pending completion, current fallback, last-known-good fallback, and rebuild when only staged/corrupt candidates remain.
 - [x] Verified the commit protocol slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused commit protocol tests and full Rust verification.
+- [x] Pushed Phase 02 persistence commit protocol model as `534c80f`.
 
 ## Blockers
 

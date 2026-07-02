@@ -40,6 +40,8 @@ This session adds pure in-memory snapshot segment set assembly and borrowed vali
 
 This session continues Phase 02 after local checkpoint `90257ad` with dependency-free item-row segment content serialization in `crates/core-model`. `ItemRecord` now encodes dense `ItemId` plus `FileIdentity` only, validates dense item ids and duplicate file identities, supports current `FileKey` variants, and is wired into snapshot segment set assembly/decoding. Names, kind, lifecycle, size, attributes, and parentage remain in metadata rows. The slice remains pure in-memory with no serde, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
 
+This session continues Phase 02 after pushed checkpoint `88fdf19` with pure in-memory manifest-to-segment consistency validation in `crates/core-model`. The new `validate_snapshot_manifest_segments` boundary applies existing manifest validation first, decodes borrowed segment byte buffers with `decode_snapshot_segment_bytes`, matches bytes to manifest entries by `SnapshotSegmentKind`, compares full descriptors, and reports structured manifest, byte decode, missing, duplicate, unexpected, and descriptor mismatch errors. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer files, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
+
 ## Current State
 
 The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is complete. The first conservative Phase 01 scaffold compiles and is covered by focused tests.
@@ -50,19 +52,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after local checkpoint `90257ad` with a dependency-free item-row segment content boundary in `crates/core-model` only. Planned TDD scope: focused failing `ffinder-core-model` tests for deterministic dense `ItemId` item rows carrying only `FileIdentity`, malformed decode errors, and snapshot segment set assembly/decoding that carries real Items payloads. Deferred: serde, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, and Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `88fdf19` with a dependency-free manifest-to-segment consistency validation boundary in `crates/core-model` only. Planned TDD scope: focused failing `ffinder-core-model` tests for manifest validation wrapping, required borrowed segment bytes, duplicate/unexpected byte kinds, descriptor mismatches, and malformed segment byte propagation. Deferred: serde, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, and Windows API coupling.
 
 ## Current Session Result
 
-Added the item-row boundary with TDD. RED: focused `ffinder-core-model item_segment` failed with missing `ItemRecord`, item row encode/decode APIs, item row error types, and snapshot segment set Items wiring. GREEN/final verification: focused `item_segment` passed with 3 tests, full `ffinder-core-model` passed with 46 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 after a clippy cleanup for a `clone_on_copy` test assertion.
+Added the manifest-to-segment validation boundary with TDD. RED: focused `ffinder-core-model manifest_segment_validation` failed with missing `validate_snapshot_manifest_segments` and `SnapshotManifestSegmentValidationError`. GREEN/final verification: focused `manifest_segment_validation` passed with 4 tests, full `ffinder-core-model` passed with 50 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as manifest-to-segment consistency modeling or later filesystem-backed manifest publishing. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as later filesystem-backed manifest publishing. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: manifest-to-segment consistency modeling, filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -201,6 +203,9 @@ Phase 02 persistence work remains: manifest-to-segment consistency modeling, fil
 - [x] Verified the item-row slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused item-row tests and full Rust verification.
 - [x] Pushed Phase 02 item-row segment serialization as `c28371c`.
+- [x] Added pure Phase 02 manifest-to-segment consistency validation in `crates/core-model`.
+- [x] Covered existing manifest validation wrapping, borrowed segment byte decode propagation, missing/duplicate segment bytes, and descriptor mismatches by `SnapshotSegmentKind`.
+- [x] Verified the manifest-to-segment validation slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

@@ -391,3 +391,14 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `c28371c` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Manifest-to-Segment Validation
+
+- Continued Phase 02 after pushed checkpoint `88fdf19` on `phase00-01-foundation-usn-scaffold`.
+- Scope: dependency-free manifest-to-segment consistency validation over borrowed in-memory segment bytes in `crates/core-model` only.
+- Planned TDD: focused failing `ffinder-core-model` tests first for manifest validation wrapping, borrowed byte decode propagation, missing/duplicate segment bytes, and descriptor mismatches.
+- Deferred: no serde dependency, filesystem I/O, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model manifest_segment_validation` failed with missing `validate_snapshot_manifest_segments` and `SnapshotManifestSegmentValidationError`.
+- Implemented `validate_snapshot_manifest_segments`, `SnapshotManifestSegmentValidationError`, kind-based matching against manifest descriptors, full descriptor mismatch reporting, and structured missing/duplicate/unexpected byte-kind errors.
+- Final verification passed: focused manifest-segment tests passed with 4 tests, full `ffinder-core-model` passed with 50 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with another explicit persistence boundary; disk I/O remains deferred.

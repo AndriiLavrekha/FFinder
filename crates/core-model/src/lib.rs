@@ -2577,6 +2577,79 @@ impl SnapshotManifest {
     }
 }
 
+/// Pure consistency failures between a validated manifest and borrowed segment bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotManifestSegmentValidationError {
+    Manifest(SnapshotManifestError),
+    SegmentBytes(SnapshotSegmentByteDecodeError),
+    MissingSegmentBytes(SnapshotSegmentKind),
+    DuplicateSegmentBytes(SnapshotSegmentKind),
+    UnexpectedSegmentBytes(SnapshotSegmentKind),
+    DescriptorMismatch {
+        kind: SnapshotSegmentKind,
+        expected: SnapshotSegmentDescriptor,
+        actual: SnapshotSegmentDescriptor,
+    },
+}
+
+/// Validate that borrowed encoded segment bytes match a snapshot manifest.
+///
+/// This boundary is intentionally pre-filesystem: it does not resolve logical
+/// segment names, open paths, or own decoded row payloads.
+pub fn validate_snapshot_manifest_segments<'a, I>(
+    manifest: &SnapshotManifest,
+    expected_schema: SnapshotSchemaVersion,
+    segments: I,
+) -> Result<(), SnapshotManifestSegmentValidationError>
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    manifest
+        .validate(expected_schema)
+        .map_err(SnapshotManifestSegmentValidationError::Manifest)?;
+
+    let mut expected_by_kind = HashMap::new();
+    for segment in manifest.segments() {
+        let descriptor = segment.descriptor();
+        expected_by_kind.insert(descriptor.kind(), descriptor);
+    }
+
+    let mut seen_bytes = HashSet::new();
+    for segment_bytes in segments {
+        let segment = decode_snapshot_segment_bytes(segment_bytes)
+            .map_err(SnapshotManifestSegmentValidationError::SegmentBytes)?;
+        let actual = segment.envelope().descriptor();
+        let kind = actual.kind();
+
+        if !seen_bytes.insert(kind) {
+            return Err(SnapshotManifestSegmentValidationError::DuplicateSegmentBytes(kind));
+        }
+
+        let Some(expected) = expected_by_kind.get(&kind).copied() else {
+            return Err(SnapshotManifestSegmentValidationError::UnexpectedSegmentBytes(kind));
+        };
+
+        if actual != expected {
+            return Err(SnapshotManifestSegmentValidationError::DescriptorMismatch {
+                kind,
+                expected,
+                actual,
+            });
+        }
+    }
+
+    for segment in manifest.segments_in_deterministic_order() {
+        let kind = segment.descriptor().kind();
+        if !seen_bytes.contains(&kind) {
+            return Err(SnapshotManifestSegmentValidationError::MissingSegmentBytes(
+                kind,
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Pure checkpoint durability boundary for future checkpoint persistence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckpointDurability {
@@ -3453,6 +3526,179 @@ mod tests {
                     actual: SnapshotGeneration::new(6),
                 }
             )
+        );
+    }
+
+    #[test]
+    fn manifest_segment_validation_accepts_matching_borrowed_segment_bytes() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let manifest = manifest_with_segments(expected_schema, 7, required_segments(7));
+        let generation = SnapshotGeneration::new(7);
+        let format_version = SegmentFormatVersion::new(1);
+        let items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            &encode_item_segment_rows(&[]).expect("item rows encode"),
+        );
+        let names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            format_version,
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        let volumes = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Volumes,
+            generation,
+            format_version,
+            &encode_volume_table_segment_rows(&VolumeTable::new()),
+        );
+        let metadata = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Metadata,
+            generation,
+            format_version,
+            &encode_metadata_segment_rows(&[]).expect("metadata rows encode"),
+        );
+
+        assert_eq!(
+            validate_snapshot_manifest_segments(
+                &manifest,
+                expected_schema,
+                vec![
+                    items.as_slice(),
+                    names.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn manifest_segment_validation_applies_manifest_validation_before_decoding() {
+        let manifest =
+            manifest_with_segments(SnapshotSchemaVersion::new(2), 7, required_segments(7));
+
+        assert_eq!(
+            validate_snapshot_manifest_segments(
+                &manifest,
+                SnapshotSchemaVersion::new(1),
+                vec![&[][..]],
+            )
+            .unwrap_err(),
+            SnapshotManifestSegmentValidationError::Manifest(
+                SnapshotManifestError::SchemaMismatch {
+                    expected: SnapshotSchemaVersion::new(1),
+                    actual: SnapshotSchemaVersion::new(2),
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn manifest_segment_validation_rejects_missing_duplicate_and_malformed_segment_bytes() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let manifest = manifest_with_segments(expected_schema, 7, required_segments(7));
+        let generation = SnapshotGeneration::new(7);
+        let format_version = SegmentFormatVersion::new(1);
+        let items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            &encode_item_segment_rows(&[]).expect("item rows encode"),
+        );
+        let names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            format_version,
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        let volumes = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Volumes,
+            generation,
+            format_version,
+            &encode_volume_table_segment_rows(&VolumeTable::new()),
+        );
+
+        assert_eq!(
+            validate_snapshot_manifest_segments(
+                &manifest,
+                expected_schema,
+                vec![items.as_slice(), names.as_slice(), volumes.as_slice()],
+            )
+            .unwrap_err(),
+            SnapshotManifestSegmentValidationError::MissingSegmentBytes(
+                SnapshotSegmentKind::Metadata
+            )
+        );
+        assert_eq!(
+            validate_snapshot_manifest_segments(
+                &manifest,
+                expected_schema,
+                vec![
+                    items.as_slice(),
+                    names.as_slice(),
+                    names.as_slice(),
+                    volumes.as_slice(),
+                ],
+            )
+            .unwrap_err(),
+            SnapshotManifestSegmentValidationError::DuplicateSegmentBytes(
+                SnapshotSegmentKind::Names
+            )
+        );
+        assert_eq!(
+            validate_snapshot_manifest_segments(&manifest, expected_schema, vec![&[][..]])
+                .unwrap_err(),
+            SnapshotManifestSegmentValidationError::SegmentBytes(
+                SnapshotSegmentByteDecodeError::HeaderTooShort {
+                    expected: SNAPSHOT_SEGMENT_BYTE_HEADER_LEN,
+                    actual: 0,
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn manifest_segment_validation_reports_descriptor_mismatch_by_kind() {
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let manifest = manifest_with_segments(expected_schema, 7, required_segments(7));
+        let generation = SnapshotGeneration::new(7);
+        let format_version = SegmentFormatVersion::new(1);
+        let items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            &encode_item_segment_rows(&[]).expect("item rows encode"),
+        );
+        let names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            SnapshotGeneration::new(8),
+            SegmentFormatVersion::new(2),
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+
+        assert_eq!(
+            validate_snapshot_manifest_segments(
+                &manifest,
+                expected_schema,
+                vec![items.as_slice(), names.as_slice()],
+            )
+            .unwrap_err(),
+            SnapshotManifestSegmentValidationError::DescriptorMismatch {
+                kind: SnapshotSegmentKind::Names,
+                expected: SnapshotSegmentDescriptor::new(
+                    SnapshotSegmentKind::Names,
+                    SnapshotGeneration::new(7),
+                    SegmentFormatVersion::new(1),
+                ),
+                actual: SnapshotSegmentDescriptor::new(
+                    SnapshotSegmentKind::Names,
+                    SnapshotGeneration::new(8),
+                    SegmentFormatVersion::new(2),
+                ),
+            }
         );
     }
 

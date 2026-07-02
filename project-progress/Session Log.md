@@ -364,3 +364,10 @@ updated: 2026-07-02
 - Green evidence: focused `snapshot_segment_set` tests passed with 3 tests; full `ffinder-core-model --lib` passed with 43 tests.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Next: future Phase 02 persistence work remains pre-filesystem until explicitly requested.
+
+## 2026-07-02 Phase 02 Snapshot Segment Set Controller Checkpoint
+
+- Controller reran focused tests after commit `83da3c5`: `ffinder-core-model` passed with 43 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `83da3c5` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.

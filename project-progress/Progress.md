@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory snapshot segment set assembly verified locally
+last_milestone: Phase 02 in-memory snapshot segment set assembly pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -44,7 +44,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory snapshot segment set assembly and borrowed validation in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_snapshot_segment_set`, `decode_snapshot_segment_set`, and `SnapshotSegmentSetDecodeError`. Green/final verification passed locally: focused `snapshot_segment_set` tests passed with 3 tests, full `ffinder-core-model --lib` passed with 43 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit is local only and not pushed.
+Continued Phase 02 with TDD by adding pure in-memory snapshot segment set assembly and borrowed validation in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_snapshot_segment_set`, `decode_snapshot_segment_set`, and `SnapshotSegmentSetDecodeError`. Green/final verification passed locally: focused `snapshot_segment_set` tests passed with 3 tests, full `ffinder-core-model --lib` passed with 43 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller verification after commit `83da3c5` passed: focused `ffinder-core-model` passed with 43 tests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `83da3c5` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -184,6 +184,8 @@ Phase 02 persistence work remains: item-row segment content serialization or man
 - [x] Added pure Phase 02 in-memory snapshot segment set assembly and borrowed validation in `crates/core-model`.
 - [x] Covered complete required segment assembly, explicit empty items placeholder validation, required/duplicate segment checks, generation/format mismatches, and row-payload error routing.
 - [x] Verified the segment set slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused segment-set tests and full Rust verification.
+- [x] Pushed Phase 02 in-memory snapshot segment set assembly as `83da3c5`.
 
 ## Blockers
 

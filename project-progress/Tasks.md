@@ -143,7 +143,9 @@ updated: 2026-07-02
   - [x] Implement dependency-free APIs that wrap existing row payload encoders with `encode_snapshot_segment_bytes` and decode borrowed segment bytes through existing row decoders.
   - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, and Windows API coupling deferred.
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally as `83da3c5`.
+  - [x] Controller rerun focused segment-set tests and full Rust verification.
+  - [x] Push Phase 02 in-memory snapshot segment set assembly to `origin/phase00-01-foundation-usn-scaffold`.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

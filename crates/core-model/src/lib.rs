@@ -1013,6 +1013,258 @@ pub enum SnapshotSegmentByteDecodeError {
     InvalidPayload(SegmentPayloadValidationError),
 }
 
+/// Owned bytes for one assembled in-memory snapshot segment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnedSnapshotSegmentBytes {
+    descriptor: SnapshotSegmentDescriptor,
+    bytes: Vec<u8>,
+}
+
+impl OwnedSnapshotSegmentBytes {
+    #[must_use]
+    pub fn new(descriptor: SnapshotSegmentDescriptor, bytes: Vec<u8>) -> Self {
+        Self { descriptor, bytes }
+    }
+
+    #[must_use]
+    pub const fn descriptor(&self) -> SnapshotSegmentDescriptor {
+        self.descriptor
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Complete in-memory snapshot segment set for the current pure model boundary.
+///
+/// `Items` is intentionally encoded as an empty segment placeholder until a
+/// distinct item-row payload exists. Names, volumes, and metadata carry the
+/// current row payload formats.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotSegmentSet {
+    generation: SnapshotGeneration,
+    format_version: SegmentFormatVersion,
+    segments: Vec<OwnedSnapshotSegmentBytes>,
+}
+
+impl SnapshotSegmentSet {
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn format_version(&self) -> SegmentFormatVersion {
+        self.format_version
+    }
+
+    #[must_use]
+    pub fn segments(&self) -> &[OwnedSnapshotSegmentBytes] {
+        &self.segments
+    }
+
+    #[must_use]
+    pub fn segment(&self, kind: SnapshotSegmentKind) -> Option<&OwnedSnapshotSegmentBytes> {
+        self.segments
+            .iter()
+            .find(|segment| segment.descriptor().kind() == kind)
+    }
+}
+
+/// Decoded owned rows from a borrowed in-memory snapshot segment set.
+#[derive(Clone, Debug)]
+pub struct DecodedSnapshotSegmentSet {
+    generation: SnapshotGeneration,
+    format_version: SegmentFormatVersion,
+    names: NameTable,
+    volumes: VolumeTable,
+    metadata_rows: Vec<ItemMetadata>,
+}
+
+impl DecodedSnapshotSegmentSet {
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub const fn format_version(&self) -> SegmentFormatVersion {
+        self.format_version
+    }
+
+    #[must_use]
+    pub const fn names(&self) -> &NameTable {
+        &self.names
+    }
+
+    #[must_use]
+    pub const fn volumes(&self) -> &VolumeTable {
+        &self.volumes
+    }
+
+    #[must_use]
+    pub fn metadata_rows(&self) -> &[ItemMetadata] {
+        &self.metadata_rows
+    }
+}
+
+/// Segment set assembly failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSegmentSetEncodeError {
+    MetadataRows(MetadataSegmentEncodeError),
+}
+
+/// Borrowed segment set decoding or validation failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotSegmentSetDecodeError {
+    SegmentBytes(SnapshotSegmentByteDecodeError),
+    MissingRequiredSegment(SnapshotSegmentKind),
+    DuplicateSegment(SnapshotSegmentKind),
+    GenerationMismatch {
+        kind: SnapshotSegmentKind,
+        expected: SnapshotGeneration,
+        actual: SnapshotGeneration,
+    },
+    FormatVersionMismatch {
+        kind: SnapshotSegmentKind,
+        expected: SegmentFormatVersion,
+        actual: SegmentFormatVersion,
+    },
+    UnexpectedItemsPayload {
+        expected: usize,
+        actual: usize,
+    },
+    NameRows(NameTableSegmentDecodeError),
+    VolumeRows(VolumeTableSegmentDecodeError),
+    MetadataRows(MetadataSegmentDecodeError),
+}
+
+/// Assemble a complete snapshot segment set in memory.
+pub fn encode_snapshot_segment_set(
+    generation: SnapshotGeneration,
+    format_version: SegmentFormatVersion,
+    names: &NameTable,
+    volumes: &VolumeTable,
+    metadata_rows: &[ItemMetadata],
+) -> Result<SnapshotSegmentSet, SnapshotSegmentSetEncodeError> {
+    let items_payload = Vec::new();
+    let names_payload = encode_name_table_segment_rows(names);
+    let volumes_payload = encode_volume_table_segment_rows(volumes);
+    let metadata_payload = encode_metadata_segment_rows(metadata_rows)
+        .map_err(SnapshotSegmentSetEncodeError::MetadataRows)?;
+
+    let payloads = [
+        (SnapshotSegmentKind::Items, items_payload),
+        (SnapshotSegmentKind::Names, names_payload),
+        (SnapshotSegmentKind::Volumes, volumes_payload),
+        (SnapshotSegmentKind::Metadata, metadata_payload),
+    ];
+    let segments = payloads
+        .into_iter()
+        .map(|(kind, payload)| {
+            let descriptor = SnapshotSegmentDescriptor::new(kind, generation, format_version);
+            OwnedSnapshotSegmentBytes::new(
+                descriptor,
+                encode_snapshot_segment_bytes(descriptor, &payload),
+            )
+        })
+        .collect();
+
+    Ok(SnapshotSegmentSet {
+        generation,
+        format_version,
+        segments,
+    })
+}
+
+/// Decode and validate a complete borrowed in-memory snapshot segment set.
+pub fn decode_snapshot_segment_set<'a, I>(
+    segments: I,
+    expected_generation: SnapshotGeneration,
+    expected_format_version: SegmentFormatVersion,
+) -> Result<DecodedSnapshotSegmentSet, SnapshotSegmentSetDecodeError>
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    let mut items = None;
+    let mut names = None;
+    let mut volumes = None;
+    let mut metadata = None;
+
+    for segment_bytes in segments {
+        let segment = decode_snapshot_segment_bytes(segment_bytes)
+            .map_err(SnapshotSegmentSetDecodeError::SegmentBytes)?;
+        let descriptor = segment.envelope().descriptor();
+        let kind = descriptor.kind();
+
+        if descriptor.generation() != expected_generation {
+            return Err(SnapshotSegmentSetDecodeError::GenerationMismatch {
+                kind,
+                expected: expected_generation,
+                actual: descriptor.generation(),
+            });
+        }
+        if descriptor.format_version() != expected_format_version {
+            return Err(SnapshotSegmentSetDecodeError::FormatVersionMismatch {
+                kind,
+                expected: expected_format_version,
+                actual: descriptor.format_version(),
+            });
+        }
+
+        match kind {
+            SnapshotSegmentKind::Items => insert_borrowed_segment(&mut items, segment)?,
+            SnapshotSegmentKind::Names => insert_borrowed_segment(&mut names, segment)?,
+            SnapshotSegmentKind::Volumes => insert_borrowed_segment(&mut volumes, segment)?,
+            SnapshotSegmentKind::Metadata => insert_borrowed_segment(&mut metadata, segment)?,
+        }
+    }
+
+    let items = required_borrowed_segment(items, SnapshotSegmentKind::Items)?;
+    let names = required_borrowed_segment(names, SnapshotSegmentKind::Names)?;
+    let volumes = required_borrowed_segment(volumes, SnapshotSegmentKind::Volumes)?;
+    let metadata = required_borrowed_segment(metadata, SnapshotSegmentKind::Metadata)?;
+
+    if !items.payload().is_empty() {
+        return Err(SnapshotSegmentSetDecodeError::UnexpectedItemsPayload {
+            expected: 0,
+            actual: items.payload().len(),
+        });
+    }
+
+    Ok(DecodedSnapshotSegmentSet {
+        generation: expected_generation,
+        format_version: expected_format_version,
+        names: decode_name_table_segment_rows(names.payload())
+            .map_err(SnapshotSegmentSetDecodeError::NameRows)?,
+        volumes: decode_volume_table_segment_rows(volumes.payload())
+            .map_err(SnapshotSegmentSetDecodeError::VolumeRows)?,
+        metadata_rows: decode_metadata_segment_rows(metadata.payload())
+            .map_err(SnapshotSegmentSetDecodeError::MetadataRows)?,
+    })
+}
+
+fn insert_borrowed_segment<'a>(
+    slot: &mut Option<BorrowedSnapshotSegmentBytes<'a>>,
+    segment: BorrowedSnapshotSegmentBytes<'a>,
+) -> Result<(), SnapshotSegmentSetDecodeError> {
+    let kind = segment.envelope().descriptor().kind();
+    if slot.replace(segment).is_some() {
+        return Err(SnapshotSegmentSetDecodeError::DuplicateSegment(kind));
+    }
+
+    Ok(())
+}
+
+fn required_borrowed_segment<'a>(
+    segment: Option<BorrowedSnapshotSegmentBytes<'a>>,
+    kind: SnapshotSegmentKind,
+) -> Result<BorrowedSnapshotSegmentBytes<'a>, SnapshotSegmentSetDecodeError> {
+    segment.ok_or(SnapshotSegmentSetDecodeError::MissingRequiredSegment(kind))
+}
+
 /// Fixed byte length of the name-table segment row-count prefix.
 pub const NAME_TABLE_SEGMENT_ROW_COUNT_LEN: usize = 4;
 
@@ -3506,6 +3758,268 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_segment_set_assembles_and_decodes_complete_in_memory_rows() {
+        let mut names = NameTable::new();
+        let notes = names.intern("notes.txt");
+        let users = names.intern("Users");
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                r"C:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let metadata_rows = vec![metadata_row(ItemMetadataInput {
+            item_id: ItemId::new(1),
+            volume_id,
+            file_key: FileKey::Ntfs64(42),
+            parent_file_key: Some(FileKey::Ntfs64(5)),
+            name: "notes.txt".to_owned(),
+            kind: ItemKind::File,
+            size_bytes: 1024,
+            attributes: 0x20,
+            lifecycle: ItemLifecycle::Active,
+        })];
+        let generation = SnapshotGeneration::new(12);
+        let format_version = SegmentFormatVersion::new(1);
+
+        let segment_set = encode_snapshot_segment_set(
+            generation,
+            format_version,
+            &names,
+            &volumes,
+            &metadata_rows,
+        )
+        .expect("snapshot segment set encodes");
+
+        assert_eq!(segment_set.generation(), generation);
+        assert_eq!(segment_set.format_version(), format_version);
+        assert_eq!(
+            segment_set
+                .segments()
+                .iter()
+                .map(|segment| segment.descriptor().kind())
+                .collect::<Vec<_>>(),
+            vec![
+                SnapshotSegmentKind::Items,
+                SnapshotSegmentKind::Names,
+                SnapshotSegmentKind::Volumes,
+                SnapshotSegmentKind::Metadata,
+            ]
+        );
+
+        let items = decode_snapshot_segment_bytes(
+            segment_set
+                .segment(SnapshotSegmentKind::Items)
+                .expect("items segment exists")
+                .bytes(),
+        )
+        .expect("items segment envelope decodes");
+        assert_eq!(items.payload(), b"");
+
+        let decoded = decode_snapshot_segment_set(
+            segment_set.segments().iter().map(|segment| segment.bytes()),
+            generation,
+            format_version,
+        )
+        .expect("snapshot segment set decodes");
+
+        assert_eq!(decoded.generation(), generation);
+        assert_eq!(decoded.format_version(), format_version);
+        assert_eq!(decoded.names().get(notes).unwrap(), "notes.txt");
+        assert_eq!(decoded.names().get(users).unwrap(), "Users");
+        let decoded_volume = decoded.volumes().get(volume_id).unwrap();
+        assert_eq!(decoded_volume.key().as_str(), "fixture-volume");
+        assert_eq!(decoded_volume.root_path_prefix(), r"C:");
+        assert_eq!(decoded_volume.root_file_key(), FileKey::Ntfs64(5));
+        assert_eq!(decoded.metadata_rows(), metadata_rows.as_slice());
+    }
+
+    #[test]
+    fn snapshot_segment_set_decoder_rejects_required_kind_and_descriptor_errors() {
+        let generation = SnapshotGeneration::new(7);
+        let format_version = SegmentFormatVersion::new(1);
+        let items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            &[],
+        );
+        let names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            format_version,
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        let volumes = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Volumes,
+            generation,
+            format_version,
+            &encode_volume_table_segment_rows(&VolumeTable::new()),
+        );
+        let metadata = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Metadata,
+            generation,
+            format_version,
+            &encode_metadata_segment_rows(&[]).expect("metadata rows encode"),
+        );
+
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![names.as_slice(), volumes.as_slice(), metadata.as_slice()],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::MissingRequiredSegment(SnapshotSegmentKind::Items)
+        );
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![
+                    items.as_slice(),
+                    names.as_slice(),
+                    names.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::DuplicateSegment(SnapshotSegmentKind::Names)
+        );
+
+        let wrong_generation = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            SnapshotGeneration::new(8),
+            format_version,
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![
+                    items.as_slice(),
+                    wrong_generation.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::GenerationMismatch {
+                kind: SnapshotSegmentKind::Names,
+                expected: generation,
+                actual: SnapshotGeneration::new(8),
+            }
+        );
+
+        let wrong_format = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            SegmentFormatVersion::new(2),
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![
+                    items.as_slice(),
+                    wrong_format.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::FormatVersionMismatch {
+                kind: SnapshotSegmentKind::Names,
+                expected: format_version,
+                actual: SegmentFormatVersion::new(2),
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_segment_set_decoder_rejects_items_placeholder_and_row_payload_errors() {
+        let generation = SnapshotGeneration::new(7);
+        let format_version = SegmentFormatVersion::new(1);
+        let items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            b"x",
+        );
+        let names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            format_version,
+            &encode_name_table_segment_rows(&NameTable::new()),
+        );
+        let volumes = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Volumes,
+            generation,
+            format_version,
+            &encode_volume_table_segment_rows(&VolumeTable::new()),
+        );
+        let metadata = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Metadata,
+            generation,
+            format_version,
+            &encode_metadata_segment_rows(&[]).expect("metadata rows encode"),
+        );
+
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![
+                    items.as_slice(),
+                    names.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::UnexpectedItemsPayload {
+                expected: 0,
+                actual: 1,
+            }
+        );
+
+        let malformed_names = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Names,
+            generation,
+            format_version,
+            &[1, 0, 0],
+        );
+        let empty_items = encode_test_snapshot_segment(
+            SnapshotSegmentKind::Items,
+            generation,
+            format_version,
+            &[],
+        );
+        assert_eq!(
+            decode_snapshot_segment_set(
+                vec![
+                    empty_items.as_slice(),
+                    malformed_names.as_slice(),
+                    volumes.as_slice(),
+                    metadata.as_slice(),
+                ],
+                generation,
+                format_version,
+            )
+            .unwrap_err(),
+            SnapshotSegmentSetDecodeError::NameRows(NameTableSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            })
+        );
+    }
+
+    #[test]
     fn name_table_segment_rows_roundtrip_in_deterministic_id_order() {
         let mut names = NameTable::new();
         let notes = names.intern("notes.txt");
@@ -4400,5 +4914,17 @@ mod tests {
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })
+    }
+
+    fn encode_test_snapshot_segment(
+        kind: SnapshotSegmentKind,
+        generation: SnapshotGeneration,
+        format_version: SegmentFormatVersion,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        encode_snapshot_segment_bytes(
+            SnapshotSegmentDescriptor::new(kind, generation, format_version),
+            payload,
+        )
     }
 }

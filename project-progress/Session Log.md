@@ -352,3 +352,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `1afb720` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary, such as item-row segment content serialization or additional pure recovery planning; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 In-Memory Snapshot Segment Set Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `d90d8bf` on `phase00-01-foundation-usn-scaffold`.
+- Scope: pure in-memory snapshot segment set assembly and borrowed validation in `crates/core-model` only.
+- Planned TDD: focused failing `ffinder-core-model` tests first for complete segment set assembly, required segment presence, duplicate rejection, generation/format mismatches, explicit empty items placeholder validation, and row-payload decode errors.
+- Deferred: no serde dependency, filesystem I/O, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing `encode_snapshot_segment_set`, `decode_snapshot_segment_set`, and `SnapshotSegmentSetDecodeError`.
+- Implemented dependency-free in-memory `SnapshotSegmentSet`, owned segment bytes, borrowed decode result, assembly over existing name/volume/metadata row encoders, explicit empty items placeholder, and validation for required/duplicate segments plus generation/format mismatches.
+- Green evidence: focused `snapshot_segment_set` tests passed with 3 tests; full `ffinder-core-model --lib` passed with 43 tests.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: future Phase 02 persistence work remains pre-filesystem until explicitly requested.

@@ -138,6 +138,12 @@ updated: 2026-07-02
   - [x] Verify with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
   - [x] Controller rerun focused metadata-row serialization tests and full Rust verification.
   - [x] Push Phase 02 metadata-row serialization as `1afb720`.
+- [x] Continue Phase 02 with pure in-memory snapshot segment set assembly and validation.
+  - [x] Add focused failing `ffinder-core-model` tests for complete segment set assembly, borrowed decode/validation, required kind checks, descriptor mismatches, and row-payload errors.
+  - [x] Implement dependency-free APIs that wrap existing row payload encoders with `encode_snapshot_segment_bytes` and decode borrowed segment bytes through existing row decoders.
+  - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, and Windows API coupling deferred.
+  - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Commit locally without pushing.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

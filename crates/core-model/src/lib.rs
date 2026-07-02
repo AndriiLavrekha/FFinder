@@ -1176,6 +1176,313 @@ pub enum NameTableSegmentDecodeError {
     },
 }
 
+/// Fixed byte length of the volume-table segment row-count prefix.
+pub const VOLUME_TABLE_SEGMENT_ROW_COUNT_LEN: usize = 4;
+
+/// Fixed byte length of one volume-table row header before variable fields.
+pub const VOLUME_TABLE_SEGMENT_ROW_HEADER_LEN: usize = 4 + 4 + 4 + 1;
+
+const FILE_KEY_TAG_NTFS64: u8 = 1;
+const FILE_KEY_TAG_REFS128: u8 = 2;
+const FILE_KEY_TAG_FILE_ID_128: u8 = 3;
+
+/// Encode volume-table rows into deterministic segment content bytes.
+///
+/// The returned payload contains no segment envelope. It is intended to be
+/// wrapped by `encode_snapshot_segment_bytes` when a full segment buffer is
+/// needed.
+#[must_use]
+pub fn encode_volume_table_segment_rows(volumes: &VolumeTable) -> Vec<u8> {
+    let row_count: u32 = volumes
+        .records
+        .len()
+        .try_into()
+        .expect("volume table row count must fit in u32");
+    let byte_len = VOLUME_TABLE_SEGMENT_ROW_COUNT_LEN
+        + volumes
+            .records
+            .iter()
+            .map(|record| {
+                VOLUME_TABLE_SEGMENT_ROW_HEADER_LEN
+                    + record.key().as_str().len()
+                    + record.root_path_prefix().len()
+                    + file_key_byte_len(record.root_file_key())
+            })
+            .sum::<usize>();
+    let mut bytes = Vec::with_capacity(byte_len);
+
+    bytes.extend_from_slice(&row_count.to_le_bytes());
+    for (index, record) in volumes.records.iter().enumerate() {
+        let volume_id: u32 = (index + 1)
+            .try_into()
+            .expect("volume table row id must fit in u32");
+        let volume_key_len: u32 = record
+            .key()
+            .as_str()
+            .len()
+            .try_into()
+            .expect("volume key byte length must fit in u32");
+        let root_path_prefix_len: u32 = record
+            .root_path_prefix()
+            .len()
+            .try_into()
+            .expect("root path prefix byte length must fit in u32");
+
+        bytes.extend_from_slice(&volume_id.to_le_bytes());
+        bytes.extend_from_slice(&volume_key_len.to_le_bytes());
+        bytes.extend_from_slice(&root_path_prefix_len.to_le_bytes());
+        bytes.push(file_key_tag(record.root_file_key()));
+        bytes.extend_from_slice(record.key().as_str().as_bytes());
+        bytes.extend_from_slice(record.root_path_prefix().as_bytes());
+        write_file_key_bytes(record.root_file_key(), &mut bytes);
+    }
+
+    bytes
+}
+
+/// Decode volume-table rows from deterministic segment content bytes.
+pub fn decode_volume_table_segment_rows(
+    bytes: &[u8],
+) -> Result<VolumeTable, VolumeTableSegmentDecodeError> {
+    if bytes.len() < VOLUME_TABLE_SEGMENT_ROW_COUNT_LEN {
+        return Err(VolumeTableSegmentDecodeError::HeaderTooShort {
+            expected: VOLUME_TABLE_SEGMENT_ROW_COUNT_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let row_count = u32::from_le_bytes(bytes[0..4].try_into().expect("fixed u32 byte range"));
+    let mut offset = VOLUME_TABLE_SEGMENT_ROW_COUNT_LEN;
+    let mut volumes = VolumeTable::new();
+
+    for row_index in 0..row_count as usize {
+        let expected = VolumeId::new(
+            (row_index + 1)
+                .try_into()
+                .expect("decoded volume table row id must fit in u32"),
+        );
+        if bytes.len().saturating_sub(offset) < VOLUME_TABLE_SEGMENT_ROW_HEADER_LEN {
+            return Err(VolumeTableSegmentDecodeError::RowHeaderTooShort {
+                volume_id: expected,
+                expected: VOLUME_TABLE_SEGMENT_ROW_HEADER_LEN,
+                actual: bytes.len().saturating_sub(offset),
+            });
+        }
+
+        let actual = VolumeId::new(read_volume_row_u32(bytes, offset));
+        offset += 4;
+        if actual != expected {
+            return Err(VolumeTableSegmentDecodeError::NonSequentialVolumeId { expected, actual });
+        }
+
+        let volume_key_len = read_volume_row_u32(bytes, offset) as usize;
+        offset += 4;
+        let root_path_prefix_len = read_volume_row_u32(bytes, offset) as usize;
+        offset += 4;
+        let tag = bytes[offset];
+        offset += 1;
+
+        if file_key_len_for_tag(tag).is_none() {
+            return Err(VolumeTableSegmentDecodeError::UnknownFileKeyTag {
+                volume_id: expected,
+                tag,
+            });
+        }
+
+        let volume_key_bytes =
+            read_volume_variable_field(bytes, offset, expected, volume_key_len, true)?;
+        offset += volume_key_len;
+        let volume_key = std::str::from_utf8(volume_key_bytes)
+            .map_err(|_| VolumeTableSegmentDecodeError::InvalidUtf8VolumeKey(expected))?;
+
+        let root_path_prefix_bytes =
+            read_volume_variable_field(bytes, offset, expected, root_path_prefix_len, false)?;
+        offset += root_path_prefix_len;
+        let root_path_prefix = std::str::from_utf8(root_path_prefix_bytes)
+            .map_err(|_| VolumeTableSegmentDecodeError::InvalidUtf8RootPathPrefix(expected))?;
+
+        let (root_file_key, file_key_len) = read_file_key_bytes(bytes, offset, expected, tag)?;
+        offset += file_key_len;
+
+        let interned = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new(volume_key),
+                root_path_prefix,
+                root_file_key,
+            ))
+            .expect("volume table decode inserts owned rows");
+        if interned != expected {
+            return Err(VolumeTableSegmentDecodeError::DuplicateVolumeKey {
+                volume_id: expected,
+                existing: interned,
+            });
+        }
+    }
+
+    if offset != bytes.len() {
+        return Err(VolumeTableSegmentDecodeError::TrailingBytes {
+            expected_end: offset,
+            actual_len: bytes.len(),
+        });
+    }
+
+    Ok(volumes)
+}
+
+const fn file_key_tag(file_key: FileKey) -> u8 {
+    match file_key {
+        FileKey::Ntfs64(_) => FILE_KEY_TAG_NTFS64,
+        FileKey::Refs128(_) => FILE_KEY_TAG_REFS128,
+        FileKey::FileId128(_) => FILE_KEY_TAG_FILE_ID_128,
+    }
+}
+
+const fn file_key_byte_len(file_key: FileKey) -> usize {
+    match file_key {
+        FileKey::Ntfs64(_) => 8,
+        FileKey::Refs128(_) | FileKey::FileId128(_) => 16,
+    }
+}
+
+const fn file_key_len_for_tag(tag: u8) -> Option<usize> {
+    match tag {
+        FILE_KEY_TAG_NTFS64 => Some(8),
+        FILE_KEY_TAG_REFS128 | FILE_KEY_TAG_FILE_ID_128 => Some(16),
+        _ => None,
+    }
+}
+
+fn write_file_key_bytes(file_key: FileKey, bytes: &mut Vec<u8>) {
+    match file_key {
+        FileKey::Ntfs64(value) => bytes.extend_from_slice(&value.to_le_bytes()),
+        FileKey::Refs128(value) => bytes.extend_from_slice(&value.to_le_bytes()),
+        FileKey::FileId128(value) => bytes.extend_from_slice(&value),
+    }
+}
+
+fn read_volume_row_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(
+        bytes[offset..offset + 4]
+            .try_into()
+            .expect("fixed u32 byte range"),
+    )
+}
+
+fn read_volume_variable_field(
+    bytes: &[u8],
+    offset: usize,
+    volume_id: VolumeId,
+    expected_len: usize,
+    is_volume_key: bool,
+) -> Result<&[u8], VolumeTableSegmentDecodeError> {
+    let actual = bytes.len().saturating_sub(offset);
+    if actual < expected_len {
+        return if is_volume_key {
+            Err(VolumeTableSegmentDecodeError::TruncatedVolumeKey {
+                volume_id,
+                expected: expected_len,
+                actual,
+            })
+        } else {
+            Err(VolumeTableSegmentDecodeError::TruncatedRootPathPrefix {
+                volume_id,
+                expected: expected_len,
+                actual,
+            })
+        };
+    }
+
+    Ok(&bytes[offset..offset + expected_len])
+}
+
+fn read_file_key_bytes(
+    bytes: &[u8],
+    offset: usize,
+    volume_id: VolumeId,
+    tag: u8,
+) -> Result<(FileKey, usize), VolumeTableSegmentDecodeError> {
+    let expected = file_key_len_for_tag(tag)
+        .ok_or(VolumeTableSegmentDecodeError::UnknownFileKeyTag { volume_id, tag })?;
+    let actual = bytes.len().saturating_sub(offset);
+    if actual < expected {
+        return Err(VolumeTableSegmentDecodeError::TruncatedFileKey {
+            volume_id,
+            tag,
+            expected,
+            actual,
+        });
+    }
+
+    let file_key = match tag {
+        FILE_KEY_TAG_NTFS64 => FileKey::Ntfs64(u64::from_le_bytes(
+            bytes[offset..offset + 8]
+                .try_into()
+                .expect("fixed u64 byte range"),
+        )),
+        FILE_KEY_TAG_REFS128 => FileKey::Refs128(u128::from_le_bytes(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed u128 byte range"),
+        )),
+        FILE_KEY_TAG_FILE_ID_128 => FileKey::FileId128(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed 128-bit file id byte range"),
+        ),
+        _ => unreachable!("unknown file key tags are rejected before decoding"),
+    };
+
+    Ok((file_key, expected))
+}
+
+/// Volume-table segment content parsing or validation failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VolumeTableSegmentDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    RowHeaderTooShort {
+        volume_id: VolumeId,
+        expected: usize,
+        actual: usize,
+    },
+    NonSequentialVolumeId {
+        expected: VolumeId,
+        actual: VolumeId,
+    },
+    TruncatedVolumeKey {
+        volume_id: VolumeId,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8VolumeKey(VolumeId),
+    TruncatedRootPathPrefix {
+        volume_id: VolumeId,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8RootPathPrefix(VolumeId),
+    UnknownFileKeyTag {
+        volume_id: VolumeId,
+        tag: u8,
+    },
+    TruncatedFileKey {
+        volume_id: VolumeId,
+        tag: u8,
+        expected: usize,
+        actual: usize,
+    },
+    DuplicateVolumeKey {
+        volume_id: VolumeId,
+        existing: VolumeId,
+    },
+    TrailingBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
 /// Manifest entry for one segment. The logical name is not opened here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotManifestSegment {
@@ -2859,6 +3166,201 @@ mod tests {
     }
 
     #[test]
+    fn volume_table_segment_rows_roundtrip_in_deterministic_id_order() {
+        let mut volumes = VolumeTable::new();
+        let ntfs = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("volume-ntfs"),
+                r"C:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        let refs = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("volume-refs"),
+                r"R:\",
+                FileKey::Refs128(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00),
+            ))
+            .unwrap();
+        let file_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("volume-fileid"),
+                r"F:",
+                FileKey::FileId128([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+            ))
+            .unwrap();
+        let duplicate = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("volume-ntfs"),
+                r"C:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+
+        let rows = encode_volume_table_segment_rows(&volumes);
+
+        assert_eq!(duplicate, ntfs);
+        assert_eq!(ntfs, VolumeId::new(1));
+        assert_eq!(refs, VolumeId::new(2));
+        assert_eq!(file_id, VolumeId::new(3));
+        assert_eq!(rows[0..4], 3_u32.to_le_bytes());
+
+        let decoded = decode_volume_table_segment_rows(&rows).expect("volume rows decode");
+        let ntfs_record = decoded.get(ntfs).unwrap();
+        assert_eq!(ntfs_record.key().as_str(), "volume-ntfs");
+        assert_eq!(ntfs_record.root_path_prefix(), r"C:");
+        assert_eq!(ntfs_record.root_file_key(), FileKey::Ntfs64(5));
+        let refs_record = decoded.get(refs).unwrap();
+        assert_eq!(refs_record.key().as_str(), "volume-refs");
+        assert_eq!(refs_record.root_path_prefix(), r"R:\");
+        assert_eq!(
+            refs_record.root_file_key(),
+            FileKey::Refs128(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00)
+        );
+        let file_id_record = decoded.get(file_id).unwrap();
+        assert_eq!(file_id_record.key().as_str(), "volume-fileid");
+        assert_eq!(file_id_record.root_path_prefix(), r"F:");
+        assert_eq!(
+            file_id_record.root_file_key(),
+            FileKey::FileId128([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        );
+    }
+
+    #[test]
+    fn volume_table_segment_rows_reject_malformed_buffers() {
+        assert_eq!(
+            decode_volume_table_segment_rows(&[1, 0, 0]).unwrap_err(),
+            VolumeTableSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            }
+        );
+
+        let mut non_sequential = encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        non_sequential[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(
+            decode_volume_table_segment_rows(&non_sequential).unwrap_err(),
+            VolumeTableSegmentDecodeError::NonSequentialVolumeId {
+                expected: VolumeId::new(1),
+                actual: VolumeId::new(2),
+            }
+        );
+
+        let truncated_row_header = vec![1, 0, 0, 0, 1, 0, 0, 0, 6];
+        assert_eq!(
+            decode_volume_table_segment_rows(&truncated_row_header).unwrap_err(),
+            VolumeTableSegmentDecodeError::RowHeaderTooShort {
+                volume_id: VolumeId::new(1),
+                expected: 13,
+                actual: 5,
+            }
+        );
+
+        let mut truncated_volume_key =
+            encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        truncated_volume_key.truncate(4 + 13 + 2);
+        assert_eq!(
+            decode_volume_table_segment_rows(&truncated_volume_key).unwrap_err(),
+            VolumeTableSegmentDecodeError::TruncatedVolumeKey {
+                volume_id: VolumeId::new(1),
+                expected: 5,
+                actual: 2,
+            }
+        );
+
+        let mut invalid_volume_key_utf8 =
+            encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        let volume_key_start = 4 + 13;
+        invalid_volume_key_utf8[volume_key_start] = 0xff;
+        assert_eq!(
+            decode_volume_table_segment_rows(&invalid_volume_key_utf8).unwrap_err(),
+            VolumeTableSegmentDecodeError::InvalidUtf8VolumeKey(VolumeId::new(1))
+        );
+
+        let mut truncated_root_prefix =
+            encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        truncated_root_prefix.truncate(4 + 13 + "vol-a".len() + 1);
+        assert_eq!(
+            decode_volume_table_segment_rows(&truncated_root_prefix).unwrap_err(),
+            VolumeTableSegmentDecodeError::TruncatedRootPathPrefix {
+                volume_id: VolumeId::new(1),
+                expected: 2,
+                actual: 1,
+            }
+        );
+
+        let mut invalid_root_prefix_utf8 =
+            encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        let root_prefix_start = 4 + 13 + "vol-a".len();
+        invalid_root_prefix_utf8[root_prefix_start] = 0xff;
+        assert_eq!(
+            decode_volume_table_segment_rows(&invalid_root_prefix_utf8).unwrap_err(),
+            VolumeTableSegmentDecodeError::InvalidUtf8RootPathPrefix(VolumeId::new(1))
+        );
+
+        let mut unknown_file_key_tag =
+            encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        unknown_file_key_tag[4 + 12] = 99;
+        assert_eq!(
+            decode_volume_table_segment_rows(&unknown_file_key_tag).unwrap_err(),
+            VolumeTableSegmentDecodeError::UnknownFileKeyTag {
+                volume_id: VolumeId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut truncated_file_key = encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        truncated_file_key.pop();
+        assert_eq!(
+            decode_volume_table_segment_rows(&truncated_file_key).unwrap_err(),
+            VolumeTableSegmentDecodeError::TruncatedFileKey {
+                volume_id: VolumeId::new(1),
+                tag: 1,
+                expected: 8,
+                actual: 7,
+            }
+        );
+
+        let mut duplicate_key = encode_volume_table_segment_rows(&{
+            let mut volumes = VolumeTable::new();
+            volumes
+                .intern(VolumeRecord::new(
+                    VolumeKey::new("vol-a"),
+                    r"C:",
+                    FileKey::Ntfs64(5),
+                ))
+                .unwrap();
+            volumes
+                .intern(VolumeRecord::new(
+                    VolumeKey::new("vol-b"),
+                    r"D:",
+                    FileKey::Ntfs64(6),
+                ))
+                .unwrap();
+            volumes
+        });
+        let second_key_start = 4 + 13 + "vol-a".len() + "C:".len() + 8 + 13;
+        duplicate_key[second_key_start..second_key_start + "vol-a".len()].copy_from_slice(b"vol-a");
+        assert_eq!(
+            decode_volume_table_segment_rows(&duplicate_key).unwrap_err(),
+            VolumeTableSegmentDecodeError::DuplicateVolumeKey {
+                volume_id: VolumeId::new(2),
+                existing: VolumeId::new(1),
+            }
+        );
+
+        let mut trailing = encode_volume_table_segment_rows(&single_ntfs_volume_table());
+        trailing.push(0);
+        assert_eq!(
+            decode_volume_table_segment_rows(&trailing).unwrap_err(),
+            VolumeTableSegmentDecodeError::TrailingBytes {
+                expected_end: trailing.len() - 1,
+                actual_len: trailing.len(),
+            }
+        );
+    }
+
+    #[test]
     fn manifest_exposes_segments_in_deterministic_serialization_order() {
         let manifest = manifest_with_segments(
             SnapshotSchemaVersion::new(1),
@@ -3218,5 +3720,17 @@ mod tests {
             ),
             logical_name,
         )
+    }
+
+    fn single_ntfs_volume_table() -> VolumeTable {
+        let mut volumes = VolumeTable::new();
+        volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("vol-a"),
+                r"C:",
+                FileKey::Ntfs64(5),
+            ))
+            .unwrap();
+        volumes
     }
 }

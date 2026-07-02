@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory name-table row serialization verified by controller and pushed
+last_milestone: Phase 02 in-memory volume-table row serialization verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -32,21 +32,23 @@ Commit `d54f64a` continues Phase 02 with pure in-memory WAL/update-log modeling 
 
 Commit `3df2db2` adds dependency-free name-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic name rows as `u32` row count followed by ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes, and decodes them back into a `NameTable` with explicit malformed-row errors. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
 
+The current local checkpoint adds dependency-free volume-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic volume rows as `u32` row count followed by ordered row ids, UTF-8 volume key string, UTF-8 root path prefix, and tagged fixed-size root `FileKey` bytes for current `Ntfs64`, `Refs128`, and `FileId128` variants. Decode rebuilds a `VolumeTable` and reports malformed-row errors for short headers, non-sequential volume ids, invalid UTF-8 strings, unknown file-key tags, truncated fixed/variable fields, duplicate volume keys, and trailing bytes. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
+
 ## Current State
 
 The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is complete. The first conservative Phase 01 scaffold compiles and is covered by focused tests.
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory name-table row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_name_table_segment_rows`, `decode_name_table_segment_rows`, and `NameTableSegmentDecodeError`. Controller verification after commit `3df2db2` passed: focused `ffinder-core-model` passed with 36 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `3df2db2` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Continued Phase 02 with TDD by adding pure in-memory volume-table row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_volume_table_segment_rows`, `decode_volume_table_segment_rows`, and `VolumeTableSegmentDecodeError`. Green evidence: focused `ffinder-core-model` volume-table segment tests passed with 2 tests, and full `ffinder-core-model --lib` passed with 38 tests. Final verification passed: `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as volume-row or metadata-row segment content serialization over in-memory buffers, or additional pure recovery planning. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as metadata-row or item-row segment content serialization over in-memory buffers, or additional pure recovery planning. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: additional row-level segment content serialization beyond name-table rows, filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: additional row-level segment content serialization beyond name and volume rows, filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -165,6 +167,9 @@ Phase 02 persistence work remains: additional row-level segment content serializ
 - [x] Verified the name-row serialization slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused name-row serialization tests and full Rust verification.
 - [x] Pushed Phase 02 name-row serialization as `3df2db2`.
+- [x] Added pure Phase 02 in-memory volume-table row content serialization in `crates/core-model`.
+- [x] Covered deterministic row ordering, current `FileKey` variant tags, decode roundtrip, and malformed row errors.
+- [x] Verified the volume-row serialization slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

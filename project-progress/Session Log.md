@@ -321,3 +321,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `3df2db2` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary, such as volume-row or metadata-row segment content serialization; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Volume Row Serialization Kickoff
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` after pushed checkpoint `f840815`.
+- Scope: dependency-free row-level volume-table segment content serialization over `Vec<u8>` and `&[u8]` only, suitable for wrapping in the existing segment byte codec.
+- Planned TDD: focused failing `ffinder-core-model` tests first for deterministic row ordering, all current `FileKey` variants, and malformed row errors including short headers, non-sequential ids, invalid UTF-8, unknown file-key tags, truncation, duplicates, and trailing bytes.
+- Deferred: no serde dependency, filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing `encode_volume_table_segment_rows`, `decode_volume_table_segment_rows`, and `VolumeTableSegmentDecodeError`.
+- Implemented deterministic volume-row payloads: `u32` row count, ordered `u32` volume id, `u32` volume key byte length, `u32` root prefix byte length, `u8` file-key tag, UTF-8 volume key bytes, UTF-8 root prefix bytes, and fixed root file-key bytes.
+- Green evidence: focused `ffinder-core-model` volume-table segment tests passed with 2 tests; full `ffinder-core-model --lib` passed with 38 tests.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 with another explicit persistence boundary, such as metadata-row or item-row segment content serialization; disk I/O remains deferred.

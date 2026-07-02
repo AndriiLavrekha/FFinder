@@ -348,4 +348,7 @@ updated: 2026-07-02
 - Decode returns owned `ItemMetadata` rows and rejects short headers, non-sequential item ids, invalid kind/lifecycle tags, unknown file-key tags, invalid parent presence/tag combinations, truncated file keys/parent keys/names, invalid UTF-8 names, and trailing bytes.
 - Verification note: first full `scripts/verify-rust.ps1` run failed on clippy `too_many_arguments` in a test helper; fixed by changing the test helper to accept `ItemMetadataInput`.
 - Final verification passed: focused metadata-row tests passed, full `ffinder-core-model --lib` passed with 40 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `1afb720`: `ffinder-core-model` passed with 40 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `1afb720` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary, such as item-row segment content serialization or additional pure recovery planning; disk I/O remains deferred.

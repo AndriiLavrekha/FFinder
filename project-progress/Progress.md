@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory volume-table row serialization verified by controller and pushed
+last_milestone: Phase 02 in-memory metadata-row serialization verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -34,7 +34,7 @@ Commit `3df2db2` adds dependency-free name-table row content serialization over 
 
 Commit `414dd3f` adds dependency-free volume-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic volume rows as `u32` row count followed by ordered row ids, UTF-8 volume key string, UTF-8 root path prefix, and tagged fixed-size root `FileKey` bytes for current `Ntfs64`, `Refs128`, and `FileId128` variants. Decode rebuilds a `VolumeTable` and reports malformed-row errors for short headers, non-sequential volume ids, invalid UTF-8 strings, unknown file-key tags, truncated fixed/variable fields, duplicate volume keys, and trailing bytes. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
 
-The current Phase 02 slice adds dependency-free metadata-row segment content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic dense `ItemId` rows from current `ItemMetadata` fields: item id, volume id, file key, optional parent file key, UTF-8 name, kind, size, attributes, and lifecycle. Decode returns owned `ItemMetadata` rows and reports malformed-row errors for short headers, non-sequential item ids, invalid item kind/lifecycle tags, unknown file-key tags, invalid parent presence/tag combinations, truncated file keys/parent keys/names, invalid UTF-8 names, and trailing bytes. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
+Commit `1afb720` adds dependency-free metadata-row segment content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic dense `ItemId` rows from current `ItemMetadata` fields: item id, volume id, file key, optional parent file key, UTF-8 name, kind, size, attributes, and lifecycle. Decode returns owned `ItemMetadata` rows and reports malformed-row errors for short headers, non-sequential item ids, invalid item kind/lifecycle tags, unknown file-key tags, invalid parent presence/tag combinations, truncated file keys/parent keys/names, invalid UTF-8 names, and trailing bytes. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
 
 ## Current State
 
@@ -42,7 +42,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory metadata-row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_metadata_segment_rows`, `decode_metadata_segment_rows`, metadata row constants, and `MetadataSegmentDecodeError`. Green/final verification passed: focused metadata-row tests passed, full `ffinder-core-model --lib` passed with 40 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Continued Phase 02 with TDD by adding pure in-memory metadata-row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_metadata_segment_rows`, `decode_metadata_segment_rows`, metadata row constants, and `MetadataSegmentDecodeError`. Controller verification after commit `1afb720` passed: focused `ffinder-core-model` passed with 40 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `1afb720` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -177,6 +177,8 @@ Phase 02 persistence work remains: additional row-level segment content serializ
 - [x] Added pure Phase 02 in-memory metadata-row content serialization in `crates/core-model`.
 - [x] Covered deterministic dense `ItemId` ordering, current `ItemMetadata` fields, file-key and parent-file-key tags, enum tags, malformed row errors, invalid UTF-8, and trailing bytes.
 - [x] Verified the metadata-row serialization slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused metadata-row serialization tests and full Rust verification.
+- [x] Pushed Phase 02 metadata-row serialization as `1afb720`.
 
 ## Blockers
 

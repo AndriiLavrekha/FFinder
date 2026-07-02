@@ -74,6 +74,20 @@ impl SnapshotStore {
         &self,
         generation: SnapshotGeneration,
     ) -> Result<(), SnapshotStoreError> {
+        self.publish_current_generation_pointer_with_replacer(
+            generation,
+            rename_current_generation_pointer,
+        )
+    }
+
+    fn publish_current_generation_pointer_with_replacer<F>(
+        &self,
+        generation: SnapshotGeneration,
+        replace_pointer: F,
+    ) -> Result<(), SnapshotStoreError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), SnapshotStoreError>,
+    {
         let snapshots_dir = self.root.join("snapshots");
         let generation_dir = snapshots_dir.join(generation_dir_name(generation));
         if !generation_dir.is_dir() {
@@ -91,7 +105,7 @@ impl SnapshotStore {
         let pointer_path = current_generation_pointer_path(&snapshots_dir);
         let temp_path = self.current_generation_pointer_temp_path(&snapshots_dir, generation);
         let result = write_current_generation_pointer(&temp_path, generation)
-            .and_then(|()| rename_current_generation_pointer(&temp_path, &pointer_path));
+            .and_then(|()| replace_pointer(&temp_path, &pointer_path));
         if result.is_err() {
             let _ = fs::remove_file(&temp_path);
         }
@@ -321,23 +335,72 @@ fn rename_current_generation_pointer(
     temp_path: &Path,
     pointer_path: &Path,
 ) -> Result<(), SnapshotStoreError> {
-    match fs::rename(temp_path, pointer_path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            fs::remove_file(pointer_path).map_err(|error| SnapshotStoreError::Io {
-                operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
-                kind: error.kind(),
-            })?;
-            fs::rename(temp_path, pointer_path).map_err(|error| SnapshotStoreError::Io {
-                operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
-                kind: error.kind(),
-            })
-        }
-        Err(error) => Err(SnapshotStoreError::Io {
+    replace_current_generation_pointer(temp_path, pointer_path).map_err(|error| {
+        SnapshotStoreError::Io {
             operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
             kind: error.kind(),
-        }),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> io::Result<()> {
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
     }
+
+    let temp_metadata = fs::metadata(temp_path)?;
+    if !temp_metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "current-generation temp pointer must be a file",
+        ));
+    }
+
+    let existing_file_name = null_terminated_wide_path(temp_path)?;
+    let new_file_name = null_terminated_wide_path(pointer_path)?;
+
+    // This narrow Windows FFI exists solely to replace the current pointer
+    // without a remove-before-rename crash window.
+    let replaced = unsafe {
+        MoveFileExW(
+            existing_file_name.as_ptr(),
+            new_file_name.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+    };
+    if replaced == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> io::Result<()> {
+    fs::rename(temp_path, pointer_path)
+}
+
+#[cfg(windows)]
+fn null_terminated_wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains an interior NUL",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
 }
 
 fn parse_current_generation_pointer(
@@ -628,6 +691,74 @@ mod tests {
             "generation=48\n"
         );
         assert_no_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn pointer_failed_publish_replacement_keeps_existing_pointer_and_removes_temp() {
+        let root = unique_test_root("pointer_failed_publish_replacement");
+        create_generation_dir(&root, 47);
+        create_generation_dir(&root, 48);
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(47))
+            .expect("first pointer publish succeeds");
+
+        let err = store
+            .publish_current_generation_pointer_with_replacer(
+                SnapshotGeneration::new(48),
+                |_, _| {
+                    Err(SnapshotStoreError::Io {
+                        operation: super::SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+                        kind: std::io::ErrorKind::PermissionDenied,
+                    })
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+                kind: std::io::ErrorKind::PermissionDenied,
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("current"))
+                .expect("existing pointer remains readable"),
+            "generation=47\n"
+        );
+        assert_no_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pointer_failed_replacement_keeps_existing_pointer() {
+        let root = unique_test_root("pointer_failed_replacement_keeps_existing");
+        let snapshots_dir = root.join("snapshots");
+        fs::create_dir_all(&snapshots_dir).expect("snapshots directory exists");
+        let pointer_path = snapshots_dir.join("current");
+        let temp_path = snapshots_dir.join(".current-generation-invalid-temp");
+        fs::write(&pointer_path, "generation=47\n").expect("existing pointer writes");
+        fs::create_dir(&temp_path).expect("invalid temp path exists");
+
+        let err = super::rename_current_generation_pointer(&temp_path, &pointer_path).unwrap_err();
+
+        assert!(matches!(
+            err,
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+                ..
+            }
+        ));
+        assert_eq!(
+            fs::read_to_string(&pointer_path).expect("existing pointer remains readable"),
+            "generation=47\n"
+        );
+        assert!(temp_path.is_dir());
 
         remove_test_root(&root);
     }

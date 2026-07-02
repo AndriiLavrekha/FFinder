@@ -1,0 +1,493 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ffinder_core_model::{
+    SnapshotGeneration, SnapshotManifest, SnapshotManifestSegmentValidationError,
+    SnapshotSchemaVersion, SnapshotSegmentKind, decode_snapshot_segment_bytes,
+    validate_snapshot_manifest_segments,
+};
+
+static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Filesystem-backed snapshot generation publisher.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotStore {
+    root: PathBuf,
+}
+
+impl SnapshotStore {
+    #[must_use]
+    pub fn new(root: impl AsRef<Path>) -> Self {
+        Self {
+            root: root.as_ref().to_path_buf(),
+        }
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn publish_snapshot_generation<'a, I>(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+        segments: I,
+    ) -> Result<PublishedSnapshotGeneration, SnapshotStoreError>
+    where
+        I: IntoIterator<Item = &'a [u8]>,
+    {
+        let segments = segments.into_iter().collect::<Vec<_>>();
+        validate_snapshot_manifest_segments(manifest, expected_schema, segments.iter().copied())
+            .map_err(SnapshotStoreError::ManifestSegments)?;
+
+        for segment in manifest.segments() {
+            validate_logical_name(segment.descriptor().kind(), segment.logical_name())?;
+        }
+
+        let snapshots_dir = self.root.join("snapshots");
+        let final_dir = snapshots_dir.join(generation_dir_name(manifest.generation()));
+        if final_dir.exists() {
+            return Err(SnapshotStoreError::GenerationAlreadyExists {
+                generation: manifest.generation(),
+                path: final_dir,
+            });
+        }
+
+        fs::create_dir_all(&snapshots_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateSnapshotsDirectory,
+            kind: error.kind(),
+        })?;
+
+        let staging_dir = self.create_staging_dir(&snapshots_dir, manifest.generation())?;
+        let result = self.write_and_publish(manifest, &segments, &staging_dir, &final_dir);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging_dir);
+        }
+        result
+    }
+
+    fn create_staging_dir(
+        &self,
+        snapshots_dir: &Path,
+        generation: SnapshotGeneration,
+    ) -> Result<PathBuf, SnapshotStoreError> {
+        for _ in 0..16 {
+            let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
+            let staging_dir = snapshots_dir.join(format!(
+                ".staging-generation-{}-{}-{id}",
+                generation.get(),
+                std::process::id()
+            ));
+            match fs::create_dir(&staging_dir) {
+                Ok(()) => return Ok(staging_dir),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(SnapshotStoreError::Io {
+                        operation: SnapshotStoreIoOperation::CreateStagingDirectory,
+                        kind: error.kind(),
+                    });
+                }
+            }
+        }
+
+        Err(SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateStagingDirectory,
+            kind: io::ErrorKind::AlreadyExists,
+        })
+    }
+
+    fn write_and_publish(
+        &self,
+        manifest: &SnapshotManifest,
+        segments: &[&[u8]],
+        staging_dir: &Path,
+        final_dir: &Path,
+    ) -> Result<PublishedSnapshotGeneration, SnapshotStoreError> {
+        let mut bytes_by_kind = HashMap::new();
+        for bytes in segments {
+            let decoded = decode_snapshot_segment_bytes(bytes).map_err(|error| {
+                SnapshotStoreError::ManifestSegments(
+                    SnapshotManifestSegmentValidationError::SegmentBytes(error),
+                )
+            })?;
+            bytes_by_kind.insert(decoded.envelope().descriptor().kind(), *bytes);
+        }
+
+        for segment in manifest.segments_in_deterministic_order() {
+            let kind = segment.descriptor().kind();
+            let bytes =
+                bytes_by_kind
+                    .get(&kind)
+                    .copied()
+                    .ok_or(SnapshotStoreError::ManifestSegments(
+                        SnapshotManifestSegmentValidationError::MissingSegmentBytes(kind),
+                    ))?;
+            fs::write(staging_dir.join(segment.logical_name()), bytes).map_err(|error| {
+                SnapshotStoreError::Io {
+                    operation: SnapshotStoreIoOperation::WriteSegment,
+                    kind: error.kind(),
+                }
+            })?;
+        }
+
+        fs::rename(staging_dir, final_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::PublishGenerationDirectory,
+            kind: error.kind(),
+        })?;
+
+        Ok(PublishedSnapshotGeneration {
+            generation: manifest.generation(),
+            path: final_dir.to_path_buf(),
+        })
+    }
+}
+
+/// Published generation identity returned after a successful directory rename.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedSnapshotGeneration {
+    generation: SnapshotGeneration,
+    path: PathBuf,
+}
+
+impl PublishedSnapshotGeneration {
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Filesystem snapshot publishing failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotStoreError {
+    ManifestSegments(SnapshotManifestSegmentValidationError),
+    UnsafeLogicalName {
+        kind: SnapshotSegmentKind,
+        logical_name: String,
+    },
+    GenerationAlreadyExists {
+        generation: SnapshotGeneration,
+        path: PathBuf,
+    },
+    Io {
+        operation: SnapshotStoreIoOperation,
+        kind: io::ErrorKind,
+    },
+}
+
+/// Filesystem operation categories used in `SnapshotStoreError::Io`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotStoreIoOperation {
+    CreateSnapshotsDirectory,
+    CreateStagingDirectory,
+    WriteSegment,
+    PublishGenerationDirectory,
+}
+
+fn validate_logical_name(
+    kind: SnapshotSegmentKind,
+    logical_name: &str,
+) -> Result<(), SnapshotStoreError> {
+    let valid = !logical_name.is_empty()
+        && !logical_name.contains('/')
+        && !logical_name.contains('\\')
+        && !Path::new(logical_name).is_absolute()
+        && matches!(
+            only_component(logical_name),
+            Some(Component::Normal(component)) if component == logical_name
+        );
+
+    if valid {
+        Ok(())
+    } else {
+        Err(SnapshotStoreError::UnsafeLogicalName {
+            kind,
+            logical_name: logical_name.to_string(),
+        })
+    }
+}
+
+fn only_component(path: &str) -> Option<Component<'_>> {
+    let mut components = Path::new(path).components();
+    let component = components.next()?;
+    if components.next().is_none() {
+        Some(component)
+    } else {
+        None
+    }
+}
+
+fn generation_dir_name(generation: SnapshotGeneration) -> String {
+    format!("generation-{}", generation.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use ffinder_core_model::{
+        FileIdentity, FileKey, ItemId, ItemKind, ItemLifecycle, ItemMetadata, ItemMetadataInput,
+        ItemRecord, NameTable, SegmentFormatVersion, SnapshotGeneration, SnapshotManifest,
+        SnapshotManifestSegment, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
+        SnapshotSegmentDescriptor, SnapshotSegmentKind, VolumeKey, VolumeRecord, VolumeTable,
+        encode_snapshot_segment_set,
+    };
+
+    use super::{SnapshotStore, SnapshotStoreError};
+
+    #[test]
+    fn publishes_valid_manifest_segments_to_generation_directory_with_exact_bytes() {
+        let root = unique_test_root("publishes_valid_manifest_segments");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            41,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+
+        let published = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+
+        assert_eq!(published.generation(), SnapshotGeneration::new(41));
+        assert_eq!(
+            published.path(),
+            root.join("snapshots").join("generation-41").as_path()
+        );
+        for (logical_name, bytes) in [
+            ("items.bin", &segments[0]),
+            ("names.bin", &segments[1]),
+            ("volumes.bin", &segments[2]),
+            ("metadata.bin", &segments[3]),
+        ] {
+            assert_eq!(
+                fs::read(published.path().join(logical_name)).expect("segment file exists"),
+                *bytes
+            );
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn rejects_unsafe_logical_names_before_writing_final_output() {
+        let root = unique_test_root("rejects_unsafe_logical_names");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            42,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "..\\names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UnsafeLogicalName {
+                kind: SnapshotSegmentKind::Names,
+                logical_name: "..\\names.bin".to_string(),
+            }
+        );
+        assert!(!root.join("snapshots").join("generation-42").exists());
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn propagates_manifest_segment_validation_errors_without_publishing_final_output() {
+        let root = unique_test_root("propagates_manifest_segment_validation_errors");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            43,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments[0..3].iter().map(Vec::as_slice),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::ManifestSegments(
+                SnapshotManifestSegmentValidationError::MissingSegmentBytes(
+                    SnapshotSegmentKind::Metadata,
+                ),
+            )
+        );
+        assert!(!root.join("snapshots").join("generation-43").exists());
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn rejects_publishing_over_existing_generation_directory() {
+        let root = unique_test_root("rejects_existing_generation_directory");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            44,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let final_dir = root.join("snapshots").join("generation-44");
+        fs::create_dir_all(&final_dir).expect("existing generation directory");
+        fs::write(final_dir.join("keep.txt"), b"keep").expect("existing sentinel");
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::GenerationAlreadyExists {
+                generation: SnapshotGeneration::new(44),
+                path: final_dir.clone(),
+            }
+        );
+        assert_eq!(
+            fs::read(final_dir.join("keep.txt")).expect("sentinel remains"),
+            b"keep"
+        );
+
+        remove_test_root(&root);
+    }
+
+    fn fixture_manifest_and_segments(
+        expected_schema: SnapshotSchemaVersion,
+        generation: u64,
+        logical_names: [(SnapshotSegmentKind, &str); 4],
+    ) -> (SnapshotManifest, Vec<Vec<u8>>) {
+        let mut names = NameTable::new();
+        names.intern("README.md");
+        let mut volumes = VolumeTable::new();
+        let volume_id = volumes
+            .intern(VolumeRecord::new(
+                VolumeKey::new("fixture-volume"),
+                r"C:",
+                FileKey::Ntfs64(5),
+            ))
+            .expect("volume inserts");
+        let item_rows = vec![ItemRecord::new(
+            ItemId::new(1),
+            FileIdentity::new(volume_id, FileKey::Ntfs64(100)),
+        )];
+        let metadata_rows = vec![ItemMetadata::new(ItemMetadataInput {
+            item_id: ItemId::new(1),
+            volume_id,
+            file_key: FileKey::Ntfs64(100),
+            parent_file_key: Some(FileKey::Ntfs64(5)),
+            name: "README.md".to_string(),
+            kind: ItemKind::File,
+            size_bytes: 64,
+            attributes: 0x20,
+            lifecycle: ItemLifecycle::Active,
+        })];
+        let generation = SnapshotGeneration::new(generation);
+        let format_version = SegmentFormatVersion::new(1);
+        let segment_set = encode_snapshot_segment_set(
+            generation,
+            format_version,
+            &item_rows,
+            &names,
+            &volumes,
+            &metadata_rows,
+        )
+        .expect("segment set encodes");
+        let manifest_segments = logical_names
+            .iter()
+            .map(|(kind, logical_name)| {
+                SnapshotManifestSegment::new(
+                    SnapshotSegmentDescriptor::new(*kind, generation, format_version),
+                    *logical_name,
+                )
+            })
+            .collect();
+        let manifest = SnapshotManifest::with_segments(
+            expected_schema,
+            generation,
+            manifest_segments,
+            Vec::new(),
+        );
+        let segments = logical_names
+            .iter()
+            .map(|(kind, _)| {
+                segment_set
+                    .segment(*kind)
+                    .expect("required segment exists")
+                    .bytes()
+                    .to_vec()
+            })
+            .collect();
+
+        (manifest, segments)
+    }
+
+    fn unique_test_root(test_name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "ffinder-index-store-{test_name}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn remove_test_root(root: &Path) {
+        if root.exists() {
+            fs::remove_dir_all(root).expect("test root cleanup");
+        }
+    }
+}

@@ -15,6 +15,13 @@ name = "ffinder-core-model"
 version = "0.0.0"
 
 [[package]]
+name = "ffinder-index-store"
+version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+]
+
+[[package]]
 name = "ffinder-winfs-usn"
 version = "0.0.0"
 dependencies = [

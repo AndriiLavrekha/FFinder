@@ -410,3 +410,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `d268917` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Index-Store Generation Publish
+
+- Continued Phase 02 after pushed checkpoint `d268917` on `phase00-01-foundation-usn-scaffold`.
+- Scope: first filesystem-backed persistence boundary in new `crates/index-store`; publish one validated snapshot generation directory only.
+- Planned TDD: focused failing `ffinder-index-store` tests first for exact segment byte writes, unsafe logical names, manifest/segment validation failure propagation, and existing final generation rejection.
+- Deferred: manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, Windows API coupling, serde, and third-party crates.
+- RED evidence: focused `ffinder-index-store` failed with missing `SnapshotStore` and `SnapshotStoreError` after correcting test-helper API usage.
+- Implemented `SnapshotStore`, `PublishedSnapshotGeneration`, structured publish errors, conservative logical-name validation, same-parent staging under `snapshots`, exact byte writes by `SnapshotSegmentKind`, and final `generation-<n>` directory rename.
+- Verification note: first full `scripts/verify-rust.ps1` run failed on rustfmt formatting in the new crate; fixed with `cargo fmt --all`.
+- Final verification passed: focused `ffinder-index-store` passed with 4 tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 with another explicit persistence boundary such as manifest pointer files, recovery loading, or disk-backed WAL/checkpoint files.

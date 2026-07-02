@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-01
+updated: 2026-07-02
 ---
 
 # Decisions
@@ -44,3 +44,7 @@ Implement the next Phase 01 enumeration slice as one bounded `FSCTL_ENUM_USN_DAT
 ## 2026-07-02: Items Segment Stores Durable Identity Rows Only
 
 Keep the Items segment separate from metadata rows. Encode only dense `ItemId` plus `FileIdentity` (`VolumeId` and `FileKey`) in `ItemRecord`; keep names, parentage, kind, lifecycle, size, and attributes in metadata rows. Validate dense item ids and duplicate file identities during item-row encode/decode so future disk-backed loaders can reject ambiguous identity mappings before rebuilding higher-level indexes.
+
+## 2026-07-02: Snapshot Generation Publish Boundary
+
+Add filesystem writes only at `ffinder-index-store::SnapshotStore`. A publish validates the in-memory manifest against borrowed encoded segment bytes first, rejects unsafe logical segment names, writes exact segment byte buffers into a unique staging directory under the same `snapshots` parent, and renames that directory to deterministic `generation-<generation>`. Existing final generation directories are never removed or overwritten. Manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, and Windows API coupling remain deferred.

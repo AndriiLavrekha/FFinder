@@ -2,6 +2,7 @@
 members = [
     "crates/core-model",
     "crates/ffinder-cli",
+    "crates/index-store",
     "crates/winfs-usn",
 ]
 resolver = "3"

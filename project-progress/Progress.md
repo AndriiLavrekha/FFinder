@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 segment byte codec verified locally
+last_milestone: Phase 02 segment byte codec verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -26,7 +26,7 @@ Commit `534c80f` adds a pure in-memory persistence commit protocol model in `cra
 
 Commit `1836066` adds serialization format modeling only in `crates/core-model`: snapshot schema/segment format compatibility decisions, deterministic manifest segment ordering, segment payload magic bytes, byte lengths, dependency-free checksums, and pure borrowed-slice payload envelope validation. It remains pre-I/O: no serde dependency, no file serialization implementation, no filesystem calls, no manifest pointer files, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
 
-Current local session continues Phase 02 with dependency-free segment byte encoding/decoding over in-memory buffers only. `crates/core-model` now has an owned `Vec<u8>` encoder and borrowed `&[u8]` parser/validator for a fixed segment header carrying magic, kind, generation, format version, payload length, and checksum. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
+Commit `d7ea686` continues Phase 02 with dependency-free segment byte encoding/decoding over in-memory buffers only. `crates/core-model` now has an owned `Vec<u8>` encoder and borrowed `&[u8]` parser/validator for a fixed segment header carrying magic, kind, generation, format version, payload length, and checksum. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
 
 ## Current State
 
@@ -34,7 +34,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding dependency-free segment byte encoding/decoding in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SNAPSHOT_SEGMENT_BYTE_HEADER_LEN`, `encode_snapshot_segment_bytes`, `decode_snapshot_segment_bytes`, borrowed segment bytes, and decode error APIs. Green evidence: `rtk powershell -NoProfile -Command '$env:RUSTC = (& rustup which rustc).Trim(); $env:RUSTDOC = (& rustup which rustdoc).Trim(); $env:CARGO_TARGET_DIR = (Join-Path target stable-msvc); rustup run stable cargo test -p ffinder-core-model segment_byte --lib'` exited 0 with 2 tests. Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0, including 30 `ffinder-core-model` tests.
+Continued Phase 02 with TDD by adding dependency-free segment byte encoding/decoding in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `SNAPSHOT_SEGMENT_BYTE_HEADER_LEN`, `encode_snapshot_segment_bytes`, `decode_snapshot_segment_bytes`, borrowed segment bytes, and decode error APIs. Controller verification after commit `d7ea686` passed: focused `ffinder-core-model` passed with 30 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `d7ea686` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -149,6 +149,8 @@ Phase 02 persistence work remains: row-level segment content serialization, WAL/
 - [x] Added dependency-free Phase 02 segment byte encoding/decoding over in-memory buffers in `crates/core-model`.
 - [x] Covered owned byte roundtrip plus borrowed-slice rejection of short headers, unknown kind codes, zero format versions, truncated payloads, and checksum mismatches.
 - [x] Verified the segment byte codec slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused segment byte codec tests and full Rust verification.
+- [x] Pushed Phase 02 segment byte codec as `d7ea686`.
 
 ## Blockers
 

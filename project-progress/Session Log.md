@@ -287,4 +287,7 @@ updated: 2026-07-02
 - Implemented a fixed little-endian segment header carrying magic, kind, format version, generation, payload length, and checksum; decode validates short headers, unknown kind codes, zero format versions, length mismatches, and checksum mismatches.
 - Green evidence: `rtk powershell -NoProfile -Command '$env:RUSTC = (& rustup which rustc).Trim(); $env:RUSTDOC = (& rustup which rustdoc).Trim(); $env:CARGO_TARGET_DIR = (Join-Path target stable-msvc); rustup run stable cargo test -p ffinder-core-model segment_byte --lib'` exited 0 with 2 tests.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `d7ea686`: `ffinder-core-model` passed with 30 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `d7ea686` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as WAL/update-log modeling or row-level segment content serialization over in-memory buffers; disk I/O remains deferred.

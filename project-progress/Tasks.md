@@ -109,6 +109,8 @@ updated: 2026-07-02
   - [x] Implement fixed segment header encoding with magic, kind, generation, format version, payload length, and checksum.
   - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Controller rerun focused segment byte codec tests and full Rust verification.
+  - [x] Push Phase 02 segment byte codec as `d7ea686`.
 - [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
   - [ ] Consider WAL/update-log modeling or row-level segment content serialization over in-memory buffers.
   - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.

@@ -291,3 +291,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `d7ea686` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as WAL/update-log modeling or row-level segment content serialization over in-memory buffers; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 WAL Update Log Model
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` after pushed checkpoint `4136659`.
+- Scope: pure in-memory WAL/update-log contract modeling in `crates/core-model` only.
+- Planned tests: focused failing `ffinder-core-model` tests for entry identity/kinds, strictly increasing sequence validation, checkpoint boundary generation gating, and replay planning from a snapshot generation plus ordered entries.
+- Deferred: no serde dependency, `std::fs`, file/open/rename behavior, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Red evidence: focused `ffinder-core-model` failed with missing `UpdateSequenceNumber`, `UpdateLogEntry`, update-log entry kind/class, validation, checkpoint boundary, and replay planning APIs.
+- Implemented dependency-free update sequence numbers, upsert/tombstone/rename/checkpoint boundary entries, strict positive/increasing sequence validation, checkpoint boundary generation validation against a durable snapshot generation, and replay planning over ordered entries.
+- Green evidence: focused `ffinder-core-model` update-log tests passed with 4 tests under the MSVC-pinned environment.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with another explicitly scoped pure persistence boundary, such as row-level segment content serialization over in-memory buffers; disk I/O remains deferred.

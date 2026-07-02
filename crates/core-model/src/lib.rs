@@ -1566,6 +1566,267 @@ fn valid_manifest_generation(
         .map(SnapshotManifest::generation)
 }
 
+/// Monotonic sequence identifier for the future project-owned update log.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct UpdateSequenceNumber(u64);
+
+impl UpdateSequenceNumber {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Coarse update-log entry class for validation and replay planning.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum UpdateLogEntryClass {
+    Upsert,
+    Tombstone,
+    Rename,
+    CheckpointBoundary,
+}
+
+/// In-memory update-log entry kind before any WAL file format exists.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateLogEntryKind {
+    Upsert,
+    Tombstone,
+    Rename {
+        new_parent_file_key: Option<FileKey>,
+        new_name: String,
+    },
+    CheckpointBoundary {
+        checkpoint: JournalCheckpoint,
+    },
+}
+
+impl UpdateLogEntryKind {
+    #[must_use]
+    pub const fn class(&self) -> UpdateLogEntryClass {
+        match self {
+            Self::Upsert => UpdateLogEntryClass::Upsert,
+            Self::Tombstone => UpdateLogEntryClass::Tombstone,
+            Self::Rename { .. } => UpdateLogEntryClass::Rename,
+            Self::CheckpointBoundary { .. } => UpdateLogEntryClass::CheckpointBoundary,
+        }
+    }
+}
+
+/// Project-owned in-memory update-log entry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpdateLogEntry {
+    sequence: UpdateSequenceNumber,
+    snapshot_generation: SnapshotGeneration,
+    item_identity: Option<FileIdentity>,
+    kind: UpdateLogEntryKind,
+}
+
+impl UpdateLogEntry {
+    #[must_use]
+    pub const fn upsert(
+        sequence: UpdateSequenceNumber,
+        snapshot_generation: SnapshotGeneration,
+        identity: FileIdentity,
+    ) -> Self {
+        Self {
+            sequence,
+            snapshot_generation,
+            item_identity: Some(identity),
+            kind: UpdateLogEntryKind::Upsert,
+        }
+    }
+
+    #[must_use]
+    pub const fn tombstone(
+        sequence: UpdateSequenceNumber,
+        snapshot_generation: SnapshotGeneration,
+        identity: FileIdentity,
+    ) -> Self {
+        Self {
+            sequence,
+            snapshot_generation,
+            item_identity: Some(identity),
+            kind: UpdateLogEntryKind::Tombstone,
+        }
+    }
+
+    #[must_use]
+    pub fn rename(
+        sequence: UpdateSequenceNumber,
+        snapshot_generation: SnapshotGeneration,
+        identity: FileIdentity,
+        new_parent_file_key: Option<FileKey>,
+        new_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            sequence,
+            snapshot_generation,
+            item_identity: Some(identity),
+            kind: UpdateLogEntryKind::Rename {
+                new_parent_file_key,
+                new_name: new_name.into(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn checkpoint_boundary(
+        sequence: UpdateSequenceNumber,
+        snapshot_generation: SnapshotGeneration,
+        checkpoint: JournalCheckpoint,
+    ) -> Self {
+        Self {
+            sequence,
+            snapshot_generation,
+            item_identity: None,
+            kind: UpdateLogEntryKind::CheckpointBoundary { checkpoint },
+        }
+    }
+
+    #[must_use]
+    pub const fn sequence(&self) -> UpdateSequenceNumber {
+        self.sequence
+    }
+
+    #[must_use]
+    pub const fn snapshot_generation(&self) -> SnapshotGeneration {
+        self.snapshot_generation
+    }
+
+    #[must_use]
+    pub const fn item_identity(&self) -> Option<FileIdentity> {
+        self.item_identity
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> &UpdateLogEntryKind {
+        &self.kind
+    }
+
+    #[must_use]
+    pub const fn class(&self) -> UpdateLogEntryClass {
+        self.kind.class()
+    }
+}
+
+/// Pure update-log validation failures before any WAL files exist.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpdateLogValidationError {
+    ZeroSequence,
+    NonIncreasingSequence {
+        previous: UpdateSequenceNumber,
+        current: UpdateSequenceNumber,
+    },
+    ExpectedCheckpointBoundary(UpdateLogEntryClass),
+    NoDurableSnapshotGeneration,
+    CheckpointBoundaryAfterDurableSnapshot {
+        checkpoint: SnapshotGeneration,
+        durable_snapshot: SnapshotGeneration,
+    },
+}
+
+pub fn validate_update_log_entries(
+    entries: &[UpdateLogEntry],
+) -> Result<(), UpdateLogValidationError> {
+    let mut previous = None;
+    for entry in entries {
+        let current = entry.sequence();
+        if current.get() == 0 {
+            return Err(UpdateLogValidationError::ZeroSequence);
+        }
+
+        if let Some(previous) = previous {
+            if current <= previous {
+                return Err(UpdateLogValidationError::NonIncreasingSequence { previous, current });
+            }
+        }
+        previous = Some(current);
+    }
+
+    Ok(())
+}
+
+pub fn validate_update_log_checkpoint_boundary(
+    entry: &UpdateLogEntry,
+    durable_snapshot_generation: Option<SnapshotGeneration>,
+) -> Result<(), UpdateLogValidationError> {
+    if entry.class() != UpdateLogEntryClass::CheckpointBoundary {
+        return Err(UpdateLogValidationError::ExpectedCheckpointBoundary(
+            entry.class(),
+        ));
+    }
+
+    let durable_snapshot =
+        durable_snapshot_generation.ok_or(UpdateLogValidationError::NoDurableSnapshotGeneration)?;
+    if entry.snapshot_generation() > durable_snapshot {
+        return Err(
+            UpdateLogValidationError::CheckpointBoundaryAfterDurableSnapshot {
+                checkpoint: entry.snapshot_generation(),
+                durable_snapshot,
+            },
+        );
+    }
+
+    Ok(())
+}
+
+/// Replay decision from one durable snapshot generation plus ordered entries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpdateLogReplayPlan {
+    UpToDate {
+        snapshot_generation: SnapshotGeneration,
+    },
+    Apply {
+        snapshot_generation: SnapshotGeneration,
+        first_sequence: UpdateSequenceNumber,
+        last_sequence: UpdateSequenceNumber,
+        target_generation: SnapshotGeneration,
+        entry_count: usize,
+    },
+}
+
+pub fn plan_update_log_replay(
+    snapshot_generation: SnapshotGeneration,
+    entries: &[UpdateLogEntry],
+) -> Result<UpdateLogReplayPlan, UpdateLogValidationError> {
+    validate_update_log_entries(entries)?;
+
+    let mut applicable = entries
+        .iter()
+        .filter(|entry| entry.snapshot_generation() > snapshot_generation);
+    let Some(first) = applicable.next() else {
+        return Ok(UpdateLogReplayPlan::UpToDate {
+            snapshot_generation,
+        });
+    };
+
+    let first_sequence = first.sequence();
+    let mut last_sequence = first.sequence();
+    let mut target_generation = first.snapshot_generation();
+    let mut entry_count = 1_usize;
+
+    for entry in applicable {
+        last_sequence = entry.sequence();
+        if entry.snapshot_generation() > target_generation {
+            target_generation = entry.snapshot_generation();
+        }
+        entry_count += 1;
+    }
+
+    Ok(UpdateLogReplayPlan::Apply {
+        snapshot_generation,
+        first_sequence,
+        last_sequence,
+        target_generation,
+        entry_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1950,6 +2211,204 @@ mod tests {
         assert_eq!(
             durable_five.checkpoint_write_decision(SnapshotGeneration::new(5)),
             CheckpointWriteDecision::Eligible
+        );
+    }
+
+    #[test]
+    fn update_log_entries_record_sequence_generation_identity_and_kind() {
+        let identity = FileIdentity::new(VolumeId::new(2), FileKey::Ntfs64(44));
+        let upsert = UpdateLogEntry::upsert(
+            UpdateSequenceNumber::new(10),
+            SnapshotGeneration::new(6),
+            identity,
+        );
+
+        assert_eq!(upsert.sequence(), UpdateSequenceNumber::new(10));
+        assert_eq!(upsert.snapshot_generation(), SnapshotGeneration::new(6));
+        assert_eq!(upsert.item_identity(), Some(identity));
+        assert_eq!(upsert.class(), UpdateLogEntryClass::Upsert);
+        assert_eq!(upsert.kind(), &UpdateLogEntryKind::Upsert);
+
+        let rename = UpdateLogEntry::rename(
+            UpdateSequenceNumber::new(11),
+            SnapshotGeneration::new(6),
+            identity,
+            Some(FileKey::Ntfs64(5)),
+            "renamed.txt",
+        );
+        assert_eq!(rename.class(), UpdateLogEntryClass::Rename);
+        assert_eq!(
+            rename.kind(),
+            &UpdateLogEntryKind::Rename {
+                new_parent_file_key: Some(FileKey::Ntfs64(5)),
+                new_name: "renamed.txt".to_owned(),
+            }
+        );
+
+        let tombstone = UpdateLogEntry::tombstone(
+            UpdateSequenceNumber::new(12),
+            SnapshotGeneration::new(6),
+            identity,
+        );
+        assert_eq!(tombstone.class(), UpdateLogEntryClass::Tombstone);
+
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 12_345);
+        let boundary = UpdateLogEntry::checkpoint_boundary(
+            UpdateSequenceNumber::new(13),
+            SnapshotGeneration::new(6),
+            checkpoint.clone(),
+        );
+        assert_eq!(boundary.item_identity(), None);
+        assert_eq!(boundary.class(), UpdateLogEntryClass::CheckpointBoundary);
+        assert_eq!(
+            boundary.kind(),
+            &UpdateLogEntryKind::CheckpointBoundary { checkpoint }
+        );
+    }
+
+    #[test]
+    fn update_log_validation_requires_positive_strictly_increasing_sequences() {
+        let identity = FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(10));
+        let ordered = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(3),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+        ];
+        assert_eq!(validate_update_log_entries(&ordered), Ok(()));
+
+        let zero = vec![UpdateLogEntry::upsert(
+            UpdateSequenceNumber::new(0),
+            SnapshotGeneration::new(5),
+            identity,
+        )];
+        assert_eq!(
+            validate_update_log_entries(&zero).unwrap_err(),
+            UpdateLogValidationError::ZeroSequence
+        );
+
+        let duplicate = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+        ];
+        assert_eq!(
+            validate_update_log_entries(&duplicate).unwrap_err(),
+            UpdateLogValidationError::NonIncreasingSequence {
+                previous: UpdateSequenceNumber::new(2),
+                current: UpdateSequenceNumber::new(2),
+            }
+        );
+    }
+
+    #[test]
+    fn update_log_checkpoint_boundaries_wait_for_durable_snapshot_generation() {
+        let boundary = UpdateLogEntry::checkpoint_boundary(
+            UpdateSequenceNumber::new(7),
+            SnapshotGeneration::new(9),
+            JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 12_345),
+        );
+
+        assert_eq!(
+            validate_update_log_checkpoint_boundary(&boundary, None).unwrap_err(),
+            UpdateLogValidationError::NoDurableSnapshotGeneration
+        );
+        assert_eq!(
+            validate_update_log_checkpoint_boundary(&boundary, Some(SnapshotGeneration::new(8)))
+                .unwrap_err(),
+            UpdateLogValidationError::CheckpointBoundaryAfterDurableSnapshot {
+                checkpoint: SnapshotGeneration::new(9),
+                durable_snapshot: SnapshotGeneration::new(8),
+            }
+        );
+        assert_eq!(
+            validate_update_log_checkpoint_boundary(&boundary, Some(SnapshotGeneration::new(9))),
+            Ok(())
+        );
+
+        let item_entry = UpdateLogEntry::upsert(
+            UpdateSequenceNumber::new(8),
+            SnapshotGeneration::new(9),
+            FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(10)),
+        );
+        assert_eq!(
+            validate_update_log_checkpoint_boundary(&item_entry, Some(SnapshotGeneration::new(9)))
+                .unwrap_err(),
+            UpdateLogValidationError::ExpectedCheckpointBoundary(UpdateLogEntryClass::Upsert)
+        );
+    }
+
+    #[test]
+    fn update_log_replay_plan_skips_entries_at_or_before_snapshot_generation() {
+        let identity = FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(10));
+        let entries = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+            UpdateLogEntry::rename(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(6),
+                identity,
+                Some(FileKey::Ntfs64(5)),
+                "renamed.txt",
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(3),
+                SnapshotGeneration::new(7),
+                identity,
+            ),
+        ];
+
+        assert_eq!(
+            plan_update_log_replay(SnapshotGeneration::new(5), &entries).unwrap(),
+            UpdateLogReplayPlan::Apply {
+                snapshot_generation: SnapshotGeneration::new(5),
+                first_sequence: UpdateSequenceNumber::new(2),
+                last_sequence: UpdateSequenceNumber::new(3),
+                target_generation: SnapshotGeneration::new(7),
+                entry_count: 2,
+            }
+        );
+        assert_eq!(
+            plan_update_log_replay(SnapshotGeneration::new(7), &entries).unwrap(),
+            UpdateLogReplayPlan::UpToDate {
+                snapshot_generation: SnapshotGeneration::new(7),
+            }
+        );
+
+        let unordered = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(5),
+                identity,
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(6),
+                identity,
+            ),
+        ];
+        assert_eq!(
+            plan_update_log_replay(SnapshotGeneration::new(5), &unordered).unwrap_err(),
+            UpdateLogValidationError::NonIncreasingSequence {
+                previous: UpdateSequenceNumber::new(2),
+                current: UpdateSequenceNumber::new(1),
+            }
         );
     }
 

@@ -111,9 +111,15 @@ updated: 2026-07-02
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
   - [x] Controller rerun focused segment byte codec tests and full Rust verification.
   - [x] Push Phase 02 segment byte codec as `d7ea686`.
+- [x] Continue Phase 02 with pure in-memory WAL/update-log modeling.
+  - [x] Add focused failing `core-model` tests for update-log entry kinds, sequence validation, checkpoint boundary gating, and replay planning.
+  - [x] Implement dependency-free in-memory update sequence numbers, entries, validation, and replay decisions.
+  - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.
+  - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Commit locally without pushing.
 - [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
-  - [ ] Consider WAL/update-log modeling or row-level segment content serialization over in-memory buffers.
-  - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
+  - [ ] Consider row-level segment content serialization over in-memory buffers or additional pure recovery planning.
+  - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

@@ -70,6 +70,46 @@ impl SnapshotStore {
         result
     }
 
+    pub fn publish_current_generation_pointer(
+        &self,
+        generation: SnapshotGeneration,
+    ) -> Result<(), SnapshotStoreError> {
+        let snapshots_dir = self.root.join("snapshots");
+        let generation_dir = snapshots_dir.join(generation_dir_name(generation));
+        if !generation_dir.is_dir() {
+            return Err(SnapshotStoreError::GenerationDirectoryMissing {
+                generation,
+                path: generation_dir,
+            });
+        }
+
+        fs::create_dir_all(&snapshots_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateSnapshotsDirectory,
+            kind: error.kind(),
+        })?;
+
+        let pointer_path = current_generation_pointer_path(&snapshots_dir);
+        let temp_path = self.current_generation_pointer_temp_path(&snapshots_dir, generation);
+        let result = write_current_generation_pointer(&temp_path, generation)
+            .and_then(|()| rename_current_generation_pointer(&temp_path, &pointer_path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp_path);
+        }
+        result
+    }
+
+    pub fn read_current_generation_pointer(
+        &self,
+    ) -> Result<SnapshotGeneration, SnapshotStoreError> {
+        let path = current_generation_pointer_path(&self.root.join("snapshots"));
+        let contents = fs::read_to_string(&path).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::ReadCurrentGenerationPointer,
+            kind: error.kind(),
+        })?;
+        parse_current_generation_pointer(&contents)
+            .map_err(SnapshotStoreError::CurrentGenerationPointerParse)
+    }
+
     fn create_staging_dir(
         &self,
         snapshots_dir: &Path,
@@ -144,6 +184,19 @@ impl SnapshotStore {
             path: final_dir.to_path_buf(),
         })
     }
+
+    fn current_generation_pointer_temp_path(
+        &self,
+        snapshots_dir: &Path,
+        generation: SnapshotGeneration,
+    ) -> PathBuf {
+        let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
+        snapshots_dir.join(format!(
+            ".current-generation-{}-{}-{id}",
+            generation.get(),
+            std::process::id()
+        ))
+    }
 }
 
 /// Published generation identity returned after a successful directory rename.
@@ -173,6 +226,11 @@ pub enum SnapshotStoreError {
         kind: SnapshotSegmentKind,
         logical_name: String,
     },
+    GenerationDirectoryMissing {
+        generation: SnapshotGeneration,
+        path: PathBuf,
+    },
+    CurrentGenerationPointerParse(CurrentGenerationPointerParseError),
     GenerationAlreadyExists {
         generation: SnapshotGeneration,
         path: PathBuf,
@@ -190,6 +248,20 @@ pub enum SnapshotStoreIoOperation {
     CreateStagingDirectory,
     WriteSegment,
     PublishGenerationDirectory,
+    WriteCurrentGenerationPointer,
+    ReplaceCurrentGenerationPointer,
+    ReadCurrentGenerationPointer,
+}
+
+/// Strict parser failures for the project-owned current-generation pointer file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CurrentGenerationPointerParseError {
+    Empty,
+    MissingGenerationPrefix,
+    MissingValue,
+    InvalidGenerationValue,
+    MissingFinalNewline,
+    TrailingContent,
 }
 
 fn validate_logical_name(
@@ -229,6 +301,85 @@ fn generation_dir_name(generation: SnapshotGeneration) -> String {
     format!("generation-{}", generation.get())
 }
 
+fn current_generation_pointer_path(snapshots_dir: &Path) -> PathBuf {
+    snapshots_dir.join("current")
+}
+
+fn write_current_generation_pointer(
+    temp_path: &Path,
+    generation: SnapshotGeneration,
+) -> Result<(), SnapshotStoreError> {
+    fs::write(temp_path, format!("generation={}\n", generation.get())).map_err(|error| {
+        SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::WriteCurrentGenerationPointer,
+            kind: error.kind(),
+        }
+    })
+}
+
+fn rename_current_generation_pointer(
+    temp_path: &Path,
+    pointer_path: &Path,
+) -> Result<(), SnapshotStoreError> {
+    match fs::rename(temp_path, pointer_path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(pointer_path).map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+                kind: error.kind(),
+            })?;
+            fs::rename(temp_path, pointer_path).map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+                kind: error.kind(),
+            })
+        }
+        Err(error) => Err(SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+            kind: error.kind(),
+        }),
+    }
+}
+
+fn parse_current_generation_pointer(
+    contents: &str,
+) -> Result<SnapshotGeneration, CurrentGenerationPointerParseError> {
+    if contents.is_empty() {
+        return Err(CurrentGenerationPointerParseError::Empty);
+    }
+
+    let Some(rest) = contents.strip_prefix("generation=") else {
+        return Err(CurrentGenerationPointerParseError::MissingGenerationPrefix);
+    };
+
+    if let Some(newline_index) = rest.find('\n') {
+        if newline_index + 1 != rest.len() {
+            return Err(CurrentGenerationPointerParseError::TrailingContent);
+        }
+    } else {
+        return Err(CurrentGenerationPointerParseError::MissingFinalNewline);
+    }
+
+    let value_text = rest
+        .strip_suffix('\n')
+        .expect("newline position was already validated");
+    if value_text.contains('\n') {
+        return Err(CurrentGenerationPointerParseError::TrailingContent);
+    }
+
+    if value_text.is_empty() {
+        return Err(CurrentGenerationPointerParseError::MissingValue);
+    }
+
+    let value = value_text
+        .parse::<u64>()
+        .map_err(|_| CurrentGenerationPointerParseError::InvalidGenerationValue)?;
+    if value == 0 {
+        return Err(CurrentGenerationPointerParseError::InvalidGenerationValue);
+    }
+
+    Ok(SnapshotGeneration::new(value))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -243,7 +394,7 @@ mod tests {
         encode_snapshot_segment_set,
     };
 
-    use super::{SnapshotStore, SnapshotStoreError};
+    use super::{CurrentGenerationPointerParseError, SnapshotStore, SnapshotStoreError};
 
     #[test]
     fn publishes_valid_manifest_segments_to_generation_directory_with_exact_bytes() {
@@ -404,6 +555,139 @@ mod tests {
         remove_test_root(&root);
     }
 
+    #[test]
+    fn pointer_publishes_existing_generation_and_reads_back() {
+        let root = unique_test_root("pointer_publishes_existing_generation");
+        create_generation_dir(&root, 45);
+        let store = SnapshotStore::new(&root);
+
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(45))
+            .expect("pointer publish succeeds");
+
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("current"))
+                .expect("pointer file is readable"),
+            "generation=45\n"
+        );
+        assert_eq!(
+            store
+                .read_current_generation_pointer()
+                .expect("pointer parses"),
+            SnapshotGeneration::new(45)
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn pointer_rejects_unpublished_generation_without_leaving_temp_file() {
+        let root = unique_test_root("pointer_rejects_unpublished_generation");
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .publish_current_generation_pointer(SnapshotGeneration::new(46))
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::GenerationDirectoryMissing {
+                generation: SnapshotGeneration::new(46),
+                path: root.join("snapshots").join("generation-46"),
+            }
+        );
+        assert!(!root.join("snapshots").join("current").exists());
+        assert_no_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn pointer_replaces_existing_pointer_between_existing_generations() {
+        let root = unique_test_root("pointer_replaces_existing_pointer");
+        create_generation_dir(&root, 47);
+        create_generation_dir(&root, 48);
+        let store = SnapshotStore::new(&root);
+
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(47))
+            .expect("first pointer publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(48))
+            .expect("second pointer publish succeeds");
+
+        assert_eq!(
+            store
+                .read_current_generation_pointer()
+                .expect("replacement pointer parses"),
+            SnapshotGeneration::new(48)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("current"))
+                .expect("pointer file is readable"),
+            "generation=48\n"
+        );
+        assert_no_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn pointer_rejects_malformed_contents_with_structured_parse_errors() {
+        let root = unique_test_root("pointer_rejects_malformed_contents");
+        let store = SnapshotStore::new(&root);
+
+        assert_eq!(
+            store.read_current_generation_pointer().unwrap_err(),
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReadCurrentGenerationPointer,
+                kind: std::io::ErrorKind::NotFound,
+            }
+        );
+
+        for (content, expected) in [
+            ("", CurrentGenerationPointerParseError::Empty),
+            (
+                "generation=\n",
+                CurrentGenerationPointerParseError::MissingValue,
+            ),
+            (
+                "current=49\n",
+                CurrentGenerationPointerParseError::MissingGenerationPrefix,
+            ),
+            (
+                "generation=abc\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=0\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=-1\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=49",
+                CurrentGenerationPointerParseError::MissingFinalNewline,
+            ),
+            (
+                "generation=49\nextra",
+                CurrentGenerationPointerParseError::TrailingContent,
+            ),
+        ] {
+            write_pointer_file(&root, content);
+
+            assert_eq!(
+                store.read_current_generation_pointer().unwrap_err(),
+                SnapshotStoreError::CurrentGenerationPointerParse(expected),
+                "content {content:?}"
+            );
+        }
+
+        remove_test_root(&root);
+    }
+
     fn fixture_manifest_and_segments(
         expected_schema: SnapshotSchemaVersion,
         generation: u64,
@@ -489,5 +773,33 @@ mod tests {
         if root.exists() {
             fs::remove_dir_all(root).expect("test root cleanup");
         }
+    }
+
+    fn create_generation_dir(root: &Path, generation: u64) {
+        fs::create_dir_all(
+            root.join("snapshots")
+                .join(format!("generation-{generation}")),
+        )
+        .expect("generation directory exists");
+    }
+
+    fn write_pointer_file(root: &Path, content: &str) {
+        let snapshots_dir = root.join("snapshots");
+        fs::create_dir_all(&snapshots_dir).expect("snapshots directory exists");
+        fs::write(snapshots_dir.join("current"), content).expect("pointer file writes");
+    }
+
+    fn assert_no_temp_pointer_files(root: &Path) {
+        let snapshots_dir = root.join("snapshots");
+        if !snapshots_dir.exists() {
+            return;
+        }
+
+        let temp_files = fs::read_dir(&snapshots_dir)
+            .expect("snapshots directory reads")
+            .map(|entry| entry.expect("directory entry reads").file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".current-generation-"))
+            .collect::<Vec<_>>();
+        assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
     }
 }

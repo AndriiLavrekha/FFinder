@@ -429,3 +429,20 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `766a8e0` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as manifest pointer files, recovery loading, or disk-backed WAL/checkpoint files.
+
+## 2026-07-02 Phase 02 Index-Store Current Pointer Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `cc199aa` on `phase00-01-foundation-usn-scaffold`.
+- Scope: add a narrow filesystem-backed current-generation pointer API to `crates/index-store`.
+- Planned TDD: focused failing `ffinder-index-store pointer` tests first for publish/read, unpublished generation rejection, pointer replacement, strict malformed-content parse errors, and temp cleanup on publish failure where practical.
+- Chosen pointer location for this slice: `snapshots/current`, alongside deterministic `generation-<n>` directories.
+- Deferred: WAL/checkpoint files, recovery loading beyond reading the pointer target, service/daemon, live replay, GUI, Windows API coupling, and fsync/durable flush semantics.
+
+## 2026-07-02 Phase 02 Index-Store Current Pointer Result
+
+- Implemented `SnapshotStore::publish_current_generation_pointer` and `SnapshotStore::read_current_generation_pointer`.
+- Pointer format is strict project-owned text: `generation=<n>\n` at `snapshots/current`.
+- Publishing requires the corresponding `snapshots/generation-<n>` directory and uses a same-directory `.current-generation-...` temp file with best-effort cleanup on failure.
+- RED evidence: focused `ffinder-index-store pointer` failed with missing pointer APIs, `CurrentGenerationPointerParseError`, pointer error variant, and pointer I/O operation variants.
+- GREEN/final verification passed: focused pointer tests passed with 4 tests and 4 filtered; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0; `rtk git diff --check` exited 0.
+- Concern: this slice does not fsync files/directories. On Windows, standard-library rename replacement cannot provide the same single-operation replace semantics without a platform-specific API, so the existing-pointer fallback removes `current` before renaming the temp pointer.

@@ -44,6 +44,8 @@ This session continues Phase 02 after pushed checkpoint `88fdf19` with pure in-m
 
 This session continues Phase 02 after pushed checkpoint `93a30c6` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. `SnapshotStore` validates a `SnapshotManifest` against borrowed encoded segment bytes, validates logical segment names for conservative filesystem safety, writes exact Items/Names/Volumes/Metadata byte buffers to a unique staging directory under `snapshots`, and publishes deterministic `generation-<n>` directories by rename. It remains narrow: no manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, Windows API coupling, serde, or third-party dependencies.
 
+This session continues Phase 02 after pushed checkpoint `cc199aa` with a filesystem-backed current-generation pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads a project-owned text pointer at `snapshots/current` using exact format `generation=<n>\n`, requires the target `generation-<n>` directory to exist before publishing, writes through a same-directory temp pointer, and strictly rejects malformed pointer contents with structured parse errors. It remains narrow: no WAL/checkpoint files, recovery loading beyond reading the pointer value, service/daemon, live replay, GUI, Windows API coupling, serde, or fsync/durable flush semantics.
+
 ## Current State
 
 The repository is a Phase 0 Rust workspace and design pack with detailed implementation phase references added. Initial GitHub backup is complete. The first conservative Phase 01 scaffold compiles and is covered by focused tests.
@@ -54,19 +56,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `93a30c6` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. Planned TDD scope: focused failing `ffinder-index-store` tests for publishing validated Items/Names/Volumes/Metadata segment bytes into deterministic generation directories, rejecting unsafe logical names before final output, propagating manifest/segment validation failures without publishing, and refusing to overwrite existing generation directories. Deferred: manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, and Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `cc199aa` with the next narrow `crates/index-store` persistence boundary: a filesystem-backed current-generation pointer for already published snapshot generation directories. Planned TDD scope: focused failing `ffinder-index-store` pointer tests for publishing and reading `generation=<n>\n`, rejecting unpublished generation targets, replacing an existing pointer, rejecting malformed pointer contents with structured errors, and best-effort temp pointer cleanup on publish failure. Deferred: WAL/checkpoint files, recovery loading beyond reading the pointer target, service/daemon, live replay, GUI, Windows API coupling, and fsync/durable flush semantics.
 
 ## Current Session Result
 
-Added the filesystem-backed generation publish boundary with TDD. RED: focused `ffinder-index-store` failed with missing `SnapshotStore` and `SnapshotStoreError` after test-helper API corrections. GREEN/final verification: focused `ffinder-index-store` passed with 4 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. The first full verification attempt failed only on rustfmt formatting for the new crate and passed after `cargo fmt --all`. Controller verification after commit `766a8e0` passed: focused `ffinder-index-store` passed with 4 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `766a8e0` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Added the filesystem-backed current-generation pointer boundary with TDD. RED: focused `ffinder-index-store pointer` failed with missing `CurrentGenerationPointerParseError`, pointer publish/read APIs, pointer error variants, and I/O operation variants. GREEN/final verification: focused `ffinder-index-store pointer` passed with 4 tests and 4 filtered after formatting; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. Known caveats: fsync/durable flushing is deferred, and pointer replacement uses standard-library rename behavior with a Windows fallback that removes the existing pointer before rename rather than a platform-specific atomic replace API.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as manifest pointer files, recovery loading, or disk-backed WAL/checkpoint files. Daemon/service, live replay, GUI, and Windows API coupling remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as recovery loading around the current pointer, last-known-good pointer handling, or disk-backed WAL/checkpoint files. Daemon/service, live replay, GUI, Windows API coupling, and fsync/durable flush semantics remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: manifest pointer files, disk-backed WAL/checkpoint files, recovery loading, crash-order tests around real durable writes, migration tests, and load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, and production privilege claims remain deferred.
+Phase 02 persistence work remains: recovery loading, last-known-good pointer handling, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, and production privilege claims remain deferred.
 
 ## Done
 
@@ -216,6 +218,9 @@ Phase 02 persistence work remains: manifest pointer files, disk-backed WAL/check
 - [x] Verified with focused red/green `ffinder-index-store` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused index-store tests and full Rust verification.
 - [x] Pushed Phase 02 index-store generation publish boundary as `766a8e0`.
+- [x] Added filesystem-backed `SnapshotStore` current-generation pointer boundary at `snapshots/current`.
+- [x] Covered pointer publish/read, unpublished generation rejection, pointer replacement, strict malformed-content parse errors, and temp pointer cleanup assertions.
+- [x] Verified with focused red/green `ffinder-index-store pointer`, full `ffinder-index-store`, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

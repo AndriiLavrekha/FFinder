@@ -181,3 +181,11 @@ updated: 2026-07-02
 - [x] Run focused red and green `ffinder-winfs-usn` tests.
 - [x] Confirm no `FSCTL_ENUM_USN_DATA` implementation exists under `crates/winfs-usn`.
 - [x] Run final repository Rust verification and commit without pushing.
+- [x] Continue Phase 02 with index-store current-generation pointer files.
+  - [x] Add focused failing `ffinder-index-store` pointer tests before production code.
+  - [x] Implement `SnapshotStore` publish/read current-generation pointer APIs using `snapshots/current`.
+  - [x] Keep pointer format project-owned text: `generation=<n>\n`.
+  - [x] Require target `generation-<n>` directory to exist before publishing a pointer.
+  - [x] Reject malformed pointer contents with structured parse errors.
+  - [x] Verify with focused RED/GREEN, full crate, full repo, and `rtk git diff --check`.
+  - [x] Commit locally without pushing.

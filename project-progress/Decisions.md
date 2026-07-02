@@ -48,3 +48,7 @@ Keep the Items segment separate from metadata rows. Encode only dense `ItemId` p
 ## 2026-07-02: Snapshot Generation Publish Boundary
 
 Add filesystem writes only at `ffinder-index-store::SnapshotStore`. A publish validates the in-memory manifest against borrowed encoded segment bytes first, rejects unsafe logical segment names, writes exact segment byte buffers into a unique staging directory under the same `snapshots` parent, and renames that directory to deterministic `generation-<generation>`. Existing final generation directories are never removed or overwritten. Manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, and Windows API coupling remain deferred.
+
+## 2026-07-02: Current Snapshot Pointer File Boundary
+
+Store the current snapshot generation pointer at `snapshots/current` as project-owned text with exact format `generation=<n>\n`. Publishing requires the target `generation-<n>` directory to exist and writes a same-directory temp pointer before replacing `current`. Strict parsing rejects missing prefix, empty value, invalid or zero generation values, missing final newline, and trailing content. WAL/checkpoint files, recovery loading beyond reading the pointer value, platform-specific atomic replace APIs, and fsync/durable flush semantics remain deferred.

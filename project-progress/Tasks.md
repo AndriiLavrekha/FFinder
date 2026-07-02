@@ -200,3 +200,6 @@ updated: 2026-07-02
   - [x] Reuse current pointer parse/read errors and distinguish pointer mismatch, missing generation directory, missing segment/read I/O, unsafe logical name, and manifest/segment validation failures.
   - [x] Keep WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, and third-party dependencies deferred.
   - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+  - [x] Commit locally as `5bc3a52`.
+  - [x] Controller rerun focused load-current tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+  - [x] Push Phase 02 recovery loading boundary to `origin/phase00-01-foundation-usn-scaffold`.

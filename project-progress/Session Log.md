@@ -473,3 +473,11 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 
 > [!note]
 > The load boundary reads owned segment bytes only and validates them against the provided manifest after disk reads. Last-known-good fallback, WAL/checkpoint recovery, mutable replay, service/daemon, live replay, GUI, and durable flush semantics remain deferred.
+
+## 2026-07-02 Phase 02 Load Current Snapshot Controller Checkpoint
+
+- Controller reran focused tests after commit `5bc3a52`: `ffinder-index-store load_current` passed with 6 tests and 10 filtered.
+- Controller reran full `ffinder-index-store`: 16 tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `5bc3a52` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as LKG pointer handling or disk-backed WAL/checkpoint files.

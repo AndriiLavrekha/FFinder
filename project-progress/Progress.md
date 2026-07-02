@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 index-store recovery loading implemented
+last_milestone: Phase 02 index-store recovery loading pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -60,7 +60,7 @@ Continuing Phase 02 after pushed checkpoint `dcd6d80` with the next narrow `crat
 
 ## Current Session Result
 
-Added the filesystem-backed current snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_current` failed with missing `load_current_snapshot_segments`, `CurrentGenerationMismatch`, and `SegmentFileRead`. GREEN/final verification: focused `ffinder-index-store load_current` passed with 6 tests and 10 filtered; full `ffinder-index-store` passed with 16 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API reads `snapshots/current`, requires it to match the provided manifest generation, checks conservative logical-name safety, reads exact files from `snapshots/generation-<n>`, validates loaded bytes with `validate_snapshot_manifest_segments`, and returns owned bytes in deterministic manifest order. WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, and fsync/durable flushing remain deferred.
+Added the filesystem-backed current snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_current` failed with missing `load_current_snapshot_segments`, `CurrentGenerationMismatch`, and `SegmentFileRead`. GREEN/final verification: focused `ffinder-index-store load_current` passed with 6 tests and 10 filtered; full `ffinder-index-store` passed with 16 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API reads `snapshots/current`, requires it to match the provided manifest generation, checks conservative logical-name safety, reads exact files from `snapshots/generation-<n>`, validates loaded bytes with `validate_snapshot_manifest_segments`, and returns owned bytes in deterministic manifest order. Controller verification after commit `5bc3a52` passed: focused load-current tests passed with 6 tests and 10 filtered, full `ffinder-index-store` passed with 16 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `5bc3a52` is pushed to `origin/phase00-01-foundation-usn-scaffold`. WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -226,6 +226,8 @@ Phase 02 persistence work remains: last-known-good pointer handling, disk-backed
 - [x] Added filesystem-backed `SnapshotStore::load_current_snapshot_segments` recovery-loading boundary.
 - [x] Covered deterministic loaded-byte order, current pointer/manifest mismatch, missing generation directory, missing segment file, corrupt loaded segment bytes, and unsafe logical names.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full Rust verification, and `rtk git diff --check`.
+- [x] Controller reran focused load-current tests, full `ffinder-index-store`, and full Rust verification.
+- [x] Pushed Phase 02 recovery loading boundary as `5bc3a52`.
 
 ## Blockers
 

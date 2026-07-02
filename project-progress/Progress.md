@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 index-store generation publish boundary local
+last_milestone: Phase 02 index-store generation publish boundary pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -42,7 +42,7 @@ This session continues Phase 02 after local checkpoint `90257ad` with dependency
 
 This session continues Phase 02 after pushed checkpoint `88fdf19` with pure in-memory manifest-to-segment consistency validation in `crates/core-model`. The new `validate_snapshot_manifest_segments` boundary applies existing manifest validation first, decodes borrowed segment byte buffers with `decode_snapshot_segment_bytes`, matches bytes to manifest entries by `SnapshotSegmentKind`, compares full descriptors, and reports structured manifest, byte decode, missing, duplicate, unexpected, and descriptor mismatch errors. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer files, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
 
-This session continues Phase 02 after pushed checkpoint `d268917` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. `SnapshotStore` validates a `SnapshotManifest` against borrowed encoded segment bytes, validates logical segment names for conservative filesystem safety, writes exact Items/Names/Volumes/Metadata byte buffers to a unique staging directory under `snapshots`, and publishes deterministic `generation-<n>` directories by rename. It remains narrow: no manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, Windows API coupling, serde, or third-party dependencies.
+This session continues Phase 02 after pushed checkpoint `93a30c6` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. `SnapshotStore` validates a `SnapshotManifest` against borrowed encoded segment bytes, validates logical segment names for conservative filesystem safety, writes exact Items/Names/Volumes/Metadata byte buffers to a unique staging directory under `snapshots`, and publishes deterministic `generation-<n>` directories by rename. It remains narrow: no manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, Windows API coupling, serde, or third-party dependencies.
 
 ## Current State
 
@@ -54,11 +54,11 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `d268917` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. Planned TDD scope: focused failing `ffinder-index-store` tests for publishing validated Items/Names/Volumes/Metadata segment bytes into deterministic generation directories, rejecting unsafe logical names before final output, propagating manifest/segment validation failures without publishing, and refusing to overwrite existing generation directories. Deferred: manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, and Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `93a30c6` with the first filesystem-backed persistence boundary in a new `crates/index-store` crate. Planned TDD scope: focused failing `ffinder-index-store` tests for publishing validated Items/Names/Volumes/Metadata segment bytes into deterministic generation directories, rejecting unsafe logical names before final output, propagating manifest/segment validation failures without publishing, and refusing to overwrite existing generation directories. Deferred: manifest pointer files, WAL/checkpoint files, recovery loading, daemon/service, live replay, GUI, and Windows API coupling.
 
 ## Current Session Result
 
-Added the filesystem-backed generation publish boundary with TDD. RED: focused `ffinder-index-store` failed with missing `SnapshotStore` and `SnapshotStoreError` after test-helper API corrections. GREEN/final verification: focused `ffinder-index-store` passed with 4 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. The first full verification attempt failed only on rustfmt formatting for the new crate and passed after `cargo fmt --all`.
+Added the filesystem-backed generation publish boundary with TDD. RED: focused `ffinder-index-store` failed with missing `SnapshotStore` and `SnapshotStoreError` after test-helper API corrections. GREEN/final verification: focused `ffinder-index-store` passed with 4 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. The first full verification attempt failed only on rustfmt formatting for the new crate and passed after `cargo fmt --all`. Controller verification after commit `766a8e0` passed: focused `ffinder-index-store` passed with 4 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `766a8e0` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -214,6 +214,8 @@ Phase 02 persistence work remains: manifest pointer files, disk-backed WAL/check
 - [x] Added filesystem-backed `SnapshotStore` generation publish boundary over validated borrowed segment bytes.
 - [x] Covered exact segment byte writes, unsafe logical name rejection, validation failure propagation without final publish, and existing generation directory rejection.
 - [x] Verified with focused red/green `ffinder-index-store` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused index-store tests and full Rust verification.
+- [x] Pushed Phase 02 index-store generation publish boundary as `766a8e0`.
 
 ## Blockers
 

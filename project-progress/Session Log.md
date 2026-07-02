@@ -422,3 +422,10 @@ updated: 2026-07-02
 - Verification note: first full `scripts/verify-rust.ps1` run failed on rustfmt formatting in the new crate; fixed with `cargo fmt --all`.
 - Final verification passed: focused `ffinder-index-store` passed with 4 tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Next: continue Phase 02 with another explicit persistence boundary such as manifest pointer files, recovery loading, or disk-backed WAL/checkpoint files.
+
+## 2026-07-02 Phase 02 Index-Store Publish Controller Checkpoint
+
+- Controller reran focused tests after commit `766a8e0`: `ffinder-index-store` passed with 4 tests and 0 doctests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `766a8e0` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as manifest pointer files, recovery loading, or disk-backed WAL/checkpoint files.

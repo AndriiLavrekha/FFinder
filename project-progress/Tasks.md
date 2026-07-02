@@ -168,7 +168,9 @@ updated: 2026-07-02
   - [x] Add focused failing tests for validated segment byte publish, unsafe logical names, manifest/segment validation failures, and existing generation directories.
   - [x] Implement minimal `SnapshotStore` staging and same-parent atomic directory rename without manifest pointer, WAL/checkpoint files, recovery loading, service/daemon, live replay, GUI, or Windows API coupling.
   - [x] Verify with focused RED/GREEN, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally as `766a8e0`.
+  - [x] Controller rerun focused index-store tests and full Rust verification.
+  - [x] Push Phase 02 index-store generation publish boundary to `origin/phase00-01-foundation-usn-scaffold`.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

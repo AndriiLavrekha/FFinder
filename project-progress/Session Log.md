@@ -402,3 +402,11 @@ updated: 2026-07-02
 - Implemented `validate_snapshot_manifest_segments`, `SnapshotManifestSegmentValidationError`, kind-based matching against manifest descriptors, full descriptor mismatch reporting, and structured missing/duplicate/unexpected byte-kind errors.
 - Final verification passed: focused manifest-segment tests passed with 4 tests, full `ffinder-core-model` passed with 50 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Next: continue Phase 02 only with another explicit persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Manifest Segment Validation Controller Checkpoint
+
+- Controller reran focused tests after commit `d268917`: `ffinder-core-model manifest_segment_validation` passed with 4 tests and 46 filtered.
+- Controller reran full `ffinder-core-model`: 50 unit tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `d268917` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary; disk I/O remains deferred.

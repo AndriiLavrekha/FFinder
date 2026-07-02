@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 item-row segment serialization pushed
+last_milestone: Phase 02 manifest-to-segment validation pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -56,7 +56,7 @@ Continuing Phase 02 after pushed checkpoint `88fdf19` with a dependency-free man
 
 ## Current Session Result
 
-Added the manifest-to-segment validation boundary with TDD. RED: focused `ffinder-core-model manifest_segment_validation` failed with missing `validate_snapshot_manifest_segments` and `SnapshotManifestSegmentValidationError`. GREEN/final verification: focused `manifest_segment_validation` passed with 4 tests, full `ffinder-core-model` passed with 50 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Added the manifest-to-segment validation boundary with TDD. RED: focused `ffinder-core-model manifest_segment_validation` failed with missing `validate_snapshot_manifest_segments` and `SnapshotManifestSegmentValidationError`. GREEN/final verification: focused `manifest_segment_validation` passed with 4 tests, full `ffinder-core-model` passed with 50 unit tests and 0 doctests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Controller verification after commit `d268917` passed: focused manifest validation tests passed with 4 tests and 46 filtered, full `ffinder-core-model` passed with 50 tests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `d268917` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -206,6 +206,8 @@ Phase 02 persistence work remains: filesystem-backed manifest publishing, disk-b
 - [x] Added pure Phase 02 manifest-to-segment consistency validation in `crates/core-model`.
 - [x] Covered existing manifest validation wrapping, borrowed segment byte decode propagation, missing/duplicate segment bytes, and descriptor mismatches by `SnapshotSegmentKind`.
 - [x] Verified the manifest-to-segment validation slice with focused red/green `ffinder-core-model` tests, full core-model library tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused manifest validation tests and full Rust verification.
+- [x] Pushed Phase 02 manifest-to-segment validation as `d268917`.
 
 ## Blockers
 

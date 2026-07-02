@@ -160,6 +160,9 @@ updated: 2026-07-02
   - [x] Implement dependency-free `validate_snapshot_manifest_segments` using `SnapshotSegmentKind` identity rather than logical names or paths.
   - [x] Keep serde, filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, and Windows API coupling deferred.
   - [x] Verify with focused red/green `ffinder-core-model` tests, full core-model tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Commit locally as `d268917`.
+  - [x] Controller rerun focused manifest validation tests and full Rust verification.
+  - [x] Push Phase 02 manifest-to-segment validation to `origin/phase00-01-foundation-usn-scaffold`.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

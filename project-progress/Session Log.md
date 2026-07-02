@@ -262,3 +262,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `534c80f` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with an explicitly scoped pure persistence boundary; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Serialization Format Model Kickoff
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` after pushed checkpoint `534c80f`.
+- Scope: dependency-free, pure `core-model` value types and validation helpers for snapshot/segment serialization format boundaries before disk I/O.
+- Deferred: no serde dependency, actual file serialization, filesystem calls, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, GUI, or Windows API coupling.
+- TDD plan: add focused failing `ffinder-core-model` tests first for format identity, payload envelope validation, deterministic manifest ordering, and compatibility decisions.
+- Red evidence: focused `ffinder-core-model` failed with missing `SnapshotSegmentPayloadEnvelope`, `SnapshotSegmentMagic`, `SegmentPayloadChecksum`, deterministic ordering, and compatibility APIs.
+- Implemented snapshot schema/segment format compatibility decisions, deterministic manifest segment ordering, segment payload magic bytes, byte lengths, dependency-free FNV-1a checksums, and borrowed-slice envelope validation in `crates/core-model/src/lib.rs`.
+- Green evidence: focused `ffinder-core-model` passed with 28 tests under the MSVC-pinned environment.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as dependency-free segment byte encoding/decoding over in-memory buffers; disk I/O remains deferred.

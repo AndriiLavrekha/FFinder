@@ -625,6 +625,66 @@ impl SegmentFormatVersion {
     }
 }
 
+/// Compatibility decision for a snapshot schema version before loading bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSchemaCompatibility {
+    Current,
+    RequiresMigration {
+        observed: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+    },
+    UnsupportedFuture {
+        observed: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+    },
+    InvalidZero,
+}
+
+#[must_use]
+pub fn decide_snapshot_schema_compatibility(
+    observed: SnapshotSchemaVersion,
+    current: SnapshotSchemaVersion,
+) -> SnapshotSchemaCompatibility {
+    if observed.get() == 0 || current.get() == 0 {
+        return SnapshotSchemaCompatibility::InvalidZero;
+    }
+
+    if observed == current {
+        SnapshotSchemaCompatibility::Current
+    } else if observed < current {
+        SnapshotSchemaCompatibility::RequiresMigration { observed, current }
+    } else {
+        SnapshotSchemaCompatibility::UnsupportedFuture { observed, current }
+    }
+}
+
+/// Compatibility decision for a segment payload format version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SegmentFormatCompatibility {
+    Readable,
+    UnsupportedFuture {
+        observed: SegmentFormatVersion,
+        current: SegmentFormatVersion,
+    },
+    InvalidZero,
+}
+
+#[must_use]
+pub fn decide_segment_format_compatibility(
+    observed: SegmentFormatVersion,
+    current: SegmentFormatVersion,
+) -> SegmentFormatCompatibility {
+    if observed.get() == 0 || current.get() == 0 {
+        return SegmentFormatCompatibility::InvalidZero;
+    }
+
+    if observed <= current {
+        SegmentFormatCompatibility::Readable
+    } else {
+        SegmentFormatCompatibility::UnsupportedFuture { observed, current }
+    }
+}
+
 /// Logical segment kinds expected in a complete snapshot manifest.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SnapshotSegmentKind {
@@ -636,6 +696,16 @@ pub enum SnapshotSegmentKind {
 
 impl SnapshotSegmentKind {
     const REQUIRED: [Self; 4] = [Self::Items, Self::Names, Self::Volumes, Self::Metadata];
+
+    #[must_use]
+    pub const fn deterministic_order(self) -> u8 {
+        match self {
+            Self::Items => 0,
+            Self::Names => 1,
+            Self::Volumes => 2,
+            Self::Metadata => 3,
+        }
+    }
 }
 
 /// Format boundary for a single logical snapshot segment.
@@ -674,6 +744,154 @@ impl SnapshotSegmentDescriptor {
     pub const fn format_version(self) -> SegmentFormatVersion {
         self.format_version
     }
+}
+
+/// Magic bytes for project-owned snapshot segment payload envelopes.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SnapshotSegmentMagic([u8; 8]);
+
+impl SnapshotSegmentMagic {
+    pub const CURRENT: Self = Self(*b"FFSEG001");
+
+    #[must_use]
+    pub const fn new(value: [u8; 8]) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> [u8; 8] {
+        self.0
+    }
+}
+
+/// Dependency-free checksum value for validating segment payload boundaries.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SegmentPayloadChecksum(u64);
+
+impl SegmentPayloadChecksum {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+        let mut hash = FNV_OFFSET_BASIS;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+
+        Self(hash)
+    }
+}
+
+/// Pure payload envelope for a future serialized snapshot segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotSegmentPayloadEnvelope {
+    magic: SnapshotSegmentMagic,
+    descriptor: SnapshotSegmentDescriptor,
+    byte_len: u64,
+    checksum: SegmentPayloadChecksum,
+}
+
+impl SnapshotSegmentPayloadEnvelope {
+    #[must_use]
+    pub const fn new(
+        magic: SnapshotSegmentMagic,
+        descriptor: SnapshotSegmentDescriptor,
+        byte_len: u64,
+        checksum: SegmentPayloadChecksum,
+    ) -> Self {
+        Self {
+            magic,
+            descriptor,
+            byte_len,
+            checksum,
+        }
+    }
+
+    #[must_use]
+    pub fn from_payload(descriptor: SnapshotSegmentDescriptor, payload: &[u8]) -> Self {
+        Self {
+            magic: SnapshotSegmentMagic::CURRENT,
+            descriptor,
+            byte_len: payload.len() as u64,
+            checksum: SegmentPayloadChecksum::from_bytes(payload),
+        }
+    }
+
+    #[must_use]
+    pub const fn magic(self) -> SnapshotSegmentMagic {
+        self.magic
+    }
+
+    #[must_use]
+    pub const fn descriptor(self) -> SnapshotSegmentDescriptor {
+        self.descriptor
+    }
+
+    #[must_use]
+    pub const fn byte_len(self) -> u64 {
+        self.byte_len
+    }
+
+    #[must_use]
+    pub const fn checksum(self) -> SegmentPayloadChecksum {
+        self.checksum
+    }
+
+    pub fn validate_payload(self, payload: &[u8]) -> Result<(), SegmentPayloadValidationError> {
+        if self.magic != SnapshotSegmentMagic::CURRENT {
+            return Err(SegmentPayloadValidationError::UnsupportedMagic {
+                expected: SnapshotSegmentMagic::CURRENT,
+                actual: self.magic,
+            });
+        }
+
+        let actual_len = payload.len() as u64;
+        if self.byte_len != actual_len {
+            return Err(SegmentPayloadValidationError::ByteLengthMismatch {
+                expected: self.byte_len,
+                actual: actual_len,
+            });
+        }
+
+        let actual_checksum = SegmentPayloadChecksum::from_bytes(payload);
+        if self.checksum != actual_checksum {
+            return Err(SegmentPayloadValidationError::ChecksumMismatch {
+                expected: self.checksum,
+                actual: actual_checksum,
+            });
+        }
+
+        Ok(())
+    }
+}
+
+/// Segment payload envelope validation failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SegmentPayloadValidationError {
+    UnsupportedMagic {
+        expected: SnapshotSegmentMagic,
+        actual: SnapshotSegmentMagic,
+    },
+    ByteLengthMismatch {
+        expected: u64,
+        actual: u64,
+    },
+    ChecksumMismatch {
+        expected: SegmentPayloadChecksum,
+        actual: SegmentPayloadChecksum,
+    },
 }
 
 /// Manifest entry for one segment. The logical name is not opened here.
@@ -784,6 +1002,19 @@ impl SnapshotManifest {
     #[must_use]
     pub fn journal_checkpoints(&self) -> &[JournalCheckpoint] {
         &self.journal_checkpoints
+    }
+
+    #[must_use]
+    pub fn segments_in_deterministic_order(&self) -> Vec<&SnapshotManifestSegment> {
+        let mut segments = self.segments.iter().collect::<Vec<_>>();
+        segments.sort_by(|left, right| {
+            left.descriptor()
+                .kind()
+                .deterministic_order()
+                .cmp(&right.descriptor().kind().deterministic_order())
+                .then_with(|| left.logical_name().cmp(right.logical_name()))
+        });
+        segments
     }
 
     pub fn validate(
@@ -1656,6 +1887,177 @@ mod tests {
                 expected_schema,
             ),
             CommitRecoveryDecision::Rebuild
+        );
+    }
+
+    #[test]
+    fn segment_payload_envelope_records_magic_length_checksum_and_format_identity() {
+        let descriptor = SnapshotSegmentDescriptor::new(
+            SnapshotSegmentKind::Items,
+            SnapshotGeneration::new(9),
+            SegmentFormatVersion::new(1),
+        );
+        let payload = b"item rows";
+
+        let envelope = SnapshotSegmentPayloadEnvelope::from_payload(descriptor, payload);
+
+        assert_eq!(envelope.magic(), SnapshotSegmentMagic::CURRENT);
+        assert_eq!(envelope.descriptor(), descriptor);
+        assert_eq!(envelope.byte_len(), payload.len() as u64);
+        assert_eq!(
+            envelope.checksum(),
+            SegmentPayloadChecksum::from_bytes(payload)
+        );
+        assert_eq!(envelope.validate_payload(payload), Ok(()));
+    }
+
+    #[test]
+    fn segment_payload_envelope_rejects_wrong_magic_length_or_checksum() {
+        let descriptor = SnapshotSegmentDescriptor::new(
+            SnapshotSegmentKind::Names,
+            SnapshotGeneration::new(9),
+            SegmentFormatVersion::new(1),
+        );
+        let payload = b"name rows";
+        let checksum = SegmentPayloadChecksum::from_bytes(payload);
+
+        let wrong_magic = SnapshotSegmentPayloadEnvelope::new(
+            SnapshotSegmentMagic::new(*b"BADMAGIC"),
+            descriptor,
+            payload.len() as u64,
+            checksum,
+        );
+        assert_eq!(
+            wrong_magic.validate_payload(payload).unwrap_err(),
+            SegmentPayloadValidationError::UnsupportedMagic {
+                expected: SnapshotSegmentMagic::CURRENT,
+                actual: SnapshotSegmentMagic::new(*b"BADMAGIC"),
+            }
+        );
+
+        let wrong_length = SnapshotSegmentPayloadEnvelope::new(
+            SnapshotSegmentMagic::CURRENT,
+            descriptor,
+            payload.len() as u64 + 1,
+            checksum,
+        );
+        assert_eq!(
+            wrong_length.validate_payload(payload).unwrap_err(),
+            SegmentPayloadValidationError::ByteLengthMismatch {
+                expected: payload.len() as u64 + 1,
+                actual: payload.len() as u64,
+            }
+        );
+
+        let wrong_checksum = SnapshotSegmentPayloadEnvelope::new(
+            SnapshotSegmentMagic::CURRENT,
+            descriptor,
+            payload.len() as u64,
+            SegmentPayloadChecksum::new(checksum.get() ^ 1),
+        );
+        assert_eq!(
+            wrong_checksum.validate_payload(payload).unwrap_err(),
+            SegmentPayloadValidationError::ChecksumMismatch {
+                expected: SegmentPayloadChecksum::new(checksum.get() ^ 1),
+                actual: checksum,
+            }
+        );
+    }
+
+    #[test]
+    fn manifest_exposes_segments_in_deterministic_serialization_order() {
+        let manifest = manifest_with_segments(
+            SnapshotSchemaVersion::new(1),
+            9,
+            vec![
+                segment(SnapshotSegmentKind::Metadata, 9, "metadata.seg"),
+                segment(SnapshotSegmentKind::Items, 9, "items.seg"),
+                segment(SnapshotSegmentKind::Volumes, 9, "volumes.seg"),
+                segment(SnapshotSegmentKind::Names, 9, "names.seg"),
+            ],
+        );
+
+        let ordered_kinds = manifest
+            .segments_in_deterministic_order()
+            .into_iter()
+            .map(|segment| segment.descriptor().kind())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            ordered_kinds,
+            vec![
+                SnapshotSegmentKind::Items,
+                SnapshotSegmentKind::Names,
+                SnapshotSegmentKind::Volumes,
+                SnapshotSegmentKind::Metadata,
+            ]
+        );
+        assert_eq!(
+            manifest.segments()[0].descriptor().kind(),
+            SnapshotSegmentKind::Metadata
+        );
+    }
+
+    #[test]
+    fn version_compatibility_is_decided_without_loading_bytes() {
+        assert_eq!(
+            decide_snapshot_schema_compatibility(
+                SnapshotSchemaVersion::new(1),
+                SnapshotSchemaVersion::new(1),
+            ),
+            SnapshotSchemaCompatibility::Current
+        );
+        assert_eq!(
+            decide_snapshot_schema_compatibility(
+                SnapshotSchemaVersion::new(0),
+                SnapshotSchemaVersion::new(1),
+            ),
+            SnapshotSchemaCompatibility::InvalidZero
+        );
+        assert_eq!(
+            decide_snapshot_schema_compatibility(
+                SnapshotSchemaVersion::new(2),
+                SnapshotSchemaVersion::new(1),
+            ),
+            SnapshotSchemaCompatibility::UnsupportedFuture {
+                observed: SnapshotSchemaVersion::new(2),
+                current: SnapshotSchemaVersion::new(1),
+            }
+        );
+        assert_eq!(
+            decide_snapshot_schema_compatibility(
+                SnapshotSchemaVersion::new(1),
+                SnapshotSchemaVersion::new(2),
+            ),
+            SnapshotSchemaCompatibility::RequiresMigration {
+                observed: SnapshotSchemaVersion::new(1),
+                current: SnapshotSchemaVersion::new(2),
+            }
+        );
+
+        assert_eq!(
+            decide_segment_format_compatibility(
+                SegmentFormatVersion::new(1),
+                SegmentFormatVersion::new(2),
+            ),
+            SegmentFormatCompatibility::Readable
+        );
+        assert_eq!(
+            decide_segment_format_compatibility(
+                SegmentFormatVersion::new(0),
+                SegmentFormatVersion::new(2),
+            ),
+            SegmentFormatCompatibility::InvalidZero
+        );
+        assert_eq!(
+            decide_segment_format_compatibility(
+                SegmentFormatVersion::new(3),
+                SegmentFormatVersion::new(2),
+            ),
+            SegmentFormatCompatibility::UnsupportedFuture {
+                observed: SegmentFormatVersion::new(3),
+                current: SegmentFormatVersion::new(2),
+            }
         );
     }
 

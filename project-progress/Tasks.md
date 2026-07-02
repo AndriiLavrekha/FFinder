@@ -97,8 +97,13 @@ updated: 2026-07-02
   - [x] Keep actual file serialization, manifest publishing, WAL/checkpoint files, filesystem I/O, daemon/service, live replay, and GUI out of scope.
   - [x] Controller rerun focused commit protocol tests and full Rust verification.
   - [x] Push Phase 02 persistence commit protocol model as `534c80f`.
-- [ ] Continue Phase 02 only with an explicitly scoped next persistence boundary.
-  - [ ] Keep disk I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
+- [x] Continue Phase 02 only with an explicitly scoped next persistence boundary.
+  - [x] Add pure serialization format modeling without disk I/O.
+  - [x] Model format magic/version compatibility, deterministic segment ordering, payload byte lengths, checksums, and borrowed-slice envelope validation.
+  - [x] Keep disk I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
+  - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
+  - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

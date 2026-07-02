@@ -1483,6 +1483,412 @@ pub enum VolumeTableSegmentDecodeError {
     },
 }
 
+/// Fixed byte length of the metadata segment row-count prefix.
+pub const METADATA_SEGMENT_ROW_COUNT_LEN: usize = 4;
+
+/// Fixed byte length of one metadata row header before file-key and name bytes.
+pub const METADATA_SEGMENT_ROW_HEADER_LEN: usize = 8 + 4 + 4 + 1 + 1 + 1 + 1 + 1 + 8 + 4;
+
+const PARENT_FILE_KEY_ABSENT_TAG: u8 = 0;
+const PARENT_FILE_KEY_PRESENT_TAG: u8 = 1;
+const ITEM_KIND_TAG_FILE: u8 = 1;
+const ITEM_KIND_TAG_DIRECTORY: u8 = 2;
+const ITEM_KIND_TAG_OTHER: u8 = 3;
+const ITEM_LIFECYCLE_TAG_ACTIVE: u8 = 1;
+const ITEM_LIFECYCLE_TAG_TOMBSTONED: u8 = 2;
+const ITEM_LIFECYCLE_TAG_DIRTY: u8 = 3;
+const ITEM_LIFECYCLE_TAG_UNKNOWN: u8 = 4;
+
+/// Encode metadata rows into deterministic segment content bytes.
+///
+/// The returned payload contains no segment envelope. It is intended to be
+/// wrapped by `encode_snapshot_segment_bytes` when a full segment buffer is
+/// needed. Rows must form dense `ItemId` values starting at 1; unordered input
+/// is sorted by `ItemId` before encoding.
+pub fn encode_metadata_segment_rows(
+    rows: &[ItemMetadata],
+) -> Result<Vec<u8>, MetadataSegmentEncodeError> {
+    let mut ordered = rows.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|row| row.item_id());
+
+    for (index, row) in ordered.iter().enumerate() {
+        let expected = ItemId::new(
+            (index + 1)
+                .try_into()
+                .expect("metadata row id must fit in u64"),
+        );
+        if row.item_id() != expected {
+            return Err(MetadataSegmentEncodeError::NonSequentialItemId {
+                expected,
+                actual: row.item_id(),
+            });
+        }
+    }
+
+    let row_count: u32 = ordered
+        .len()
+        .try_into()
+        .expect("metadata row count must fit in u32");
+    let byte_len = METADATA_SEGMENT_ROW_COUNT_LEN
+        + ordered
+            .iter()
+            .map(|row| {
+                METADATA_SEGMENT_ROW_HEADER_LEN
+                    + file_key_byte_len(row.file_key())
+                    + row.parent_file_key().map_or(0, file_key_byte_len)
+                    + row.name().len()
+            })
+            .sum::<usize>();
+    let mut bytes = Vec::with_capacity(byte_len);
+
+    bytes.extend_from_slice(&row_count.to_le_bytes());
+    for row in ordered {
+        let name_len: u32 = row
+            .name()
+            .len()
+            .try_into()
+            .expect("metadata name byte length must fit in u32");
+        let (parent_presence, parent_tag) = match row.parent_file_key() {
+            Some(file_key) => (PARENT_FILE_KEY_PRESENT_TAG, file_key_tag(file_key)),
+            None => (PARENT_FILE_KEY_ABSENT_TAG, 0),
+        };
+
+        bytes.extend_from_slice(&row.item_id().get().to_le_bytes());
+        bytes.extend_from_slice(&row.volume_id().get().to_le_bytes());
+        bytes.extend_from_slice(&name_len.to_le_bytes());
+        bytes.push(file_key_tag(row.file_key()));
+        bytes.push(parent_presence);
+        bytes.push(parent_tag);
+        bytes.push(item_kind_tag(row.kind()));
+        bytes.push(item_lifecycle_tag(row.lifecycle()));
+        bytes.extend_from_slice(&row.size_bytes().to_le_bytes());
+        bytes.extend_from_slice(&row.attributes().to_le_bytes());
+        write_file_key_bytes(row.file_key(), &mut bytes);
+        if let Some(parent_file_key) = row.parent_file_key() {
+            write_file_key_bytes(parent_file_key, &mut bytes);
+        }
+        bytes.extend_from_slice(row.name().as_bytes());
+    }
+
+    Ok(bytes)
+}
+
+/// Decode metadata rows from deterministic segment content bytes.
+pub fn decode_metadata_segment_rows(
+    bytes: &[u8],
+) -> Result<Vec<ItemMetadata>, MetadataSegmentDecodeError> {
+    if bytes.len() < METADATA_SEGMENT_ROW_COUNT_LEN {
+        return Err(MetadataSegmentDecodeError::HeaderTooShort {
+            expected: METADATA_SEGMENT_ROW_COUNT_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let row_count = u32::from_le_bytes(bytes[0..4].try_into().expect("fixed u32 byte range"));
+    let mut offset = METADATA_SEGMENT_ROW_COUNT_LEN;
+    let mut rows = Vec::with_capacity(row_count as usize);
+
+    for row_index in 0..row_count as usize {
+        let expected = ItemId::new(
+            (row_index + 1)
+                .try_into()
+                .expect("decoded metadata row id must fit in u64"),
+        );
+        if bytes.len().saturating_sub(offset) < METADATA_SEGMENT_ROW_HEADER_LEN {
+            return Err(MetadataSegmentDecodeError::RowHeaderTooShort {
+                item_id: expected,
+                expected: METADATA_SEGMENT_ROW_HEADER_LEN,
+                actual: bytes.len().saturating_sub(offset),
+            });
+        }
+
+        let item_id = ItemId::new(read_metadata_row_u64(bytes, offset));
+        offset += 8;
+        if item_id != expected {
+            return Err(MetadataSegmentDecodeError::NonSequentialItemId {
+                expected,
+                actual: item_id,
+            });
+        }
+
+        let volume_id = VolumeId::new(read_metadata_row_u32(bytes, offset));
+        offset += 4;
+        let name_len = read_metadata_row_u32(bytes, offset) as usize;
+        offset += 4;
+        let file_key_tag = bytes[offset];
+        offset += 1;
+        let parent_presence = bytes[offset];
+        offset += 1;
+        let parent_file_key_tag = bytes[offset];
+        offset += 1;
+        let kind_tag = bytes[offset];
+        offset += 1;
+        let lifecycle_tag = bytes[offset];
+        offset += 1;
+        let size_bytes = read_metadata_row_u64(bytes, offset);
+        offset += 8;
+        let attributes = read_metadata_row_u32(bytes, offset);
+        offset += 4;
+
+        if file_key_len_for_tag(file_key_tag).is_none() {
+            return Err(MetadataSegmentDecodeError::UnknownFileKeyTag {
+                item_id,
+                tag: file_key_tag,
+            });
+        }
+        validate_metadata_parent_tag(item_id, parent_presence, parent_file_key_tag)?;
+        let kind = item_kind_from_tag(item_id, kind_tag)?;
+        let lifecycle = item_lifecycle_from_tag(item_id, lifecycle_tag)?;
+
+        let (file_key, file_key_len) =
+            read_metadata_file_key_bytes(bytes, offset, item_id, file_key_tag, false)?;
+        offset += file_key_len;
+
+        let parent_file_key = if parent_presence == PARENT_FILE_KEY_PRESENT_TAG {
+            let (parent_file_key, parent_file_key_len) =
+                read_metadata_file_key_bytes(bytes, offset, item_id, parent_file_key_tag, true)?;
+            offset += parent_file_key_len;
+            Some(parent_file_key)
+        } else {
+            None
+        };
+
+        let remaining = bytes.len().saturating_sub(offset);
+        if remaining < name_len {
+            return Err(MetadataSegmentDecodeError::TruncatedName {
+                item_id,
+                expected: name_len,
+                actual: remaining,
+            });
+        }
+        let name = std::str::from_utf8(&bytes[offset..offset + name_len])
+            .map_err(|_| MetadataSegmentDecodeError::InvalidUtf8Name(item_id))?
+            .to_owned();
+        offset += name_len;
+
+        rows.push(ItemMetadata::new(ItemMetadataInput {
+            item_id,
+            volume_id,
+            file_key,
+            parent_file_key,
+            name,
+            kind,
+            size_bytes,
+            attributes,
+            lifecycle,
+        }));
+    }
+
+    if offset != bytes.len() {
+        return Err(MetadataSegmentDecodeError::TrailingBytes {
+            expected_end: offset,
+            actual_len: bytes.len(),
+        });
+    }
+
+    Ok(rows)
+}
+
+fn read_metadata_row_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(
+        bytes[offset..offset + 4]
+            .try_into()
+            .expect("fixed u32 byte range"),
+    )
+}
+
+fn read_metadata_row_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(
+        bytes[offset..offset + 8]
+            .try_into()
+            .expect("fixed u64 byte range"),
+    )
+}
+
+fn validate_metadata_parent_tag(
+    item_id: ItemId,
+    presence: u8,
+    tag: u8,
+) -> Result<(), MetadataSegmentDecodeError> {
+    match (presence, tag) {
+        (PARENT_FILE_KEY_ABSENT_TAG, 0) => Ok(()),
+        (PARENT_FILE_KEY_ABSENT_TAG, tag) => {
+            Err(MetadataSegmentDecodeError::ParentTagWithoutPresence { item_id, tag })
+        }
+        (PARENT_FILE_KEY_PRESENT_TAG, 0) => {
+            Err(MetadataSegmentDecodeError::MissingParentFileKeyTag(item_id))
+        }
+        (PARENT_FILE_KEY_PRESENT_TAG, tag) => {
+            if file_key_len_for_tag(tag).is_some() {
+                Ok(())
+            } else {
+                Err(MetadataSegmentDecodeError::UnknownParentFileKeyTag { item_id, tag })
+            }
+        }
+        (tag, _) => Err(MetadataSegmentDecodeError::InvalidParentPresenceTag { item_id, tag }),
+    }
+}
+
+fn read_metadata_file_key_bytes(
+    bytes: &[u8],
+    offset: usize,
+    item_id: ItemId,
+    tag: u8,
+    is_parent: bool,
+) -> Result<(FileKey, usize), MetadataSegmentDecodeError> {
+    let expected = file_key_len_for_tag(tag)
+        .ok_or(MetadataSegmentDecodeError::UnknownFileKeyTag { item_id, tag })?;
+    let actual = bytes.len().saturating_sub(offset);
+    if actual < expected {
+        return if is_parent {
+            Err(MetadataSegmentDecodeError::TruncatedParentFileKey {
+                item_id,
+                tag,
+                expected,
+                actual,
+            })
+        } else {
+            Err(MetadataSegmentDecodeError::TruncatedFileKey {
+                item_id,
+                tag,
+                expected,
+                actual,
+            })
+        };
+    }
+
+    let file_key = match tag {
+        FILE_KEY_TAG_NTFS64 => FileKey::Ntfs64(u64::from_le_bytes(
+            bytes[offset..offset + 8]
+                .try_into()
+                .expect("fixed u64 byte range"),
+        )),
+        FILE_KEY_TAG_REFS128 => FileKey::Refs128(u128::from_le_bytes(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed u128 byte range"),
+        )),
+        FILE_KEY_TAG_FILE_ID_128 => FileKey::FileId128(
+            bytes[offset..offset + 16]
+                .try_into()
+                .expect("fixed 128-bit file id byte range"),
+        ),
+        _ => unreachable!("unknown file key tags are rejected before decoding"),
+    };
+
+    Ok((file_key, expected))
+}
+
+const fn item_kind_tag(kind: ItemKind) -> u8 {
+    match kind {
+        ItemKind::File => ITEM_KIND_TAG_FILE,
+        ItemKind::Directory => ITEM_KIND_TAG_DIRECTORY,
+        ItemKind::Other => ITEM_KIND_TAG_OTHER,
+    }
+}
+
+fn item_kind_from_tag(item_id: ItemId, tag: u8) -> Result<ItemKind, MetadataSegmentDecodeError> {
+    match tag {
+        ITEM_KIND_TAG_FILE => Ok(ItemKind::File),
+        ITEM_KIND_TAG_DIRECTORY => Ok(ItemKind::Directory),
+        ITEM_KIND_TAG_OTHER => Ok(ItemKind::Other),
+        _ => Err(MetadataSegmentDecodeError::InvalidItemKindTag { item_id, tag }),
+    }
+}
+
+const fn item_lifecycle_tag(lifecycle: ItemLifecycle) -> u8 {
+    match lifecycle {
+        ItemLifecycle::Active => ITEM_LIFECYCLE_TAG_ACTIVE,
+        ItemLifecycle::Tombstoned => ITEM_LIFECYCLE_TAG_TOMBSTONED,
+        ItemLifecycle::Dirty => ITEM_LIFECYCLE_TAG_DIRTY,
+        ItemLifecycle::Unknown => ITEM_LIFECYCLE_TAG_UNKNOWN,
+    }
+}
+
+fn item_lifecycle_from_tag(
+    item_id: ItemId,
+    tag: u8,
+) -> Result<ItemLifecycle, MetadataSegmentDecodeError> {
+    match tag {
+        ITEM_LIFECYCLE_TAG_ACTIVE => Ok(ItemLifecycle::Active),
+        ITEM_LIFECYCLE_TAG_TOMBSTONED => Ok(ItemLifecycle::Tombstoned),
+        ITEM_LIFECYCLE_TAG_DIRTY => Ok(ItemLifecycle::Dirty),
+        ITEM_LIFECYCLE_TAG_UNKNOWN => Ok(ItemLifecycle::Unknown),
+        _ => Err(MetadataSegmentDecodeError::InvalidItemLifecycleTag { item_id, tag }),
+    }
+}
+
+/// Metadata segment content encoding failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MetadataSegmentEncodeError {
+    NonSequentialItemId { expected: ItemId, actual: ItemId },
+}
+
+/// Metadata segment content parsing or validation failures.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MetadataSegmentDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    RowHeaderTooShort {
+        item_id: ItemId,
+        expected: usize,
+        actual: usize,
+    },
+    NonSequentialItemId {
+        expected: ItemId,
+        actual: ItemId,
+    },
+    UnknownFileKeyTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    InvalidParentPresenceTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    ParentTagWithoutPresence {
+        item_id: ItemId,
+        tag: u8,
+    },
+    MissingParentFileKeyTag(ItemId),
+    UnknownParentFileKeyTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    InvalidItemKindTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    InvalidItemLifecycleTag {
+        item_id: ItemId,
+        tag: u8,
+    },
+    TruncatedFileKey {
+        item_id: ItemId,
+        tag: u8,
+        expected: usize,
+        actual: usize,
+    },
+    TruncatedParentFileKey {
+        item_id: ItemId,
+        tag: u8,
+        expected: usize,
+        actual: usize,
+    },
+    TruncatedName {
+        item_id: ItemId,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8Name(ItemId),
+    TrailingBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
 /// Manifest entry for one segment. The logical name is not opened here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotManifestSegment {
@@ -3361,6 +3767,250 @@ mod tests {
     }
 
     #[test]
+    fn metadata_segment_rows_roundtrip_in_deterministic_item_id_order() {
+        let rows = vec![
+            metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(2),
+                volume_id: VolumeId::new(1),
+                file_key: FileKey::Refs128(0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00),
+                parent_file_key: Some(FileKey::FileId128([
+                    16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
+                ])),
+                name: "beta.bin".to_owned(),
+                kind: ItemKind::Directory,
+                size_bytes: 2048,
+                attributes: 0x10,
+                lifecycle: ItemLifecycle::Tombstoned,
+            }),
+            metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(1),
+                volume_id: VolumeId::new(1),
+                file_key: FileKey::Ntfs64(42),
+                parent_file_key: Some(FileKey::Ntfs64(5)),
+                name: "alpha.txt".to_owned(),
+                kind: ItemKind::File,
+                size_bytes: 1024,
+                attributes: 0x20,
+                lifecycle: ItemLifecycle::Active,
+            }),
+            metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(3),
+                volume_id: VolumeId::new(2),
+                file_key: FileKey::FileId128([
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                ]),
+                parent_file_key: None,
+                name: "gamma".to_owned(),
+                kind: ItemKind::Other,
+                size_bytes: 0,
+                attributes: 0x400,
+                lifecycle: ItemLifecycle::Dirty,
+            }),
+        ];
+
+        let bytes = encode_metadata_segment_rows(&rows).expect("metadata rows encode");
+
+        assert_eq!(bytes[0..4], 3_u32.to_le_bytes());
+        assert_eq!(bytes[4..12], 1_u64.to_le_bytes());
+
+        let decoded = decode_metadata_segment_rows(&bytes).expect("metadata rows decode");
+        assert_eq!(
+            decoded,
+            vec![rows[1].clone(), rows[0].clone(), rows[2].clone()]
+        );
+    }
+
+    #[test]
+    fn metadata_segment_rows_reject_malformed_buffers() {
+        assert_eq!(
+            decode_metadata_segment_rows(&[1, 0, 0]).unwrap_err(),
+            MetadataSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            }
+        );
+
+        let mut non_sequential =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        non_sequential[4..12].copy_from_slice(&2_u64.to_le_bytes());
+        assert_eq!(
+            decode_metadata_segment_rows(&non_sequential).unwrap_err(),
+            MetadataSegmentDecodeError::NonSequentialItemId {
+                expected: ItemId::new(1),
+                actual: ItemId::new(2),
+            }
+        );
+
+        let truncated_header = vec![1, 0, 0, 0, 1, 0, 0, 0, 0, 0];
+        assert_eq!(
+            decode_metadata_segment_rows(&truncated_header).unwrap_err(),
+            MetadataSegmentDecodeError::RowHeaderTooShort {
+                item_id: ItemId::new(1),
+                expected: METADATA_SEGMENT_ROW_HEADER_LEN,
+                actual: 6,
+            }
+        );
+
+        let mut unknown_file_key_tag =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        unknown_file_key_tag[4 + 16] = 99;
+        assert_eq!(
+            decode_metadata_segment_rows(&unknown_file_key_tag).unwrap_err(),
+            MetadataSegmentDecodeError::UnknownFileKeyTag {
+                item_id: ItemId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut invalid_parent_presence =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        invalid_parent_presence[4 + 17] = 2;
+        assert_eq!(
+            decode_metadata_segment_rows(&invalid_parent_presence).unwrap_err(),
+            MetadataSegmentDecodeError::InvalidParentPresenceTag {
+                item_id: ItemId::new(1),
+                tag: 2,
+            }
+        );
+
+        let mut parent_tag_without_presence =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        parent_tag_without_presence[4 + 18] = FILE_KEY_TAG_NTFS64;
+        assert_eq!(
+            decode_metadata_segment_rows(&parent_tag_without_presence).unwrap_err(),
+            MetadataSegmentDecodeError::ParentTagWithoutPresence {
+                item_id: ItemId::new(1),
+                tag: FILE_KEY_TAG_NTFS64,
+            }
+        );
+
+        let mut missing_parent_tag =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        missing_parent_tag[4 + 17] = 1;
+        assert_eq!(
+            decode_metadata_segment_rows(&missing_parent_tag).unwrap_err(),
+            MetadataSegmentDecodeError::MissingParentFileKeyTag(ItemId::new(1))
+        );
+
+        let mut unknown_parent_tag =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        unknown_parent_tag[4 + 17] = 1;
+        unknown_parent_tag[4 + 18] = 99;
+        assert_eq!(
+            decode_metadata_segment_rows(&unknown_parent_tag).unwrap_err(),
+            MetadataSegmentDecodeError::UnknownParentFileKeyTag {
+                item_id: ItemId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut invalid_kind =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        invalid_kind[4 + 19] = 99;
+        assert_eq!(
+            decode_metadata_segment_rows(&invalid_kind).unwrap_err(),
+            MetadataSegmentDecodeError::InvalidItemKindTag {
+                item_id: ItemId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut invalid_lifecycle =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        invalid_lifecycle[4 + 20] = 99;
+        assert_eq!(
+            decode_metadata_segment_rows(&invalid_lifecycle).unwrap_err(),
+            MetadataSegmentDecodeError::InvalidItemLifecycleTag {
+                item_id: ItemId::new(1),
+                tag: 99,
+            }
+        );
+
+        let mut truncated_file_key =
+            encode_metadata_segment_rows(&[metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(1),
+                volume_id: VolumeId::new(1),
+                file_key: FileKey::Ntfs64(42),
+                parent_file_key: None,
+                name: String::new(),
+                kind: ItemKind::File,
+                size_bytes: 0,
+                attributes: 0,
+                lifecycle: ItemLifecycle::Active,
+            })])
+            .expect("metadata rows encode");
+        truncated_file_key
+            .truncate(METADATA_SEGMENT_ROW_COUNT_LEN + METADATA_SEGMENT_ROW_HEADER_LEN + 7);
+        assert_eq!(
+            decode_metadata_segment_rows(&truncated_file_key).unwrap_err(),
+            MetadataSegmentDecodeError::TruncatedFileKey {
+                item_id: ItemId::new(1),
+                tag: FILE_KEY_TAG_NTFS64,
+                expected: 8,
+                actual: 7,
+            }
+        );
+
+        let mut truncated_parent_file_key =
+            encode_metadata_segment_rows(&[metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(1),
+                volume_id: VolumeId::new(1),
+                file_key: FileKey::Ntfs64(42),
+                parent_file_key: Some(FileKey::Ntfs64(5)),
+                name: String::new(),
+                kind: ItemKind::File,
+                size_bytes: 0,
+                attributes: 0,
+                lifecycle: ItemLifecycle::Active,
+            })])
+            .expect("metadata rows encode");
+        truncated_parent_file_key
+            .truncate(METADATA_SEGMENT_ROW_COUNT_LEN + METADATA_SEGMENT_ROW_HEADER_LEN + 8 + 7);
+        assert_eq!(
+            decode_metadata_segment_rows(&truncated_parent_file_key).unwrap_err(),
+            MetadataSegmentDecodeError::TruncatedParentFileKey {
+                item_id: ItemId::new(1),
+                tag: FILE_KEY_TAG_NTFS64,
+                expected: 8,
+                actual: 7,
+            }
+        );
+
+        let mut truncated_name =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        truncated_name
+            .truncate(METADATA_SEGMENT_ROW_COUNT_LEN + METADATA_SEGMENT_ROW_HEADER_LEN + 8 + 2);
+        assert_eq!(
+            decode_metadata_segment_rows(&truncated_name).unwrap_err(),
+            MetadataSegmentDecodeError::TruncatedName {
+                item_id: ItemId::new(1),
+                expected: 9,
+                actual: 2,
+            }
+        );
+
+        let mut invalid_utf8 =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        let name_start = METADATA_SEGMENT_ROW_COUNT_LEN + METADATA_SEGMENT_ROW_HEADER_LEN + 8;
+        invalid_utf8[name_start] = 0xff;
+        assert_eq!(
+            decode_metadata_segment_rows(&invalid_utf8).unwrap_err(),
+            MetadataSegmentDecodeError::InvalidUtf8Name(ItemId::new(1))
+        );
+
+        let mut trailing =
+            encode_metadata_segment_rows(&[single_metadata_row()]).expect("metadata rows encode");
+        trailing.push(0);
+        assert_eq!(
+            decode_metadata_segment_rows(&trailing).unwrap_err(),
+            MetadataSegmentDecodeError::TrailingBytes {
+                expected_end: trailing.len() - 1,
+                actual_len: trailing.len(),
+            }
+        );
+    }
+
+    #[test]
     fn manifest_exposes_segments_in_deterministic_serialization_order() {
         let manifest = manifest_with_segments(
             SnapshotSchemaVersion::new(1),
@@ -3732,5 +4382,23 @@ mod tests {
             ))
             .unwrap();
         volumes
+    }
+
+    fn metadata_row(input: ItemMetadataInput) -> ItemMetadata {
+        ItemMetadata::new(input)
+    }
+
+    fn single_metadata_row() -> ItemMetadata {
+        metadata_row(ItemMetadataInput {
+            item_id: ItemId::new(1),
+            volume_id: VolumeId::new(1),
+            file_key: FileKey::Ntfs64(42),
+            parent_file_key: None,
+            name: "alpha.txt".to_owned(),
+            kind: ItemKind::File,
+            size_bytes: 1024,
+            attributes: 0x20,
+            lifecycle: ItemLifecycle::Active,
+        })
     }
 }

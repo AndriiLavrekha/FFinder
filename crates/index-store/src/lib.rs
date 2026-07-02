@@ -124,6 +124,69 @@ impl SnapshotStore {
             .map_err(SnapshotStoreError::CurrentGenerationPointerParse)
     }
 
+    pub fn load_current_snapshot_segments(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> Result<LoadedSnapshotSegments, SnapshotStoreError> {
+        let current_generation = self.read_current_generation_pointer()?;
+        if current_generation != manifest.generation() {
+            return Err(SnapshotStoreError::CurrentGenerationMismatch {
+                expected: manifest.generation(),
+                actual: current_generation,
+            });
+        }
+
+        for segment in manifest.segments() {
+            validate_logical_name(segment.descriptor().kind(), segment.logical_name())?;
+        }
+
+        let generation_path = self
+            .root
+            .join("snapshots")
+            .join(generation_dir_name(current_generation));
+        if !generation_path.is_dir() {
+            return Err(SnapshotStoreError::GenerationDirectoryMissing {
+                generation: current_generation,
+                path: generation_path,
+            });
+        }
+
+        let mut loaded_segments = Vec::new();
+        for segment in manifest.segments_in_deterministic_order() {
+            let kind = segment.descriptor().kind();
+            let logical_name = segment.logical_name();
+            let path = generation_path.join(logical_name);
+            let bytes = fs::read(&path).map_err(|error| SnapshotStoreError::SegmentFileRead {
+                kind,
+                logical_name: logical_name.to_string(),
+                path: path.clone(),
+                io_kind: error.kind(),
+            })?;
+            loaded_segments.push(LoadedSnapshotSegment {
+                kind,
+                logical_name: logical_name.to_string(),
+                path,
+                bytes,
+            });
+        }
+
+        validate_snapshot_manifest_segments(
+            manifest,
+            expected_schema,
+            loaded_segments
+                .iter()
+                .map(|segment| segment.bytes.as_slice()),
+        )
+        .map_err(SnapshotStoreError::ManifestSegments)?;
+
+        Ok(LoadedSnapshotSegments {
+            generation: current_generation,
+            generation_path,
+            segments: loaded_segments,
+        })
+    }
+
     fn create_staging_dir(
         &self,
         snapshots_dir: &Path,
@@ -213,6 +276,62 @@ impl SnapshotStore {
     }
 }
 
+/// Owned segment bytes loaded from the current snapshot generation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadedSnapshotSegments {
+    generation: SnapshotGeneration,
+    generation_path: PathBuf,
+    segments: Vec<LoadedSnapshotSegment>,
+}
+
+impl LoadedSnapshotSegments {
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn generation_path(&self) -> &Path {
+        &self.generation_path
+    }
+
+    #[must_use]
+    pub fn segments(&self) -> &[LoadedSnapshotSegment] {
+        &self.segments
+    }
+}
+
+/// One loaded snapshot segment file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadedSnapshotSegment {
+    kind: SnapshotSegmentKind,
+    logical_name: String,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl LoadedSnapshotSegment {
+    #[must_use]
+    pub const fn kind(&self) -> SnapshotSegmentKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn logical_name(&self) -> &str {
+        &self.logical_name
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// Published generation identity returned after a successful directory rename.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedSnapshotGeneration {
@@ -240,6 +359,10 @@ pub enum SnapshotStoreError {
         kind: SnapshotSegmentKind,
         logical_name: String,
     },
+    CurrentGenerationMismatch {
+        expected: SnapshotGeneration,
+        actual: SnapshotGeneration,
+    },
     GenerationDirectoryMissing {
         generation: SnapshotGeneration,
         path: PathBuf,
@@ -248,6 +371,12 @@ pub enum SnapshotStoreError {
     GenerationAlreadyExists {
         generation: SnapshotGeneration,
         path: PathBuf,
+    },
+    SegmentFileRead {
+        kind: SnapshotSegmentKind,
+        logical_name: String,
+        path: PathBuf,
+        io_kind: io::ErrorKind,
     },
     Io {
         operation: SnapshotStoreIoOperation,
@@ -815,6 +944,267 @@ mod tests {
                 "content {content:?}"
             );
         }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_published_generation_segments_with_exact_bytes_in_deterministic_order() {
+        let root = unique_test_root("load_current_published_generation_segments");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            61,
+            [
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(61))
+            .expect("current pointer publishes");
+
+        let loaded = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .expect("current snapshot segments load");
+
+        assert_eq!(loaded.generation(), SnapshotGeneration::new(61));
+        assert_eq!(
+            loaded.generation_path(),
+            root.join("snapshots").join("generation-61").as_path()
+        );
+        let expected = [
+            (SnapshotSegmentKind::Items, "items.bin", &segments[1]),
+            (SnapshotSegmentKind::Names, "names.bin", &segments[3]),
+            (SnapshotSegmentKind::Volumes, "volumes.bin", &segments[2]),
+            (SnapshotSegmentKind::Metadata, "metadata.bin", &segments[0]),
+        ];
+        assert_eq!(loaded.segments().len(), expected.len());
+        for (loaded_segment, (kind, logical_name, expected_bytes)) in
+            loaded.segments().iter().zip(expected)
+        {
+            assert_eq!(loaded_segment.kind(), kind);
+            assert_eq!(loaded_segment.logical_name(), logical_name);
+            assert_eq!(
+                loaded_segment.path(),
+                root.join("snapshots")
+                    .join("generation-61")
+                    .join(logical_name)
+                    .as_path()
+            );
+            assert_eq!(loaded_segment.bytes(), expected_bytes.as_slice());
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_rejects_pointer_generation_mismatch() {
+        let root = unique_test_root("load_current_rejects_pointer_generation_mismatch");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            62,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        create_generation_dir(&root, 63);
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(63))
+            .expect("mismatched current pointer publishes");
+
+        let err = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::CurrentGenerationMismatch {
+                expected: SnapshotGeneration::new(62),
+                actual: SnapshotGeneration::new(63),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_rejects_missing_generation_directory() {
+        let root = unique_test_root("load_current_rejects_missing_generation_directory");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, _segments) = fixture_manifest_and_segments(
+            expected_schema,
+            64,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        write_pointer_file(&root, "generation=64\n");
+
+        let err = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::GenerationDirectoryMissing {
+                generation: SnapshotGeneration::new(64),
+                path: root.join("snapshots").join("generation-64"),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_rejects_missing_segment_file_without_partial_success() {
+        let root = unique_test_root("load_current_rejects_missing_segment_file");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            65,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let published = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(65))
+            .expect("current pointer publishes");
+        fs::remove_file(published.path().join("volumes.bin")).expect("segment file removed");
+
+        let err = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::SegmentFileRead {
+                kind: SnapshotSegmentKind::Volumes,
+                logical_name: "volumes.bin".to_string(),
+                path: published.path().join("volumes.bin"),
+                io_kind: std::io::ErrorKind::NotFound,
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_rejects_corrupt_loaded_segment_bytes() {
+        let root = unique_test_root("load_current_rejects_corrupt_loaded_segment_bytes");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            66,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let published = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(66))
+            .expect("current pointer publishes");
+        fs::write(published.path().join("names.bin"), b"bad").expect("corrupt segment writes");
+
+        let err = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            SnapshotStoreError::ManifestSegments(
+                SnapshotManifestSegmentValidationError::SegmentBytes(_)
+            )
+        ));
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_current_rejects_unsafe_manifest_logical_names_before_path_traversal() {
+        let root = unique_test_root("load_current_rejects_unsafe_manifest_logical_names");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            67,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "..\\outside-names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let generation_dir = root.join("snapshots").join("generation-67");
+        fs::create_dir_all(&generation_dir).expect("generation directory exists");
+        fs::write(generation_dir.join("items.bin"), &segments[0]).expect("items writes");
+        fs::write(
+            root.join("snapshots").join("outside-names.bin"),
+            &segments[1],
+        )
+        .expect("outside traversal target writes");
+        fs::write(generation_dir.join("volumes.bin"), &segments[2]).expect("volumes writes");
+        fs::write(generation_dir.join("metadata.bin"), &segments[3]).expect("metadata writes");
+        write_pointer_file(&root, "generation=67\n");
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UnsafeLogicalName {
+                kind: SnapshotSegmentKind::Names,
+                logical_name: "..\\outside-names.bin".to_string(),
+            }
+        );
 
         remove_test_root(&root);
     }

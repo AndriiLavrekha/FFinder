@@ -450,3 +450,26 @@ updated: 2026-07-02
 - Controller verification after commits `ba8476b` and `9ada082` passed: focused pointer tests passed with 6 tests and 4 filtered, full `ffinder-index-store` passed with 10 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0.
 - Pushed `ba8476b` and `9ada082` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: this slice does not fsync files/directories.
+## 2026-07-02 - Phase 02 index-store recovery loading kickoff
+
+Continuing Phase 02 after pushed checkpoint `dcd6d80` on `phase00-01-foundation-usn-scaffold`.
+
+Planned TDD slice: add `SnapshotStore` API to load the current snapshot generation's exact segment files using an already-provided `SnapshotManifest` and expected schema.
+
+Boundary: read `snapshots/current`, require it matches `manifest.generation()`, load exact files from `snapshots/generation-<n>/<logical_name>` in deterministic manifest order, then call `validate_snapshot_manifest_segments` on the owned bytes before returning.
+
+Deferred: WAL/checkpoint files, last-known-good pointer, mutable replay, daemon/service, live replay, GUI, Windows API coupling beyond the existing private current-pointer replacement helper, serde, and third-party dependencies.
+
+> [!warning]
+> This slice intentionally loads bytes only; row-payload decode and future last-known-good/WAL recovery remain separate boundaries.
+
+## 2026-07-02 - Phase 02 index-store recovery loading result
+
+Implemented `SnapshotStore::load_current_snapshot_segments` plus owned `LoadedSnapshotSegments` / `LoadedSnapshotSegment` return types in `crates/index-store`.
+
+RED: focused `ffinder-index-store load_current` failed with missing `load_current_snapshot_segments`, `CurrentGenerationMismatch`, and `SegmentFileRead`.
+
+GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; full `ffinder-index-store` passed with 16 unit tests and 0 doctests; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0; `rtk git diff --check` exited 0.
+
+> [!note]
+> The load boundary reads owned segment bytes only and validates them against the provided manifest after disk reads. Last-known-good fallback, WAL/checkpoint recovery, mutable replay, service/daemon, live replay, GUI, and durable flush semantics remain deferred.

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 index-store current pointer boundary pushed
+last_milestone: Phase 02 index-store recovery loading implemented
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -56,19 +56,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `cc199aa` with the next narrow `crates/index-store` persistence boundary: a filesystem-backed current-generation pointer for already published snapshot generation directories. Planned TDD scope: focused failing `ffinder-index-store` pointer tests for publishing and reading `generation=<n>\n`, rejecting unpublished generation targets, replacing an existing pointer, rejecting malformed pointer contents with structured errors, and best-effort temp pointer cleanup on publish failure. Deferred: WAL/checkpoint files, recovery loading beyond reading the pointer target, service/daemon, live replay, GUI, Windows API coupling, and fsync/durable flush semantics.
+Continuing Phase 02 after pushed checkpoint `dcd6d80` with the next narrow `crates/index-store` recovery-loading boundary around `snapshots/current` and already-published `generation-<n>` directories. Planned TDD scope: focused failing `ffinder-index-store load_current` tests for loading exact segment bytes in deterministic manifest order, rejecting pointer/manifest generation mismatch, missing segment files, corrupt loaded segment bytes, and unsafe logical names before reading outside the generation directory. Deferred: WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, Windows API coupling beyond the existing private current-pointer replacement helper, serde, third-party dependencies, and fsync/durable flush semantics.
 
 ## Current Session Result
 
-Added the filesystem-backed current-generation pointer boundary with TDD. RED: focused `ffinder-index-store pointer` failed with missing `CurrentGenerationPointerParseError`, pointer publish/read APIs, pointer error variants, and I/O operation variants. GREEN/final verification: focused `ffinder-index-store pointer` passed with 4 tests and 4 filtered after formatting; full `ffinder-index-store` passed with 8 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. Follow-up commit `9ada082` removed the remove-before-rename replacement gap by adding a private Windows `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` helper plus regression tests. Controller verification after commits `ba8476b` and `9ada082` passed: focused pointer tests passed with 6 tests and 4 filtered, full `ffinder-index-store` passed with 10 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commits `ba8476b` and `9ada082` are pushed to `origin/phase00-01-foundation-usn-scaffold`. Fsync/durable flushing remains deferred.
+Added the filesystem-backed current snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_current` failed with missing `load_current_snapshot_segments`, `CurrentGenerationMismatch`, and `SegmentFileRead`. GREEN/final verification: focused `ffinder-index-store load_current` passed with 6 tests and 10 filtered; full `ffinder-index-store` passed with 16 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API reads `snapshots/current`, requires it to match the provided manifest generation, checks conservative logical-name safety, reads exact files from `snapshots/generation-<n>`, validates loaded bytes with `validate_snapshot_manifest_segments`, and returns owned bytes in deterministic manifest order. WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as recovery loading around the current pointer, last-known-good pointer handling, or disk-backed WAL/checkpoint files. Daemon/service, live replay, GUI, Windows API coupling, and fsync/durable flush semantics remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as last-known-good pointer handling or disk-backed WAL/checkpoint files. Daemon/service, live replay, GUI, Windows API coupling, mutable replay, and fsync/durable flush semantics remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: recovery loading, last-known-good pointer handling, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, and production privilege claims remain deferred.
+Phase 02 persistence work remains: last-known-good pointer handling, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, mutable replay integration, and broader load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, and production privilege claims remain deferred.
 
 ## Done
 
@@ -223,6 +223,9 @@ Phase 02 persistence work remains: recovery loading, last-known-good pointer han
 - [x] Fixed current-pointer replacement to avoid remove-before-rename on Windows via private `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` FFI.
 - [x] Controller reran focused pointer tests, full `ffinder-index-store`, and full Rust verification.
 - [x] Pushed Phase 02 current pointer commits `ba8476b` and `9ada082`.
+- [x] Added filesystem-backed `SnapshotStore::load_current_snapshot_segments` recovery-loading boundary.
+- [x] Covered deterministic loaded-byte order, current pointer/manifest mismatch, missing generation directory, missing segment file, corrupt loaded segment bytes, and unsafe logical names.
+- [x] Verified focused RED/GREEN, full `ffinder-index-store`, full Rust verification, and `rtk git diff --check`.
 
 ## Blockers
 

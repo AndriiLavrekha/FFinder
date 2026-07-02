@@ -193,3 +193,10 @@ updated: 2026-07-02
   - [x] Commit replacement fix locally as `9ada082`.
   - [x] Controller rerun focused pointer tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
   - [x] Push Phase 02 current-generation pointer commits to `origin/phase00-01-foundation-usn-scaffold`.
+- [x] Continue Phase 02 with index-store current snapshot segment loading.
+  - [x] Add focused failing `ffinder-index-store load_current` tests before production code.
+  - [x] Implement `SnapshotStore::load_current_snapshot_segments` around `snapshots/current` and `generation-<n>` directories.
+  - [x] Return owned segment bytes in deterministic manifest order with generation/path metadata.
+  - [x] Reuse current pointer parse/read errors and distinguish pointer mismatch, missing generation directory, missing segment/read I/O, unsafe logical name, and manifest/segment validation failures.
+  - [x] Keep WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, and third-party dependencies deferred.
+  - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.

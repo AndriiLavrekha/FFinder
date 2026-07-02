@@ -16,6 +16,8 @@ commit_progress: true
 
 ## Resume Snapshot
 
+This session continues Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-backed last-known-good pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads `snapshots/last-known-good` using the same strict `generation=<n>\n` parser as `snapshots/current`, requires the target `generation-<n>` directory to exist, uses the shared safe pointer replacement helper, and reports distinct LKG read/write/replace/parse categories. It remains narrow: no WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, or fsync/durable flush semantics.
+
 Bounded `FSCTL_ENUM_USN_DATA` enumeration is implemented, controller-verified, and pushed as commit `c38478e` on branch `phase00-01-foundation-usn-scaffold`. Commit `7b7d460` added the conservative `ffinder scan <drive-root>` CLI path. Commit `d775558` extends that path with an owned, explicitly bounded repeated enumeration loop over the existing one-batch boundary. Commit `38901ed` infers the full NTFS root file reference from `Ntfs64` batch records when the low 48-bit MFT entry index is `5`. User-provided elevated smoke after that fix succeeded with `records=603`, `paths_resolved=4`, and `paths_unresolved=599`. Commit `ffcc0db` adds explicit `directories=` and `files=` counts from `USN_RECORD.file_attributes`, classifying `FILE_ATTRIBUTE_DIRECTORY` (`0x10`) records as directories and all others as files for this POC.
 
 Phase 02 has started with conservative `crates/core-model` in-memory slices. Commit `aa9104b` added item kind/lifecycle, `ItemMetadata`, `JournalCheckpoint`, `DirtyVolumeState`, `SnapshotSchemaVersion`, `SnapshotGeneration`, and `SnapshotManifest` as project-owned values. Commit `9e4b394` adds `NameTable`, `VolumeTable`, volume-scoped `FileIdentity`, `VolumeRecord`, and `ParentGraph` path reconstruction from `ItemMetadata`. There is no disk serialization, filesystem I/O, raw OS buffer exposure, or Windows API coupling in `crates/core-model`.
@@ -56,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `dcd6d80` with the next narrow `crates/index-store` recovery-loading boundary around `snapshots/current` and already-published `generation-<n>` directories. Planned TDD scope: focused failing `ffinder-index-store load_current` tests for loading exact segment bytes in deterministic manifest order, rejecting pointer/manifest generation mismatch, missing segment files, corrupt loaded segment bytes, and unsafe logical names before reading outside the generation directory. Deferred: WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, Windows API coupling beyond the existing private current-pointer replacement helper, serde, third-party dependencies, and fsync/durable flush semantics.
+Continuing Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-backed last-known-good generation pointer boundary in `crates/index-store`. Planned TDD scope: focused failing `ffinder-index-store last_known_good` tests for publish/read, missing-generation rejection with temp cleanup, replacement between existing generations through the safe pointer replacement helper, and strict malformed-content parse errors. Pointer location is `snapshots/last-known-good` with exact format `generation=<n>\n`. Deferred: WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, additional Windows API coupling beyond the existing private pointer replacement helper, serde, third-party dependencies, and fsync/durable flush semantics.
 
 ## Current Session Result
 
-Added the filesystem-backed current snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_current` failed with missing `load_current_snapshot_segments`, `CurrentGenerationMismatch`, and `SegmentFileRead`. GREEN/final verification: focused `ffinder-index-store load_current` passed with 6 tests and 10 filtered; full `ffinder-index-store` passed with 16 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API reads `snapshots/current`, requires it to match the provided manifest generation, checks conservative logical-name safety, reads exact files from `snapshots/generation-<n>`, validates loaded bytes with `validate_snapshot_manifest_segments`, and returns owned bytes in deterministic manifest order. Controller verification after commit `5bc3a52` passed: focused load-current tests passed with 6 tests and 10 filtered, full `ffinder-index-store` passed with 16 tests and 0 doctests, `rtk git diff --check` exited 0, and full `scripts/verify-rust.ps1` exited 0. Commit `5bc3a52` is pushed to `origin/phase00-01-foundation-usn-scaffold`. WAL/checkpoint files, last-known-good pointer handling, mutable replay, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, and fsync/durable flushing remain deferred.
+Added the filesystem-backed LKG generation pointer boundary with TDD. RED: focused `ffinder-index-store last_known_good` exited 1 with missing `publish_last_known_good_generation_pointer`, `read_last_known_good_generation_pointer`, LKG read I/O operation, and LKG parse error variant. GREEN/final verification: focused `ffinder-index-store last_known_good` exited 0 with 4 tests passed and 16 filtered; full `ffinder-index-store` exited 0 with 20 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API writes `snapshots/last-known-good`, requires an existing generation directory, reuses the shared safe pointer replacement helper, parses the same strict `generation=<n>\n` format, and distinguishes LKG read/write/replace/parse error categories. WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as last-known-good pointer handling or disk-backed WAL/checkpoint files. Daemon/service, live replay, GUI, Windows API coupling, mutable replay, and fsync/durable flush semantics remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as disk-backed WAL/checkpoint files or a narrow recovery observation API. Daemon/service, live replay, GUI, extra Windows API coupling, mutable replay, automatic fallback policy, and fsync/durable flush semantics remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: last-known-good pointer handling, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, mutable replay integration, and broader load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, and production privilege claims remain deferred.
+Phase 02 persistence work remains: disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, mutable replay integration, LKG segment validation/recovery selection policy, and broader load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, and production privilege claims remain deferred.
 
 ## Done
 
@@ -228,6 +230,9 @@ Phase 02 persistence work remains: last-known-good pointer handling, disk-backed
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full Rust verification, and `rtk git diff --check`.
 - [x] Controller reran focused load-current tests, full `ffinder-index-store`, and full Rust verification.
 - [x] Pushed Phase 02 recovery loading boundary as `5bc3a52`.
+- [x] Added filesystem-backed `SnapshotStore` last-known-good generation pointer boundary at `snapshots/last-known-good`.
+- [x] Covered LKG pointer publish/read, missing generation rejection with temp cleanup, replacement between existing generations, and malformed pointer parse errors.
+- [x] Verified focused RED/GREEN, full `ffinder-index-store`, full Rust verification, and `rtk git diff --check`.
 
 ## Blockers
 

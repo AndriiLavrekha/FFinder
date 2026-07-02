@@ -203,3 +203,13 @@ updated: 2026-07-02
   - [x] Commit locally as `5bc3a52`.
   - [x] Controller rerun focused load-current tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
   - [x] Push Phase 02 recovery loading boundary to `origin/phase00-01-foundation-usn-scaffold`.
+- [x] Continue Phase 02 with index-store last-known-good generation pointer files.
+  - [x] Add focused failing `ffinder-index-store last_known_good` tests before production code.
+  - [x] Implement `SnapshotStore` publish/read LKG pointer APIs using `snapshots/last-known-good`.
+  - [x] Keep pointer format project-owned text: `generation=<n>\n`.
+  - [x] Require target `generation-<n>` directory to exist before publishing an LKG pointer.
+  - [x] Reuse the safe same-directory pointer replacement helper path without remove-before-rename on Windows.
+  - [x] Reject malformed LKG pointer contents with structured parse/read errors.
+  - [x] Keep WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, and third-party dependencies deferred.
+  - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+  - [x] Commit locally without pushing.

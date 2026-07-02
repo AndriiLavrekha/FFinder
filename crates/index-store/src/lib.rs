@@ -80,9 +80,36 @@ impl SnapshotStore {
         )
     }
 
+    pub fn publish_last_known_good_generation_pointer(
+        &self,
+        generation: SnapshotGeneration,
+    ) -> Result<(), SnapshotStoreError> {
+        self.publish_generation_pointer_with_replacer(
+            generation,
+            GenerationPointerKind::LastKnownGood,
+            rename_last_known_good_generation_pointer,
+        )
+    }
+
     fn publish_current_generation_pointer_with_replacer<F>(
         &self,
         generation: SnapshotGeneration,
+        replace_pointer: F,
+    ) -> Result<(), SnapshotStoreError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), SnapshotStoreError>,
+    {
+        self.publish_generation_pointer_with_replacer(
+            generation,
+            GenerationPointerKind::Current,
+            replace_pointer,
+        )
+    }
+
+    fn publish_generation_pointer_with_replacer<F>(
+        &self,
+        generation: SnapshotGeneration,
+        pointer_kind: GenerationPointerKind,
         replace_pointer: F,
     ) -> Result<(), SnapshotStoreError>
     where
@@ -102,10 +129,11 @@ impl SnapshotStore {
             kind: error.kind(),
         })?;
 
-        let pointer_path = current_generation_pointer_path(&snapshots_dir);
-        let temp_path = self.current_generation_pointer_temp_path(&snapshots_dir, generation);
-        let result = write_current_generation_pointer(&temp_path, generation)
-            .and_then(|()| replace_pointer(&temp_path, &pointer_path));
+        let pointer_path = pointer_kind.path(&snapshots_dir);
+        let temp_path = self.generation_pointer_temp_path(&snapshots_dir, generation, pointer_kind);
+        let result =
+            write_generation_pointer(&temp_path, generation, pointer_kind.write_operation())
+                .and_then(|()| replace_pointer(&temp_path, &pointer_path));
         if result.is_err() {
             let _ = fs::remove_file(&temp_path);
         }
@@ -115,13 +143,25 @@ impl SnapshotStore {
     pub fn read_current_generation_pointer(
         &self,
     ) -> Result<SnapshotGeneration, SnapshotStoreError> {
-        let path = current_generation_pointer_path(&self.root.join("snapshots"));
+        self.read_generation_pointer(GenerationPointerKind::Current)
+    }
+
+    pub fn read_last_known_good_generation_pointer(
+        &self,
+    ) -> Result<SnapshotGeneration, SnapshotStoreError> {
+        self.read_generation_pointer(GenerationPointerKind::LastKnownGood)
+    }
+
+    fn read_generation_pointer(
+        &self,
+        pointer_kind: GenerationPointerKind,
+    ) -> Result<SnapshotGeneration, SnapshotStoreError> {
+        let path = pointer_kind.path(&self.root.join("snapshots"));
         let contents = fs::read_to_string(&path).map_err(|error| SnapshotStoreError::Io {
-            operation: SnapshotStoreIoOperation::ReadCurrentGenerationPointer,
+            operation: pointer_kind.read_operation(),
             kind: error.kind(),
         })?;
-        parse_current_generation_pointer(&contents)
-            .map_err(SnapshotStoreError::CurrentGenerationPointerParse)
+        parse_generation_pointer(&contents).map_err(|error| pointer_kind.parse_error(error))
     }
 
     pub fn load_current_snapshot_segments(
@@ -262,14 +302,16 @@ impl SnapshotStore {
         })
     }
 
-    fn current_generation_pointer_temp_path(
+    fn generation_pointer_temp_path(
         &self,
         snapshots_dir: &Path,
         generation: SnapshotGeneration,
+        pointer_kind: GenerationPointerKind,
     ) -> PathBuf {
         let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
         snapshots_dir.join(format!(
-            ".current-generation-{}-{}-{id}",
+            "{}{}-{}-{id}",
+            pointer_kind.temp_prefix(),
             generation.get(),
             std::process::id()
         ))
@@ -368,6 +410,7 @@ pub enum SnapshotStoreError {
         path: PathBuf,
     },
     CurrentGenerationPointerParse(CurrentGenerationPointerParseError),
+    LastKnownGoodGenerationPointerParse(CurrentGenerationPointerParseError),
     GenerationAlreadyExists {
         generation: SnapshotGeneration,
         path: PathBuf,
@@ -394,9 +437,12 @@ pub enum SnapshotStoreIoOperation {
     WriteCurrentGenerationPointer,
     ReplaceCurrentGenerationPointer,
     ReadCurrentGenerationPointer,
+    WriteLastKnownGoodGenerationPointer,
+    ReplaceLastKnownGoodGenerationPointer,
+    ReadLastKnownGoodGenerationPointer,
 }
 
-/// Strict parser failures for the project-owned current-generation pointer file.
+/// Strict parser failures for project-owned generation pointer files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CurrentGenerationPointerParseError {
     Empty,
@@ -444,17 +490,64 @@ fn generation_dir_name(generation: SnapshotGeneration) -> String {
     format!("generation-{}", generation.get())
 }
 
-fn current_generation_pointer_path(snapshots_dir: &Path) -> PathBuf {
-    snapshots_dir.join("current")
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GenerationPointerKind {
+    Current,
+    LastKnownGood,
 }
 
-fn write_current_generation_pointer(
+impl GenerationPointerKind {
+    fn path(self, snapshots_dir: &Path) -> PathBuf {
+        snapshots_dir.join(match self {
+            Self::Current => "current",
+            Self::LastKnownGood => "last-known-good",
+        })
+    }
+
+    const fn temp_prefix(self) -> &'static str {
+        match self {
+            Self::Current => ".current-generation-",
+            Self::LastKnownGood => ".last-known-good-generation-",
+        }
+    }
+
+    const fn write_operation(self) -> SnapshotStoreIoOperation {
+        match self {
+            Self::Current => SnapshotStoreIoOperation::WriteCurrentGenerationPointer,
+            Self::LastKnownGood => SnapshotStoreIoOperation::WriteLastKnownGoodGenerationPointer,
+        }
+    }
+
+    const fn replace_operation(self) -> SnapshotStoreIoOperation {
+        match self {
+            Self::Current => SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
+            Self::LastKnownGood => SnapshotStoreIoOperation::ReplaceLastKnownGoodGenerationPointer,
+        }
+    }
+
+    const fn read_operation(self) -> SnapshotStoreIoOperation {
+        match self {
+            Self::Current => SnapshotStoreIoOperation::ReadCurrentGenerationPointer,
+            Self::LastKnownGood => SnapshotStoreIoOperation::ReadLastKnownGoodGenerationPointer,
+        }
+    }
+
+    const fn parse_error(self, error: CurrentGenerationPointerParseError) -> SnapshotStoreError {
+        match self {
+            Self::Current => SnapshotStoreError::CurrentGenerationPointerParse(error),
+            Self::LastKnownGood => SnapshotStoreError::LastKnownGoodGenerationPointerParse(error),
+        }
+    }
+}
+
+fn write_generation_pointer(
     temp_path: &Path,
     generation: SnapshotGeneration,
+    operation: SnapshotStoreIoOperation,
 ) -> Result<(), SnapshotStoreError> {
     fs::write(temp_path, format!("generation={}\n", generation.get())).map_err(|error| {
         SnapshotStoreError::Io {
-            operation: SnapshotStoreIoOperation::WriteCurrentGenerationPointer,
+            operation,
             kind: error.kind(),
         }
     })
@@ -464,16 +557,39 @@ fn rename_current_generation_pointer(
     temp_path: &Path,
     pointer_path: &Path,
 ) -> Result<(), SnapshotStoreError> {
-    replace_current_generation_pointer(temp_path, pointer_path).map_err(|error| {
-        SnapshotStoreError::Io {
-            operation: SnapshotStoreIoOperation::ReplaceCurrentGenerationPointer,
-            kind: error.kind(),
-        }
+    replace_generation_pointer(
+        temp_path,
+        pointer_path,
+        GenerationPointerKind::Current.replace_operation(),
+    )
+    .map_err(|error| SnapshotStoreError::Io {
+        operation: GenerationPointerKind::Current.replace_operation(),
+        kind: error.kind(),
     })
 }
 
 #[cfg(windows)]
-fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> io::Result<()> {
+fn rename_last_known_good_generation_pointer(
+    temp_path: &Path,
+    pointer_path: &Path,
+) -> Result<(), SnapshotStoreError> {
+    replace_generation_pointer(
+        temp_path,
+        pointer_path,
+        GenerationPointerKind::LastKnownGood.replace_operation(),
+    )
+    .map_err(|error| SnapshotStoreError::Io {
+        operation: GenerationPointerKind::LastKnownGood.replace_operation(),
+        kind: error.kind(),
+    })
+}
+
+#[cfg(windows)]
+fn replace_generation_pointer(
+    temp_path: &Path,
+    pointer_path: &Path,
+    operation: SnapshotStoreIoOperation,
+) -> io::Result<()> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
 
     #[link(name = "kernel32")]
@@ -489,14 +605,14 @@ fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> 
     if !temp_metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "current-generation temp pointer must be a file",
+            format!("{operation:?} temp pointer must be a file"),
         ));
     }
 
     let existing_file_name = null_terminated_wide_path(temp_path)?;
     let new_file_name = null_terminated_wide_path(pointer_path)?;
 
-    // This narrow Windows FFI exists solely to replace the current pointer
+    // This narrow Windows FFI exists solely to replace generation pointers
     // without a remove-before-rename crash window.
     let replaced = unsafe {
         MoveFileExW(
@@ -513,7 +629,27 @@ fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> 
 }
 
 #[cfg(not(windows))]
-fn replace_current_generation_pointer(temp_path: &Path, pointer_path: &Path) -> io::Result<()> {
+fn rename_last_known_good_generation_pointer(
+    temp_path: &Path,
+    pointer_path: &Path,
+) -> Result<(), SnapshotStoreError> {
+    replace_generation_pointer(
+        temp_path,
+        pointer_path,
+        GenerationPointerKind::LastKnownGood.replace_operation(),
+    )
+    .map_err(|error| SnapshotStoreError::Io {
+        operation: GenerationPointerKind::LastKnownGood.replace_operation(),
+        kind: error.kind(),
+    })
+}
+
+#[cfg(not(windows))]
+fn replace_generation_pointer(
+    temp_path: &Path,
+    pointer_path: &Path,
+    _operation: SnapshotStoreIoOperation,
+) -> io::Result<()> {
     fs::rename(temp_path, pointer_path)
 }
 
@@ -532,7 +668,7 @@ fn null_terminated_wide_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-fn parse_current_generation_pointer(
+fn parse_generation_pointer(
     contents: &str,
 ) -> Result<SnapshotGeneration, CurrentGenerationPointerParseError> {
     if contents.is_empty() {
@@ -949,6 +1085,139 @@ mod tests {
     }
 
     #[test]
+    fn last_known_good_pointer_publishes_existing_generation_and_reads_back() {
+        let root = unique_test_root("last_known_good_pointer_publishes_existing_generation");
+        create_generation_dir(&root, 51);
+        let store = SnapshotStore::new(&root);
+
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(51))
+            .expect("LKG pointer publish succeeds");
+
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("last-known-good"))
+                .expect("LKG pointer file is readable"),
+            "generation=51\n"
+        );
+        assert_eq!(
+            store
+                .read_last_known_good_generation_pointer()
+                .expect("LKG pointer parses"),
+            SnapshotGeneration::new(51)
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn last_known_good_pointer_rejects_missing_generation_without_temp_files() {
+        let root = unique_test_root("last_known_good_pointer_rejects_missing_generation");
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(52))
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::GenerationDirectoryMissing {
+                generation: SnapshotGeneration::new(52),
+                path: root.join("snapshots").join("generation-52"),
+            }
+        );
+        assert!(!root.join("snapshots").join("last-known-good").exists());
+        assert_no_last_known_good_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn last_known_good_pointer_replaces_existing_pointer_between_existing_generations() {
+        let root = unique_test_root("last_known_good_pointer_replaces_existing_pointer");
+        create_generation_dir(&root, 53);
+        create_generation_dir(&root, 54);
+        let store = SnapshotStore::new(&root);
+
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(53))
+            .expect("first LKG pointer publish succeeds");
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(54))
+            .expect("second LKG pointer publish succeeds");
+
+        assert_eq!(
+            store
+                .read_last_known_good_generation_pointer()
+                .expect("replacement LKG pointer parses"),
+            SnapshotGeneration::new(54)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("last-known-good"))
+                .expect("LKG pointer file is readable"),
+            "generation=54\n"
+        );
+        assert_no_last_known_good_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn last_known_good_pointer_rejects_malformed_contents_with_structured_parse_errors() {
+        let root = unique_test_root("last_known_good_pointer_rejects_malformed_contents");
+        let store = SnapshotStore::new(&root);
+
+        assert_eq!(
+            store.read_last_known_good_generation_pointer().unwrap_err(),
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReadLastKnownGoodGenerationPointer,
+                kind: std::io::ErrorKind::NotFound,
+            }
+        );
+
+        for (content, expected) in [
+            ("", CurrentGenerationPointerParseError::Empty),
+            (
+                "generation=\n",
+                CurrentGenerationPointerParseError::MissingValue,
+            ),
+            (
+                "last-known-good=55\n",
+                CurrentGenerationPointerParseError::MissingGenerationPrefix,
+            ),
+            (
+                "generation=abc\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=0\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=-1\n",
+                CurrentGenerationPointerParseError::InvalidGenerationValue,
+            ),
+            (
+                "generation=55",
+                CurrentGenerationPointerParseError::MissingFinalNewline,
+            ),
+            (
+                "generation=55\nextra",
+                CurrentGenerationPointerParseError::TrailingContent,
+            ),
+        ] {
+            write_last_known_good_pointer_file(&root, content);
+
+            assert_eq!(
+                store.read_last_known_good_generation_pointer().unwrap_err(),
+                SnapshotStoreError::LastKnownGoodGenerationPointerParse(expected),
+                "content {content:?}"
+            );
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
     fn load_current_published_generation_segments_with_exact_bytes_in_deterministic_order() {
         let root = unique_test_root("load_current_published_generation_segments");
         let expected_schema = SnapshotSchemaVersion::new(1);
@@ -1310,6 +1579,12 @@ mod tests {
         fs::write(snapshots_dir.join("current"), content).expect("pointer file writes");
     }
 
+    fn write_last_known_good_pointer_file(root: &Path, content: &str) {
+        let snapshots_dir = root.join("snapshots");
+        fs::create_dir_all(&snapshots_dir).expect("snapshots directory exists");
+        fs::write(snapshots_dir.join("last-known-good"), content).expect("LKG pointer file writes");
+    }
+
     fn assert_no_temp_pointer_files(root: &Path) {
         let snapshots_dir = root.join("snapshots");
         if !snapshots_dir.exists() {
@@ -1320,6 +1595,23 @@ mod tests {
             .expect("snapshots directory reads")
             .map(|entry| entry.expect("directory entry reads").file_name())
             .filter(|name| name.to_string_lossy().starts_with(".current-generation-"))
+            .collect::<Vec<_>>();
+        assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
+    }
+
+    fn assert_no_last_known_good_temp_pointer_files(root: &Path) {
+        let snapshots_dir = root.join("snapshots");
+        if !snapshots_dir.exists() {
+            return;
+        }
+
+        let temp_files = fs::read_dir(&snapshots_dir)
+            .expect("snapshots directory reads")
+            .map(|entry| entry.expect("directory entry reads").file_name())
+            .filter(|name| {
+                name.to_string_lossy()
+                    .starts_with(".last-known-good-generation-")
+            })
             .collect::<Vec<_>>();
         assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
     }

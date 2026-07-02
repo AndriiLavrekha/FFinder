@@ -481,3 +481,23 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `5bc3a52` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as LKG pointer handling or disk-backed WAL/checkpoint files.
+
+## 2026-07-02 Phase 02 Index-Store LKG Pointer Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `dfc724a` on `phase00-01-foundation-usn-scaffold`.
+- Scope: add a narrow filesystem-backed last-known-good generation pointer API to `crates/index-store`.
+- Planned TDD: focused failing `ffinder-index-store last_known_good` tests first for publish/read, missing generation rejection with temp cleanup, pointer replacement between existing generations, and strict malformed-content parse errors.
+- Pointer location: `snapshots/last-known-good`; format: `generation=<n>\n`.
+- Deferred: WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, additional Windows API coupling beyond the existing private pointer replacement helper, serde, third-party dependencies, and fsync/durable flush semantics.
+
+> [!warning]
+> This slice publishes and reads the LKG pointer only. It does not validate LKG segment bytes or choose fallback based on corruption.
+
+## 2026-07-02 Phase 02 Index-Store LKG Pointer Result
+
+- Implemented `SnapshotStore::publish_last_known_good_generation_pointer` and `SnapshotStore::read_last_known_good_generation_pointer`.
+- LKG pointer format is strict project-owned text: `generation=<n>\n` at `snapshots/last-known-good`.
+- Publishing requires the corresponding `snapshots/generation-<n>` directory and uses the same shared safe pointer replacement primitive as the current pointer.
+- RED evidence: focused `ffinder-index-store last_known_good` exited 1 with missing LKG pointer APIs and LKG structured error categories.
+- GREEN/final verification passed: focused `last_known_good` tests passed with 4 tests and 16 filtered; full `ffinder-index-store` passed with 20 unit tests and 0 doctests; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0; `rtk git diff --check` exited 0.
+- Remaining caveat: WAL/checkpoint files, mutable replay, automatic fallback policy, LKG segment validation, service/daemon, live replay, GUI, and fsync/durable flushing remain deferred.

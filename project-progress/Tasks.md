@@ -118,9 +118,10 @@ updated: 2026-07-02
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
   - [x] Controller rerun focused update-log model tests and full Rust verification.
   - [x] Push Phase 02 update-log model as `d54f64a`.
-- [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
-  - [ ] Consider row-level segment content serialization over in-memory buffers or additional pure recovery planning.
-  - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.
+- [x] Continue Phase 02 with the next explicitly scoped persistence boundary.
+  - [x] Add row-level name-table segment content serialization over in-memory buffers.
+  - [x] Verify focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.
   - [x] Add a failing CLI regression test with parent root `0x0001_0000_0000_0005`.
   - [x] Implement minimal root-anchor inference without applying NTFS64 assumptions to `FileId128`.

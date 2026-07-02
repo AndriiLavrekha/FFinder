@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 in-memory WAL/update-log model verified by controller and pushed
+last_milestone: Phase 02 in-memory name-table row serialization verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -28,7 +28,9 @@ Commit `1836066` adds serialization format modeling only in `crates/core-model`:
 
 Commit `d7ea686` continues Phase 02 with dependency-free segment byte encoding/decoding over in-memory buffers only. `crates/core-model` now has an owned `Vec<u8>` encoder and borrowed `&[u8]` parser/validator for a fixed segment header carrying magic, kind, generation, format version, payload length, and checksum. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
 
-Commit `d54f64a` continues Phase 02 with pure in-memory WAL/update-log modeling only. `crates/core-model` now has project-owned update sequence numbers, entry classes/kinds for upsert/tombstone/rename/checkpoint boundaries, per-entry item identity where applicable, checkpoint boundary validation against durable snapshot generation, strict sequence validation, and replay planning from a snapshot generation plus ordered entries. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
+Commit `d54f64a` continues Phase 02 with pure in-memory WAL/update-log modeling only. `crates/core-model` now has project-owned update sequence numbers, entry classes/kinds for upsert/tombstone/rename/checkpoint boundaries, per-entry item identity where applicable, checkpoint boundary validation against durable snapshot generation, strict sequence validation, and replay planning from a snapshot generation plus ordered entries. Checkpoint commit `b21d3a8` records and pushes that update-log work. It remains pre-filesystem: no serde dependency, no `std::fs`, no file/open/rename behavior, no manifest pointer, no WAL/checkpoint files on disk, and no daemon/service/live replay/GUI.
+
+The current local slice adds dependency-free name-table row content serialization over in-memory buffers only. `crates/core-model` now encodes deterministic name rows as `u32` row count followed by ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes, and decodes them back into a `NameTable` with explicit malformed-row errors. The payload remains suitable for wrapping in the existing segment byte codec and still has no filesystem I/O, serde, manifest pointer, WAL/checkpoint files on disk, daemon/service/live replay/GUI, or Windows API coupling.
 
 ## Current State
 
@@ -36,15 +38,15 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure in-memory WAL/update-log modeling in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `UpdateSequenceNumber`, `UpdateLogEntry`, entry kind/class, validation, checkpoint boundary, and replay planning APIs. Controller verification after commit `d54f64a` passed: focused `ffinder-core-model` passed with 34 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `d54f64a` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Continued Phase 02 with TDD by adding pure in-memory name-table row content serialization in `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing `encode_name_table_segment_rows`, `decode_name_table_segment_rows`, and `NameTableSegmentDecodeError`. Green verification passed: focused `ffinder-core-model` name-table segment tests passed with 2 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0 with 36 `ffinder-core-model` tests and workspace tests passing.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as row-level segment content serialization over in-memory buffers or additional pure recovery planning. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary, such as volume-row or metadata-row segment content serialization over in-memory buffers, or additional pure recovery planning. Filesystem I/O, manifest publishing to the filesystem, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, and GUI remain deferred until specifically requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: row-level segment content serialization, filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
+Phase 02 persistence work remains: additional row-level segment content serialization beyond name-table rows, filesystem-backed manifest publishing, disk-backed WAL/checkpoint files, crash-order tests around real durable writes, migration tests, and load/save integration. Disk serialization, WAL/checkpoint files, manifest pointer files, filesystem I/O, daemon, service, live update replay, GUI, and production privilege claims remain deferred.
 
 ## Done
 
@@ -158,6 +160,9 @@ Phase 02 persistence work remains: row-level segment content serialization, file
 - [x] Verified the update-log model slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 - [x] Controller reran focused update-log model tests and full Rust verification.
 - [x] Pushed Phase 02 update-log model as `d54f64a`.
+- [x] Added pure Phase 02 in-memory name-table row content serialization in `crates/core-model`.
+- [x] Covered deterministic row ordering, decode roundtrip, and malformed row errors.
+- [x] Verified the name-row serialization slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
 
 ## Blockers
 

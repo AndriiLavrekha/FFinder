@@ -1013,6 +1013,169 @@ pub enum SnapshotSegmentByteDecodeError {
     InvalidPayload(SegmentPayloadValidationError),
 }
 
+/// Fixed byte length of the name-table segment row-count prefix.
+pub const NAME_TABLE_SEGMENT_ROW_COUNT_LEN: usize = 4;
+
+/// Fixed byte length of one name-table row header before UTF-8 name bytes.
+pub const NAME_TABLE_SEGMENT_ROW_HEADER_LEN: usize = 4 + 4;
+
+/// Encode name-table rows into deterministic segment content bytes.
+///
+/// The returned payload contains no segment envelope. It is intended to be
+/// wrapped by `encode_snapshot_segment_bytes` when a full segment buffer is
+/// needed.
+#[must_use]
+pub fn encode_name_table_segment_rows(names: &NameTable) -> Vec<u8> {
+    let row_count: u32 = names
+        .names
+        .len()
+        .try_into()
+        .expect("name table row count must fit in u32");
+    let byte_len = NAME_TABLE_SEGMENT_ROW_COUNT_LEN
+        + names
+            .names
+            .iter()
+            .map(|name| NAME_TABLE_SEGMENT_ROW_HEADER_LEN + name.len())
+            .sum::<usize>();
+    let mut bytes = Vec::with_capacity(byte_len);
+
+    bytes.extend_from_slice(&row_count.to_le_bytes());
+    for (index, name) in names.names.iter().enumerate() {
+        let name_id: u32 = (index + 1)
+            .try_into()
+            .expect("name table row id must fit in u32");
+        let name_len: u32 = name
+            .len()
+            .try_into()
+            .expect("name table row byte length must fit in u32");
+
+        bytes.extend_from_slice(&name_id.to_le_bytes());
+        bytes.extend_from_slice(&name_len.to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+    }
+
+    bytes
+}
+
+/// Decode name-table rows from deterministic segment content bytes.
+pub fn decode_name_table_segment_rows(
+    bytes: &[u8],
+) -> Result<NameTable, NameTableSegmentDecodeError> {
+    if bytes.len() < NAME_TABLE_SEGMENT_ROW_COUNT_LEN {
+        return Err(NameTableSegmentDecodeError::HeaderTooShort {
+            expected: NAME_TABLE_SEGMENT_ROW_COUNT_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let row_count = read_name_table_u32(bytes, 0, 0)? as usize;
+    let mut offset = NAME_TABLE_SEGMENT_ROW_COUNT_LEN;
+    let mut names = NameTable::new();
+
+    for row_index in 0..row_count {
+        let expected = NameId::new(
+            (row_index + 1)
+                .try_into()
+                .expect("decoded name table row id must fit in u32"),
+        );
+        if bytes.len().saturating_sub(offset) < NAME_TABLE_SEGMENT_ROW_HEADER_LEN {
+            return Err(NameTableSegmentDecodeError::RowHeaderTooShort {
+                name_id: expected,
+                expected: NAME_TABLE_SEGMENT_ROW_HEADER_LEN,
+                actual: bytes.len().saturating_sub(offset),
+            });
+        }
+
+        let actual = NameId::new(read_name_table_u32(bytes, offset, expected.get())?);
+        offset += 4;
+        if actual != expected {
+            return Err(NameTableSegmentDecodeError::NonSequentialNameId { expected, actual });
+        }
+
+        let name_len = read_name_table_u32(bytes, offset, expected.get())? as usize;
+        offset += 4;
+        let remaining = bytes.len().saturating_sub(offset);
+        if remaining < name_len {
+            return Err(NameTableSegmentDecodeError::TruncatedName {
+                name_id: expected,
+                expected: name_len,
+                actual: remaining,
+            });
+        }
+
+        let name_bytes = &bytes[offset..offset + name_len];
+        let name = std::str::from_utf8(name_bytes)
+            .map_err(|_| NameTableSegmentDecodeError::InvalidUtf8(expected))?;
+        let interned = names.intern(name);
+        if interned != expected {
+            return Err(NameTableSegmentDecodeError::DuplicateName {
+                name_id: expected,
+                existing: interned,
+            });
+        }
+        offset += name_len;
+    }
+
+    if offset != bytes.len() {
+        return Err(NameTableSegmentDecodeError::TrailingBytes {
+            expected_end: offset,
+            actual_len: bytes.len(),
+        });
+    }
+
+    Ok(names)
+}
+
+fn read_name_table_u32(
+    bytes: &[u8],
+    offset: usize,
+    name_id_for_error: u32,
+) -> Result<u32, NameTableSegmentDecodeError> {
+    let end = offset + 4;
+    let value = bytes
+        .get(offset..end)
+        .ok_or(NameTableSegmentDecodeError::RowHeaderTooShort {
+            name_id: NameId::new(name_id_for_error),
+            expected: 4,
+            actual: bytes.len().saturating_sub(offset),
+        })?;
+    Ok(u32::from_le_bytes(
+        value.try_into().expect("fixed u32 byte range"),
+    ))
+}
+
+/// Name-table segment content parsing or validation failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NameTableSegmentDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    RowHeaderTooShort {
+        name_id: NameId,
+        expected: usize,
+        actual: usize,
+    },
+    NonSequentialNameId {
+        expected: NameId,
+        actual: NameId,
+    },
+    TruncatedName {
+        name_id: NameId,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8(NameId),
+    DuplicateName {
+        name_id: NameId,
+        existing: NameId,
+    },
+    TrailingBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
 /// Manifest entry for one segment. The logical name is not opened here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnapshotManifestSegment {
@@ -2626,6 +2789,72 @@ mod tests {
                     ),
                 }
             )
+        );
+    }
+
+    #[test]
+    fn name_table_segment_rows_roundtrip_in_deterministic_id_order() {
+        let mut names = NameTable::new();
+        let notes = names.intern("notes.txt");
+        let users = names.intern("Users");
+        let duplicate = names.intern("notes.txt");
+
+        let rows = encode_name_table_segment_rows(&names);
+
+        assert_eq!(duplicate, notes);
+        assert_eq!(
+            rows,
+            vec![
+                2, 0, 0, 0, // row count
+                1, 0, 0, 0, 9, 0, 0, 0, b'n', b'o', b't', b'e', b's', b'.', b't', b'x', b't', 2, 0,
+                0, 0, 5, 0, 0, 0, b'U', b's', b'e', b'r', b's',
+            ]
+        );
+
+        let mut decoded = decode_name_table_segment_rows(&rows).expect("name rows decode");
+        assert_eq!(decoded.get(notes).unwrap(), "notes.txt");
+        assert_eq!(decoded.get(users).unwrap(), "Users");
+        assert_eq!(decoded.intern("notes.txt"), notes);
+    }
+
+    #[test]
+    fn name_table_segment_rows_reject_malformed_buffers() {
+        assert_eq!(
+            decode_name_table_segment_rows(&[1, 0, 0]).unwrap_err(),
+            NameTableSegmentDecodeError::HeaderTooShort {
+                expected: 4,
+                actual: 3,
+            }
+        );
+
+        let mut non_sequential = encode_name_table_segment_rows(&{
+            let mut names = NameTable::new();
+            names.intern("alpha");
+            names
+        });
+        non_sequential[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(
+            decode_name_table_segment_rows(&non_sequential).unwrap_err(),
+            NameTableSegmentDecodeError::NonSequentialNameId {
+                expected: NameId::new(1),
+                actual: NameId::new(2),
+            }
+        );
+
+        let truncated_row = vec![1, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0, b'a'];
+        assert_eq!(
+            decode_name_table_segment_rows(&truncated_row).unwrap_err(),
+            NameTableSegmentDecodeError::TruncatedName {
+                name_id: NameId::new(1),
+                expected: 4,
+                actual: 1,
+            }
+        );
+
+        let invalid_utf8 = vec![1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xff];
+        assert_eq!(
+            decode_name_table_segment_rows(&invalid_utf8).unwrap_err(),
+            NameTableSegmentDecodeError::InvalidUtf8(NameId::new(1))
         );
     }
 

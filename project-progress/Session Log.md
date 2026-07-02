@@ -306,3 +306,15 @@ updated: 2026-07-02
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed commit `d54f64a` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped pure persistence boundary, such as row-level segment content serialization over in-memory buffers; disk I/O remains deferred.
+
+## 2026-07-02 Phase 02 Row Segment Serialization Kickoff
+
+- Continued Phase 02 on `phase00-01-foundation-usn-scaffold` at checkpoint `b21d3a8`.
+- Scope: dependency-free row-level name-table segment content serialization over `Vec<u8>` and `&[u8]` only, suitable for wrapping in the existing segment byte codec.
+- Deferred: no serde dependency, filesystem I/O, manifest pointer files, WAL/checkpoint files on disk, daemon/service, live replay, GUI, or Windows API coupling.
+- Planned TDD: add focused failing `ffinder-core-model` tests first for deterministic row ordering, roundtrip decode, and malformed row errors.
+- Red evidence: focused `ffinder-core-model` failed with missing `encode_name_table_segment_rows`, `decode_name_table_segment_rows`, and `NameTableSegmentDecodeError`.
+- Implemented a deterministic binary name-row payload: `u32` row count, then ordered `u32` name id, `u32` UTF-8 byte length, and raw UTF-8 bytes.
+- Green evidence: focused `ffinder-core-model` name-table segment tests passed with 2 tests.
+- Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Next: continue Phase 02 with another explicit persistence boundary, such as volume-row or metadata-row segment content serialization; disk I/O remains deferred.

@@ -102,6 +102,8 @@ updated: 2026-07-02
   - [x] Model format magic/version compatibility, deterministic segment ordering, payload byte lengths, checksums, and borrowed-slice envelope validation.
   - [x] Keep disk I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
   - [x] Verify with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+  - [x] Controller rerun focused serialization format tests and full Rust verification.
+  - [x] Push Phase 02 serialization format model as `1836066`.
 - [ ] Continue Phase 02 with the next explicitly scoped persistence boundary.
   - [ ] Keep filesystem I/O, manifest pointer files, WAL/checkpoint files, daemon/service, live replay, and GUI deferred until specifically requested.
 - [x] Fix Phase 01 CLI path handoff for live NTFS root references with sequence numbers.

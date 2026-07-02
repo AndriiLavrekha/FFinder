@@ -273,4 +273,7 @@ updated: 2026-07-02
 - Implemented snapshot schema/segment format compatibility decisions, deterministic manifest segment ordering, segment payload magic bytes, byte lengths, dependency-free FNV-1a checksums, and borrowed-slice envelope validation in `crates/core-model/src/lib.rs`.
 - Green evidence: focused `ffinder-core-model` passed with 28 tests under the MSVC-pinned environment.
 - Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Controller reran focused tests after commit `1836066`: `ffinder-core-model` passed with 28 tests.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed commit `1836066` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 only with another explicitly scoped persistence boundary, such as dependency-free segment byte encoding/decoding over in-memory buffers; disk I/O remains deferred.

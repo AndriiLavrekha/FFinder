@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-02
-last_milestone: Phase 02 serialization format model verified locally
+last_milestone: Phase 02 serialization format model verified by controller and pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -24,7 +24,7 @@ Commit `4eedcc7` adds in-memory snapshot layout identity, segment descriptor/man
 
 Commit `534c80f` adds a pure in-memory persistence commit protocol model in `crates/core-model`: staged, pending, current, and last-known-good generation pointers; staged-manifest durability transitions; pending-to-current promotion; checkpoint write eligibility only at or behind the durable manifest generation; and recovery decisions that complete valid pending commits or fall back to current/LKG/rebuild. It remains pre-I/O: no serde dependency, no filesystem calls, no manifest pointer files, no WAL files, and no daemon/service/live replay/GUI.
 
-The latest local Phase 02 slice adds serialization format modeling only in `crates/core-model`: snapshot schema/segment format compatibility decisions, deterministic manifest segment ordering, segment payload magic bytes, byte lengths, dependency-free checksums, and pure borrowed-slice payload envelope validation. It remains pre-I/O: no serde dependency, no file serialization implementation, no filesystem calls, no manifest pointer files, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
+Commit `1836066` adds serialization format modeling only in `crates/core-model`: snapshot schema/segment format compatibility decisions, deterministic manifest segment ordering, segment payload magic bytes, byte lengths, dependency-free checksums, and pure borrowed-slice payload envelope validation. It remains pre-I/O: no serde dependency, no file serialization implementation, no filesystem calls, no manifest pointer files, no WAL/checkpoint files, and no daemon/service/live replay/GUI.
 
 ## Current State
 
@@ -32,7 +32,7 @@ The repository is a Phase 0 Rust workspace and design pack with detailed impleme
 
 ## Last Session
 
-Continued Phase 02 with TDD by adding pure serialization format modeling to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing segment payload envelope, magic, checksum, deterministic ordering, and compatibility APIs. Green evidence: focused `ffinder-core-model` passed with 28 tests. Final verification passed: `rtk git diff --check` exited 0 and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+Continued Phase 02 with TDD by adding pure serialization format modeling to `crates/core-model/src/lib.rs`. Red evidence: focused `ffinder-core-model` failed with missing segment payload envelope, magic, checksum, deterministic ordering, and compatibility APIs. Controller verification after commit `1836066` passed: focused `ffinder-core-model` passed with 28 tests, `rtk git diff --check` exited 0, and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0. Commit `1836066` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
@@ -142,6 +142,8 @@ Phase 02 persistence work remains: actual segment serialization, WAL/update log,
 - [x] Pushed Phase 02 persistence commit protocol model as `534c80f`.
 - [x] Added pure Phase 02 serialization format modeling for snapshot schema/segment format compatibility, deterministic segment ordering, segment payload magic, byte lengths, checksums, and borrowed-slice envelope validation.
 - [x] Verified the serialization format model slice with focused red/green `ffinder-core-model` tests, `rtk git diff --check`, and `scripts/verify-rust.ps1`.
+- [x] Controller reran focused serialization format tests and full Rust verification.
+- [x] Pushed Phase 02 serialization format model as `1836066`.
 
 ## Blockers
 

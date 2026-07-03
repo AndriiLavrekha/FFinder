@@ -509,3 +509,19 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `58c8f65` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as LKG segment validation/loading or disk-backed WAL/checkpoint files.
+
+## 2026-07-03 Phase 02 LKG Snapshot Segment Loading Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `58c8f65` on `phase00-01-foundation-usn-scaffold`.
+- Scope: add a narrow filesystem-backed `SnapshotStore::load_last_known_good_snapshot_segments` boundary in `crates/index-store`.
+- Planned TDD: focused failing `ffinder-index-store load_last_known_good` tests first for deterministic owned-byte load, LKG pointer/manifest mismatch, missing generation directory, missing segment file, corrupt loaded bytes, and unsafe logical names.
+- Boundary: read `snapshots/last-known-good`, require it matches `manifest.generation()`, load exact files from `snapshots/generation-<n>/<logical_name>` in deterministic manifest order, then validate with `validate_snapshot_manifest_segments`.
+- Deferred: automatic fallback/recovery selection, WAL/checkpoint files, mutable replay, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync semantics, and extra Windows API coupling.
+
+## 2026-07-03 Phase 02 LKG Snapshot Segment Loading Result
+
+- Implemented `SnapshotStore::load_last_known_good_snapshot_segments` using the existing owned `LoadedSnapshotSegments` / `LoadedSnapshotSegment` return types.
+- The loader reads `snapshots/last-known-good`, rejects pointer/manifest generation mismatch with `LastKnownGoodGenerationMismatch`, loads exact segment files in deterministic manifest order, and validates loaded bytes with `validate_snapshot_manifest_segments`.
+- RED evidence: focused `ffinder-index-store load_last_known_good` exited 1 with missing `load_last_known_good_snapshot_segments` and `LastKnownGoodGenerationMismatch`.
+- GREEN/final verification passed: focused `load_last_known_good` passed with 6 tests and 20 filtered; full `ffinder-index-store` passed with 26 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining caveat: automatic fallback/recovery selection, WAL/checkpoint files, mutable replay, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

@@ -215,4 +215,10 @@ updated: 2026-07-03
   - [x] Commit locally as `58c8f65`.
   - [x] Controller rerun focused LKG pointer tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
   - [x] Push Phase 02 LKG pointer boundary to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Continue Phase 02 with a narrow LKG segment loading/validation boundary or disk-backed WAL/checkpoint files.
+  - [x] Continue Phase 02 with a narrow LKG segment loading/validation boundary.
+    - [x] Add focused failing `ffinder-index-store load_last_known_good` tests before production code.
+    - [x] Implement `SnapshotStore::load_last_known_good_snapshot_segments` around `snapshots/last-known-good`.
+    - [x] Return owned segment bytes in deterministic manifest order with generation/path metadata.
+    - [x] Distinguish LKG pointer mismatch/read/parse paths from current-pointer load errors.
+    - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Commit locally without pushing.

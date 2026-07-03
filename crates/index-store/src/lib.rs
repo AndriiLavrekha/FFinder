@@ -169,12 +169,32 @@ impl SnapshotStore {
         manifest: &SnapshotManifest,
         expected_schema: SnapshotSchemaVersion,
     ) -> Result<LoadedSnapshotSegments, SnapshotStoreError> {
-        let current_generation = self.read_current_generation_pointer()?;
-        if current_generation != manifest.generation() {
-            return Err(SnapshotStoreError::CurrentGenerationMismatch {
-                expected: manifest.generation(),
-                actual: current_generation,
-            });
+        self.load_snapshot_segments(manifest, expected_schema, GenerationPointerKind::Current)
+    }
+
+    pub fn load_last_known_good_snapshot_segments(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> Result<LoadedSnapshotSegments, SnapshotStoreError> {
+        self.load_snapshot_segments(
+            manifest,
+            expected_schema,
+            GenerationPointerKind::LastKnownGood,
+        )
+    }
+
+    fn load_snapshot_segments(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+        pointer_kind: GenerationPointerKind,
+    ) -> Result<LoadedSnapshotSegments, SnapshotStoreError> {
+        let pointer_generation = self.read_generation_pointer(pointer_kind)?;
+        if pointer_generation != manifest.generation() {
+            return Err(
+                pointer_kind.generation_mismatch_error(manifest.generation(), pointer_generation)
+            );
         }
 
         for segment in manifest.segments() {
@@ -184,10 +204,10 @@ impl SnapshotStore {
         let generation_path = self
             .root
             .join("snapshots")
-            .join(generation_dir_name(current_generation));
+            .join(generation_dir_name(pointer_generation));
         if !generation_path.is_dir() {
             return Err(SnapshotStoreError::GenerationDirectoryMissing {
-                generation: current_generation,
+                generation: pointer_generation,
                 path: generation_path,
             });
         }
@@ -221,7 +241,7 @@ impl SnapshotStore {
         .map_err(SnapshotStoreError::ManifestSegments)?;
 
         Ok(LoadedSnapshotSegments {
-            generation: current_generation,
+            generation: pointer_generation,
             generation_path,
             segments: loaded_segments,
         })
@@ -318,7 +338,7 @@ impl SnapshotStore {
     }
 }
 
-/// Owned segment bytes loaded from the current snapshot generation.
+/// Owned segment bytes loaded from a snapshot generation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoadedSnapshotSegments {
     generation: SnapshotGeneration,
@@ -402,6 +422,10 @@ pub enum SnapshotStoreError {
         logical_name: String,
     },
     CurrentGenerationMismatch {
+        expected: SnapshotGeneration,
+        actual: SnapshotGeneration,
+    },
+    LastKnownGoodGenerationMismatch {
         expected: SnapshotGeneration,
         actual: SnapshotGeneration,
     },
@@ -536,6 +560,19 @@ impl GenerationPointerKind {
         match self {
             Self::Current => SnapshotStoreError::CurrentGenerationPointerParse(error),
             Self::LastKnownGood => SnapshotStoreError::LastKnownGoodGenerationPointerParse(error),
+        }
+    }
+
+    const fn generation_mismatch_error(
+        self,
+        expected: SnapshotGeneration,
+        actual: SnapshotGeneration,
+    ) -> SnapshotStoreError {
+        match self {
+            Self::Current => SnapshotStoreError::CurrentGenerationMismatch { expected, actual },
+            Self::LastKnownGood => {
+                SnapshotStoreError::LastKnownGoodGenerationMismatch { expected, actual }
+            }
         }
     }
 }
@@ -1465,6 +1502,268 @@ mod tests {
 
         let err = store
             .load_current_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UnsafeLogicalName {
+                kind: SnapshotSegmentKind::Names,
+                logical_name: "..\\outside-names.bin".to_string(),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_published_generation_segments_with_exact_bytes_in_deterministic_order()
+    {
+        let root = unique_test_root("load_last_known_good_published_generation_segments");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            71,
+            [
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(71))
+            .expect("LKG pointer publishes");
+
+        let loaded = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .expect("LKG snapshot segments load");
+
+        assert_eq!(loaded.generation(), SnapshotGeneration::new(71));
+        assert_eq!(
+            loaded.generation_path(),
+            root.join("snapshots").join("generation-71").as_path()
+        );
+        let expected = [
+            (SnapshotSegmentKind::Items, "items.bin", &segments[1]),
+            (SnapshotSegmentKind::Names, "names.bin", &segments[3]),
+            (SnapshotSegmentKind::Volumes, "volumes.bin", &segments[2]),
+            (SnapshotSegmentKind::Metadata, "metadata.bin", &segments[0]),
+        ];
+        assert_eq!(loaded.segments().len(), expected.len());
+        for (loaded_segment, (kind, logical_name, expected_bytes)) in
+            loaded.segments().iter().zip(expected)
+        {
+            assert_eq!(loaded_segment.kind(), kind);
+            assert_eq!(loaded_segment.logical_name(), logical_name);
+            assert_eq!(
+                loaded_segment.path(),
+                root.join("snapshots")
+                    .join("generation-71")
+                    .join(logical_name)
+                    .as_path()
+            );
+            assert_eq!(loaded_segment.bytes(), expected_bytes.as_slice());
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_rejects_pointer_generation_mismatch() {
+        let root = unique_test_root("load_last_known_good_rejects_pointer_generation_mismatch");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            72,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        create_generation_dir(&root, 73);
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(73))
+            .expect("mismatched LKG pointer publishes");
+
+        let err = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::LastKnownGoodGenerationMismatch {
+                expected: SnapshotGeneration::new(72),
+                actual: SnapshotGeneration::new(73),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_rejects_missing_generation_directory() {
+        let root = unique_test_root("load_last_known_good_rejects_missing_generation_directory");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, _segments) = fixture_manifest_and_segments(
+            expected_schema,
+            74,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        write_last_known_good_pointer_file(&root, "generation=74\n");
+
+        let err = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::GenerationDirectoryMissing {
+                generation: SnapshotGeneration::new(74),
+                path: root.join("snapshots").join("generation-74"),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_rejects_missing_segment_file_without_partial_success() {
+        let root = unique_test_root("load_last_known_good_rejects_missing_segment_file");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            75,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let published = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(75))
+            .expect("LKG pointer publishes");
+        fs::remove_file(published.path().join("volumes.bin")).expect("segment file removed");
+
+        let err = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::SegmentFileRead {
+                kind: SnapshotSegmentKind::Volumes,
+                logical_name: "volumes.bin".to_string(),
+                path: published.path().join("volumes.bin"),
+                io_kind: std::io::ErrorKind::NotFound,
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_rejects_corrupt_loaded_segment_bytes() {
+        let root = unique_test_root("load_last_known_good_rejects_corrupt_loaded_segment_bytes");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            76,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let published = store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(76))
+            .expect("LKG pointer publishes");
+        fs::write(published.path().join("names.bin"), b"bad").expect("corrupt segment writes");
+
+        let err = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert!(matches!(
+            err,
+            SnapshotStoreError::ManifestSegments(
+                SnapshotManifestSegmentValidationError::SegmentBytes(_)
+            )
+        ));
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn load_last_known_good_rejects_unsafe_manifest_logical_names_before_path_traversal() {
+        let root = unique_test_root("load_last_known_good_rejects_unsafe_manifest_logical_names");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            77,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "..\\outside-names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let generation_dir = root.join("snapshots").join("generation-77");
+        fs::create_dir_all(&generation_dir).expect("generation directory exists");
+        fs::write(generation_dir.join("items.bin"), &segments[0]).expect("items writes");
+        fs::write(
+            root.join("snapshots").join("outside-names.bin"),
+            &segments[1],
+        )
+        .expect("outside traversal target writes");
+        fs::write(generation_dir.join("volumes.bin"), &segments[2]).expect("volumes writes");
+        fs::write(generation_dir.join("metadata.bin"), &segments[3]).expect("metadata writes");
+        write_last_known_good_pointer_file(&root, "generation=77\n");
+        let store = SnapshotStore::new(&root);
+
+        let err = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
             .unwrap_err();
 
         assert_eq!(

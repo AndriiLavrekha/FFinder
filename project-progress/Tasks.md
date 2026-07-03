@@ -272,3 +272,8 @@ updated: 2026-07-03
     - [x] Prove validation failure leaves an existing LKG pointer unchanged.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push publish-as-last-known-good integration as `56f3b46`.
+  - [x] Continue Phase 02 with read-only snapshot recovery selection.
+    - [x] Add focused failing `ffinder-index-store select_recovery_snapshot` tests before production code.
+    - [x] Implement `SnapshotStore::select_recovery_snapshot_segments`.
+    - [x] Return current, LKG fallback, or rebuild decisions with structured load errors.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.

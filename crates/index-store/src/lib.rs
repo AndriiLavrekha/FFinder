@@ -416,6 +416,39 @@ impl SnapshotStore {
         })
     }
 
+    pub fn select_recovery_snapshot_segments(
+        &self,
+        current_manifest: &SnapshotManifest,
+        last_known_good_manifest: Option<&SnapshotManifest>,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> SnapshotRecoverySelection {
+        match self.load_current_snapshot_segments(current_manifest, expected_schema) {
+            Ok(snapshot) => SnapshotRecoverySelection::UseCurrent(snapshot),
+            Err(current_error) => {
+                if let Some(last_known_good_manifest) = last_known_good_manifest {
+                    match self.load_last_known_good_snapshot_segments(
+                        last_known_good_manifest,
+                        expected_schema,
+                    ) {
+                        Ok(snapshot) => SnapshotRecoverySelection::UseLastKnownGood {
+                            snapshot,
+                            current_error: Box::new(current_error),
+                        },
+                        Err(last_known_good_error) => SnapshotRecoverySelection::Rebuild {
+                            current_error: Box::new(current_error),
+                            last_known_good_error: Some(Box::new(last_known_good_error)),
+                        },
+                    }
+                } else {
+                    SnapshotRecoverySelection::Rebuild {
+                        current_error: Box::new(current_error),
+                        last_known_good_error: None,
+                    }
+                }
+            }
+        }
+    }
+
     fn update_log_path(&self) -> PathBuf {
         self.root.join("wal").join("update-log.ffwal")
     }
@@ -788,6 +821,20 @@ impl ObservedRecoveryInputs {
     pub const fn replay_plan(&self) -> UpdateLogReplayPlan {
         self.replay_plan
     }
+}
+
+/// Read-only snapshot candidate selected during recovery.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotRecoverySelection {
+    UseCurrent(LoadedSnapshotSegments),
+    UseLastKnownGood {
+        snapshot: LoadedSnapshotSegments,
+        current_error: Box<SnapshotStoreError>,
+    },
+    Rebuild {
+        current_error: Box<SnapshotStoreError>,
+        last_known_good_error: Option<Box<SnapshotStoreError>>,
+    },
 }
 
 /// Filesystem snapshot publishing failures.
@@ -1890,8 +1937,8 @@ mod tests {
     };
 
     use super::{
-        CheckpointFileDecodeError, CurrentGenerationPointerParseError, SnapshotStore,
-        SnapshotStoreError, UpdateLogDecodeError,
+        CheckpointFileDecodeError, CurrentGenerationPointerParseError, SnapshotRecoverySelection,
+        SnapshotStore, SnapshotStoreError, UpdateLogDecodeError,
     };
 
     #[test]
@@ -3933,6 +3980,178 @@ mod tests {
                 actual: SnapshotGeneration::new(88),
             }
         );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn select_recovery_snapshot_uses_current_when_current_loads_cleanly() {
+        let root = unique_test_root("select_recovery_snapshot_uses_current");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (current_manifest, current_segments) = fixture_manifest_and_segments(
+            expected_schema,
+            91,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let (lkg_manifest, lkg_segments) = fixture_manifest_and_segments(
+            expected_schema,
+            90,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_current_snapshot_generation(
+                &current_manifest,
+                expected_schema,
+                current_segments.iter().map(Vec::as_slice),
+            )
+            .expect("current publishes");
+        store
+            .publish_last_known_good_snapshot_generation(
+                &lkg_manifest,
+                expected_schema,
+                lkg_segments.iter().map(Vec::as_slice),
+            )
+            .expect("LKG publishes");
+
+        let selection = store.select_recovery_snapshot_segments(
+            &current_manifest,
+            Some(&lkg_manifest),
+            expected_schema,
+        );
+
+        match selection {
+            SnapshotRecoverySelection::UseCurrent(snapshot) => {
+                assert_eq!(snapshot.generation(), SnapshotGeneration::new(91));
+                assert_eq!(snapshot.segments().len(), 4);
+            }
+            other => panic!("expected current recovery selection, got {other:?}"),
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn select_recovery_snapshot_falls_back_to_lkg_when_current_is_corrupt() {
+        let root = unique_test_root("select_recovery_snapshot_falls_back_to_lkg");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (current_manifest, current_segments) = fixture_manifest_and_segments(
+            expected_schema,
+            92,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let (lkg_manifest, lkg_segments) = fixture_manifest_and_segments(
+            expected_schema,
+            91,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let current = store
+            .publish_current_snapshot_generation(
+                &current_manifest,
+                expected_schema,
+                current_segments.iter().map(Vec::as_slice),
+            )
+            .expect("current publishes");
+        store
+            .publish_last_known_good_snapshot_generation(
+                &lkg_manifest,
+                expected_schema,
+                lkg_segments.iter().map(Vec::as_slice),
+            )
+            .expect("LKG publishes");
+        fs::write(current.path().join("names.bin"), b"bad").expect("current segment corrupts");
+
+        let selection = store.select_recovery_snapshot_segments(
+            &current_manifest,
+            Some(&lkg_manifest),
+            expected_schema,
+        );
+
+        match selection {
+            SnapshotRecoverySelection::UseLastKnownGood {
+                snapshot,
+                current_error,
+            } => {
+                assert_eq!(snapshot.generation(), SnapshotGeneration::new(91));
+                assert!(matches!(
+                    *current_error,
+                    SnapshotStoreError::ManifestSegments(
+                        SnapshotManifestSegmentValidationError::SegmentBytes(_)
+                    )
+                ));
+            }
+            other => panic!("expected LKG recovery selection, got {other:?}"),
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn select_recovery_snapshot_rebuilds_when_no_candidate_loads_cleanly() {
+        let root = unique_test_root("select_recovery_snapshot_rebuilds");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (current_manifest, current_segments) = fixture_manifest_and_segments(
+            expected_schema,
+            93,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let current = store
+            .publish_current_snapshot_generation(
+                &current_manifest,
+                expected_schema,
+                current_segments.iter().map(Vec::as_slice),
+            )
+            .expect("current publishes");
+        fs::remove_file(current.path().join("volumes.bin")).expect("current segment removes");
+
+        let selection =
+            store.select_recovery_snapshot_segments(&current_manifest, None, expected_schema);
+
+        match selection {
+            SnapshotRecoverySelection::Rebuild {
+                current_error,
+                last_known_good_error,
+            } => {
+                assert_eq!(
+                    *current_error,
+                    SnapshotStoreError::SegmentFileRead {
+                        kind: SnapshotSegmentKind::Volumes,
+                        logical_name: "volumes.bin".to_string(),
+                        path: current.path().join("volumes.bin"),
+                        io_kind: std::io::ErrorKind::NotFound,
+                    }
+                );
+                assert_eq!(last_known_good_error, None);
+            }
+            other => panic!("expected rebuild recovery selection, got {other:?}"),
+        }
 
         remove_test_root(&root);
     }

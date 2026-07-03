@@ -5,12 +5,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
-    CheckpointDurability, FileIdentity, FileKey, JournalCheckpoint, SegmentPayloadChecksum,
-    SnapshotGeneration, SnapshotManifest, SnapshotManifestSegmentValidationError,
-    SnapshotSchemaVersion, SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass,
-    UpdateLogEntryKind, UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber,
-    VolumeId, VolumeKey, decode_snapshot_segment_bytes, plan_update_log_replay,
-    validate_snapshot_manifest_segments, validate_update_log_entries,
+    CheckpointDurability, DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey,
+    JournalCheckpoint, SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest,
+    SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentKind,
+    UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind, UpdateLogReplayPlan,
+    UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+    decode_snapshot_segment_bytes, plan_update_log_replay, validate_snapshot_manifest_segments,
+    validate_update_log_entries,
 };
 
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
@@ -387,6 +388,67 @@ impl SnapshotStore {
         }))
     }
 
+    pub fn publish_dirty_volume_state(
+        &self,
+        state: &DirtyVolumeState,
+    ) -> Result<PublishedDirtyVolumeState, SnapshotStoreError> {
+        self.publish_dirty_volume_state_with_replacer(state, rename_dirty_volume_file)
+    }
+
+    fn publish_dirty_volume_state_with_replacer<F>(
+        &self,
+        state: &DirtyVolumeState,
+        replace_dirty_volume: F,
+    ) -> Result<PublishedDirtyVolumeState, SnapshotStoreError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), SnapshotStoreError>,
+    {
+        let state_dir = self.root.join("state");
+        fs::create_dir_all(&state_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateDirtyVolumeDirectory,
+            kind: error.kind(),
+        })?;
+
+        let path = self.dirty_volume_file_path();
+        let temp_path = self.dirty_volume_file_temp_path(&state_dir);
+        let bytes = encode_dirty_volume_file(state);
+        let result = fs::write(&temp_path, bytes)
+            .map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::WriteDirtyVolumeFile,
+                kind: error.kind(),
+            })
+            .and_then(|()| replace_dirty_volume(&temp_path, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp_path);
+        }
+        result?;
+
+        Ok(PublishedDirtyVolumeState {
+            path,
+            state: state.clone(),
+        })
+    }
+
+    pub fn read_dirty_volume_state(
+        &self,
+    ) -> Result<Option<LoadedDirtyVolumeState>, SnapshotStoreError> {
+        let path = self.dirty_volume_file_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(SnapshotStoreError::Io {
+                    operation: SnapshotStoreIoOperation::ReadDirtyVolumeFile,
+                    kind: error.kind(),
+                });
+            }
+        };
+
+        let state =
+            decode_dirty_volume_file(&bytes).map_err(SnapshotStoreError::DirtyVolumeFileDecode)?;
+        Ok(Some(LoadedDirtyVolumeState { path, state }))
+    }
+
     pub fn observe_current_recovery_inputs(
         &self,
         manifest: &SnapshotManifest,
@@ -622,6 +684,15 @@ impl SnapshotStore {
             std::process::id()
         ))
     }
+
+    fn dirty_volume_file_path(&self) -> PathBuf {
+        self.root.join("state").join("dirty-volume.ffdirty")
+    }
+
+    fn dirty_volume_file_temp_path(&self, state_dir: &Path) -> PathBuf {
+        let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
+        state_dir.join(format!(".dirty-volume-{}-{id}", std::process::id()))
+    }
 }
 
 /// Owned segment bytes loaded from a snapshot generation.
@@ -792,6 +863,44 @@ impl LoadedCheckpointFile {
     }
 }
 
+/// Dirty-volume state published to the local state file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedDirtyVolumeState {
+    path: PathBuf,
+    state: DirtyVolumeState,
+}
+
+impl PublishedDirtyVolumeState {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &DirtyVolumeState {
+        &self.state
+    }
+}
+
+/// Dirty-volume state loaded from the local state file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadedDirtyVolumeState {
+    path: PathBuf,
+    state: DirtyVolumeState,
+}
+
+impl LoadedDirtyVolumeState {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &DirtyVolumeState {
+        &self.state
+    }
+}
+
 /// Read-only recovery inputs observed from the current persistence files.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedRecoveryInputs {
@@ -844,6 +953,7 @@ pub enum SnapshotStoreError {
     UpdateLogValidation(UpdateLogValidationError),
     UpdateLogDecode(UpdateLogDecodeError),
     CheckpointFileDecode(CheckpointFileDecodeError),
+    DirtyVolumeFileDecode(DirtyVolumeFileDecodeError),
     CheckpointAfterDurableSnapshot {
         checkpoint: SnapshotGeneration,
         durable_snapshot: SnapshotGeneration,
@@ -907,6 +1017,10 @@ pub enum SnapshotStoreIoOperation {
     WriteCheckpointFile,
     ReplaceCheckpointFile,
     ReadCheckpointFile,
+    CreateDirtyVolumeDirectory,
+    WriteDirtyVolumeFile,
+    ReplaceDirtyVolumeFile,
+    ReadDirtyVolumeFile,
 }
 
 /// Strict parser failures for project-owned update-log WAL records.
@@ -1019,6 +1133,50 @@ pub enum CheckpointFileDecodeError {
     },
 }
 
+/// Strict parser failures for the project-owned dirty-volume file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DirtyVolumeFileDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    UnsupportedMagic {
+        actual: [u8; 8],
+    },
+    UnsupportedVersion {
+        version: u16,
+    },
+    PayloadLengthTooLarge {
+        length: u64,
+    },
+    TruncatedPayload {
+        expected: u64,
+        actual: usize,
+    },
+    ChecksumMismatch {
+        expected: SegmentPayloadChecksum,
+        actual: SegmentPayloadChecksum,
+    },
+    PayloadTooShort {
+        field: &'static str,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8 {
+        field: &'static str,
+    },
+    UnknownReasonTag {
+        tag: u8,
+    },
+    InvalidCheckpointPresence {
+        tag: u8,
+    },
+    TrailingPayloadBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
 /// Strict parser failures for project-owned generation pointer files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CurrentGenerationPointerParseError {
@@ -1036,11 +1194,17 @@ const UPDATE_LOG_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
 const CHECKPOINT_FILE_MAGIC: [u8; 8] = *b"FFCHK001";
 const CHECKPOINT_FILE_VERSION: u16 = 1;
 const CHECKPOINT_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+const DIRTY_VOLUME_FILE_MAGIC: [u8; 8] = *b"FFDVT001";
+const DIRTY_VOLUME_FILE_VERSION: u16 = 1;
+const DIRTY_VOLUME_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
 
 const UPDATE_LOG_KIND_UPSERT: u8 = 1;
 const UPDATE_LOG_KIND_TOMBSTONE: u8 = 2;
 const UPDATE_LOG_KIND_RENAME: u8 = 3;
 const UPDATE_LOG_KIND_CHECKPOINT_BOUNDARY: u8 = 4;
+
+const DIRTY_VOLUME_REASON_UNTRUSTED_CHECKPOINT: u8 = 1;
+const DIRTY_VOLUME_REASON_REBUILD_REQUIRED: u8 = 2;
 
 const FILE_KEY_TAG_NTFS64: u8 = 1;
 const FILE_KEY_TAG_REFS128: u8 = 2;
@@ -1173,6 +1337,125 @@ fn decode_checkpoint_payload(
         durable_snapshot_generation,
         journal_checkpoints,
     })
+}
+
+fn encode_dirty_volume_file(state: &DirtyVolumeState) -> Vec<u8> {
+    let payload = encode_dirty_volume_payload(state);
+    let checksum = SegmentPayloadChecksum::from_bytes(&payload);
+    let mut bytes = Vec::with_capacity(DIRTY_VOLUME_FILE_HEADER_LEN + payload.len());
+    bytes.extend_from_slice(&DIRTY_VOLUME_FILE_MAGIC);
+    bytes.extend_from_slice(&DIRTY_VOLUME_FILE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&checksum.get().to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes
+}
+
+fn encode_dirty_volume_payload(state: &DirtyVolumeState) -> Vec<u8> {
+    let mut payload = Vec::new();
+    encode_string(&mut payload, state.volume_key().as_str());
+    payload.push(match state.reason() {
+        DirtyVolumeReason::UntrustedCheckpoint => DIRTY_VOLUME_REASON_UNTRUSTED_CHECKPOINT,
+        DirtyVolumeReason::RebuildRequired => DIRTY_VOLUME_REASON_REBUILD_REQUIRED,
+    });
+    match state.last_checkpoint() {
+        Some(checkpoint) => {
+            payload.push(1);
+            encode_string(&mut payload, checkpoint.volume_key().as_str());
+            payload.extend_from_slice(&checkpoint.journal_id().to_le_bytes());
+            payload.extend_from_slice(&checkpoint.next_usn().to_le_bytes());
+        }
+        None => payload.push(0),
+    }
+    payload
+}
+
+fn decode_dirty_volume_file(bytes: &[u8]) -> Result<DirtyVolumeState, DirtyVolumeFileDecodeError> {
+    if bytes.len() < DIRTY_VOLUME_FILE_HEADER_LEN {
+        return Err(DirtyVolumeFileDecodeError::HeaderTooShort {
+            expected: DIRTY_VOLUME_FILE_HEADER_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let mut magic = [0_u8; 8];
+    magic.copy_from_slice(&bytes[0..8]);
+    if magic != DIRTY_VOLUME_FILE_MAGIC {
+        return Err(DirtyVolumeFileDecodeError::UnsupportedMagic { actual: magic });
+    }
+
+    let version = u16::from_le_bytes(bytes[8..10].try_into().expect("fixed header range"));
+    if version != DIRTY_VOLUME_FILE_VERSION {
+        return Err(DirtyVolumeFileDecodeError::UnsupportedVersion { version });
+    }
+
+    let payload_len = u64::from_le_bytes(bytes[10..18].try_into().expect("fixed header range"));
+    let checksum = u64::from_le_bytes(bytes[18..26].try_into().expect("fixed header range"));
+    let payload_len_usize = usize::try_from(payload_len).map_err(|_| {
+        DirtyVolumeFileDecodeError::PayloadLengthTooLarge {
+            length: payload_len,
+        }
+    })?;
+    let payload_start = DIRTY_VOLUME_FILE_HEADER_LEN;
+    let payload_end = payload_start.checked_add(payload_len_usize).ok_or(
+        DirtyVolumeFileDecodeError::PayloadLengthTooLarge {
+            length: payload_len,
+        },
+    )?;
+    if payload_end > bytes.len() {
+        return Err(DirtyVolumeFileDecodeError::TruncatedPayload {
+            expected: payload_len,
+            actual: bytes.len() - payload_start,
+        });
+    }
+    if payload_end != bytes.len() {
+        return Err(DirtyVolumeFileDecodeError::TrailingPayloadBytes {
+            expected_end: payload_end,
+            actual_len: bytes.len(),
+        });
+    }
+
+    let payload = &bytes[payload_start..payload_end];
+    let expected = SegmentPayloadChecksum::new(checksum);
+    let actual = SegmentPayloadChecksum::from_bytes(payload);
+    if expected != actual {
+        return Err(DirtyVolumeFileDecodeError::ChecksumMismatch { expected, actual });
+    }
+
+    decode_dirty_volume_payload(payload)
+}
+
+fn decode_dirty_volume_payload(
+    payload: &[u8],
+) -> Result<DirtyVolumeState, DirtyVolumeFileDecodeError> {
+    let mut reader = DirtyVolumeFilePayloadReader::new(payload);
+    let volume_key = reader.read_string("volume_key")?;
+    let reason = match reader.read_u8("reason")? {
+        DIRTY_VOLUME_REASON_UNTRUSTED_CHECKPOINT => DirtyVolumeReason::UntrustedCheckpoint,
+        DIRTY_VOLUME_REASON_REBUILD_REQUIRED => DirtyVolumeReason::RebuildRequired,
+        tag => return Err(DirtyVolumeFileDecodeError::UnknownReasonTag { tag }),
+    };
+    let last_checkpoint = match reader.read_u8("checkpoint_presence")? {
+        0 => None,
+        1 => {
+            let checkpoint_volume_key = reader.read_string("checkpoint.volume_key")?;
+            let journal_id = reader.read_u64("checkpoint.journal_id")?;
+            let next_usn = reader.read_i64("checkpoint.next_usn")?;
+            Some(JournalCheckpoint::new(
+                VolumeKey::new(checkpoint_volume_key),
+                journal_id,
+                next_usn,
+            ))
+        }
+        tag => return Err(DirtyVolumeFileDecodeError::InvalidCheckpointPresence { tag }),
+    };
+    reader.finish()?;
+
+    Ok(DirtyVolumeState::new(
+        VolumeKey::new(volume_key),
+        reason,
+        last_checkpoint,
+    ))
 }
 
 fn encode_update_log_record(entry: &UpdateLogEntry) -> Result<Vec<u8>, SnapshotStoreError> {
@@ -1421,6 +1704,88 @@ fn require_item_identity(
 struct CheckpointFilePayloadReader<'a> {
     bytes: &'a [u8],
     cursor: usize,
+}
+
+struct DirtyVolumeFilePayloadReader<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> DirtyVolumeFilePayloadReader<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, cursor: 0 }
+    }
+
+    fn finish(self) -> Result<(), DirtyVolumeFileDecodeError> {
+        if self.cursor == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(DirtyVolumeFileDecodeError::TrailingPayloadBytes {
+                expected_end: self.cursor,
+                actual_len: self.bytes.len(),
+            })
+        }
+    }
+
+    fn read_u8(&mut self, field: &'static str) -> Result<u8, DirtyVolumeFileDecodeError> {
+        Ok(self.read_exact(field, 1)?[0])
+    }
+
+    fn read_u32(&mut self, field: &'static str) -> Result<u32, DirtyVolumeFileDecodeError> {
+        Ok(u32::from_le_bytes(
+            self.read_exact(field, 4)?
+                .try_into()
+                .expect("fixed u32 field length"),
+        ))
+    }
+
+    fn read_u64(&mut self, field: &'static str) -> Result<u64, DirtyVolumeFileDecodeError> {
+        Ok(u64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed u64 field length"),
+        ))
+    }
+
+    fn read_i64(&mut self, field: &'static str) -> Result<i64, DirtyVolumeFileDecodeError> {
+        Ok(i64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed i64 field length"),
+        ))
+    }
+
+    fn read_string(&mut self, field: &'static str) -> Result<String, DirtyVolumeFileDecodeError> {
+        let len = self.read_u32(field)? as usize;
+        let bytes = self.read_exact(field, len)?;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| DirtyVolumeFileDecodeError::InvalidUtf8 { field })
+    }
+
+    fn read_exact(
+        &mut self,
+        field: &'static str,
+        len: usize,
+    ) -> Result<&'a [u8], DirtyVolumeFileDecodeError> {
+        let end =
+            self.cursor
+                .checked_add(len)
+                .ok_or(DirtyVolumeFileDecodeError::PayloadTooShort {
+                    field,
+                    expected: len,
+                    actual: self.bytes.len().saturating_sub(self.cursor),
+                })?;
+        if end > self.bytes.len() {
+            return Err(DirtyVolumeFileDecodeError::PayloadTooShort {
+                field,
+                expected: len,
+                actual: self.bytes.len().saturating_sub(self.cursor),
+            });
+        }
+        let bytes = &self.bytes[self.cursor..end];
+        self.cursor = end;
+        Ok(bytes)
+    }
 }
 
 impl<'a> CheckpointFilePayloadReader<'a> {
@@ -1796,6 +2161,21 @@ fn rename_checkpoint_file(
     })
 }
 
+fn rename_dirty_volume_file(
+    temp_path: &Path,
+    dirty_volume_path: &Path,
+) -> Result<(), SnapshotStoreError> {
+    replace_generation_pointer(
+        temp_path,
+        dirty_volume_path,
+        SnapshotStoreIoOperation::ReplaceDirtyVolumeFile,
+    )
+    .map_err(|error| SnapshotStoreError::Io {
+        operation: SnapshotStoreIoOperation::ReplaceDirtyVolumeFile,
+        kind: error.kind(),
+    })
+}
+
 #[cfg(windows)]
 fn replace_generation_pointer(
     temp_path: &Path,
@@ -1927,18 +2307,18 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use ffinder_core_model::{
-        FileIdentity, FileKey, ItemId, ItemKind, ItemLifecycle, ItemMetadata, ItemMetadataInput,
-        ItemRecord, JournalCheckpoint, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
-        SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
-        SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
-        SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
-        UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
-        encode_snapshot_segment_set,
+        DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey, ItemId, ItemKind,
+        ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, JournalCheckpoint, NameTable,
+        SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest,
+        SnapshotManifestSegment, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
+        SnapshotSegmentDescriptor, SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan,
+        UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord,
+        VolumeTable, encode_snapshot_segment_set,
     };
 
     use super::{
-        CheckpointFileDecodeError, CurrentGenerationPointerParseError, SnapshotRecoverySelection,
-        SnapshotStore, SnapshotStoreError, UpdateLogDecodeError,
+        CheckpointFileDecodeError, CurrentGenerationPointerParseError, DirtyVolumeFileDecodeError,
+        SnapshotRecoverySelection, SnapshotStore, SnapshotStoreError, UpdateLogDecodeError,
     };
 
     #[test]
@@ -3726,6 +4106,172 @@ mod tests {
     }
 
     #[test]
+    fn dirty_volume_file_missing_reads_as_none() {
+        let root = unique_test_root("dirty_volume_file_missing_reads_as_none");
+        let store = SnapshotStore::new(&root);
+
+        let dirty = store
+            .read_dirty_volume_state()
+            .expect("missing dirty volume file reads");
+
+        assert_eq!(dirty, None);
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn dirty_volume_file_publishes_and_reads_state_with_checkpoint() {
+        let root = unique_test_root("dirty_volume_file_publishes_and_reads");
+        let store = SnapshotStore::new(&root);
+        let state = DirtyVolumeState::new(
+            VolumeKey::new("volume-a"),
+            DirtyVolumeReason::UntrustedCheckpoint,
+            Some(JournalCheckpoint::new(VolumeKey::new("volume-a"), 42, 9001)),
+        );
+
+        let published = store
+            .publish_dirty_volume_state(&state)
+            .expect("dirty volume state publishes");
+        let loaded = store
+            .read_dirty_volume_state()
+            .expect("dirty volume state reads")
+            .expect("dirty volume state exists");
+
+        assert_eq!(published.path(), dirty_volume_path(&root).as_path());
+        assert_eq!(published.state(), &state);
+        assert_eq!(loaded.path(), dirty_volume_path(&root).as_path());
+        assert_eq!(loaded.state(), &state);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn dirty_volume_file_replaces_existing_state_without_temp_leftovers() {
+        let root = unique_test_root("dirty_volume_file_replaces_existing");
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_dirty_volume_state(&DirtyVolumeState::new(
+                VolumeKey::new("volume-a"),
+                DirtyVolumeReason::UntrustedCheckpoint,
+                None,
+            ))
+            .expect("initial dirty volume state publishes");
+        let replacement = DirtyVolumeState::new(
+            VolumeKey::new("volume-b"),
+            DirtyVolumeReason::RebuildRequired,
+            Some(JournalCheckpoint::new(VolumeKey::new("volume-b"), 77, 1234)),
+        );
+
+        store
+            .publish_dirty_volume_state(&replacement)
+            .expect("replacement dirty volume state publishes");
+        let loaded = store
+            .read_dirty_volume_state()
+            .expect("dirty volume state reads")
+            .expect("dirty volume state exists");
+
+        assert_eq!(loaded.state(), &replacement);
+        assert_no_dirty_volume_temp_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn dirty_volume_file_failed_replacement_keeps_existing_state_and_removes_temp() {
+        let root = unique_test_root("dirty_volume_file_failed_replacement");
+        let store = SnapshotStore::new(&root);
+        let original = DirtyVolumeState::new(
+            VolumeKey::new("volume-original"),
+            DirtyVolumeReason::UntrustedCheckpoint,
+            None,
+        );
+        store
+            .publish_dirty_volume_state(&original)
+            .expect("initial dirty volume state publishes");
+
+        let err = store
+            .publish_dirty_volume_state_with_replacer(
+                &DirtyVolumeState::new(
+                    VolumeKey::new("volume-replacement"),
+                    DirtyVolumeReason::RebuildRequired,
+                    None,
+                ),
+                |_, _| {
+                    Err(SnapshotStoreError::Io {
+                        operation: super::SnapshotStoreIoOperation::ReplaceDirtyVolumeFile,
+                        kind: std::io::ErrorKind::PermissionDenied,
+                    })
+                },
+            )
+            .unwrap_err();
+        let loaded = store
+            .read_dirty_volume_state()
+            .expect("dirty volume state reads after failed replacement")
+            .expect("dirty volume state still exists");
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReplaceDirtyVolumeFile,
+                kind: std::io::ErrorKind::PermissionDenied,
+            }
+        );
+        assert_eq!(loaded.state(), &original);
+        assert_no_dirty_volume_temp_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn dirty_volume_file_decode_rejects_bad_magic_unknown_reason_and_invalid_checkpoint_presence() {
+        let cases = [
+            (
+                "dirty_volume_file_decode_rejects_truncated_header",
+                b"FFDVT".to_vec(),
+                DirtyVolumeFileDecodeError::HeaderTooShort {
+                    expected: TEST_DIRTY_VOLUME_FILE_HEADER_LEN,
+                    actual: 5,
+                },
+            ),
+            (
+                "dirty_volume_file_decode_rejects_bad_magic",
+                test_dirty_volume_file_with_header(*b"BADDVT!!", 1, &[]),
+                DirtyVolumeFileDecodeError::UnsupportedMagic {
+                    actual: *b"BADDVT!!",
+                },
+            ),
+            (
+                "dirty_volume_file_decode_rejects_unknown_reason",
+                test_dirty_volume_file_with_header(
+                    TEST_DIRTY_VOLUME_FILE_MAGIC,
+                    1,
+                    &[1, 0, 0, 0, b'v', 99, 0],
+                ),
+                DirtyVolumeFileDecodeError::UnknownReasonTag { tag: 99 },
+            ),
+            (
+                "dirty_volume_file_decode_rejects_invalid_checkpoint_presence",
+                test_dirty_volume_file_with_header(
+                    TEST_DIRTY_VOLUME_FILE_MAGIC,
+                    1,
+                    &[1, 0, 0, 0, b'v', 1, 9],
+                ),
+                DirtyVolumeFileDecodeError::InvalidCheckpointPresence { tag: 9 },
+            ),
+        ];
+
+        for (name, bytes, expected) in cases {
+            let root = unique_test_root(name);
+            write_dirty_volume_bytes(&root, &bytes);
+            let store = SnapshotStore::new(&root);
+
+            let err = store.read_dirty_volume_state().unwrap_err();
+
+            assert_eq!(err, SnapshotStoreError::DirtyVolumeFileDecode(expected));
+            remove_test_root(&root);
+        }
+    }
+
+    #[test]
     fn observe_recovery_without_checkpoint_or_wal_reports_up_to_date_current_snapshot() {
         let root = unique_test_root("observe_recovery_without_checkpoint_or_wal");
         let expected_schema = SnapshotSchemaVersion::new(1);
@@ -4160,6 +4706,8 @@ mod tests {
     const TEST_WAL_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
     const TEST_CHECKPOINT_FILE_MAGIC: [u8; 8] = *b"FFCHK001";
     const TEST_CHECKPOINT_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+    const TEST_DIRTY_VOLUME_FILE_MAGIC: [u8; 8] = *b"FFDVT001";
+    const TEST_DIRTY_VOLUME_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
 
     fn all_update_log_entry_kinds() -> Vec<UpdateLogEntry> {
         vec![
@@ -4196,6 +4744,10 @@ mod tests {
         root.join("checkpoints").join("current.ffchk")
     }
 
+    fn dirty_volume_path(root: &Path) -> PathBuf {
+        root.join("state").join("dirty-volume.ffdirty")
+    }
+
     fn checkpoint_rows() -> Vec<JournalCheckpoint> {
         vec![
             JournalCheckpoint::new(VolumeKey::new("volume-a"), 11, 111),
@@ -4213,6 +4765,26 @@ mod tests {
         let checkpoints_dir = root.join("checkpoints");
         fs::create_dir_all(&checkpoints_dir).expect("checkpoint directory exists");
         fs::write(checkpoints_dir.join("current.ffchk"), bytes).expect("checkpoint bytes write");
+    }
+
+    fn write_dirty_volume_bytes(root: &Path, bytes: &[u8]) {
+        let state_dir = root.join("state");
+        fs::create_dir_all(&state_dir).expect("state directory exists");
+        fs::write(state_dir.join("dirty-volume.ffdirty"), bytes).expect("dirty volume bytes write");
+    }
+
+    fn test_dirty_volume_file_with_header(magic: [u8; 8], version: u16, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(TEST_DIRTY_VOLUME_FILE_HEADER_LEN + payload.len());
+        bytes.extend_from_slice(&magic);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(
+            &SegmentPayloadChecksum::from_bytes(payload)
+                .get()
+                .to_le_bytes(),
+        );
+        bytes.extend_from_slice(payload);
+        bytes
     }
 
     fn test_checkpoint_file_with_header(magic: [u8; 8], version: u16, payload: &[u8]) -> Vec<u8> {
@@ -4485,6 +5057,20 @@ mod tests {
             .expect("checkpoint directory reads")
             .map(|entry| entry.expect("directory entry reads").file_name())
             .filter(|name| name.to_string_lossy().starts_with(".current-checkpoint-"))
+            .collect::<Vec<_>>();
+        assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
+    }
+
+    fn assert_no_dirty_volume_temp_files(root: &Path) {
+        let state_dir = root.join("state");
+        if !state_dir.exists() {
+            return;
+        }
+
+        let temp_files = fs::read_dir(&state_dir)
+            .expect("state directory reads")
+            .map(|entry| entry.expect("directory entry reads").file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".dirty-volume-"))
             .collect::<Vec<_>>();
         assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
     }

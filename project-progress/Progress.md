@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 mutable replay pushed
+last_milestone: Phase 02 dirty-volume persistence verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `61744c4` with a narrow pure in-memory mutable replay boundary in `crates/core-model`. Planned TDD scope: apply ordered update-log entries after a loaded snapshot generation to owned item/metadata rows, record checkpoint boundaries, and reject unknown item identities without partial mutation. Deferred: index-store recovery application, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `1192f67` with a narrow filesystem-backed dirty-volume state file boundary in `crates/index-store`. Planned TDD scope: missing dirty state reads as absent, dirty-volume state publishes and loads with an optional last checkpoint, replacement preserves old state on failure, and malformed dirty-state bytes fail with structured decode errors. Deferred: service/daemon, live updates, CLI/GUI, WAL truncation/compaction, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added `MutableSnapshotModel` in `crates/core-model` for pure in-memory replay of `UpdateLogEntry` values onto loaded snapshot rows. Upserts mark metadata dirty, tombstones mark metadata tombstoned, renames update parent/name while preserving lifecycle, checkpoint boundaries record the last checkpoint, and failed replay stages mutations on a clone so unknown identities leave the model unchanged. RED evidence from the previous run: focused `ffinder-core-model mutable_snapshot_replay` failed with missing `MutableSnapshotModel` and `SnapshotReplayError`. GREEN/final verification: focused `mutable_snapshot_replay` exited 0 with 2 tests passed and 50 filtered; full `ffinder-core-model` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `84c589f` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
+Added a dirty-volume state persistence boundary in `crates/index-store` at `state/dirty-volume.ffdirty`. `SnapshotStore` can publish/read `DirtyVolumeState` values with optional last checkpoints, uses same-directory temp replacement, preserves the previous state on replacement failure, removes temp files after failures, and rejects malformed dirty-state files with structured decode errors. RED evidence: focused `ffinder-index-store dirty_volume_file` exited 1 with missing `DirtyVolumeFileDecodeError`, dirty-volume publish/read APIs, and dirty-volume I/O operations. GREEN/final verification: focused `dirty_volume_file` exited 0 with 5 tests passed and 52 filtered; full `ffinder-index-store` exited 0 with 57 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit and push are next.
 
 ## Next Action
 
-Continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding or dirty-volume persistence decisions. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
+Commit and push the dirty-volume persistence checkpoint. Then continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: migration test harness scaffolding, dirty-volume persistence decisions, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
+Phase 02 persistence work remains: dirty-volume persistence commit/push, migration test harness scaffolding, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
 
 ## Done
 
@@ -272,6 +272,10 @@ Phase 02 persistence work remains: migration test harness scaffolding, dirty-vol
 - [x] Covered ordered upsert/rename/tombstone/checkpoint replay and unknown-identity rollback behavior.
 - [x] Run final mutable replay diff check and full repo verification.
 - [x] Push Phase 02 mutable replay checkpoint as `84c589f`.
+- [x] Added filesystem-backed dirty-volume state file boundary in `crates/index-store`.
+- [x] Covered missing reads, publish/read with checkpoint, replacement, failed replacement rollback, and malformed dirty-state bytes.
+- [x] Verified focused dirty-volume tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [ ] Push Phase 02 dirty-volume persistence checkpoint.
 
 ## Blockers
 

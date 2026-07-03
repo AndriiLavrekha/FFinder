@@ -3732,6 +3732,19 @@ pub enum JournalReplayApplyResult {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JournalReplayRequest {
+    pub from_usn: i64,
+    pub to_usn: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JournalReplayCycleOutcome {
+    UpToDate { checkpoint: JournalCheckpoint },
+    Dirty(DirtyVolumeState),
+    Applied(JournalReplayApplyResult),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum JournalReplayError {
     JournalMismatch,
     NonMonotonicRecordUsn {
@@ -3751,6 +3764,34 @@ pub enum JournalReplayError {
         item_id: ItemId,
         identity: FileIdentity,
     },
+}
+
+pub fn run_journal_replay_cycle<F>(
+    model: &mut MutableSnapshotModel,
+    checkpoint: &JournalCheckpoint,
+    current: &CurrentJournalState,
+    target_generation: SnapshotGeneration,
+    fetch_batch: F,
+) -> Result<JournalReplayCycleOutcome, JournalReplayError>
+where
+    F: FnOnce(JournalReplayRequest) -> JournalReplayBatch,
+{
+    match plan_journal_replay_from_checkpoint(checkpoint, current) {
+        JournalReplayStartDecision::UpToDate { checkpoint } => {
+            Ok(JournalReplayCycleOutcome::UpToDate { checkpoint })
+        }
+        JournalReplayStartDecision::Dirty(state) => Ok(JournalReplayCycleOutcome::Dirty(state)),
+        JournalReplayStartDecision::Replay { from_usn, to_usn } => {
+            let batch = fetch_batch(JournalReplayRequest { from_usn, to_usn });
+            let mut batch = batch;
+            if batch.target_generation() != target_generation {
+                batch.target_generation = target_generation;
+            }
+            model
+                .apply_journal_replay_batch(&batch)
+                .map(JournalReplayCycleOutcome::Applied)
+        }
+    }
 }
 
 /// Mutable in-memory snapshot rows after applying a validated update log.
@@ -5265,6 +5306,140 @@ mod tests {
                 .name(),
             "created.txt"
         );
+    }
+
+    #[test]
+    fn phase05_replay_cycle_marks_dirty_without_fetching_on_journal_mismatch() {
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 100);
+        let mut model = MutableSnapshotModel::with_checkpoint(
+            SnapshotGeneration::new(10),
+            Vec::new(),
+            Vec::new(),
+            Some(checkpoint.clone()),
+        );
+        let current = CurrentJournalState::new(VolumeKey::new("vol-a"), 778, 100, 200);
+        let mut fetch_called = false;
+
+        let outcome = run_journal_replay_cycle(
+            &mut model,
+            &checkpoint,
+            &current,
+            SnapshotGeneration::new(11),
+            |_| {
+                fetch_called = true;
+                panic!("dirty replay cycle must not fetch records")
+            },
+        )
+        .expect("dirty decision returns without fetch");
+
+        assert_eq!(
+            outcome,
+            JournalReplayCycleOutcome::Dirty(DirtyVolumeState::new(
+                VolumeKey::new("vol-a"),
+                DirtyVolumeReason::RebuildRequired,
+                Some(checkpoint),
+            ))
+        );
+        assert!(!fetch_called);
+        assert_eq!(model.generation(), SnapshotGeneration::new(10));
+    }
+
+    #[test]
+    fn phase05_replay_cycle_applies_fetched_batch_and_updates_checkpoint() {
+        let volume_id = VolumeId::new(1);
+        let identity = FileIdentity::new(volume_id, FileKey::Ntfs64(42));
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 100);
+        let target_checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 101);
+        let mut model = MutableSnapshotModel::with_checkpoint(
+            SnapshotGeneration::new(10),
+            Vec::new(),
+            Vec::new(),
+            Some(checkpoint.clone()),
+        );
+        let current = CurrentJournalState::new(VolumeKey::new("vol-a"), 777, 100, 101);
+
+        let outcome = run_journal_replay_cycle(
+            &mut model,
+            &checkpoint,
+            &current,
+            SnapshotGeneration::new(11),
+            |request| {
+                assert_eq!(request.from_usn, 100);
+                assert_eq!(request.to_usn, 101);
+                JournalReplayBatch::new(
+                    checkpoint.clone(),
+                    target_checkpoint.clone(),
+                    SnapshotGeneration::new(11),
+                    vec![JournalReplayRecord::create(
+                        100,
+                        ItemMetadata::new(ItemMetadataInput {
+                            item_id: ItemId::new(1),
+                            volume_id,
+                            file_key: FileKey::Ntfs64(42),
+                            parent_file_key: None,
+                            name: "created.txt".to_owned(),
+                            kind: ItemKind::File,
+                            size_bytes: 1,
+                            timestamps: ItemTimestamps::zero(),
+                            attributes: 0x20,
+                            lifecycle: ItemLifecycle::Active,
+                        }),
+                    )],
+                )
+            },
+        )
+        .expect("replay cycle applies");
+
+        assert_eq!(
+            outcome,
+            JournalReplayCycleOutcome::Applied(JournalReplayApplyResult::Applied {
+                applied_records: 1,
+                target_generation: SnapshotGeneration::new(11),
+                checkpoint: target_checkpoint.clone(),
+            })
+        );
+        assert_eq!(model.last_checkpoint(), Some(&target_checkpoint));
+        assert_eq!(
+            model
+                .metadata_for_identity(identity)
+                .expect("created item exists")
+                .name(),
+            "created.txt"
+        );
+    }
+
+    #[test]
+    fn phase05_replay_cycle_reports_up_to_date_without_fetching() {
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 100);
+        let mut model = MutableSnapshotModel::with_checkpoint(
+            SnapshotGeneration::new(10),
+            Vec::new(),
+            Vec::new(),
+            Some(checkpoint.clone()),
+        );
+        let current = CurrentJournalState::new(VolumeKey::new("vol-a"), 777, 50, 100);
+        let mut fetch_called = false;
+
+        let outcome = run_journal_replay_cycle(
+            &mut model,
+            &checkpoint,
+            &current,
+            SnapshotGeneration::new(11),
+            |_| {
+                fetch_called = true;
+                panic!("up-to-date replay cycle must not fetch records")
+            },
+        )
+        .expect("up-to-date decision returns without fetch");
+
+        assert_eq!(
+            outcome,
+            JournalReplayCycleOutcome::UpToDate {
+                checkpoint: checkpoint.clone(),
+            }
+        );
+        assert!(!fetch_called);
+        assert_eq!(model.last_checkpoint(), Some(&checkpoint));
     }
 
     #[test]

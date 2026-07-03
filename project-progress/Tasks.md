@@ -341,6 +341,9 @@ updated: 2026-07-03
   - [x] Add USN reason classifier for replay-relevant change kinds.
   - [x] Verify live journal read boundary.
   - [x] Push live journal read boundary.
-  - [ ] Add service-hosted live Windows journal reader loop.
+  - [x] Add injectable replay-cycle service core.
+  - [x] Verify replay-cycle service core.
+  - [ ] Push replay-cycle service core.
+  - [ ] Add long-running service-hosted live Windows journal reader loop.
   - [ ] Wire restart catch-up to persisted snapshot replay and generation publication.
   - [ ] Add high-change-rate live reader stress tests.

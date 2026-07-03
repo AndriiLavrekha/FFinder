@@ -87,10 +87,24 @@ impl SnapshotStore {
         &self,
         generation: SnapshotGeneration,
     ) -> Result<(), SnapshotStoreError> {
+        self.publish_last_known_good_generation_pointer_with_replacer(
+            generation,
+            rename_last_known_good_generation_pointer,
+        )
+    }
+
+    fn publish_last_known_good_generation_pointer_with_replacer<F>(
+        &self,
+        generation: SnapshotGeneration,
+        replace_pointer: F,
+    ) -> Result<(), SnapshotStoreError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), SnapshotStoreError>,
+    {
         self.publish_generation_pointer_with_replacer(
             generation,
             GenerationPointerKind::LastKnownGood,
-            rename_last_known_good_generation_pointer,
+            replace_pointer,
         )
     }
 
@@ -263,6 +277,24 @@ impl SnapshotStore {
         durable_snapshot_generation: SnapshotGeneration,
         journal_checkpoints: &[JournalCheckpoint],
     ) -> Result<PublishedCheckpointFile, SnapshotStoreError> {
+        self.publish_checkpoint_file_with_replacer(
+            checkpoint_generation,
+            durable_snapshot_generation,
+            journal_checkpoints,
+            rename_checkpoint_file,
+        )
+    }
+
+    fn publish_checkpoint_file_with_replacer<F>(
+        &self,
+        checkpoint_generation: SnapshotGeneration,
+        durable_snapshot_generation: SnapshotGeneration,
+        journal_checkpoints: &[JournalCheckpoint],
+        replace_checkpoint: F,
+    ) -> Result<PublishedCheckpointFile, SnapshotStoreError>
+    where
+        F: FnOnce(&Path, &Path) -> Result<(), SnapshotStoreError>,
+    {
         let durability =
             CheckpointDurability::new(checkpoint_generation, durable_snapshot_generation);
         if !durability.is_durable() {
@@ -290,7 +322,7 @@ impl SnapshotStore {
                 operation: SnapshotStoreIoOperation::WriteCheckpointFile,
                 kind: error.kind(),
             })
-            .and_then(|()| rename_checkpoint_file(&temp_path, &path));
+            .and_then(|()| replace_checkpoint(&temp_path, &path));
         if result.is_err() {
             let _ = fs::remove_file(&temp_path);
         }
@@ -2272,6 +2304,47 @@ mod tests {
     }
 
     #[test]
+    fn last_known_good_pointer_failed_publish_replacement_keeps_existing_pointer_and_removes_temp()
+    {
+        let root = unique_test_root("last_known_good_pointer_failed_publish_replacement");
+        create_generation_dir(&root, 53);
+        create_generation_dir(&root, 54);
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(53))
+            .expect("first LKG pointer publish succeeds");
+
+        let err = store
+            .publish_last_known_good_generation_pointer_with_replacer(
+                SnapshotGeneration::new(54),
+                |_, _| {
+                    Err(SnapshotStoreError::Io {
+                        operation:
+                            super::SnapshotStoreIoOperation::ReplaceLastKnownGoodGenerationPointer,
+                        kind: std::io::ErrorKind::PermissionDenied,
+                    })
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReplaceLastKnownGoodGenerationPointer,
+                kind: std::io::ErrorKind::PermissionDenied,
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("snapshots").join("last-known-good"))
+                .expect("existing LKG pointer remains readable"),
+            "generation=53\n"
+        );
+        assert_no_last_known_good_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
     fn last_known_good_pointer_rejects_malformed_contents_with_structured_parse_errors() {
         let root = unique_test_root("last_known_good_pointer_rejects_malformed_contents");
         let store = SnapshotStore::new(&root);
@@ -3143,6 +3216,63 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_file_failed_replacement_keeps_existing_checkpoint_file_and_removes_temp() {
+        let root = unique_test_root("checkpoint_file_failed_replacement");
+        let store = SnapshotStore::new(&root);
+        let original = vec![JournalCheckpoint::new(
+            VolumeKey::new("volume-original"),
+            30,
+            300,
+        )];
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(5),
+                SnapshotGeneration::new(5),
+                &original,
+            )
+            .expect("initial checkpoint publishes");
+
+        let err = store
+            .publish_checkpoint_file_with_replacer(
+                SnapshotGeneration::new(6),
+                SnapshotGeneration::new(6),
+                &[JournalCheckpoint::new(
+                    VolumeKey::new("volume-replacement"),
+                    40,
+                    400,
+                )],
+                |_, _| {
+                    Err(SnapshotStoreError::Io {
+                        operation: super::SnapshotStoreIoOperation::ReplaceCheckpointFile,
+                        kind: std::io::ErrorKind::PermissionDenied,
+                    })
+                },
+            )
+            .unwrap_err();
+        let loaded = store
+            .read_checkpoint_file()
+            .expect("checkpoint reads after failed replacement")
+            .expect("checkpoint still exists");
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::Io {
+                operation: super::SnapshotStoreIoOperation::ReplaceCheckpointFile,
+                kind: std::io::ErrorKind::PermissionDenied,
+            }
+        );
+        assert_eq!(loaded.checkpoint_generation(), SnapshotGeneration::new(5));
+        assert_eq!(
+            loaded.durable_snapshot_generation(),
+            SnapshotGeneration::new(5)
+        );
+        assert_eq!(loaded.journal_checkpoints(), original.as_slice());
+        assert_no_checkpoint_temp_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
     fn checkpoint_file_rejects_checkpoint_generation_after_durable_snapshot_without_mutation() {
         let root = unique_test_root("checkpoint_file_rejects_newer_than_durable");
         let store = SnapshotStore::new(&root);
@@ -3883,6 +4013,20 @@ mod tests {
                 name.to_string_lossy()
                     .starts_with(".last-known-good-generation-")
             })
+            .collect::<Vec<_>>();
+        assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
+    }
+
+    fn assert_no_checkpoint_temp_files(root: &Path) {
+        let checkpoints_dir = root.join("checkpoints");
+        if !checkpoints_dir.exists() {
+            return;
+        }
+
+        let temp_files = fs::read_dir(&checkpoints_dir)
+            .expect("checkpoint directory reads")
+            .map(|entry| entry.expect("directory entry reads").file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".current-checkpoint-"))
             .collect::<Vec<_>>();
         assert_eq!(temp_files, Vec::<std::ffi::OsString>::new());
     }

@@ -598,3 +598,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - GREEN/final verification passed: focused `observe_recovery` passed with 5 tests and 38 filtered; full `ffinder-index-store` passed with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Pushed `9cc6a78` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 02 Replacement Crash-Order Regression
+
+- Continued Phase 02 after pushed checkpoint `81850e4` with a narrow replacement crash-order regression boundary in `crates/index-store`.
+- Scope: failed replacement of `snapshots/last-known-good` and `checkpoints/current.ffchk` should preserve the previous durable file and remove temp files.
+- RED evidence: focused `ffinder-index-store failed_replacement` exited 1 with missing `publish_last_known_good_generation_pointer_with_replacer` and `publish_checkpoint_file_with_replacer`.
+- Implemented private replacement-injection helpers for the LKG pointer and checkpoint file publish paths; public APIs delegate through the existing replacement functions.
+- GREEN/final verification passed: focused `failed_replacement` passed with 2 tests and 43 filtered; focused `last_known_good_pointer_failed_publish` passed with 1 test and 44 filtered; full `ffinder-index-store` passed with 45 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining caveat: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

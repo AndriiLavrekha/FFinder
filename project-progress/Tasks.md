@@ -252,3 +252,8 @@ updated: 2026-07-03
     - [x] Reject checkpoint durable snapshot generation mismatch without choosing fallback policy.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Commit and push recovery input observation boundary as `9cc6a78`.
+  - [x] Continue Phase 02 with replacement crash-order regression coverage.
+    - [x] Add focused failing tests for LKG pointer and checkpoint file replacement failure.
+    - [x] Implement private replacement-injection helpers for those publish paths.
+    - [x] Prove failed replacement preserves the existing durable file and removes temp files.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 recovery input observation pushed
+last_milestone: Phase 02 replacement crash-order regression tests verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `4e52824` with a narrow read-only recovery observation boundary in `crates/index-store`. The user explicitly lifted the prior separate-agent-only constraint, so this slice is implemented locally in this controller agent. Planned TDD scope: focused failing `ffinder-index-store observe_recovery` tests for current snapshot observation with no checkpoint/WAL, matching checkpoint plus WAL replay planning, checkpoint durable-generation mismatch, corrupt WAL propagation, and current snapshot load error propagation. Deferred: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `81850e4` with a narrow replacement crash-order regression boundary in `crates/index-store`. Planned TDD scope: prove failed replacement of `snapshots/last-known-good` keeps the old pointer and removes temp files, and failed replacement of `checkpoints/current.ffchk` keeps the old checkpoint and removes temp files. Deferred: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added a narrow read-only recovery observation boundary with TDD. RED: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`. GREEN/final verification: focused `observe_recovery` exited 0 with 5 tests passed and 38 filtered; full `ffinder-index-store` exited 0 with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `9cc6a78` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::observe_current_recovery_inputs` now loads current snapshot segment bytes, reads the optional checkpoint file, reads WAL entries, validates checkpoint durable snapshot generation against the loaded current snapshot generation, and returns an owned `ObservedRecoveryInputs` with `UpdateLogReplayPlan` from `plan_update_log_replay`. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added replacement crash-order regression coverage with TDD. RED: focused `ffinder-index-store failed_replacement` first failed cleanly with missing `publish_last_known_good_generation_pointer_with_replacer` and `publish_checkpoint_file_with_replacer`. GREEN/final verification: focused `failed_replacement` exited 0 with 2 tests passed and 43 filtered; focused `last_known_good_pointer_failed_publish` exited 0 with 1 test passed and 44 filtered; full `ffinder-index-store` exited 0 with 45 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore` now has private replacement-injection helpers for LKG pointer and checkpoint file publish paths, with public APIs delegating through the existing safe replacement functions. Failed injected replacements preserve the existing durable file and remove temp files. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary such as crash-order tests around real durable writes or narrow load/save integration. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary such as narrow load/save integration, recovery selection modeling, or additional generation-publish staging failure tests if a practical filesystem-backed seam is introduced with TDD. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: crash-order tests around real durable writes, migration tests, mutable replay integration, explicit recovery selection/fallback policy, and broader load/save integration. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
+Phase 02 persistence work remains: migration tests, mutable replay integration, explicit recovery selection/fallback policy, broader load/save integration, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
 
 ## Done
 
@@ -252,6 +252,9 @@ Phase 02 persistence work remains: crash-order tests around real durable writes,
 - [x] Covered current snapshot/no WAL up-to-date observation, matching checkpoint plus WAL apply planning, checkpoint/current durable-generation mismatch, corrupt WAL propagation, and current snapshot load error propagation.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 recovery observation boundary as `9cc6a78`.
+- [x] Added LKG pointer and checkpoint file replacement crash-order regression tests.
+- [x] Added private replacement injection helpers for LKG pointer and checkpoint publish paths.
+- [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 
 ## Blockers
 

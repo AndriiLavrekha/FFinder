@@ -291,3 +291,13 @@ updated: 2026-07-03
     - [x] Add pure snapshot schema migration planning scaffold.
     - [x] Verify focused timestamp/migration tests, full `ffinder-core-model`, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push final Phase 02 completion checkpoint.
+- [x] Start Phase 03 query language and search engine.
+  - [x] Add MVP grammar document before parser code.
+  - [x] Add `ffinder-query-engine` crate.
+  - [x] Add parser golden tests for literals, phrases, implicit AND, unary NOT, and MVP fields.
+  - [x] Add quoted field value coverage for field values containing spaces.
+  - [x] Add normalization and candidate index tests.
+  - [x] Add evaluator tests for field filters, paging, and cancellation.
+  - [x] Add synthetic benchmark corpus harness.
+  - [x] Verify focused `ffinder-query-engine`, full repo verification, and diff whitespace.
+  - [ ] Push Phase 03 checkpoint.

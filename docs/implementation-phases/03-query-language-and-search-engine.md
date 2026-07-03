@@ -24,6 +24,8 @@ Implement the reduced MVP query grammar, parser diagnostics, candidate generatio
 - [`../13_decision_log.md`](../13_decision_log.md) MVP query scope.
 - [`../06_testing_and_quality_strategy.md`](../06_testing_and_quality_strategy.md)
 - [`../08_backlog_epics_tasks.md`](../08_backlog_epics_tasks.md) Epics 6 and 7.
+- [`03-mvp-query-grammar.md`](03-mvp-query-grammar.md) formal MVP grammar.
+- [`03-benchmark-baseline.md`](03-benchmark-baseline.md) synthetic benchmark baseline.
 
 ## Deliverables
 

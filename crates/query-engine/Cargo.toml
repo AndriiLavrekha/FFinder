@@ -1,0 +1,14 @@
+[package]
+name = "ffinder-query-engine"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ffinder_query_engine"
+path = "src/lib.rs"
+
+[dependencies]
+ffinder-core-model = { path = "../core-model" }

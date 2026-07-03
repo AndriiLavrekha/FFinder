@@ -22,6 +22,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffinder-query-engine"
+version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+]
+
+[[package]]
 name = "ffinder-winfs-usn"
 version = "0.0.0"
 dependencies = [

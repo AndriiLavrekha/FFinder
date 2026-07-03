@@ -1,0 +1,163 @@
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_query_engine::{
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage,
+    benchmark_synthetic_corpus, evaluate_query, parse_query,
+};
+
+#[test]
+fn evaluator_matches_literals_fields_negation_and_paging() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(7),
+        vec![
+            SearchDocument::new(
+                ItemId::new(1),
+                "C:/src/main.rs",
+                "main.rs",
+                ItemKind::File,
+                120,
+                20260701,
+            ),
+            SearchDocument::new(
+                ItemId::new(2),
+                "C:/src/draft.txt",
+                "draft.txt",
+                ItemKind::File,
+                40,
+                20260702,
+            ),
+            SearchDocument::new(
+                ItemId::new(3),
+                "C:/src/bin",
+                "bin",
+                ItemKind::Directory,
+                0,
+                20260703,
+            ),
+        ],
+    );
+    let query = parse_query("src -draft type:file size:>=100").expect("query parses");
+
+    let page = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(0, 10),
+        &CancellationToken::new(),
+    )
+    .expect("query evaluates");
+
+    assert_eq!(
+        page,
+        SearchResultPage::new(SnapshotGeneration::new(7), vec![ItemId::new(1)], None)
+    );
+}
+
+#[test]
+fn evaluator_respects_cancellation_before_evaluation() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(1),
+        vec![SearchDocument::new(
+            ItemId::new(1),
+            "C:/file.txt",
+            "file.txt",
+            ItemKind::File,
+            1,
+            20260701,
+        )],
+    );
+    let query = parse_query("file").expect("query parses");
+    let token = CancellationToken::new();
+    token.cancel();
+
+    let err = evaluate_query(&engine, &query, PageRequest::new(0, 10), &token).unwrap_err();
+
+    assert_eq!(err, ffinder_query_engine::QueryEvaluationError::Cancelled);
+}
+
+#[test]
+fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(9),
+        vec![
+            SearchDocument::new(
+                ItemId::new(1),
+                "C:/src/archive/report.txt",
+                "report.txt",
+                ItemKind::File,
+                10,
+                20260701,
+            ),
+            SearchDocument::new(
+                ItemId::new(2),
+                "C:/src/archive/notes.txt",
+                "notes.txt",
+                ItemKind::File,
+                20,
+                20260702,
+            ),
+            SearchDocument::new(
+                ItemId::new(3),
+                "C:/src/archive/photos",
+                "photos",
+                ItemKind::Directory,
+                0,
+                20260703,
+            ),
+        ],
+    );
+    let query = parse_query("path:archive type:file modified:2026-07-01..2026-07-02")
+        .expect("query parses");
+
+    let first = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(0, 1),
+        &CancellationToken::new(),
+    )
+    .expect("first page evaluates");
+    let second = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(1, 1),
+        &CancellationToken::new(),
+    )
+    .expect("second page evaluates");
+
+    assert_eq!(
+        first,
+        SearchResultPage::new(SnapshotGeneration::new(9), vec![ItemId::new(1)], Some(1))
+    );
+    assert_eq!(first.generation(), SnapshotGeneration::new(9));
+    assert_eq!(first.item_ids(), &[ItemId::new(1)]);
+    assert_eq!(first.next_offset(), Some(1));
+    assert_eq!(
+        second,
+        SearchResultPage::new(SnapshotGeneration::new(9), vec![ItemId::new(2)], None)
+    );
+}
+
+#[test]
+fn evaluator_observes_cancellation_during_candidate_filtering() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(3),
+        ffinder_query_engine::synthetic_corpus("medium"),
+    );
+    let query = parse_query("file type:file").expect("query parses");
+    let token = CancellationToken::with_check_budget(2);
+
+    let err = evaluate_query(&engine, &query, PageRequest::new(0, 10), &token).unwrap_err();
+
+    assert_eq!(err, ffinder_query_engine::QueryEvaluationError::Cancelled);
+}
+
+#[test]
+fn synthetic_corpus_provides_stable_small_medium_and_large_sets() {
+    assert_eq!(ffinder_query_engine::synthetic_corpus("small").len(), 16);
+    assert_eq!(ffinder_query_engine::synthetic_corpus("medium").len(), 256);
+    assert_eq!(ffinder_query_engine::synthetic_corpus("large").len(), 4096);
+    assert_eq!(
+        benchmark_synthetic_corpus("small")
+            .expect("benchmark report")
+            .documents,
+        16
+    );
+}

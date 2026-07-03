@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 complete and ready for Phase 03
+last_milestone: Phase 03 query engine verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `190715c` with the final core-model gaps for Phase 02 exit readiness: a pure schema migration planning scaffold and timestamp fields on item metadata persisted through metadata segments. Deferred beyond Phase 02: service/daemon, live updates, CLI/GUI, WAL truncation/compaction, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing with Phase 03 after pushed checkpoint `7f655a1`. Scope: document the reduced MVP grammar before code, create a `ffinder-query-engine` crate, and implement the parser/index/evaluator boundary with TDD. Coverage includes literals, quoted phrases, implicit AND, unary NOT, field filters, normalization, paging, cancellation, and a synthetic corpus/benchmark harness. Deferred beyond Phase 03: service/daemon, IPC, CLI search command, GUI, live replay, regex, OR grouping, content/property indexing, public compatibility claims, and ranking history.
 
 ## Current Session Result
 
-Added final Phase 02 core-model gaps. `ItemMetadata` now owns project timestamp fields via `ItemTimestamps`, and metadata segment row encoding/decoding persists those timestamp values. Added a pure `SnapshotSchemaMigrationStep` / `SnapshotSchemaMigrationPlan` scaffold that plans no-op current schema, contiguous owned migration steps, and fail-closed rebuild decisions for missing steps, future schemas, and zero schema versions. RED evidence: timestamp-focused metadata test failed with missing `ItemTimestamps`/field/accessor; migration-focused test failed with missing migration planner/types. GREEN/final verification: focused `metadata` exited 0 with 4 tests passed and 51 filtered; focused `snapshot_schema_migration_plan` exited 0 with 3 tests passed and 52 filtered; full `ffinder-core-model` exited 0 with 55 unit tests and 0 doctests; full `ffinder-index-store` exited 0 with 57 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Phase 02 is complete and ready for Phase 03 after this checkpoint is pushed.
+Added Phase 03 query language and search engine MVP. Docs now include `docs/implementation-phases/03-mvp-query-grammar.md` and `03-benchmark-baseline.md`. Added `crates/query-engine` / `ffinder-query-engine` with parser diagnostics and AST for literals, phrases, implicit AND, unary NOT, `ext:`, `path:`, `type:`, `size:`, and `modified:` filters, including quoted field values with spaces. Added normalization, trigram-backed literal/path candidate generation, extension indexing, type/size/modified filtering, stable paging, cancellation checks, result/diagnostic accessors, and synthetic small/medium/large corpus helpers with benchmark-report API. RED evidence: focused `ffinder-query-engine` tests first failed with missing parser/evaluator APIs; follow-up focused tests failed with missing public accessors before the lexer fix was applied. GREEN/final verification: focused `ffinder-query-engine` exited 0 with parser/evaluator tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Start Phase 03 query language and search engine in the next implementation pass. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics as part of Phase 03 setup unless that phase explicitly calls for them.
+Commit and push the Phase 03 query engine checkpoint. Next phase is Phase 04 service and IPC foundation.
 
 ## Remaining Work
 
-Phase 02 implementation work is complete. Remaining implementation moves to Phase 03 query language and search engine. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to later phases.
+Phase 03 implementation work is complete pending commit/push. Remaining implementation moves to Phase 04 service and IPC foundation. Daemon/service/IPC begin there; live update replay, GUI, Windows API expansion, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to their later phases.
 
 ## Done
 
@@ -280,6 +280,11 @@ Phase 02 implementation work is complete. Remaining implementation moves to Phas
 - [x] Added pure snapshot schema migration planning scaffold with fail-closed rebuild decisions.
 - [x] Verified focused timestamp/migration tests, full `ffinder-core-model`, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Push final Phase 02 completion checkpoint.
+- [x] Add Phase 03 MVP grammar document.
+- [x] Add `ffinder-query-engine` crate.
+- [x] Add parser, quoted field values, normalization, index/evaluator, paging, cancellation, and synthetic corpus tests.
+- [x] Verify focused `ffinder-query-engine`, full repo verification, and `rtk git diff --check`.
+- [ ] Push Phase 03 query engine checkpoint.
 
 ## Blockers
 

@@ -1,0 +1,888 @@
+//! Query language and search engine boundaries for FFinder.
+
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Not;
+
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+
+const MAX_QUERY_BYTES: usize = 4096;
+const MAX_TOKENS: usize = 256;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedQuery {
+    predicates: Vec<QueryPredicate>,
+}
+
+impl ParsedQuery {
+    #[must_use]
+    pub fn new(predicates: Vec<QueryPredicate>) -> Self {
+        Self { predicates }
+    }
+
+    #[must_use]
+    pub fn predicates(&self) -> &[QueryPredicate] {
+        &self.predicates
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QueryPredicate {
+    Literal(String),
+    Phrase(String),
+    Field(FieldPredicate),
+    Not(Box<QueryPredicate>),
+}
+
+impl QueryPredicate {
+    #[must_use]
+    pub fn literal(value: impl Into<String>) -> Self {
+        Self::Literal(value.into())
+    }
+
+    #[must_use]
+    pub fn phrase(value: impl Into<String>) -> Self {
+        Self::Phrase(value.into())
+    }
+
+    #[must_use]
+    pub fn field(value: FieldPredicate) -> Self {
+        Self::Field(value)
+    }
+
+    #[must_use]
+    pub fn negated(value: QueryPredicate) -> Self {
+        value.not()
+    }
+}
+
+impl Not for QueryPredicate {
+    type Output = Self;
+
+    fn not(self) -> Self::Output {
+        Self::Not(Box::new(self))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FieldPredicate {
+    Extension(String),
+    Path(String),
+    Type(ItemTypePredicate),
+    Size(SizePredicate),
+    Modified(DatePredicate),
+}
+
+impl FieldPredicate {
+    #[must_use]
+    pub fn extension(value: impl Into<String>) -> Self {
+        Self::Extension(value.into())
+    }
+
+    #[must_use]
+    pub fn path(value: impl Into<String>) -> Self {
+        Self::Path(value.into())
+    }
+
+    #[must_use]
+    pub const fn item_type_file() -> Self {
+        Self::Type(ItemTypePredicate::File)
+    }
+
+    #[must_use]
+    pub const fn item_type_folder() -> Self {
+        Self::Type(ItemTypePredicate::Folder)
+    }
+
+    #[must_use]
+    pub const fn item_type_other() -> Self {
+        Self::Type(ItemTypePredicate::Other)
+    }
+
+    #[must_use]
+    pub const fn size(value: SizePredicate) -> Self {
+        Self::Size(value)
+    }
+
+    #[must_use]
+    pub const fn modified(value: DatePredicate) -> Self {
+        Self::Modified(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ItemTypePredicate {
+    File,
+    Folder,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RangeOperator {
+    Eq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SizePredicate {
+    Compare { op: RangeOperator, bytes: u64 },
+    RangeInclusive { min: u64, max: u64 },
+}
+
+impl SizePredicate {
+    #[must_use]
+    pub const fn exact(bytes: u64) -> Self {
+        Self::Compare {
+            op: RangeOperator::Eq,
+            bytes,
+        }
+    }
+
+    #[must_use]
+    pub const fn range_inclusive(min: u64, max: u64) -> Self {
+        Self::RangeInclusive { min, max }
+    }
+
+    fn matches(self, value: u64) -> bool {
+        match self {
+            Self::Compare { op, bytes } => match op {
+                RangeOperator::Eq => value == bytes,
+                RangeOperator::Gt => value > bytes,
+                RangeOperator::Gte => value >= bytes,
+                RangeOperator::Lt => value < bytes,
+                RangeOperator::Lte => value <= bytes,
+            },
+            Self::RangeInclusive { min, max } => (min..=max).contains(&value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatePredicate {
+    Compare { op: RangeOperator, yyyymmdd: u32 },
+    RangeInclusive { min: u32, max: u32 },
+}
+
+impl DatePredicate {
+    #[must_use]
+    pub const fn exact(yyyymmdd: u32) -> Self {
+        Self::Compare {
+            op: RangeOperator::Eq,
+            yyyymmdd,
+        }
+    }
+
+    fn matches(self, value: u32) -> bool {
+        match self {
+            Self::Compare { op, yyyymmdd } => match op {
+                RangeOperator::Eq => value == yyyymmdd,
+                RangeOperator::Gt => value > yyyymmdd,
+                RangeOperator::Gte => value >= yyyymmdd,
+                RangeOperator::Lt => value < yyyymmdd,
+                RangeOperator::Lte => value <= yyyymmdd,
+            },
+            Self::RangeInclusive { min, max } => (min..=max).contains(&value),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryDiagnosticKind {
+    EmptyQuery,
+    QueryTooLong,
+    TooManyTokens,
+    UnterminatedQuote,
+    UnknownField,
+    EmptyFieldValue,
+    InvalidFieldValue,
+    MissingNegatedTerm,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryDiagnostic {
+    kind: QueryDiagnosticKind,
+    span_start: usize,
+    span_end: usize,
+}
+
+impl QueryDiagnostic {
+    #[must_use]
+    pub const fn new(kind: QueryDiagnosticKind, span_start: usize, span_end: usize) -> Self {
+        Self {
+            kind,
+            span_start,
+            span_end,
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> QueryDiagnosticKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn span_start(&self) -> usize {
+        self.span_start
+    }
+
+    #[must_use]
+    pub const fn span_end(&self) -> usize {
+        self.span_end
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LexToken {
+    value: String,
+    quoted: bool,
+    start: usize,
+    end: usize,
+}
+
+pub fn parse_query(input: &str) -> Result<ParsedQuery, QueryDiagnostic> {
+    if input.is_empty() || input.trim().is_empty() {
+        return Err(QueryDiagnostic::new(QueryDiagnosticKind::EmptyQuery, 0, 0));
+    }
+    if input.len() > MAX_QUERY_BYTES {
+        return Err(QueryDiagnostic::new(
+            QueryDiagnosticKind::QueryTooLong,
+            MAX_QUERY_BYTES,
+            input.len(),
+        ));
+    }
+
+    let tokens = lex_query(input)?;
+    if tokens.len() > MAX_TOKENS {
+        return Err(QueryDiagnostic::new(
+            QueryDiagnosticKind::TooManyTokens,
+            tokens[MAX_TOKENS].start,
+            tokens[MAX_TOKENS].end,
+        ));
+    }
+
+    let mut predicates = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if let Some(stripped) = prefixed_negation_token(token) {
+            predicates.push(QueryPredicate::negated(parse_primary(&stripped)?));
+            index += 1;
+        } else if is_negation_token(token) {
+            let Some(next) = tokens.get(index + 1) else {
+                return Err(QueryDiagnostic::new(
+                    QueryDiagnosticKind::MissingNegatedTerm,
+                    token.start,
+                    token.end,
+                ));
+            };
+            if is_negation_token(next) {
+                return Err(QueryDiagnostic::new(
+                    QueryDiagnosticKind::MissingNegatedTerm,
+                    token.start,
+                    next.end,
+                ));
+            }
+            predicates.push(QueryPredicate::negated(parse_primary(next)?));
+            index += 2;
+        } else if token.value == "-" {
+            return Err(QueryDiagnostic::new(
+                QueryDiagnosticKind::MissingNegatedTerm,
+                token.start,
+                token.end,
+            ));
+        } else {
+            predicates.push(parse_primary(token)?);
+            index += 1;
+        }
+    }
+
+    if predicates.is_empty() {
+        return Err(QueryDiagnostic::new(QueryDiagnosticKind::EmptyQuery, 0, 0));
+    }
+    Ok(ParsedQuery::new(predicates))
+}
+
+fn lex_query(input: &str) -> Result<Vec<LexToken>, QueryDiagnostic> {
+    let mut tokens = Vec::new();
+    let mut cursor = 0;
+    let bytes = input.as_bytes();
+    while cursor < input.len() {
+        while cursor < input.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= input.len() {
+            break;
+        }
+        let start = cursor;
+        if let Some(quote_start) = attached_field_quote_start(input, cursor) {
+            cursor = quote_start + 1;
+            while cursor < input.len() && bytes[cursor] != b'"' {
+                cursor += 1;
+            }
+            if cursor >= input.len() {
+                return Err(QueryDiagnostic::new(
+                    QueryDiagnosticKind::UnterminatedQuote,
+                    quote_start,
+                    input.len(),
+                ));
+            }
+            tokens.push(LexToken {
+                value: input[start..=cursor].to_owned(),
+                quoted: false,
+                start,
+                end: cursor + 1,
+            });
+            cursor += 1;
+        } else if bytes[cursor] == b'"' {
+            cursor += 1;
+            let value_start = cursor;
+            while cursor < input.len() && bytes[cursor] != b'"' {
+                cursor += 1;
+            }
+            if cursor >= input.len() {
+                return Err(QueryDiagnostic::new(
+                    QueryDiagnosticKind::UnterminatedQuote,
+                    start,
+                    input.len(),
+                ));
+            }
+            tokens.push(LexToken {
+                value: input[value_start..cursor].to_owned(),
+                quoted: true,
+                start,
+                end: cursor + 1,
+            });
+            cursor += 1;
+        } else {
+            while cursor < input.len() && !bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            tokens.push(LexToken {
+                value: input[start..cursor].to_owned(),
+                quoted: false,
+                start,
+                end: cursor,
+            });
+        }
+    }
+    Ok(tokens)
+}
+
+fn attached_field_quote_start(input: &str, cursor: usize) -> Option<usize> {
+    ["ext", "path", "type", "size", "modified"]
+        .iter()
+        .find_map(|field| {
+            let prefix = format!("{field}:\"");
+            input[cursor..]
+                .starts_with(&prefix)
+                .then_some(cursor + field.len() + 1)
+        })
+}
+
+fn parse_primary(token: &LexToken) -> Result<QueryPredicate, QueryDiagnostic> {
+    if let Some((field_name, raw_value)) = split_field(token) {
+        if raw_value.is_empty() {
+            return Err(QueryDiagnostic::new(
+                QueryDiagnosticKind::EmptyFieldValue,
+                token.start,
+                token.end,
+            ));
+        }
+        return parse_field(token, field_name, raw_value).map(QueryPredicate::field);
+    }
+
+    if token.quoted {
+        Ok(QueryPredicate::phrase(token.value.clone()))
+    } else if let Some((field_name, _)) = token.value.split_once(':') {
+        let end = token.start + field_name.len();
+        Err(QueryDiagnostic::new(
+            QueryDiagnosticKind::UnknownField,
+            token.start,
+            end,
+        ))
+    } else {
+        Ok(QueryPredicate::literal(token.value.clone()))
+    }
+}
+
+fn split_field(token: &LexToken) -> Option<(&str, &str)> {
+    if token.quoted {
+        return None;
+    }
+    let (field, value) = token.value.split_once(':')?;
+    match field {
+        "ext" | "path" | "type" | "size" | "modified" => Some((field, value)),
+        _ => None,
+    }
+}
+
+fn parse_field(
+    token: &LexToken,
+    field_name: &str,
+    raw_value: &str,
+) -> Result<FieldPredicate, QueryDiagnostic> {
+    match field_name {
+        "ext" => Ok(FieldPredicate::extension(
+            unquote_attached_field_value(raw_value).trim_start_matches('.'),
+        )),
+        "path" => Ok(FieldPredicate::path(unquote_attached_field_value(
+            raw_value,
+        ))),
+        "type" => match raw_value {
+            "file" => Ok(FieldPredicate::item_type_file()),
+            "folder" | "directory" => Ok(FieldPredicate::item_type_folder()),
+            "other" => Ok(FieldPredicate::item_type_other()),
+            _ => Err(invalid_field_value(token)),
+        },
+        "size" => parse_size_predicate(raw_value)
+            .map(FieldPredicate::size)
+            .ok_or_else(|| invalid_field_value(token)),
+        "modified" => parse_date_predicate(raw_value)
+            .map(FieldPredicate::modified)
+            .ok_or_else(|| invalid_field_value(token)),
+        _ => unreachable!("field name already validated"),
+    }
+}
+
+fn parse_size_predicate(raw: &str) -> Option<SizePredicate> {
+    if let Some((min, max)) = raw.split_once("..") {
+        return Some(SizePredicate::RangeInclusive {
+            min: min.parse().ok()?,
+            max: max.parse().ok()?,
+        });
+    }
+    let (op, value) = parse_range_operator(raw);
+    Some(SizePredicate::Compare {
+        op,
+        bytes: value.parse().ok()?,
+    })
+}
+
+fn parse_date_predicate(raw: &str) -> Option<DatePredicate> {
+    if let Some((min, max)) = raw.split_once("..") {
+        return Some(DatePredicate::RangeInclusive {
+            min: parse_yyyymmdd(min)?,
+            max: parse_yyyymmdd(max)?,
+        });
+    }
+    let (op, value) = parse_range_operator(raw);
+    Some(DatePredicate::Compare {
+        op,
+        yyyymmdd: parse_yyyymmdd(value)?,
+    })
+}
+
+fn parse_range_operator(raw: &str) -> (RangeOperator, &str) {
+    if let Some(value) = raw.strip_prefix(">=") {
+        (RangeOperator::Gte, value)
+    } else if let Some(value) = raw.strip_prefix("<=") {
+        (RangeOperator::Lte, value)
+    } else if let Some(value) = raw.strip_prefix('>') {
+        (RangeOperator::Gt, value)
+    } else if let Some(value) = raw.strip_prefix('<') {
+        (RangeOperator::Lt, value)
+    } else {
+        (RangeOperator::Eq, raw)
+    }
+}
+
+fn parse_yyyymmdd(raw: &str) -> Option<u32> {
+    if raw.len() != 10 {
+        return None;
+    }
+    let year = raw[0..4].parse::<u32>().ok()?;
+    let month = raw[5..7].parse::<u32>().ok()?;
+    let day = raw[8..10].parse::<u32>().ok()?;
+    if raw.as_bytes()[4] != b'-' || raw.as_bytes()[7] != b'-' {
+        return None;
+    }
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(year * 10_000 + month * 100 + day)
+}
+
+fn invalid_field_value(token: &LexToken) -> QueryDiagnostic {
+    QueryDiagnostic::new(
+        QueryDiagnosticKind::InvalidFieldValue,
+        token.start,
+        token.end,
+    )
+}
+
+fn unquote_attached_field_value(raw: &str) -> &str {
+    raw.strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(raw)
+}
+
+fn is_negation_token(token: &LexToken) -> bool {
+    !token.quoted && (token.value == "-" || token.value == "NOT")
+}
+
+fn prefixed_negation_token(token: &LexToken) -> Option<LexToken> {
+    if token.quoted || token.value == "-" || !token.value.starts_with('-') {
+        return None;
+    }
+    Some(LexToken {
+        value: token.value[1..].to_owned(),
+        quoted: false,
+        start: token.start + 1,
+        end: token.end,
+    })
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchDocument {
+    item_id: ItemId,
+    normalized_path: String,
+    normalized_name: String,
+    extension: String,
+    kind: ItemKind,
+    size_bytes: u64,
+    modified_yyyymmdd: u32,
+}
+
+impl SearchDocument {
+    #[must_use]
+    pub fn new(
+        item_id: ItemId,
+        path: impl AsRef<str>,
+        name: impl AsRef<str>,
+        kind: ItemKind,
+        size_bytes: u64,
+        modified_yyyymmdd: u32,
+    ) -> Self {
+        let normalized_name = normalize_text(name.as_ref());
+        let extension = normalized_name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_owned())
+            .unwrap_or_default();
+        Self {
+            item_id,
+            normalized_path: normalize_path(path.as_ref()),
+            normalized_name,
+            extension,
+            kind,
+            size_bytes,
+            modified_yyyymmdd,
+        }
+    }
+
+    #[must_use]
+    pub const fn item_id(&self) -> ItemId {
+        self.item_id
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct QueryEngine {
+    generation: SnapshotGeneration,
+    documents: Vec<SearchDocument>,
+    trigram_index: HashMap<String, BTreeSet<usize>>,
+    extension_index: HashMap<String, BTreeSet<usize>>,
+}
+
+impl QueryEngine {
+    #[must_use]
+    pub fn build(generation: SnapshotGeneration, documents: Vec<SearchDocument>) -> Self {
+        let mut trigram_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        let mut extension_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        for (index, document) in documents.iter().enumerate() {
+            for trigram in trigrams(&document.normalized_name)
+                .into_iter()
+                .chain(trigrams(&document.normalized_path))
+            {
+                trigram_index.entry(trigram).or_default().insert(index);
+            }
+            if !document.extension.is_empty() {
+                extension_index
+                    .entry(document.extension.clone())
+                    .or_default()
+                    .insert(index);
+            }
+        }
+        Self {
+            generation,
+            documents,
+            trigram_index,
+            extension_index,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageRequest {
+    offset: usize,
+    limit: usize,
+}
+
+impl PageRequest {
+    #[must_use]
+    pub const fn new(offset: usize, limit: usize) -> Self {
+        Self { offset, limit }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchResultPage {
+    generation: SnapshotGeneration,
+    item_ids: Vec<ItemId>,
+    next_offset: Option<usize>,
+}
+
+impl SearchResultPage {
+    #[must_use]
+    pub const fn new(
+        generation: SnapshotGeneration,
+        item_ids: Vec<ItemId>,
+        next_offset: Option<usize>,
+    ) -> Self {
+        Self {
+            generation,
+            item_ids,
+            next_offset,
+        }
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn item_ids(&self) -> &[ItemId] {
+        &self.item_ids
+    }
+
+    #[must_use]
+    pub const fn next_offset(&self) -> Option<usize> {
+        self.next_offset
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct CancellationToken {
+    cancelled: Cell<bool>,
+    remaining_checks: Cell<Option<usize>>,
+}
+
+impl CancellationToken {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cancelled: Cell::new(false),
+            remaining_checks: Cell::new(None),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_check_budget(checks: usize) -> Self {
+        Self {
+            cancelled: Cell::new(false),
+            remaining_checks: Cell::new(Some(checks)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.set(true);
+    }
+
+    fn check(&self) -> Result<(), QueryEvaluationError> {
+        if self.cancelled.get() {
+            return Err(QueryEvaluationError::Cancelled);
+        }
+        if let Some(remaining) = self.remaining_checks.get() {
+            if remaining == 0 {
+                self.cancelled.set(true);
+                return Err(QueryEvaluationError::Cancelled);
+            }
+            self.remaining_checks.set(Some(remaining - 1));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryEvaluationError {
+    Cancelled,
+}
+
+pub fn evaluate_query(
+    engine: &QueryEngine,
+    query: &ParsedQuery,
+    page: PageRequest,
+    cancellation: &CancellationToken,
+) -> Result<SearchResultPage, QueryEvaluationError> {
+    cancellation.check()?;
+    let mut candidate_indexes = None;
+    for predicate in query.predicates() {
+        cancellation.check()?;
+        if matches!(predicate, QueryPredicate::Not(_)) {
+            continue;
+        }
+        let candidates = candidates_for_predicate(engine, predicate);
+        candidate_indexes = Some(match candidate_indexes {
+            Some(existing) => intersect_sets(&existing, &candidates),
+            None => candidates,
+        });
+    }
+
+    let mut ordered = candidate_indexes
+        .unwrap_or_else(|| (0..engine.documents.len()).collect::<BTreeSet<_>>())
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut retained = Vec::new();
+    for index in ordered.drain(..) {
+        cancellation.check()?;
+        if query
+            .predicates()
+            .iter()
+            .all(|predicate| predicate_matches(predicate, &engine.documents[index]))
+        {
+            retained.push(index);
+        }
+    }
+    ordered = retained;
+
+    let end = page.offset.saturating_add(page.limit).min(ordered.len());
+    let item_ids = if page.offset >= ordered.len() {
+        Vec::new()
+    } else {
+        ordered[page.offset..end]
+            .iter()
+            .map(|index| engine.documents[*index].item_id())
+            .collect()
+    };
+    let next_offset = (end < ordered.len()).then_some(end);
+    Ok(SearchResultPage::new(
+        engine.generation,
+        item_ids,
+        next_offset,
+    ))
+}
+
+fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) -> BTreeSet<usize> {
+    match predicate {
+        QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
+            let normalized = normalize_path(value);
+            trigrams(&normalized)
+                .into_iter()
+                .filter_map(|trigram| engine.trigram_index.get(&trigram).cloned())
+                .reduce(|left, right| intersect_sets(&left, &right))
+                .unwrap_or_else(|| (0..engine.documents.len()).collect())
+        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => engine
+            .extension_index
+            .get(&normalize_text(value.trim_start_matches('.')))
+            .cloned()
+            .unwrap_or_default(),
+        QueryPredicate::Field(_) => (0..engine.documents.len()).collect(),
+        QueryPredicate::Not(_) => (0..engine.documents.len()).collect(),
+    }
+}
+
+fn predicate_matches(predicate: &QueryPredicate, document: &SearchDocument) -> bool {
+    match predicate {
+        QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
+            let normalized = normalize_path(value);
+            document.normalized_name.contains(&normalized)
+                || document.normalized_path.contains(&normalized)
+        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => {
+            document.extension == normalize_text(value.trim_start_matches('.'))
+        }
+        QueryPredicate::Field(FieldPredicate::Path(value)) => {
+            document.normalized_path.contains(&normalize_path(value))
+        }
+        QueryPredicate::Field(FieldPredicate::Type(kind)) => match kind {
+            ItemTypePredicate::File => document.kind == ItemKind::File,
+            ItemTypePredicate::Folder => document.kind == ItemKind::Directory,
+            ItemTypePredicate::Other => document.kind == ItemKind::Other,
+        },
+        QueryPredicate::Field(FieldPredicate::Size(size)) => size.matches(document.size_bytes),
+        QueryPredicate::Field(FieldPredicate::Modified(modified)) => {
+            modified.matches(document.modified_yyyymmdd)
+        }
+        QueryPredicate::Not(inner) => !predicate_matches(inner, document),
+    }
+}
+
+fn intersect_sets(left: &BTreeSet<usize>, right: &BTreeSet<usize>) -> BTreeSet<usize> {
+    left.intersection(right).copied().collect()
+}
+
+pub fn synthetic_corpus(size: &str) -> Vec<SearchDocument> {
+    let count = match size {
+        "small" => 16,
+        "medium" => 256,
+        "large" => 4096,
+        _ => 0,
+    };
+    (0..count)
+        .map(|index| {
+            SearchDocument::new(
+                ItemId::new((index + 1) as u64),
+                format!("C:/fixture/{index:04}/file-{index:04}.txt"),
+                format!("file-{index:04}.txt"),
+                ItemKind::File,
+                index as u64,
+                20260701 + (index % 28) as u32,
+            )
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryBenchmarkReport {
+    pub corpus: String,
+    pub documents: usize,
+    pub sample_query: String,
+    pub matched_documents: usize,
+}
+
+pub fn benchmark_synthetic_corpus(size: &str) -> Option<QueryBenchmarkReport> {
+    let documents = synthetic_corpus(size);
+    if documents.is_empty() {
+        return None;
+    }
+    let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    let query = parse_query("file ext:txt type:file").ok()?;
+    let page = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(0, usize::MAX),
+        &CancellationToken::new(),
+    )
+    .ok()?;
+    Some(QueryBenchmarkReport {
+        corpus: size.to_owned(),
+        documents: engine.documents.len(),
+        sample_query: "file ext:txt type:file".to_owned(),
+        matched_documents: page.item_ids.len(),
+    })
+}
+
+#[must_use]
+pub fn normalize_text(value: &str) -> String {
+    value.chars().flat_map(char::to_lowercase).collect()
+}
+
+#[must_use]
+pub fn normalize_path(value: &str) -> String {
+    normalize_text(value).replace('\\', "/")
+}
+
+fn trigrams(value: &str) -> BTreeSet<String> {
+    let chars = value.chars().collect::<Vec<_>>();
+    if chars.len() < 3 {
+        return BTreeSet::new();
+    }
+    chars
+        .windows(3)
+        .map(|window| window.iter().collect::<String>())
+        .collect()
+}

@@ -233,4 +233,10 @@ updated: 2026-07-03
     - [x] Commit locally as `294712b`.
     - [x] Controller rerun focused WAL tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push Phase 02 update-log WAL file boundary to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Continue Phase 02 with a separate checkpoint-file boundary or a narrow WAL loading integration point.
+  - [x] Continue Phase 02 with a separate checkpoint-file boundary.
+    - [x] Add focused failing `ffinder-index-store checkpoint_file` tests before production code.
+    - [x] Implement `SnapshotStore` publish/read APIs over `checkpoints/current.ffchk`.
+    - [x] Encode/decode checkpoint generation, durable snapshot generation, and ordered journal checkpoints with strict malformed-byte errors.
+    - [x] Reject checkpoint generations newer than durable snapshot generations before mutating an existing checkpoint file.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Commit locally without pushing.

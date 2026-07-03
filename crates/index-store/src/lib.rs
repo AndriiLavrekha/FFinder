@@ -5,10 +5,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
-    FileIdentity, FileKey, JournalCheckpoint, SegmentPayloadChecksum, SnapshotGeneration,
-    SnapshotManifest, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
-    SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind,
-    UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+    CheckpointDurability, FileIdentity, FileKey, JournalCheckpoint, SegmentPayloadChecksum,
+    SnapshotGeneration, SnapshotManifest, SnapshotManifestSegmentValidationError,
+    SnapshotSchemaVersion, SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass,
+    UpdateLogEntryKind, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
     decode_snapshot_segment_bytes, validate_snapshot_manifest_segments,
     validate_update_log_entries,
 };
@@ -257,8 +257,95 @@ impl SnapshotStore {
         decode_update_log_records(&bytes).map_err(SnapshotStoreError::UpdateLogDecode)
     }
 
+    pub fn publish_checkpoint_file(
+        &self,
+        checkpoint_generation: SnapshotGeneration,
+        durable_snapshot_generation: SnapshotGeneration,
+        journal_checkpoints: &[JournalCheckpoint],
+    ) -> Result<PublishedCheckpointFile, SnapshotStoreError> {
+        let durability =
+            CheckpointDurability::new(checkpoint_generation, durable_snapshot_generation);
+        if !durability.is_durable() {
+            return Err(SnapshotStoreError::CheckpointAfterDurableSnapshot {
+                checkpoint: checkpoint_generation,
+                durable_snapshot: durable_snapshot_generation,
+            });
+        }
+
+        let checkpoints_dir = self.root.join("checkpoints");
+        fs::create_dir_all(&checkpoints_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateCheckpointDirectory,
+            kind: error.kind(),
+        })?;
+
+        let path = self.checkpoint_file_path();
+        let temp_path = self.checkpoint_file_temp_path(&checkpoints_dir, checkpoint_generation);
+        let bytes = encode_checkpoint_file(
+            checkpoint_generation,
+            durable_snapshot_generation,
+            journal_checkpoints,
+        );
+        let result = fs::write(&temp_path, bytes)
+            .map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::WriteCheckpointFile,
+                kind: error.kind(),
+            })
+            .and_then(|()| rename_checkpoint_file(&temp_path, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp_path);
+        }
+        result?;
+
+        Ok(PublishedCheckpointFile {
+            path,
+            checkpoint_generation,
+            durable_snapshot_generation,
+            journal_checkpoints: journal_checkpoints.to_vec(),
+        })
+    }
+
+    pub fn read_checkpoint_file(&self) -> Result<Option<LoadedCheckpointFile>, SnapshotStoreError> {
+        let path = self.checkpoint_file_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(SnapshotStoreError::Io {
+                    operation: SnapshotStoreIoOperation::ReadCheckpointFile,
+                    kind: error.kind(),
+                });
+            }
+        };
+
+        let decoded =
+            decode_checkpoint_file(&bytes).map_err(SnapshotStoreError::CheckpointFileDecode)?;
+        Ok(Some(LoadedCheckpointFile {
+            path,
+            checkpoint_generation: decoded.checkpoint_generation,
+            durable_snapshot_generation: decoded.durable_snapshot_generation,
+            journal_checkpoints: decoded.journal_checkpoints,
+        }))
+    }
+
     fn update_log_path(&self) -> PathBuf {
         self.root.join("wal").join("update-log.ffwal")
+    }
+
+    fn checkpoint_file_path(&self) -> PathBuf {
+        self.root.join("checkpoints").join("current.ffchk")
+    }
+
+    fn checkpoint_file_temp_path(
+        &self,
+        checkpoints_dir: &Path,
+        checkpoint_generation: SnapshotGeneration,
+    ) -> PathBuf {
+        let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
+        checkpoints_dir.join(format!(
+            ".current-checkpoint-{}-{}-{id}",
+            checkpoint_generation.get(),
+            std::process::id()
+        ))
     }
 
     fn load_snapshot_segments(
@@ -521,12 +608,79 @@ impl UpdateLogAppend {
     }
 }
 
+/// Checkpoint metadata published to the current checkpoint file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedCheckpointFile {
+    path: PathBuf,
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+    journal_checkpoints: Vec<JournalCheckpoint>,
+}
+
+impl PublishedCheckpointFile {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn checkpoint_generation(&self) -> SnapshotGeneration {
+        self.checkpoint_generation
+    }
+
+    #[must_use]
+    pub const fn durable_snapshot_generation(&self) -> SnapshotGeneration {
+        self.durable_snapshot_generation
+    }
+
+    #[must_use]
+    pub fn journal_checkpoints(&self) -> &[JournalCheckpoint] {
+        &self.journal_checkpoints
+    }
+}
+
+/// Checkpoint metadata loaded from the current checkpoint file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoadedCheckpointFile {
+    path: PathBuf,
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+    journal_checkpoints: Vec<JournalCheckpoint>,
+}
+
+impl LoadedCheckpointFile {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn checkpoint_generation(&self) -> SnapshotGeneration {
+        self.checkpoint_generation
+    }
+
+    #[must_use]
+    pub const fn durable_snapshot_generation(&self) -> SnapshotGeneration {
+        self.durable_snapshot_generation
+    }
+
+    #[must_use]
+    pub fn journal_checkpoints(&self) -> &[JournalCheckpoint] {
+        &self.journal_checkpoints
+    }
+}
+
 /// Filesystem snapshot publishing failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SnapshotStoreError {
     ManifestSegments(SnapshotManifestSegmentValidationError),
     UpdateLogValidation(UpdateLogValidationError),
     UpdateLogDecode(UpdateLogDecodeError),
+    CheckpointFileDecode(CheckpointFileDecodeError),
+    CheckpointAfterDurableSnapshot {
+        checkpoint: SnapshotGeneration,
+        durable_snapshot: SnapshotGeneration,
+    },
     UnsafeLogicalName {
         kind: SnapshotSegmentKind,
         logical_name: String,
@@ -578,6 +732,10 @@ pub enum SnapshotStoreIoOperation {
     ReadUpdateLog,
     OpenUpdateLogAppend,
     WriteUpdateLog,
+    CreateCheckpointDirectory,
+    WriteCheckpointFile,
+    ReplaceCheckpointFile,
+    ReadCheckpointFile,
 }
 
 /// Strict parser failures for project-owned update-log WAL records.
@@ -652,6 +810,44 @@ pub enum UpdateLogDecodeError {
     InvalidSequence(UpdateLogValidationError),
 }
 
+/// Strict parser failures for the project-owned checkpoint file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckpointFileDecodeError {
+    HeaderTooShort {
+        expected: usize,
+        actual: usize,
+    },
+    UnsupportedMagic {
+        actual: [u8; 8],
+    },
+    UnsupportedVersion {
+        version: u16,
+    },
+    PayloadLengthTooLarge {
+        length: u64,
+    },
+    TruncatedPayload {
+        expected: u64,
+        actual: usize,
+    },
+    ChecksumMismatch {
+        expected: SegmentPayloadChecksum,
+        actual: SegmentPayloadChecksum,
+    },
+    PayloadTooShort {
+        field: &'static str,
+        expected: usize,
+        actual: usize,
+    },
+    InvalidUtf8 {
+        field: &'static str,
+    },
+    TrailingPayloadBytes {
+        expected_end: usize,
+        actual_len: usize,
+    },
+}
+
 /// Strict parser failures for project-owned generation pointer files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CurrentGenerationPointerParseError {
@@ -666,6 +862,9 @@ pub enum CurrentGenerationPointerParseError {
 const UPDATE_LOG_RECORD_MAGIC: [u8; 8] = *b"FFWAL001";
 const UPDATE_LOG_RECORD_VERSION: u16 = 1;
 const UPDATE_LOG_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+const CHECKPOINT_FILE_MAGIC: [u8; 8] = *b"FFCHK001";
+const CHECKPOINT_FILE_VERSION: u16 = 1;
+const CHECKPOINT_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
 
 const UPDATE_LOG_KIND_UPSERT: u8 = 1;
 const UPDATE_LOG_KIND_TOMBSTONE: u8 = 2;
@@ -675,6 +874,135 @@ const UPDATE_LOG_KIND_CHECKPOINT_BOUNDARY: u8 = 4;
 const FILE_KEY_TAG_NTFS64: u8 = 1;
 const FILE_KEY_TAG_REFS128: u8 = 2;
 const FILE_KEY_TAG_FILE_ID_128: u8 = 3;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DecodedCheckpointFile {
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+    journal_checkpoints: Vec<JournalCheckpoint>,
+}
+
+fn encode_checkpoint_file(
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+    journal_checkpoints: &[JournalCheckpoint],
+) -> Vec<u8> {
+    let payload = encode_checkpoint_payload(
+        checkpoint_generation,
+        durable_snapshot_generation,
+        journal_checkpoints,
+    );
+    let checksum = SegmentPayloadChecksum::from_bytes(&payload);
+    let mut bytes = Vec::with_capacity(CHECKPOINT_FILE_HEADER_LEN + payload.len());
+    bytes.extend_from_slice(&CHECKPOINT_FILE_MAGIC);
+    bytes.extend_from_slice(&CHECKPOINT_FILE_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&checksum.get().to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes
+}
+
+fn encode_checkpoint_payload(
+    checkpoint_generation: SnapshotGeneration,
+    durable_snapshot_generation: SnapshotGeneration,
+    journal_checkpoints: &[JournalCheckpoint],
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&checkpoint_generation.get().to_le_bytes());
+    payload.extend_from_slice(&durable_snapshot_generation.get().to_le_bytes());
+    payload.extend_from_slice(&(journal_checkpoints.len() as u32).to_le_bytes());
+    for checkpoint in journal_checkpoints {
+        encode_string(&mut payload, checkpoint.volume_key().as_str());
+        payload.extend_from_slice(&checkpoint.journal_id().to_le_bytes());
+        payload.extend_from_slice(&checkpoint.next_usn().to_le_bytes());
+    }
+    payload
+}
+
+fn decode_checkpoint_file(
+    bytes: &[u8],
+) -> Result<DecodedCheckpointFile, CheckpointFileDecodeError> {
+    if bytes.len() < CHECKPOINT_FILE_HEADER_LEN {
+        return Err(CheckpointFileDecodeError::HeaderTooShort {
+            expected: CHECKPOINT_FILE_HEADER_LEN,
+            actual: bytes.len(),
+        });
+    }
+
+    let mut magic = [0_u8; 8];
+    magic.copy_from_slice(&bytes[0..8]);
+    if magic != CHECKPOINT_FILE_MAGIC {
+        return Err(CheckpointFileDecodeError::UnsupportedMagic { actual: magic });
+    }
+
+    let version = u16::from_le_bytes(bytes[8..10].try_into().expect("fixed header range"));
+    if version != CHECKPOINT_FILE_VERSION {
+        return Err(CheckpointFileDecodeError::UnsupportedVersion { version });
+    }
+
+    let payload_len = u64::from_le_bytes(bytes[10..18].try_into().expect("fixed header range"));
+    let checksum = u64::from_le_bytes(bytes[18..26].try_into().expect("fixed header range"));
+    let payload_len_usize = usize::try_from(payload_len).map_err(|_| {
+        CheckpointFileDecodeError::PayloadLengthTooLarge {
+            length: payload_len,
+        }
+    })?;
+    let payload_start = CHECKPOINT_FILE_HEADER_LEN;
+    let payload_end = payload_start.checked_add(payload_len_usize).ok_or(
+        CheckpointFileDecodeError::PayloadLengthTooLarge {
+            length: payload_len,
+        },
+    )?;
+    if payload_end > bytes.len() {
+        return Err(CheckpointFileDecodeError::TruncatedPayload {
+            expected: payload_len,
+            actual: bytes.len() - payload_start,
+        });
+    }
+    if payload_end != bytes.len() {
+        return Err(CheckpointFileDecodeError::TrailingPayloadBytes {
+            expected_end: payload_end,
+            actual_len: bytes.len(),
+        });
+    }
+
+    let payload = &bytes[payload_start..payload_end];
+    let expected = SegmentPayloadChecksum::new(checksum);
+    let actual = SegmentPayloadChecksum::from_bytes(payload);
+    if expected != actual {
+        return Err(CheckpointFileDecodeError::ChecksumMismatch { expected, actual });
+    }
+
+    decode_checkpoint_payload(payload)
+}
+
+fn decode_checkpoint_payload(
+    payload: &[u8],
+) -> Result<DecodedCheckpointFile, CheckpointFileDecodeError> {
+    let mut reader = CheckpointFilePayloadReader::new(payload);
+    let checkpoint_generation = SnapshotGeneration::new(reader.read_u64("checkpoint_generation")?);
+    let durable_snapshot_generation =
+        SnapshotGeneration::new(reader.read_u64("durable_snapshot_generation")?);
+    let count = reader.read_u32("journal_checkpoint_count")?;
+    let mut journal_checkpoints = Vec::new();
+    for _ in 0..count {
+        let volume_key = reader.read_string("journal_checkpoint.volume_key")?;
+        let journal_id = reader.read_u64("journal_checkpoint.journal_id")?;
+        let next_usn = reader.read_i64("journal_checkpoint.next_usn")?;
+        journal_checkpoints.push(JournalCheckpoint::new(
+            VolumeKey::new(volume_key),
+            journal_id,
+            next_usn,
+        ));
+    }
+    reader.finish()?;
+
+    Ok(DecodedCheckpointFile {
+        checkpoint_generation,
+        durable_snapshot_generation,
+        journal_checkpoints,
+    })
+}
 
 fn encode_update_log_record(entry: &UpdateLogEntry) -> Result<Vec<u8>, SnapshotStoreError> {
     let payload = encode_update_log_payload(entry)?;
@@ -917,6 +1245,84 @@ fn require_item_identity(
     identity: Option<FileIdentity>,
 ) -> Result<FileIdentity, UpdateLogDecodeError> {
     identity.ok_or(UpdateLogDecodeError::MissingItemIdentity { offset, class })
+}
+
+struct CheckpointFilePayloadReader<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> CheckpointFilePayloadReader<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, cursor: 0 }
+    }
+
+    fn finish(self) -> Result<(), CheckpointFileDecodeError> {
+        if self.cursor == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(CheckpointFileDecodeError::TrailingPayloadBytes {
+                expected_end: self.cursor,
+                actual_len: self.bytes.len(),
+            })
+        }
+    }
+
+    fn read_u32(&mut self, field: &'static str) -> Result<u32, CheckpointFileDecodeError> {
+        Ok(u32::from_le_bytes(
+            self.read_exact(field, 4)?
+                .try_into()
+                .expect("fixed u32 field length"),
+        ))
+    }
+
+    fn read_u64(&mut self, field: &'static str) -> Result<u64, CheckpointFileDecodeError> {
+        Ok(u64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed u64 field length"),
+        ))
+    }
+
+    fn read_i64(&mut self, field: &'static str) -> Result<i64, CheckpointFileDecodeError> {
+        Ok(i64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed i64 field length"),
+        ))
+    }
+
+    fn read_string(&mut self, field: &'static str) -> Result<String, CheckpointFileDecodeError> {
+        let len = self.read_u32(field)? as usize;
+        let bytes = self.read_exact(field, len)?;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| CheckpointFileDecodeError::InvalidUtf8 { field })
+    }
+
+    fn read_exact(
+        &mut self,
+        field: &'static str,
+        len: usize,
+    ) -> Result<&'a [u8], CheckpointFileDecodeError> {
+        let end =
+            self.cursor
+                .checked_add(len)
+                .ok_or(CheckpointFileDecodeError::PayloadTooShort {
+                    field,
+                    expected: len,
+                    actual: self.bytes.len().saturating_sub(self.cursor),
+                })?;
+        if end > self.bytes.len() {
+            return Err(CheckpointFileDecodeError::PayloadTooShort {
+                field,
+                expected: len,
+                actual: self.bytes.len().saturating_sub(self.cursor),
+            });
+        }
+        let bytes = &self.bytes[self.cursor..end];
+        self.cursor = end;
+        Ok(bytes)
+    }
 }
 
 struct UpdateLogPayloadReader<'a> {
@@ -1204,6 +1610,21 @@ fn rename_last_known_good_generation_pointer(
     })
 }
 
+fn rename_checkpoint_file(
+    temp_path: &Path,
+    checkpoint_path: &Path,
+) -> Result<(), SnapshotStoreError> {
+    replace_generation_pointer(
+        temp_path,
+        checkpoint_path,
+        SnapshotStoreIoOperation::ReplaceCheckpointFile,
+    )
+    .map_err(|error| SnapshotStoreError::Io {
+        operation: SnapshotStoreIoOperation::ReplaceCheckpointFile,
+        kind: error.kind(),
+    })
+}
+
 #[cfg(windows)]
 fn replace_generation_pointer(
     temp_path: &Path,
@@ -1344,7 +1765,8 @@ mod tests {
     };
 
     use super::{
-        CurrentGenerationPointerParseError, SnapshotStore, SnapshotStoreError, UpdateLogDecodeError,
+        CheckpointFileDecodeError, CurrentGenerationPointerParseError, SnapshotStore,
+        SnapshotStoreError, UpdateLogDecodeError,
     };
 
     #[test]
@@ -2561,8 +2983,271 @@ mod tests {
         }
     }
 
+    #[test]
+    fn checkpoint_file_missing_reads_as_none() {
+        let root = unique_test_root("checkpoint_file_missing_reads_as_none");
+        let store = SnapshotStore::new(&root);
+
+        let checkpoint = store
+            .read_checkpoint_file()
+            .expect("missing checkpoint file reads");
+
+        assert_eq!(checkpoint, None);
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn checkpoint_file_publishes_and_reads_ordered_journal_checkpoints() {
+        let root = unique_test_root("checkpoint_file_publishes_and_reads_ordered");
+        let store = SnapshotStore::new(&root);
+        let checkpoints = checkpoint_rows();
+
+        let published = store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(5),
+                SnapshotGeneration::new(7),
+                &checkpoints,
+            )
+            .expect("checkpoint file publishes");
+        let loaded = store
+            .read_checkpoint_file()
+            .expect("checkpoint file reads")
+            .expect("checkpoint file exists");
+
+        assert_eq!(published.path(), checkpoint_path(&root).as_path());
+        assert_eq!(
+            published.checkpoint_generation(),
+            SnapshotGeneration::new(5)
+        );
+        assert_eq!(
+            published.durable_snapshot_generation(),
+            SnapshotGeneration::new(7)
+        );
+        assert_eq!(published.journal_checkpoints(), checkpoints.as_slice());
+        assert_eq!(loaded.checkpoint_generation(), SnapshotGeneration::new(5));
+        assert_eq!(
+            loaded.durable_snapshot_generation(),
+            SnapshotGeneration::new(7)
+        );
+        assert_eq!(loaded.journal_checkpoints(), checkpoints.as_slice());
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn checkpoint_file_replaces_existing_checkpoint_file() {
+        let root = unique_test_root("checkpoint_file_replaces_existing");
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(3),
+                SnapshotGeneration::new(3),
+                &[JournalCheckpoint::new(
+                    VolumeKey::new("volume-old"),
+                    10,
+                    100,
+                )],
+            )
+            .expect("initial checkpoint publishes");
+        let replacement = vec![JournalCheckpoint::new(
+            VolumeKey::new("volume-new"),
+            20,
+            200,
+        )];
+
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(4),
+                SnapshotGeneration::new(4),
+                &replacement,
+            )
+            .expect("replacement checkpoint publishes");
+        let loaded = store
+            .read_checkpoint_file()
+            .expect("checkpoint reads")
+            .expect("checkpoint exists");
+
+        assert_eq!(loaded.checkpoint_generation(), SnapshotGeneration::new(4));
+        assert_eq!(
+            loaded.durable_snapshot_generation(),
+            SnapshotGeneration::new(4)
+        );
+        assert_eq!(loaded.journal_checkpoints(), replacement.as_slice());
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn checkpoint_file_rejects_checkpoint_generation_after_durable_snapshot_without_mutation() {
+        let root = unique_test_root("checkpoint_file_rejects_newer_than_durable");
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(5),
+                SnapshotGeneration::new(5),
+                &[JournalCheckpoint::new(
+                    VolumeKey::new("volume-before"),
+                    30,
+                    300,
+                )],
+            )
+            .expect("initial checkpoint publishes");
+        let before =
+            fs::read(checkpoint_path(&root)).expect("checkpoint bytes read before rejection");
+
+        let err = store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(8),
+                SnapshotGeneration::new(7),
+                &[JournalCheckpoint::new(
+                    VolumeKey::new("volume-after"),
+                    40,
+                    400,
+                )],
+            )
+            .unwrap_err();
+        let after =
+            fs::read(checkpoint_path(&root)).expect("checkpoint bytes read after rejection");
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::CheckpointAfterDurableSnapshot {
+                checkpoint: SnapshotGeneration::new(8),
+                durable_snapshot: SnapshotGeneration::new(7),
+            }
+        );
+        assert_eq!(after, before);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn checkpoint_file_decode_rejects_bad_magic_version_and_truncation() {
+        let cases = [
+            (
+                "checkpoint_file_decode_rejects_truncated_header",
+                b"FFCHK".to_vec(),
+                CheckpointFileDecodeError::HeaderTooShort {
+                    expected: TEST_CHECKPOINT_FILE_HEADER_LEN,
+                    actual: 5,
+                },
+            ),
+            (
+                "checkpoint_file_decode_rejects_bad_magic",
+                test_checkpoint_file_with_header(*b"BADCHK!!", 1, &[]),
+                CheckpointFileDecodeError::UnsupportedMagic {
+                    actual: *b"BADCHK!!",
+                },
+            ),
+            (
+                "checkpoint_file_decode_rejects_bad_version",
+                test_checkpoint_file_with_header(TEST_CHECKPOINT_FILE_MAGIC, 2, &[]),
+                CheckpointFileDecodeError::UnsupportedVersion { version: 2 },
+            ),
+            (
+                "checkpoint_file_decode_rejects_truncated_payload",
+                test_checkpoint_header(
+                    TEST_CHECKPOINT_FILE_MAGIC,
+                    1,
+                    8,
+                    SegmentPayloadChecksum::from_bytes(&[]),
+                ),
+                CheckpointFileDecodeError::TruncatedPayload {
+                    expected: 8,
+                    actual: 0,
+                },
+            ),
+        ];
+
+        for (test_name, bytes, expected) in cases {
+            let root = unique_test_root(test_name);
+            write_checkpoint_bytes(&root, &bytes);
+            let store = SnapshotStore::new(&root);
+
+            let err = store.read_checkpoint_file().unwrap_err();
+
+            assert_eq!(err, SnapshotStoreError::CheckpointFileDecode(expected));
+            remove_test_root(&root);
+        }
+    }
+
+    #[test]
+    fn checkpoint_file_decode_rejects_checksum_mismatch_invalid_utf8_and_trailing_payload() {
+        let valid_payload = test_checkpoint_payload(
+            SnapshotGeneration::new(5),
+            SnapshotGeneration::new(5),
+            &[JournalCheckpoint::new(VolumeKey::new("volume-a"), 50, 500)],
+        );
+        let mut trailing_payload = valid_payload.clone();
+        trailing_payload.push(0);
+        let mut invalid_utf8_payload = Vec::new();
+        invalid_utf8_payload.extend_from_slice(&1_u64.to_le_bytes());
+        invalid_utf8_payload.extend_from_slice(&1_u64.to_le_bytes());
+        invalid_utf8_payload.extend_from_slice(&1_u32.to_le_bytes());
+        invalid_utf8_payload.extend_from_slice(&1_u32.to_le_bytes());
+        invalid_utf8_payload.push(0xff);
+        invalid_utf8_payload.extend_from_slice(&60_u64.to_le_bytes());
+        invalid_utf8_payload.extend_from_slice(&600_i64.to_le_bytes());
+
+        let cases = [
+            (
+                "checkpoint_file_decode_rejects_checksum_mismatch",
+                {
+                    let mut bytes = test_checkpoint_header(
+                        TEST_CHECKPOINT_FILE_MAGIC,
+                        1,
+                        valid_payload.len() as u64,
+                        SegmentPayloadChecksum::new(
+                            SegmentPayloadChecksum::from_bytes(&valid_payload).get() ^ 1,
+                        ),
+                    );
+                    bytes.extend_from_slice(&valid_payload);
+                    bytes
+                },
+                CheckpointFileDecodeError::ChecksumMismatch {
+                    expected: SegmentPayloadChecksum::new(
+                        SegmentPayloadChecksum::from_bytes(&valid_payload).get() ^ 1,
+                    ),
+                    actual: SegmentPayloadChecksum::from_bytes(&valid_payload),
+                },
+            ),
+            (
+                "checkpoint_file_decode_rejects_invalid_utf8",
+                test_checkpoint_file_with_header(
+                    TEST_CHECKPOINT_FILE_MAGIC,
+                    1,
+                    &invalid_utf8_payload,
+                ),
+                CheckpointFileDecodeError::InvalidUtf8 {
+                    field: "journal_checkpoint.volume_key",
+                },
+            ),
+            (
+                "checkpoint_file_decode_rejects_trailing_payload",
+                test_checkpoint_file_with_header(TEST_CHECKPOINT_FILE_MAGIC, 1, &trailing_payload),
+                CheckpointFileDecodeError::TrailingPayloadBytes {
+                    expected_end: valid_payload.len(),
+                    actual_len: trailing_payload.len(),
+                },
+            ),
+        ];
+
+        for (test_name, bytes, expected) in cases {
+            let root = unique_test_root(test_name);
+            write_checkpoint_bytes(&root, &bytes);
+            let store = SnapshotStore::new(&root);
+
+            let err = store.read_checkpoint_file().unwrap_err();
+
+            assert_eq!(err, SnapshotStoreError::CheckpointFileDecode(expected));
+            remove_test_root(&root);
+        }
+    }
+
     const TEST_WAL_MAGIC: [u8; 8] = *b"FFWAL001";
     const TEST_WAL_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+    const TEST_CHECKPOINT_FILE_MAGIC: [u8; 8] = *b"FFCHK001";
+    const TEST_CHECKPOINT_FILE_HEADER_LEN: usize = 8 + 2 + 8 + 8;
 
     fn all_update_log_entry_kinds() -> Vec<UpdateLogEntry> {
         vec![
@@ -2595,10 +3280,74 @@ mod tests {
         root.join("wal").join("update-log.ffwal")
     }
 
+    fn checkpoint_path(root: &Path) -> PathBuf {
+        root.join("checkpoints").join("current.ffchk")
+    }
+
+    fn checkpoint_rows() -> Vec<JournalCheckpoint> {
+        vec![
+            JournalCheckpoint::new(VolumeKey::new("volume-a"), 11, 111),
+            JournalCheckpoint::new(VolumeKey::new("volume-b"), 22, 222),
+        ]
+    }
+
     fn write_wal_bytes(root: &Path, bytes: &[u8]) {
         let wal_dir = root.join("wal");
         fs::create_dir_all(&wal_dir).expect("WAL directory exists");
         fs::write(wal_dir.join("update-log.ffwal"), bytes).expect("WAL bytes write");
+    }
+
+    fn write_checkpoint_bytes(root: &Path, bytes: &[u8]) {
+        let checkpoints_dir = root.join("checkpoints");
+        fs::create_dir_all(&checkpoints_dir).expect("checkpoint directory exists");
+        fs::write(checkpoints_dir.join("current.ffchk"), bytes).expect("checkpoint bytes write");
+    }
+
+    fn test_checkpoint_file_with_header(magic: [u8; 8], version: u16, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = test_checkpoint_header(
+            magic,
+            version,
+            payload.len() as u64,
+            SegmentPayloadChecksum::from_bytes(payload),
+        );
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn test_checkpoint_header(
+        magic: [u8; 8],
+        version: u16,
+        payload_len: u64,
+        checksum: SegmentPayloadChecksum,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(TEST_CHECKPOINT_FILE_HEADER_LEN);
+        bytes.extend_from_slice(&magic);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&payload_len.to_le_bytes());
+        bytes.extend_from_slice(&checksum.get().to_le_bytes());
+        bytes
+    }
+
+    fn test_checkpoint_payload(
+        checkpoint_generation: SnapshotGeneration,
+        durable_snapshot_generation: SnapshotGeneration,
+        journal_checkpoints: &[JournalCheckpoint],
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&checkpoint_generation.get().to_le_bytes());
+        payload.extend_from_slice(&durable_snapshot_generation.get().to_le_bytes());
+        payload.extend_from_slice(&(journal_checkpoints.len() as u32).to_le_bytes());
+        for checkpoint in journal_checkpoints {
+            encode_test_checkpoint_string(&mut payload, checkpoint.volume_key().as_str());
+            payload.extend_from_slice(&checkpoint.journal_id().to_le_bytes());
+            payload.extend_from_slice(&checkpoint.next_usn().to_le_bytes());
+        }
+        payload
+    }
+
+    fn encode_test_checkpoint_string(payload: &mut Vec<u8>, value: &str) {
+        payload.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        payload.extend_from_slice(value.as_bytes());
     }
 
     fn test_wal_record_with_header(magic: [u8; 8], version: u16, payload: &[u8]) -> Vec<u8> {

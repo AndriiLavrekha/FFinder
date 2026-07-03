@@ -556,3 +556,20 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `294712b` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as a separate checkpoint-file boundary or a narrow WAL loading integration point.
+
+## 2026-07-03 Phase 02 Checkpoint File Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `294712b` on `phase00-01-foundation-usn-scaffold`.
+- Scope: add a narrow disk-backed checkpoint metadata file boundary in `crates/index-store` at `checkpoints/current.ffchk`.
+- Planned TDD: focused failing `ffinder-index-store checkpoint_file` tests first for missing file reads, ordered publish/read roundtrip, replacement semantics, durable snapshot gating without mutation, and strict malformed-byte decode errors.
+- Deferred: WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, durable flush semantics, and extra Windows API coupling beyond the existing private replacement helper.
+
+## 2026-07-03 Phase 02 Checkpoint File Result
+
+- Implemented `SnapshotStore::publish_checkpoint_file` and `SnapshotStore::read_checkpoint_file` over `checkpoints/current.ffchk`.
+- The checkpoint file uses strict dependency-free bytes: `FFCHK001`, version `1`, payload length, checksum, checkpoint generation, durable snapshot generation, row count, and ordered `JournalCheckpoint` rows.
+- Publishing rejects checkpoint generations after the durable snapshot generation before creating directories or writing temp files.
+- RED evidence: focused `ffinder-index-store checkpoint_file` exited 1 with missing checkpoint-file APIs and structured decode/durability error variants.
+- GREEN/final verification passed: focused `checkpoint_file` passed with 6 tests and 32 filtered; full `ffinder-index-store` passed with 38 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Committed locally; not pushed.
+- Remaining caveat: WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, and durable flush semantics remain deferred.

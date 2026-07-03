@@ -580,3 +580,11 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `fa44cda` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as a narrow WAL/checkpoint load integration point or crash-order test boundary.
+
+## 2026-07-03 Separate-Agent Usage Limit Blocker
+
+- Attempted to continue with a single `gpt-5.5 high` worker for the next planned read-only recovery observation boundary.
+- Worker `019f26e0-bb96-7273-bdb3-66fc4da4d3e0` errored before producing changes because the multi-agent usage limit was reached; reset was reported as July 8, 2026 10:42 PM.
+- Controller closed the errored worker; no separate agents remain active.
+- Repository remained clean and synced at `4e52824`.
+- Next when unblocked: implement `SnapshotStore` recovery input observation in a separate worker, or proceed locally only if the user explicitly lifts the separate-agent-only constraint.

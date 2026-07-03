@@ -243,3 +243,4 @@ updated: 2026-07-03
     - [x] Controller rerun focused checkpoint-file tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push Phase 02 checkpoint file boundary to `origin/phase00-01-foundation-usn-scaffold`.
   - [ ] Continue Phase 02 with a narrow WAL/checkpoint load integration point or crash-order test boundary.
+    - [ ] Blocked under the current separate-agent-only constraint because the `gpt-5.5 high` worker hit the usage limit before producing changes.

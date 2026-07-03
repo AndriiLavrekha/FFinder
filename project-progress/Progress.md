@@ -1,7 +1,7 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: in_progress
+status: blocked
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
@@ -66,7 +66,7 @@ Added a narrow disk-backed checkpoint metadata file boundary with TDD. RED: focu
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as crash-order tests around real durable writes, a narrow WAL/checkpoint load integration point, or migration/load-save integration. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
+Resume Phase 02 once the separate-agent quota is available again, or if the user explicitly allows local implementation. Next planned slice: a narrow read-only recovery observation boundary that loads current snapshot bytes, optional checkpoint metadata, WAL entries, and computes `UpdateLogReplayPlan` without applying entries or choosing fallback policy.
 
 ## Remaining Work
 
@@ -251,7 +251,9 @@ Phase 02 persistence work remains: crash-order tests around real durable writes,
 
 ## Blockers
 
-No current implementation blocker. The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
+Current implementation blocker: the user requested implementation only through one separate `gpt-5.5 high` agent, and the attempted recovery-observation worker hit the multi-agent usage limit before producing changes. Tool message said quota resets at July 8, 2026 10:42 PM. No worker is active, and the repo is clean/synced at `4e52824`.
+
+The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
 
 Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 

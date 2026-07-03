@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 pipe identity capture verified
+last_milestone: Phase 04 pipe identity capture pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing Phase 04 after pushed checkpoint `ffd05f2` with a narrow OS-level cli
 
 ## Current Session Result
 
-Added Phase 04 OS-level named-pipe client SID capture. The Windows named-pipe server now ignores the client-supplied envelope SID, impersonates the connected pipe client, opens the thread token, reads `TokenUser`, converts the SID with `ConvertSidToStringSidW`, reverts impersonation via RAII, and passes the captured SID into `ServiceCore`. Added Windows smoke coverage proving a spoofed envelope SID is not trusted. Updated `docs/implementation-phases/04-ipc-protocol.md` to record captured identity behavior and remaining authorization/ACL work. RED evidence: focused named-pipe transport tests failed because status echoed `S-1-5-21-test` and `S-1-5-21-spoofed`. GREEN/final verification: focused `ffinder-ipc` exited 0 with 4 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added Phase 04 OS-level named-pipe client SID capture and pushed it as commit `a208f6d`. The Windows named-pipe server now ignores the client-supplied envelope SID, impersonates the connected pipe client, opens the thread token, reads `TokenUser`, converts the SID with `ConvertSidToStringSidW`, reverts impersonation via RAII, and passes the captured SID into `ServiceCore`. Added Windows smoke coverage proving a spoofed envelope SID is not trusted. Updated `docs/implementation-phases/04-ipc-protocol.md` to record captured identity behavior and remaining authorization/ACL work. RED evidence: focused named-pipe transport tests failed because status echoed `S-1-5-21-test` and `S-1-5-21-spoofed`. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 4 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the Phase 04 named-pipe client identity capture checkpoint.
+Continue Phase 04 with deliberate pipe ACL defaults/security descriptors or service loop lifecycle around the existing transport.
 
 ## Remaining Work
 
-The named-pipe identity-capture slice is implemented and verified pending commit/push. Remaining Phase 04 work includes deliberate pipe ACL defaults/security descriptors, authorization decisions based on captured SID, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+The named-pipe identity-capture slice is complete and pushed. Remaining Phase 04 work includes deliberate pipe ACL defaults/security descriptors, authorization decisions based on captured SID, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -301,7 +301,7 @@ The named-pipe identity-capture slice is implemented and verified pending commit
 - [x] Implement OS-level named-pipe client SID capture through impersonation/token APIs.
 - [x] Document captured identity behavior and remaining ACL/authorization work.
 - [x] Verify identity-capture slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
-- [ ] Push named-pipe identity-capture checkpoint.
+- [x] Push named-pipe identity-capture checkpoint as `a208f6d`.
 
 ## Blockers
 

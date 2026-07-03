@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `1cd0626` with a narrow disk-backed 
 
 ## Current Session Result
 
-Added the first filesystem-backed update-log WAL file boundary with TDD. RED: focused `ffinder-index-store wal` exited 1 with missing `UpdateLogDecodeError`, `read_update_log_entries`, `append_update_log_entries`, `UpdateLogValidation`, and `UpdateLogDecode`. GREEN/final verification: focused `wal` exited 0 with 6 tests passed and 26 filtered; full `ffinder-index-store` exited 0 with 32 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore` now appends and reads `wal/update-log.ffwal` using strict per-record magic/version/length/checksum headers plus dependency-free payload encoding for upsert, tombstone, rename, and checkpoint boundary entries. Appends validate both new entries and combined existing+new sequence ordering before writing, and malformed existing WAL bytes return structured decode errors without appending. Recovery selection/fallback policy, replay application, checkpoint compaction/truncation, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added the first filesystem-backed update-log WAL file boundary with TDD. RED: focused `ffinder-index-store wal` exited 1 with missing `UpdateLogDecodeError`, `read_update_log_entries`, `append_update_log_entries`, `UpdateLogValidation`, and `UpdateLogDecode`. GREEN/final verification: focused `wal` exited 0 with 6 tests passed and 26 filtered; full `ffinder-index-store` exited 0 with 32 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Controller verification after commit `294712b` passed with the same focused/full checks, and `294712b` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore` now appends and reads `wal/update-log.ffwal` using strict per-record magic/version/length/checksum headers plus dependency-free payload encoding for upsert, tombstone, rename, and checkpoint boundary entries. Appends validate both new entries and combined existing+new sequence ordering before writing, and malformed existing WAL bytes return structured decode errors without appending. Recovery selection/fallback policy, replay application, checkpoint compaction/truncation, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -240,6 +240,10 @@ Phase 02 persistence work remains: separate checkpoint files, crash-order tests 
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Controller reran focused LKG load tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 LKG segment loading boundary as `1cd0626`.
+- [x] Added filesystem-backed update-log WAL append/read boundary at `wal/update-log.ffwal`.
+- [x] Covered missing WAL reads, all current entry-kind roundtrips, non-increasing append rejection without byte mutation, malformed headers/payloads, checksum mismatch, invalid UTF-8, unknown entry kinds, and unknown file-key tags.
+- [x] Controller reran focused WAL tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 update-log WAL file boundary as `294712b`.
 
 ## Blockers
 

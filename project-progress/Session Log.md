@@ -548,3 +548,11 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store wal` exited 1 with missing WAL APIs and structured decode/validation error variants.
 - GREEN/final verification passed: focused `wal` passed with 6 tests and 26 filtered; full `ffinder-index-store` passed with 32 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Remaining caveat: recovery selection/fallback policy, replay application, checkpoint compaction/truncation, service/daemon, live updates, CLI/GUI, serde/new dependencies, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 02 Update-Log WAL Controller Checkpoint
+
+- Controller reran focused tests after commit `294712b`: `ffinder-index-store wal` passed with 6 tests and 26 filtered.
+- Controller reran full `ffinder-index-store`: 32 tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `294712b` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as a separate checkpoint-file boundary or a narrow WAL loading integration point.

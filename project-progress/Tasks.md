@@ -230,4 +230,7 @@ updated: 2026-07-03
     - [x] Encode/decode all current update-log entry kinds with strict malformed-byte errors.
     - [x] Validate appended entries plus existing WAL sequence before writing.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-    - [x] Commit locally without pushing.
+    - [x] Commit locally as `294712b`.
+    - [x] Controller rerun focused WAL tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push Phase 02 update-log WAL file boundary to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Continue Phase 02 with a separate checkpoint-file boundary or a narrow WAL loading integration point.

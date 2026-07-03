@@ -1,8 +1,14 @@
-use ffinder_core_model::SnapshotGeneration;
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    ClientIdentity, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PipeFrame,
-    PipeTransportErrorCode, ServiceCore, ServiceHealth, ServiceState, StatusResponse,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
+    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
+    PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
+    ServiceState, StatusResponse,
 };
+use ffinder_query_engine::SearchDocument;
+
+#[cfg(windows)]
+use std::io::Write;
 
 #[test]
 fn pipe_names_are_project_owned_and_reject_unsafe_segments() {
@@ -43,6 +49,19 @@ fn pipe_frames_roundtrip_and_reject_truncated_or_oversized_payloads() {
             .code(),
         PipeTransportErrorCode::FrameTooLarge
     );
+}
+
+#[test]
+fn default_pipe_security_descriptor_is_explicit_project_owned_sddl() {
+    let descriptor = PipeSecurityDescriptor::default_local_service();
+
+    assert_eq!(
+        descriptor.sddl(),
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
+    );
+    assert!(descriptor.allows_local_system());
+    assert!(descriptor.allows_builtin_administrators());
+    assert!(descriptor.allows_authenticated_users_read_write());
 }
 
 #[cfg(windows)]
@@ -114,6 +133,151 @@ fn named_pipe_transport_ignores_spoofed_envelope_sid() {
 }
 
 #[cfg(windows)]
+#[test]
+fn named_pipe_transport_roundtrips_search_request() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(19));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&server_pipe, &service).expect("server handles search")
+    });
+
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Search(SearchRequest {
+            query: "src -draft ext:rs".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    )
+    .expect("client receives search response");
+
+    assert_eq!(
+        response,
+        IpcResponse::Search {
+            generation: SnapshotGeneration::new(19),
+            item_ids: vec![ItemId::new(1)],
+            next_offset: None,
+        }
+    );
+    server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn named_pipe_transport_reports_version_mismatch_as_ipc_error() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(20));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&server_pipe, &service).expect("server handles negotiate")
+    });
+
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Negotiate {
+            client_min_version: CURRENT_PROTOCOL_VERSION + 1,
+            client_max_version: CURRENT_PROTOCOL_VERSION + 2,
+        },
+    )
+    .expect("client receives negotiation response");
+
+    assert_eq!(
+        response.error_code(),
+        Some(IpcErrorCode::UnsupportedVersion)
+    );
+    server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn named_pipe_transport_closes_cleanly_on_malformed_frame_payload() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(21));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&server_pipe, &service));
+
+    write_raw_frame(
+        &pipe,
+        &PipeFrame::encode(&[]).expect("empty payload frame encodes"),
+    );
+
+    assert_eq!(
+        server
+            .join()
+            .expect("server thread joins")
+            .unwrap_err()
+            .code(),
+        PipeTransportErrorCode::IpcDecodeFailed
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn named_pipe_transport_closes_cleanly_on_oversized_frame() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(22));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&server_pipe, &service));
+
+    let oversized_length = ((PipeFrame::MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes();
+    write_raw_frame(&pipe, &oversized_length);
+
+    assert_eq!(
+        server
+            .join()
+            .expect("server thread joins")
+            .unwrap_err()
+            .code(),
+        PipeTransportErrorCode::FrameTooLarge
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn dev_server_serves_multiple_requests_then_stops_cleanly() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(23));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_request_count(&server_pipe, &service, 2)
+            .expect("dev server handles two requests")
+    });
+
+    let search = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Search(SearchRequest {
+            query: "file".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: Some("search-1".to_owned()),
+        }),
+    )
+    .expect("client receives search response");
+    assert!(matches!(search, IpcResponse::Search { .. }));
+
+    let cancel = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "search-1".to_owned(),
+        }),
+    )
+    .expect("client receives cancel response");
+    assert_eq!(cancel, IpcResponse::Cancelled);
+
+    assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
 fn assert_status_response_uses_captured_sid(response: IpcResponse, generation: SnapshotGeneration) {
     match response {
         IpcResponse::Status(StatusResponse {
@@ -130,6 +294,64 @@ fn assert_status_response_uses_captured_sid(response: IpcResponse, generation: S
         }
         other => panic!("expected status response, got {other:?}"),
     }
+}
+
+#[cfg(windows)]
+fn unique_pipe_name() -> NamedPipeName {
+    NamedPipeName::new(format!(
+        "ffinder-test-{}-{}",
+        std::process::id(),
+        unique_suffix()
+    ))
+    .expect("pipe name is valid")
+}
+
+#[cfg(windows)]
+fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
+    let mut last_error = None;
+    for _ in 0..100 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe.as_str())
+        {
+            Ok(mut client) => {
+                client.write_all(bytes).expect("raw frame writes");
+                return;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    panic!("raw pipe client could not connect: {last_error:?}");
+}
+
+#[cfg(windows)]
+fn search_service(generation: SnapshotGeneration) -> ServiceCore {
+    ServiceCore::new(ServiceState::ready(
+        generation,
+        vec!["C:\\".to_owned()],
+        vec![
+            SearchDocument::new(
+                ItemId::new(1),
+                "C:/src/main.rs",
+                "main.rs",
+                ItemKind::File,
+                100,
+                20260703,
+            ),
+            SearchDocument::new(
+                ItemId::new(2),
+                "C:/src/draft.txt",
+                "draft.txt",
+                ItemKind::File,
+                100,
+                20260703,
+            ),
+        ],
+    ))
 }
 
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 # Phase 04 IPC Protocol Contract
 
-Status: initial implementation contract
+Status: Phase 04 implementation contract
 
 Date: 2026-07-03
 
@@ -18,17 +18,20 @@ Implemented in the first Phase 04 slice:
 - owned local named-pipe name validation;
 - length-prefixed pipe frame codec;
 - one-shot Windows named-pipe request/response adapter;
+- explicit project-owned default pipe security descriptor;
 - OS-level client SID capture through named-pipe impersonation and token lookup;
+- bounded dev-mode named-pipe service loop for local tests and debugging;
 - status endpoint with service health, current generation, volume roots, and captured client SID;
 - search endpoint wired to the Phase 03 query engine;
 - explicit cancellation ID registration and cancellation responses.
 
 Deferred:
 
-- pipe ACL defaults;
 - Windows service installation and service-control-manager integration;
 - asynchronous multi-client worker pool;
 - production authorization policy;
+- installer/service-account ACL hardening;
+- transport-level timeout policy beyond bounded client connection retry;
 - live USN replay hosting.
 
 ## Envelope
@@ -79,24 +82,37 @@ Current stable error categories:
 
 Error messages are owned by FFinder and are not compatibility promises. Clients should branch on error categories.
 
+## Pipe Security
+
+Phase 04 uses an explicit SDDL descriptor for the local named-pipe server:
+
+```text
+D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)
+```
+
+This grants full access to LocalSystem and built-in administrators, and read/write access to authenticated users. The descriptor is project-owned and is not a final installer or enterprise authorization policy.
+
 ## Hosting Boundary
 
-The first implementation exposes an in-process `ServiceCore`. The initial Windows named-pipe adapter is intentionally a one-shot request/response host around that core. It proves non-admin local IPC status flow in tests without claiming production service hosting.
+The first implementation exposes an in-process `ServiceCore`. The Windows named-pipe adapter includes a one-shot request/response host plus a bounded dev-mode loop for local tests and debugging. It proves non-admin local IPC status/search/cancel flow in tests without claiming service-control-manager integration.
 
 Current transport constraints:
 
 - pipe names must be project-owned `ffinder-*` local pipe segments;
+- named pipes are created with the explicit default SDDL above;
 - frames are `u32` little-endian payload length followed by encoded envelope bytes;
 - server writes are flushed before disconnect to avoid dropping the response;
 - the adapter handles one client request per server instance;
+- the dev-mode loop handles a configured request count and then releases pipe handles;
 - the server captures the connected client's Windows SID and ignores any client-supplied SID in the envelope.
+- malformed envelope payloads and oversized frames close cleanly with transport errors.
 
 Deferred transport work:
 
-- explicit security descriptors and ACL tests;
-- server loop lifecycle and graceful shutdown;
 - multiple concurrent clients;
-- transport-level timeout policy beyond bounded client connection retry;
+- long-running Windows service lifecycle and service-control-manager shutdown;
+- installer/service-account-specific ACL validation;
+- transport-level read/write timeout policy beyond bounded client connection retry;
 - authorization decisions based on captured SID.
 
 Future Windows service-host adapters should remain thin wrappers around `ServiceCore` so protocol behavior stays covered by contract tests.

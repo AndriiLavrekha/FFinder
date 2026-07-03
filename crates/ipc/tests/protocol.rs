@@ -44,6 +44,27 @@ fn oversized_and_unknown_version_messages_return_structured_errors() {
 }
 
 #[test]
+fn malformed_messages_return_structured_decode_errors() {
+    assert_eq!(
+        IpcEnvelope::decode(&[]).unwrap_err().code(),
+        IpcErrorCode::MalformedMessage
+    );
+
+    let mut truncated = IpcEnvelope::request(
+        RequestId::new(99),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Status,
+    )
+    .encode();
+    truncated.pop();
+
+    assert_eq!(
+        IpcEnvelope::decode(&truncated).unwrap_err().code(),
+        IpcErrorCode::MalformedMessage
+    );
+}
+
+#[test]
 fn negotiation_accepts_overlapping_version_range_and_rejects_mismatch() {
     let accepted =
         ProtocolNegotiation::negotiate(CURRENT_PROTOCOL_VERSION, CURRENT_PROTOCOL_VERSION)

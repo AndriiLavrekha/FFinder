@@ -812,9 +812,44 @@ impl PipeFrame {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PipeSecurityDescriptor {
+    sddl: String,
+}
+
+impl PipeSecurityDescriptor {
+    #[must_use]
+    pub fn default_local_service() -> Self {
+        Self {
+            sddl: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)".to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn sddl(&self) -> &str {
+        &self.sddl
+    }
+
+    #[must_use]
+    pub fn allows_local_system(&self) -> bool {
+        self.sddl.contains("(A;;GA;;;SY)")
+    }
+
+    #[must_use]
+    pub fn allows_builtin_administrators(&self) -> bool {
+        self.sddl.contains("(A;;GA;;;BA)")
+    }
+
+    #[must_use]
+    pub fn allows_authenticated_users_read_write(&self) -> bool {
+        self.sddl.contains("(A;;GRGW;;;AU)")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PipeTransportErrorCode {
     InvalidPipeName,
+    InvalidSecurityDescriptor,
     FrameTooLarge,
     TruncatedFrame,
     IpcDecodeFailed,
@@ -872,6 +907,23 @@ impl NamedPipeTransport {
         request: IpcRequest,
     ) -> Result<IpcResponse, PipeTransportError> {
         send_request_platform(pipe_name, identity, request)
+    }
+}
+
+pub struct NamedPipeDevServer;
+
+impl NamedPipeDevServer {
+    pub fn serve_request_count(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        request_count: usize,
+    ) -> Result<usize, PipeTransportError> {
+        let mut served = 0_usize;
+        while served < request_count {
+            NamedPipeTransport::serve_one(pipe_name, service)?;
+            served += 1;
+        }
+        Ok(served)
     }
 }
 
@@ -961,6 +1013,9 @@ struct PipeHandle {
 impl PipeHandle {
     fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
         let wide_name = pipe_name.to_wide_null();
+        let mut security = WindowsSecurityDescriptor::from_sddl(
+            PipeSecurityDescriptor::default_local_service().sddl(),
+        )?;
         let raw = unsafe {
             pipe_sys::CreateNamedPipeW(
                 wide_name.as_ptr(),
@@ -970,7 +1025,7 @@ impl PipeHandle {
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 5000,
-                null_mut(),
+                security.attributes_mut(),
             )
         };
         if raw == pipe_sys::INVALID_HANDLE_VALUE {
@@ -1167,6 +1222,58 @@ impl Drop for RevertToSelfGuard {
 }
 
 #[cfg(windows)]
+struct WindowsSecurityDescriptor {
+    descriptor: *mut c_void,
+    attributes: pipe_sys::SecurityAttributes,
+}
+
+#[cfg(windows)]
+impl WindowsSecurityDescriptor {
+    fn from_sddl(sddl: &str) -> Result<Self, PipeTransportError> {
+        let wide_sddl = sddl.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut descriptor = null_mut();
+        let converted = unsafe {
+            pipe_sys::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide_sddl.as_ptr(),
+                pipe_sys::SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        } != 0;
+        if !converted {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::InvalidSecurityDescriptor,
+                format!(
+                    "ConvertStringSecurityDescriptorToSecurityDescriptorW failed with Win32 error {}",
+                    unsafe { pipe_sys::GetLastError() }
+                ),
+            ));
+        }
+        Ok(Self {
+            descriptor,
+            attributes: pipe_sys::SecurityAttributes {
+                length: std::mem::size_of::<pipe_sys::SecurityAttributes>() as u32,
+                security_descriptor: descriptor,
+                inherit_handle: 0,
+            },
+        })
+    }
+
+    fn attributes_mut(&mut self) -> *mut c_void {
+        (&mut self.attributes as *mut pipe_sys::SecurityAttributes).cast::<c_void>()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsSecurityDescriptor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::LocalFree(self.descriptor);
+        }
+    }
+}
+
+#[cfg(windows)]
 struct TokenHandle {
     raw: pipe_sys::Handle,
 }
@@ -1280,6 +1387,14 @@ mod pipe_sys {
     pub const ERROR_PIPE_CONNECTED: u32 = 535;
     pub const TOKEN_QUERY: u32 = 0x0008;
     pub const TOKEN_USER_CLASS: u32 = 1;
+    pub const SDDL_REVISION_1: u32 = 1;
+
+    #[repr(C)]
+    pub struct SecurityAttributes {
+        pub length: u32,
+        pub security_descriptor: *mut c_void,
+        pub inherit_handle: i32,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1356,5 +1471,11 @@ mod pipe_sys {
             ReturnLength: *mut u32,
         ) -> i32;
         pub fn ConvertSidToStringSidW(Sid: *mut c_void, StringSid: *mut *mut u16) -> i32;
+        pub fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            StringSecurityDescriptor: *const u16,
+            StringSDRevision: u32,
+            SecurityDescriptor: *mut *mut c_void,
+            SecurityDescriptorSize: *mut u32,
+        ) -> i32;
     }
 }

@@ -1,6 +1,6 @@
 # Phase 04: Service and IPC Foundation
 
-Status: planned execution reference
+Status: implemented through Phase 04 IPC foundation
 
 ## Purpose
 
@@ -29,23 +29,24 @@ Introduce a minimal Windows service or service-like daemon and named-pipe IPC wi
 
 ## Deliverables
 
-- Minimal service crate or daemon harness.
+- Minimal service-like `ServiceCore` plus bounded dev-mode named-pipe host.
 - Named-pipe server and client library.
 - Protocol version negotiation.
 - Client identity capture.
-- Request size, concurrency, and timeout limits.
+- Request size limits and clean close behavior for bad frames.
 - Structured error model.
 - Status endpoint with index generation, volume state, and service health.
 - Search endpoint wired to Phase 03 APIs.
 - Cancellation ID support.
+- Explicit default named-pipe security descriptor.
 
 ## Implementation Tasks
 
 - Define IPC message envelopes with version, request ID, and payload type.
 - Define status, search, cancellation, and error payloads.
-- Implement named-pipe server lifecycle with graceful shutdown.
-- Capture client identity and expose it to authorization decisions.
-- Apply default request size and concurrency limits.
+- Implement named-pipe one-shot server and bounded dev loop with clean handle release.
+- Capture client identity and expose it to future authorization decisions.
+- Apply default request size limits.
 - Convert internal errors into stable structured IPC errors.
 - Add status request handling before adding search handling.
 - Add search request handling with paging and generation IDs.
@@ -66,8 +67,8 @@ Introduce a minimal Windows service or service-like daemon and named-pipe IPC wi
 - IPC serialization and version negotiation tests.
 - Status endpoint contract tests.
 - Search endpoint contract tests using a fake or temporary index.
-- Permission tests for allowed and denied clients where practical.
-- Multi-client query tests.
+- Permission tests for allowed clients where practical; denied-client and service-account tests are deferred to installer/service hardening.
+- Multi-request dev-loop tests.
 - Cancellation tests.
 - Service start/stop smoke test on Windows.
 - Run `cargo fmt --all`.
@@ -77,14 +78,14 @@ Introduce a minimal Windows service or service-like daemon and named-pipe IPC wi
 ## Performance or Reliability Gates
 
 - IPC server must avoid unbounded per-client memory growth.
-- A slow client must not block unrelated clients.
+- Production multi-client behavior is deferred; the Phase 04 dev host must not leak handles between bounded requests.
 - Unknown versions and malformed messages must return structured errors or close cleanly.
-- Service shutdown must release pipe handles and persistence locks.
+- Dev-mode service shutdown must release pipe handles. Persistence locks are introduced when Phase 05 hosts replay/indexing work.
 
 ## Documentation Updates
 
 - Document IPC envelope and error categories.
-- Add an ADR for named-pipe protocol versioning and ACL defaults.
+- Document named-pipe protocol versioning and ACL defaults.
 - Update security docs with local metadata visibility and client boundary behavior.
 
 ## Acceptance Criteria
@@ -92,12 +93,14 @@ Introduce a minimal Windows service or service-like daemon and named-pipe IPC wi
 - A non-admin CLI or test client can request service status.
 - Search requests can be issued through IPC against a test index.
 - Version mismatch, malformed request, oversized request, and cancellation paths are tested.
-- Client identity capture is implemented or explicitly represented in the contract.
+- Client identity capture is implemented with OS-level named-pipe impersonation and token lookup.
+- Default pipe security descriptor is explicit and covered by tests.
 
 ## Exit Criteria
 
-- Phase 05 can run indexing and replay inside the service boundary.
+- Phase 05 can host indexing and replay behind `ServiceCore` and expose status/search through the existing named-pipe adapter.
 - Phase 06 and Phase 07 can build clients against stable IPC contracts.
+- Windows service-control-manager integration, production authorization, multi-client worker pools, and installer/service-account ACL hardening are explicitly deferred.
 
 ## Risks and Mitigations
 

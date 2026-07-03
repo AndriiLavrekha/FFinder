@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 recovery input observation verified locally
+last_milestone: Phase 02 recovery input observation pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,11 +62,11 @@ Continuing Phase 02 after pushed checkpoint `4e52824` with a narrow read-only re
 
 ## Current Session Result
 
-Added a narrow read-only recovery observation boundary with TDD. RED: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`. GREEN/final verification: focused `observe_recovery` exited 0 with 5 tests passed and 38 filtered; full `ffinder-index-store` exited 0 with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::observe_current_recovery_inputs` now loads current snapshot segment bytes, reads the optional checkpoint file, reads WAL entries, validates checkpoint durable snapshot generation against the loaded current snapshot generation, and returns an owned `ObservedRecoveryInputs` with `UpdateLogReplayPlan` from `plan_update_log_replay`. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow read-only recovery observation boundary with TDD. RED: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`. GREEN/final verification: focused `observe_recovery` exited 0 with 5 tests passed and 38 filtered; full `ffinder-index-store` exited 0 with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `9cc6a78` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::observe_current_recovery_inputs` now loads current snapshot segment bytes, reads the optional checkpoint file, reads WAL entries, validates checkpoint durable snapshot generation against the loaded current snapshot generation, and returns an owned `ObservedRecoveryInputs` with `UpdateLogReplayPlan` from `plan_update_log_replay`. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Commit and push the recovery observation boundary after local verification, then continue Phase 02 only with the next explicitly scoped persistence boundary such as crash-order tests around real durable writes or narrow load/save integration. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary such as crash-order tests around real durable writes or narrow load/save integration. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
 
 ## Remaining Work
 
@@ -248,6 +248,10 @@ Phase 02 persistence work remains: crash-order tests around real durable writes,
 - [x] Covered missing checkpoint reads, ordered publish/read roundtrip, replacement, generation durability gating without mutation, malformed checkpoint headers/payloads, checksum mismatch, invalid UTF-8, and trailing payload bytes.
 - [x] Controller reran focused checkpoint-file tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 checkpoint file boundary as `fa44cda`.
+- [x] Added read-only `SnapshotStore::observe_current_recovery_inputs`.
+- [x] Covered current snapshot/no WAL up-to-date observation, matching checkpoint plus WAL apply planning, checkpoint/current durable-generation mismatch, corrupt WAL propagation, and current snapshot load error propagation.
+- [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 recovery observation boundary as `9cc6a78`.
 
 ## Blockers
 

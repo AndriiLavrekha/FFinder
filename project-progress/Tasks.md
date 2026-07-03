@@ -251,4 +251,4 @@ updated: 2026-07-03
     - [x] Return owned current snapshot segments, optional checkpoint file, WAL entries, and `UpdateLogReplayPlan`.
     - [x] Reject checkpoint durable snapshot generation mismatch without choosing fallback policy.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-    - [ ] Commit and push recovery input observation boundary.
+    - [x] Commit and push recovery input observation boundary as `9cc6a78`.

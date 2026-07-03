@@ -596,4 +596,5 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`.
 - Implemented owned `ObservedRecoveryInputs` plus a checkpoint durable/current snapshot mismatch error.
 - GREEN/final verification passed: focused `observe_recovery` passed with 5 tests and 38 filtered; full `ffinder-index-store` passed with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Pushed `9cc6a78` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

@@ -258,3 +258,9 @@ updated: 2026-07-03
     - [x] Prove failed replacement preserves the existing durable file and removes temp files.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push replacement crash-order regression tests as `4af892f`.
+  - [x] Continue Phase 02 with a narrow publish-as-current load/save integration boundary.
+    - [x] Add focused failing `ffinder-index-store publish_current_snapshot_generation` tests before production code.
+    - [x] Implement `SnapshotStore::publish_current_snapshot_generation`.
+    - [x] Prove the saved generation advances `snapshots/current` and loads back exact bytes.
+    - [x] Prove validation failure leaves an existing current pointer unchanged.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.

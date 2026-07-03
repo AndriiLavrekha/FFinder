@@ -346,6 +346,8 @@ updated: 2026-07-03
   - [x] Push replay-cycle service core.
   - [x] Wire restart catch-up to persisted snapshot replay and generation publication.
   - [x] Verify persisted replay publication with focused RED/GREEN tests, full `ffinder-index-store`, full Rust verification, and diff whitespace.
+  - [x] Publish dirty-volume state from live journal mismatch handling.
+  - [x] Verify dirty replay outcome publication with focused RED/GREEN tests, full `ffinder-index-store`, full Rust verification, and diff whitespace.
   - [ ] Add long-running service-hosted live Windows journal reader loop.
-  - [ ] Publish dirty-volume state from live journal mismatch handling.
+  - [ ] Refresh service-visible volume status after persisted dirty-state publication.
   - [ ] Add high-change-rate live reader stress tests.

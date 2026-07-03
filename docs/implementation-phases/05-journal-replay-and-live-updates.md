@@ -61,6 +61,7 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - `winfs-usn` exposes a safe owned `FSCTL_READ_USN_JOURNAL` batch API, bounded collection helper, response parser, and replay-relevant reason-bit classifier.
 - `core-model` exposes an injectable replay cycle that returns dirty, up-to-date, or applied outcomes and only fetches journal batches after checkpoint/current-journal validation.
 - `index-store` exposes a persisted replay publication boundary that decodes current snapshot segments, applies replay through `MutableSnapshotModel`, publishes the replayed current generation, and advances the replay checkpoint only after the target generation is durable. Up-to-date replay publishes only the checkpoint without rewriting the existing generation.
+- `index-store` can publish dirty-volume state directly from a replay-cycle dirty outcome while leaving up-to-date and applied outcomes as no-ops for the dirty-state file.
 
 ## Deferred Phase 05 Work
 
@@ -68,7 +69,7 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - Service-hosted restart catch-up orchestration around the persisted replay publication helper.
 - Directory descendant path-cache invalidation beyond direct parent-key updates.
 - High-change-rate stress tests over the live reader.
-- Dirty-volume state publication from live journal mismatch handling.
+- Service-hosted dirty-volume status refresh after persisted dirty-state publication.
 
 ## Security and Clean-Room Requirements
 

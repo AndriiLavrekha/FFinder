@@ -6,15 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
     CheckpointDurability, DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey,
-    JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayError,
-    MutableSnapshotModel, SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration,
-    SnapshotManifest, SnapshotManifestSegment, SnapshotManifestSegmentValidationError,
-    SnapshotSchemaVersion, SnapshotSegmentDescriptor, SnapshotSegmentKind,
-    SnapshotSegmentSetDecodeError, SnapshotSegmentSetEncodeError, UpdateLogEntry,
-    UpdateLogEntryClass, UpdateLogEntryKind, UpdateLogReplayPlan, UpdateLogValidationError,
-    UpdateSequenceNumber, VolumeId, VolumeKey, decode_snapshot_segment_bytes,
-    decode_snapshot_segment_set, encode_snapshot_segment_set, plan_update_log_replay,
-    validate_snapshot_manifest_segments, validate_update_log_entries,
+    JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayCycleOutcome,
+    JournalReplayError, MutableSnapshotModel, SegmentFormatVersion, SegmentPayloadChecksum,
+    SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
+    SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
+    SnapshotSegmentKind, SnapshotSegmentSetDecodeError, SnapshotSegmentSetEncodeError,
+    UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind, UpdateLogReplayPlan,
+    UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+    decode_snapshot_segment_bytes, decode_snapshot_segment_set, encode_snapshot_segment_set,
+    plan_update_log_replay, validate_snapshot_manifest_segments, validate_update_log_entries,
 };
 
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
@@ -489,6 +489,20 @@ impl SnapshotStore {
         state: &DirtyVolumeState,
     ) -> Result<PublishedDirtyVolumeState, SnapshotStoreError> {
         self.publish_dirty_volume_state_with_replacer(state, rename_dirty_volume_file)
+    }
+
+    pub fn publish_dirty_volume_state_from_replay_outcome(
+        &self,
+        outcome: &JournalReplayCycleOutcome,
+    ) -> Result<Option<PublishedDirtyVolumeState>, SnapshotStoreError> {
+        match outcome {
+            JournalReplayCycleOutcome::Dirty(state) => {
+                self.publish_dirty_volume_state(state).map(Some)
+            }
+            JournalReplayCycleOutcome::UpToDate { .. } | JournalReplayCycleOutcome::Applied(_) => {
+                Ok(None)
+            }
+        }
     }
 
     fn publish_dirty_volume_state_with_replacer<F>(
@@ -2474,12 +2488,13 @@ mod tests {
     use ffinder_core_model::{
         DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey, ItemId, ItemKind,
         ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, ItemTimestamps,
-        JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayRecord,
-        NameTable, SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration,
-        SnapshotManifest, SnapshotManifestSegment, SnapshotManifestSegmentValidationError,
-        SnapshotSchemaVersion, SnapshotSegmentDescriptor, SnapshotSegmentKind, UpdateLogEntry,
-        UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
-        VolumeRecord, VolumeTable, decode_snapshot_segment_set, encode_snapshot_segment_set,
+        JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayCycleOutcome,
+        JournalReplayRecord, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
+        SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
+        SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
+        SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
+        UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
+        decode_snapshot_segment_set, encode_snapshot_segment_set,
     };
 
     use super::{
@@ -4370,6 +4385,67 @@ mod tests {
         assert_eq!(
             fs::read(initial.path().join("metadata.bin")).expect("metadata still exists"),
             segments[3]
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_dirty_replay_outcome_publishes_dirty_volume_state() {
+        let root = unique_test_root("phase05_dirty_replay_outcome_publishes_state");
+        let store = SnapshotStore::new(&root);
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 900);
+        let state = DirtyVolumeState::new(
+            VolumeKey::new("fixture-volume"),
+            DirtyVolumeReason::RebuildRequired,
+            Some(checkpoint),
+        );
+
+        let published = store
+            .publish_dirty_volume_state_from_replay_outcome(&JournalReplayCycleOutcome::Dirty(
+                state.clone(),
+            ))
+            .expect("dirty outcome publishes")
+            .expect("dirty state published");
+        let loaded = store
+            .read_dirty_volume_state()
+            .expect("dirty state reads")
+            .expect("dirty state exists");
+
+        assert_eq!(published.state(), &state);
+        assert_eq!(loaded.state(), &state);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_non_dirty_replay_outcome_does_not_publish_dirty_volume_state() {
+        let root = unique_test_root("phase05_non_dirty_replay_outcome_skips_state");
+        let store = SnapshotStore::new(&root);
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 900);
+
+        let up_to_date = store
+            .publish_dirty_volume_state_from_replay_outcome(&JournalReplayCycleOutcome::UpToDate {
+                checkpoint: checkpoint.clone(),
+            })
+            .expect("up-to-date outcome is accepted");
+        let applied = store
+            .publish_dirty_volume_state_from_replay_outcome(&JournalReplayCycleOutcome::Applied(
+                JournalReplayApplyResult::Applied {
+                    applied_records: 1,
+                    target_generation: SnapshotGeneration::new(21),
+                    checkpoint,
+                },
+            ))
+            .expect("applied outcome is accepted");
+
+        assert_eq!(up_to_date, None);
+        assert_eq!(applied, None);
+        assert!(
+            store
+                .read_dirty_volume_state()
+                .expect("dirty state read succeeds")
+                .is_none()
         );
 
         remove_test_root(&root);

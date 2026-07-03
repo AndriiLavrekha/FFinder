@@ -25,6 +25,7 @@ Introduce a minimal Windows service or service-like daemon and named-pipe IPC wi
 - [`../13_decision_log.md`](../13_decision_log.md) IPC baseline.
 - [`../07_security_privacy_legal.md`](../07_security_privacy_legal.md)
 - [`../08_backlog_epics_tasks.md`](../08_backlog_epics_tasks.md) Epic 8.
+- [`04-ipc-protocol.md`](04-ipc-protocol.md) Phase 04 protocol contract.
 
 ## Deliverables
 

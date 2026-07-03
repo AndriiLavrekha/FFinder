@@ -3,6 +3,7 @@ members = [
     "crates/core-model",
     "crates/ffinder-cli",
     "crates/index-store",
+    "crates/ipc",
     "crates/query-engine",
     "crates/winfs-usn",
 ]

@@ -1,0 +1,155 @@
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_ipc::{
+    CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, SearchRequest,
+    ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse,
+};
+use ffinder_query_engine::SearchDocument;
+
+#[test]
+fn service_core_reports_status_with_identity_and_generation() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(11),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+
+    let response = service.handle_request(identity.clone(), IpcRequest::Status);
+
+    assert_eq!(
+        response,
+        IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(11)),
+            volumes: vec!["C:\\".to_owned()],
+            client_sid: identity.sid().to_owned(),
+        })
+    );
+}
+
+#[test]
+fn service_core_runs_search_against_phase03_query_engine() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(5),
+        vec!["C:\\".to_owned()],
+        vec![
+            SearchDocument::new(
+                ItemId::new(1),
+                "C:/src/main.rs",
+                "main.rs",
+                ItemKind::File,
+                100,
+                20260703,
+            ),
+            SearchDocument::new(
+                ItemId::new(2),
+                "C:/src/draft.txt",
+                "draft.txt",
+                ItemKind::File,
+                100,
+                20260703,
+            ),
+        ],
+    ));
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Search(SearchRequest {
+            query: "src -draft ext:rs".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: Some("search-1".to_owned()),
+        }),
+    );
+
+    assert_eq!(
+        response,
+        IpcResponse::Search {
+            generation: SnapshotGeneration::new(5),
+            item_ids: vec![ItemId::new(1)],
+            next_offset: None,
+        }
+    );
+}
+
+#[test]
+fn service_core_enforces_limits_and_returns_structured_query_errors() {
+    let service = ServiceCore::with_limits(
+        ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+        ServiceLimits {
+            max_query_bytes: 8,
+            max_page_limit: 50,
+            max_concurrent_requests: 1,
+        },
+    );
+
+    let too_large = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Search(SearchRequest {
+            query: "this query is too large".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    );
+    assert_eq!(too_large.error_code(), Some(IpcErrorCode::RequestTooLarge));
+
+    let invalid = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Search(SearchRequest {
+            query: "size:abc".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    );
+    assert_eq!(invalid.error_code(), Some(IpcErrorCode::InvalidQuery));
+}
+
+#[test]
+fn service_core_cancellation_contract_is_explicit() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        ffinder_query_engine::synthetic_corpus("small"),
+    ));
+
+    service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Search(SearchRequest {
+            query: "file".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: Some("search-1".to_owned()),
+        }),
+    );
+
+    let cancelled = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "search-1".to_owned(),
+        }),
+    );
+
+    assert_eq!(cancelled, IpcResponse::Cancelled);
+
+    let missing = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "missing".to_owned(),
+        }),
+    );
+
+    assert_eq!(
+        missing.error_code(),
+        Some(IpcErrorCode::CancellationNotFound)
+    );
+}

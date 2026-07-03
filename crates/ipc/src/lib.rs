@@ -1,0 +1,714 @@
+//! IPC protocol and service-core boundaries for FFinder.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_query_engine::{
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, evaluate_query, parse_query,
+};
+
+pub const CURRENT_PROTOCOL_VERSION: u8 = 1;
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RequestId(u64);
+
+impl RequestId {
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientIdentity {
+    sid: String,
+}
+
+impl ClientIdentity {
+    #[must_use]
+    pub fn local_user(sid: impl Into<String>) -> Self {
+        Self { sid: sid.into() }
+    }
+
+    #[must_use]
+    pub fn service() -> Self {
+        Self::local_user("SERVICE")
+    }
+
+    #[must_use]
+    pub fn sid(&self) -> &str {
+        &self.sid
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IpcEnvelope {
+    version: u8,
+    request_id: RequestId,
+    client_identity: ClientIdentity,
+    payload: IpcPayload,
+}
+
+impl IpcEnvelope {
+    #[must_use]
+    pub fn request(
+        request_id: RequestId,
+        client_identity: ClientIdentity,
+        request: IpcRequest,
+    ) -> Self {
+        Self {
+            version: CURRENT_PROTOCOL_VERSION,
+            request_id,
+            client_identity,
+            payload: IpcPayload::Request(request),
+        }
+    }
+
+    #[must_use]
+    pub fn response(request_id: RequestId, response: IpcResponse) -> Self {
+        Self {
+            version: CURRENT_PROTOCOL_VERSION,
+            request_id,
+            client_identity: ClientIdentity::service(),
+            payload: IpcPayload::Response(response),
+        }
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> u8 {
+        self.version
+    }
+
+    #[must_use]
+    pub const fn request_id(&self) -> RequestId {
+        self.request_id
+    }
+
+    #[must_use]
+    pub const fn client_identity(&self) -> &ClientIdentity {
+        &self.client_identity
+    }
+
+    #[must_use]
+    pub const fn payload(&self) -> &IpcPayload {
+        &self.payload
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut output = Vec::new();
+        output.push(self.version);
+        output.extend_from_slice(&self.request_id.get().to_le_bytes());
+        write_string(&mut output, self.client_identity.sid());
+        encode_payload(&mut output, &self.payload);
+        output
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, IpcError> {
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err(IpcError::new(
+                IpcErrorCode::RequestTooLarge,
+                "IPC message exceeds maximum request size",
+            ));
+        }
+        let mut cursor = ByteCursor::new(bytes);
+        let version = cursor.read_u8()?;
+        if version != CURRENT_PROTOCOL_VERSION {
+            return Err(IpcError::new(
+                IpcErrorCode::UnsupportedVersion,
+                "unsupported IPC protocol version",
+            ));
+        }
+        let request_id = RequestId::new(cursor.read_u64()?);
+        let client_identity = ClientIdentity::local_user(cursor.read_string()?);
+        let payload = decode_payload(&mut cursor)?;
+        if !cursor.is_empty() {
+            return Err(IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "trailing bytes after IPC payload",
+            ));
+        }
+        Ok(Self {
+            version,
+            request_id,
+            client_identity,
+            payload,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IpcPayload {
+    Request(IpcRequest),
+    Response(IpcResponse),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IpcRequest {
+    Negotiate {
+        client_min_version: u8,
+        client_max_version: u8,
+    },
+    Status,
+    Search(SearchRequest),
+    Cancel(CancelRequest),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchRequest {
+    pub query: String,
+    pub page: PageSpec,
+    pub cancellation_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PageSpec {
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CancelRequest {
+    pub cancellation_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IpcResponse {
+    Negotiated {
+        version: u8,
+    },
+    Status(StatusResponse),
+    Search {
+        generation: SnapshotGeneration,
+        item_ids: Vec<ItemId>,
+        next_offset: Option<usize>,
+    },
+    Cancelled,
+    Error {
+        code: IpcErrorCode,
+        message: String,
+    },
+}
+
+impl IpcResponse {
+    #[must_use]
+    pub const fn error_code(&self) -> Option<IpcErrorCode> {
+        match self {
+            Self::Error { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusResponse {
+    pub health: ServiceHealth,
+    pub generation: Option<SnapshotGeneration>,
+    pub volumes: Vec<String>,
+    pub client_sid: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceHealth {
+    Starting,
+    Ready,
+    RebuildRequired,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IpcErrorCode {
+    UnsupportedVersion,
+    MalformedMessage,
+    RequestTooLarge,
+    PageLimitExceeded,
+    InvalidQuery,
+    SearchCancelled,
+    CancellationNotFound,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IpcError {
+    code: IpcErrorCode,
+    message: String,
+}
+
+impl IpcError {
+    #[must_use]
+    pub fn new(code: IpcErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn code(&self) -> IpcErrorCode {
+        self.code
+    }
+}
+
+#[derive(Debug)]
+pub struct ProtocolNegotiation {
+    version: u8,
+}
+
+impl ProtocolNegotiation {
+    pub fn negotiate(client_min_version: u8, client_max_version: u8) -> Result<Self, IpcError> {
+        if client_min_version <= CURRENT_PROTOCOL_VERSION
+            && CURRENT_PROTOCOL_VERSION <= client_max_version
+        {
+            Ok(Self {
+                version: CURRENT_PROTOCOL_VERSION,
+            })
+        } else {
+            Err(IpcError::new(
+                IpcErrorCode::UnsupportedVersion,
+                "client and service protocol versions do not overlap",
+            ))
+        }
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> u8 {
+        self.version
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ServiceState {
+    generation: Option<SnapshotGeneration>,
+    health: ServiceHealth,
+    volumes: Vec<String>,
+    documents: Vec<SearchDocument>,
+}
+
+impl ServiceState {
+    #[must_use]
+    pub fn ready(
+        generation: SnapshotGeneration,
+        volumes: Vec<String>,
+        documents: Vec<SearchDocument>,
+    ) -> Self {
+        Self {
+            generation: Some(generation),
+            health: ServiceHealth::Ready,
+            volumes,
+            documents,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServiceLimits {
+    pub max_query_bytes: usize,
+    pub max_page_limit: usize,
+    pub max_concurrent_requests: usize,
+}
+
+impl Default for ServiceLimits {
+    fn default() -> Self {
+        Self {
+            max_query_bytes: 4096,
+            max_page_limit: 1000,
+            max_concurrent_requests: 4,
+        }
+    }
+}
+
+pub struct ServiceCore {
+    state: ServiceState,
+    limits: ServiceLimits,
+    query_engine: Option<QueryEngine>,
+    cancellation_ids: RefCell<BTreeSet<String>>,
+}
+
+impl ServiceCore {
+    #[must_use]
+    pub fn new(state: ServiceState) -> Self {
+        Self::with_limits(state, ServiceLimits::default())
+    }
+
+    #[must_use]
+    pub fn with_limits(state: ServiceState, limits: ServiceLimits) -> Self {
+        let query_engine = state
+            .generation
+            .map(|generation| QueryEngine::build(generation, state.documents.clone()));
+        Self {
+            state,
+            limits,
+            query_engine,
+            cancellation_ids: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    pub fn handle_request(&self, identity: ClientIdentity, request: IpcRequest) -> IpcResponse {
+        match request {
+            IpcRequest::Negotiate {
+                client_min_version,
+                client_max_version,
+            } => match ProtocolNegotiation::negotiate(client_min_version, client_max_version) {
+                Ok(negotiated) => IpcResponse::Negotiated {
+                    version: negotiated.version(),
+                },
+                Err(error) => error_response(error),
+            },
+            IpcRequest::Status => IpcResponse::Status(StatusResponse {
+                health: self.state.health,
+                generation: self.state.generation,
+                volumes: self.state.volumes.clone(),
+                client_sid: identity.sid().to_owned(),
+            }),
+            IpcRequest::Search(request) => self.handle_search(request),
+            IpcRequest::Cancel(request) => self.handle_cancel(request),
+        }
+    }
+
+    fn handle_search(&self, request: SearchRequest) -> IpcResponse {
+        if request.query.len() > self.limits.max_query_bytes {
+            return IpcResponse::Error {
+                code: IpcErrorCode::RequestTooLarge,
+                message: "query exceeds maximum request size".to_owned(),
+            };
+        }
+        if request.page.limit > self.limits.max_page_limit {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PageLimitExceeded,
+                message: "page limit exceeds service limit".to_owned(),
+            };
+        }
+        if let Some(cancellation_id) = &request.cancellation_id {
+            self.cancellation_ids
+                .borrow_mut()
+                .insert(cancellation_id.clone());
+        }
+        let Some(engine) = &self.query_engine else {
+            return IpcResponse::Error {
+                code: IpcErrorCode::InvalidQuery,
+                message: "search is unavailable until an index generation is ready".to_owned(),
+            };
+        };
+        let query = match parse_query(&request.query) {
+            Ok(query) => query,
+            Err(diagnostic) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::InvalidQuery,
+                    message: format!("invalid query: {:?}", diagnostic.kind()),
+                };
+            }
+        };
+        match evaluate_query(
+            engine,
+            &query,
+            PageRequest::new(request.page.offset, request.page.limit),
+            &CancellationToken::new(),
+        ) {
+            Ok(page) => IpcResponse::Search {
+                generation: page.generation(),
+                item_ids: page.item_ids().to_vec(),
+                next_offset: page.next_offset(),
+            },
+            Err(_) => IpcResponse::Error {
+                code: IpcErrorCode::SearchCancelled,
+                message: "search was cancelled".to_owned(),
+            },
+        }
+    }
+
+    fn handle_cancel(&self, request: CancelRequest) -> IpcResponse {
+        if self
+            .cancellation_ids
+            .borrow_mut()
+            .remove(&request.cancellation_id)
+        {
+            IpcResponse::Cancelled
+        } else {
+            IpcResponse::Error {
+                code: IpcErrorCode::CancellationNotFound,
+                message: "cancellation id is not registered".to_owned(),
+            }
+        }
+    }
+}
+
+fn error_response(error: IpcError) -> IpcResponse {
+    IpcResponse::Error {
+        code: error.code,
+        message: error.message,
+    }
+}
+
+fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
+    match payload {
+        IpcPayload::Request(IpcRequest::Negotiate {
+            client_min_version,
+            client_max_version,
+        }) => {
+            output.push(1);
+            output.push(*client_min_version);
+            output.push(*client_max_version);
+        }
+        IpcPayload::Request(IpcRequest::Status) => output.push(2),
+        IpcPayload::Request(IpcRequest::Search(request)) => {
+            output.push(3);
+            write_string(output, &request.query);
+            write_u64(output, request.page.offset as u64);
+            write_u64(output, request.page.limit as u64);
+            write_optional_string(output, request.cancellation_id.as_deref());
+        }
+        IpcPayload::Request(IpcRequest::Cancel(request)) => {
+            output.push(4);
+            write_string(output, &request.cancellation_id);
+        }
+        IpcPayload::Response(IpcResponse::Negotiated { version }) => {
+            output.push(101);
+            output.push(*version);
+        }
+        IpcPayload::Response(IpcResponse::Status(response)) => {
+            output.push(102);
+            output.push(encode_health(response.health));
+            write_optional_generation(output, response.generation);
+            write_string_vec(output, &response.volumes);
+            write_string(output, &response.client_sid);
+        }
+        IpcPayload::Response(IpcResponse::Search {
+            generation,
+            item_ids,
+            next_offset,
+        }) => {
+            output.push(103);
+            write_u64(output, generation.get());
+            write_u64(output, item_ids.len() as u64);
+            for item_id in item_ids {
+                write_u64(output, item_id.get());
+            }
+            match next_offset {
+                Some(offset) => {
+                    output.push(1);
+                    write_u64(output, *offset as u64);
+                }
+                None => output.push(0),
+            }
+        }
+        IpcPayload::Response(IpcResponse::Cancelled) => output.push(104),
+        IpcPayload::Response(IpcResponse::Error { code, message }) => {
+            output.push(105);
+            output.push(encode_error_code(*code));
+            write_string(output, message);
+        }
+    }
+}
+
+fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
+    match cursor.read_u8()? {
+        1 => Ok(IpcPayload::Request(IpcRequest::Negotiate {
+            client_min_version: cursor.read_u8()?,
+            client_max_version: cursor.read_u8()?,
+        })),
+        2 => Ok(IpcPayload::Request(IpcRequest::Status)),
+        3 => Ok(IpcPayload::Request(IpcRequest::Search(SearchRequest {
+            query: cursor.read_string()?,
+            page: PageSpec {
+                offset: cursor.read_usize()?,
+                limit: cursor.read_usize()?,
+            },
+            cancellation_id: cursor.read_optional_string()?,
+        }))),
+        4 => Ok(IpcPayload::Request(IpcRequest::Cancel(CancelRequest {
+            cancellation_id: cursor.read_string()?,
+        }))),
+        101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
+            version: cursor.read_u8()?,
+        })),
+        102 => Ok(IpcPayload::Response(IpcResponse::Status(StatusResponse {
+            health: decode_health(cursor.read_u8()?)?,
+            generation: cursor.read_optional_generation()?,
+            volumes: cursor.read_string_vec()?,
+            client_sid: cursor.read_string()?,
+        }))),
+        103 => {
+            let generation = SnapshotGeneration::new(cursor.read_u64()?);
+            let item_count = cursor.read_u64()? as usize;
+            let mut item_ids = Vec::with_capacity(item_count);
+            for _ in 0..item_count {
+                item_ids.push(ItemId::new(cursor.read_u64()?));
+            }
+            let next_offset = match cursor.read_u8()? {
+                0 => None,
+                1 => Some(cursor.read_usize()?),
+                _ => return Err(malformed("invalid optional offset tag")),
+            };
+            Ok(IpcPayload::Response(IpcResponse::Search {
+                generation,
+                item_ids,
+                next_offset,
+            }))
+        }
+        104 => Ok(IpcPayload::Response(IpcResponse::Cancelled)),
+        105 => Ok(IpcPayload::Response(IpcResponse::Error {
+            code: decode_error_code(cursor.read_u8()?)?,
+            message: cursor.read_string()?,
+        })),
+        _ => Err(malformed("unknown IPC payload tag")),
+    }
+}
+
+fn write_string(output: &mut Vec<u8>, value: &str) {
+    write_u64(output, value.len() as u64);
+    output.extend_from_slice(value.as_bytes());
+}
+
+fn write_optional_string(output: &mut Vec<u8>, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            output.push(1);
+            write_string(output, value);
+        }
+        None => output.push(0),
+    }
+}
+
+fn write_string_vec(output: &mut Vec<u8>, values: &[String]) {
+    write_u64(output, values.len() as u64);
+    for value in values {
+        write_string(output, value);
+    }
+}
+
+fn write_optional_generation(output: &mut Vec<u8>, value: Option<SnapshotGeneration>) {
+    match value {
+        Some(value) => {
+            output.push(1);
+            write_u64(output, value.get());
+        }
+        None => output.push(0),
+    }
+}
+
+fn write_u64(output: &mut Vec<u8>, value: u64) {
+    output.extend_from_slice(&value.to_le_bytes());
+}
+
+struct ByteCursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ByteCursor<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.offset == self.bytes.len()
+    }
+
+    fn read_u8(&mut self) -> Result<u8, IpcError> {
+        let Some(value) = self.bytes.get(self.offset).copied() else {
+            return Err(malformed("unexpected end of IPC message"));
+        };
+        self.offset += 1;
+        Ok(value)
+    }
+
+    fn read_u64(&mut self) -> Result<u64, IpcError> {
+        if self.bytes.len().saturating_sub(self.offset) < 8 {
+            return Err(malformed("unexpected end of IPC message"));
+        }
+        let mut raw = [0_u8; 8];
+        raw.copy_from_slice(&self.bytes[self.offset..self.offset + 8]);
+        self.offset += 8;
+        Ok(u64::from_le_bytes(raw))
+    }
+
+    fn read_usize(&mut self) -> Result<usize, IpcError> {
+        usize::try_from(self.read_u64()?).map_err(|_| malformed("integer value exceeds usize"))
+    }
+
+    fn read_string(&mut self) -> Result<String, IpcError> {
+        let length = self.read_usize()?;
+        if self.bytes.len().saturating_sub(self.offset) < length {
+            return Err(malformed("string length exceeds IPC message"));
+        }
+        let raw = &self.bytes[self.offset..self.offset + length];
+        self.offset += length;
+        String::from_utf8(raw.to_vec()).map_err(|_| malformed("string is not valid UTF-8"))
+    }
+
+    fn read_optional_string(&mut self) -> Result<Option<String>, IpcError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => self.read_string().map(Some),
+            _ => Err(malformed("invalid optional string tag")),
+        }
+    }
+
+    fn read_optional_generation(&mut self) -> Result<Option<SnapshotGeneration>, IpcError> {
+        match self.read_u8()? {
+            0 => Ok(None),
+            1 => self.read_u64().map(SnapshotGeneration::new).map(Some),
+            _ => Err(malformed("invalid optional generation tag")),
+        }
+    }
+
+    fn read_string_vec(&mut self) -> Result<Vec<String>, IpcError> {
+        let count = self.read_usize()?;
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(self.read_string()?);
+        }
+        Ok(values)
+    }
+}
+
+fn encode_health(value: ServiceHealth) -> u8 {
+    match value {
+        ServiceHealth::Starting => 1,
+        ServiceHealth::Ready => 2,
+        ServiceHealth::RebuildRequired => 3,
+    }
+}
+
+fn decode_health(value: u8) -> Result<ServiceHealth, IpcError> {
+    match value {
+        1 => Ok(ServiceHealth::Starting),
+        2 => Ok(ServiceHealth::Ready),
+        3 => Ok(ServiceHealth::RebuildRequired),
+        _ => Err(malformed("unknown service health tag")),
+    }
+}
+
+fn encode_error_code(value: IpcErrorCode) -> u8 {
+    match value {
+        IpcErrorCode::UnsupportedVersion => 1,
+        IpcErrorCode::MalformedMessage => 2,
+        IpcErrorCode::RequestTooLarge => 3,
+        IpcErrorCode::PageLimitExceeded => 4,
+        IpcErrorCode::InvalidQuery => 5,
+        IpcErrorCode::SearchCancelled => 6,
+        IpcErrorCode::CancellationNotFound => 7,
+    }
+}
+
+fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
+    match value {
+        1 => Ok(IpcErrorCode::UnsupportedVersion),
+        2 => Ok(IpcErrorCode::MalformedMessage),
+        3 => Ok(IpcErrorCode::RequestTooLarge),
+        4 => Ok(IpcErrorCode::PageLimitExceeded),
+        5 => Ok(IpcErrorCode::InvalidQuery),
+        6 => Ok(IpcErrorCode::SearchCancelled),
+        7 => Ok(IpcErrorCode::CancellationNotFound),
+        _ => Err(malformed("unknown IPC error code")),
+    }
+}
+
+fn malformed(message: impl Into<String>) -> IpcError {
+    IpcError::new(IpcErrorCode::MalformedMessage, message)
+}

@@ -301,3 +301,10 @@ updated: 2026-07-03
   - [x] Add synthetic benchmark corpus harness.
   - [x] Verify focused `ffinder-query-engine`, full repo verification, and diff whitespace.
   - [x] Push Phase 03 checkpoint as `d97b9be`.
+- [x] Start Phase 04 service and IPC foundation.
+  - [x] Add IPC envelope/version negotiation/status/search/cancellation contract tests.
+  - [x] Add minimal `ffinder-ipc` crate with project-owned protocol types.
+  - [x] Add in-process service core over Phase 03 query engine.
+  - [x] Document the initial Phase 04 IPC protocol contract.
+  - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
+  - [ ] Push first Phase 04 checkpoint.

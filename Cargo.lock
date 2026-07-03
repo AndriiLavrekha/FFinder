@@ -22,6 +22,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffinder-ipc"
+version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+ "ffinder-query-engine",
+]
+
+[[package]]
 name = "ffinder-query-engine"
 version = "0.0.0"
 dependencies = [

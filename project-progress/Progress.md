@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 03 query engine pushed
+last_milestone: Phase 04 IPC service core verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing with Phase 03 after pushed checkpoint `7f655a1`. Scope: document the reduced MVP grammar before code, create a `ffinder-query-engine` crate, and implement the parser/index/evaluator boundary with TDD. Coverage includes literals, quoted phrases, implicit AND, unary NOT, field filters, normalization, paging, cancellation, and a synthetic corpus/benchmark harness. Deferred beyond Phase 03: service/daemon, IPC, CLI search command, GUI, live replay, regex, OR grouping, content/property indexing, public compatibility claims, and ranking history.
+Continuing with Phase 04 after pushed checkpoint `cf53457`. Scope for the first Phase 04 slice: establish the project-owned IPC protocol and in-process service core before any real Windows service installation or named-pipe ACL work. Coverage includes version negotiation, request IDs, structured errors, request size limits, client identity representation, status contract, search contract over the Phase 03 query engine, and cancellation contract. Deferred beyond this slice: actual Windows named-pipe transport, Windows service registration, production ACL defaults, live replay hosting, GUI, and installer integration.
 
 ## Current Session Result
 
-Added Phase 03 query language and search engine MVP and pushed it as commit `d97b9be`. Docs now include `docs/implementation-phases/03-mvp-query-grammar.md` and `03-benchmark-baseline.md`. Added `crates/query-engine` / `ffinder-query-engine` with parser diagnostics and AST for literals, phrases, implicit AND, unary NOT, `ext:`, `path:`, `type:`, `size:`, and `modified:` filters, including quoted field values with spaces. Added normalization, trigram-backed literal/path candidate generation, extension indexing, type/size/modified filtering, stable paging, cancellation checks, result/diagnostic accessors, and synthetic small/medium/large corpus helpers with benchmark-report API. RED evidence: focused `ffinder-query-engine` tests first failed with missing parser/evaluator APIs; follow-up focused tests failed with missing public accessors before the lexer fix was applied. GREEN/final verification before push: focused `ffinder-query-engine` exited 0 with 5 evaluator tests and 4 parser tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added the first Phase 04 IPC/service-core slice. New crate `crates/ipc` / `ffinder-ipc` defines project-owned IPC envelopes, protocol version negotiation, request IDs, client identity, status/search/cancel request payloads, response payloads, stable error categories, request size/page limits, dependency-free encode/decode, and an in-process `ServiceCore` backed by the Phase 03 query engine. Added `docs/implementation-phases/04-ipc-protocol.md` and linked it from the Phase 04 execution doc. RED evidence: focused `ffinder-ipc` tests first failed with unresolved protocol and service-core APIs. GREEN/final verification: focused `ffinder-ipc` exited 0 with 4 protocol tests and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Start Phase 04 service and IPC foundation from pushed checkpoint `d97b9be`. Keep the Phase 04 slice minimal: service/IPC status and version negotiation first, no live replay, GUI, production privilege claims, or broad Windows API expansion unless the phase specifically requires it.
+Commit and push the first Phase 04 IPC/service-core checkpoint. Next Phase 04 work should add the Windows named-pipe transport adapter and transport-level tests around the existing `ServiceCore`.
 
 ## Remaining Work
 
-Phase 03 implementation work is complete and pushed. Remaining implementation moves to Phase 04 service and IPC foundation. Daemon/service/IPC begin there; live update replay, GUI, Windows API expansion, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to their later phases.
+The first Phase 04 service-core/protocol slice is complete pending commit/push. Remaining Phase 04 work includes Windows named-pipe server/client transport, deliberate pipe ACL defaults, dev-mode service runner, transport smoke tests, and more realistic cancellation/concurrency behavior. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -285,6 +285,12 @@ Phase 03 implementation work is complete and pushed. Remaining implementation mo
 - [x] Add parser, quoted field values, normalization, index/evaluator, paging, cancellation, and synthetic corpus tests.
 - [x] Verify focused `ffinder-query-engine`, full repo verification, and `rtk git diff --check`.
 - [x] Push Phase 03 query engine checkpoint as `d97b9be`.
+- [x] Add Phase 04 IPC protocol/service-core contract tests.
+- [x] Add `ffinder-ipc` crate with project-owned protocol types and dependency-free codec.
+- [x] Add in-process `ServiceCore` over Phase 03 query engine.
+- [x] Document the Phase 04 IPC protocol contract.
+- [x] Verify focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
+- [ ] Push first Phase 04 IPC/service-core checkpoint.
 
 ## Blockers
 

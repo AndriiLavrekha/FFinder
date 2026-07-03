@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 publish-as-current integration verified locally
+last_milestone: Phase 02 publish-as-current integration pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `edd1b7c` with a narrow load/save in
 
 ## Current Session Result
 
-Added a narrow publish-as-current load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_current_snapshot_generation` exited 1 with missing `publish_current_snapshot_generation`. GREEN/final verification: focused `publish_current_snapshot_generation` exited 0 with 2 tests passed and 45 filtered; full `ffinder-index-store` exited 0 with 47 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::publish_current_snapshot_generation` now composes existing validated generation publish plus current-pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_current_snapshot_segments`. Validation failures leave an existing current pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow publish-as-current load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_current_snapshot_generation` exited 1 with missing `publish_current_snapshot_generation`. GREEN/final verification: focused `publish_current_snapshot_generation` exited 0 with 2 tests passed and 45 filtered; full `ffinder-index-store` exited 0 with 47 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `6794d6f` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::publish_current_snapshot_generation` now composes existing validated generation publish plus current-pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_current_snapshot_segments`. Validation failures leave an existing current pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -259,6 +259,7 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Added `SnapshotStore::publish_current_snapshot_generation` load/save integration.
 - [x] Covered publishing current plus loading exact bytes back and validation failure preserving the old current pointer.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 publish-as-current integration as `6794d6f`.
 
 ## Blockers
 

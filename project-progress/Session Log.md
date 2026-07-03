@@ -616,4 +616,5 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store publish_current_snapshot_generation` exited 1 with missing `publish_current_snapshot_generation`.
 - Implemented `SnapshotStore::publish_current_snapshot_generation` as a thin composition of validated generation publish plus current-pointer publish.
 - GREEN/final verification passed: focused `publish_current_snapshot_generation` passed with 2 tests and 45 filtered; full `ffinder-index-store` passed with 47 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Pushed `6794d6f` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: recovery fallback selection, replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

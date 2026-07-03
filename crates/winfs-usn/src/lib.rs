@@ -14,14 +14,29 @@ pub use volume::{
     DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate, UsnJournalMetadata,
     VolumeCandidateRejection, VolumeDiscoveryError, VolumeHandle, VolumeHandlePath, Win32Operation,
     classify_drive_root, discover_drive_roots, discover_ntfs_candidates, enumerate_usn_data_batch,
-    open_volume_handle, query_usn_journal, query_volume_filesystem,
+    open_volume_handle, query_usn_journal, query_volume_filesystem, read_usn_journal_batch,
 };
 
 const COMMON_HEADER_LEN: usize = 8;
 const ENUM_CONTINUATION_LEN: usize = 8;
+const JOURNAL_READ_NEXT_USN_LEN: usize = 8;
 const V2_HEADER_LEN: usize = 60;
 const V3_HEADER_LEN: usize = 76;
 const DEFAULT_ENUM_OUTPUT_BUFFER_SIZE: usize = 64 * 1024;
+const DEFAULT_JOURNAL_READ_OUTPUT_BUFFER_SIZE: usize = 64 * 1024;
+const DEFAULT_JOURNAL_READ_REASON_MASK: u32 = u32::MAX;
+const USN_REASON_DATA_OVERWRITE: u32 = 0x0000_0001;
+const USN_REASON_DATA_EXTEND: u32 = 0x0000_0002;
+const USN_REASON_DATA_TRUNCATION: u32 = 0x0000_0004;
+const USN_REASON_FILE_CREATE: u32 = 0x0000_0100;
+const USN_REASON_FILE_DELETE: u32 = 0x0000_0200;
+const USN_REASON_RENAME_OLD_NAME: u32 = 0x0000_1000;
+const USN_REASON_RENAME_NEW_NAME: u32 = 0x0000_2000;
+const USN_REASON_BASIC_INFO_CHANGE: u32 = 0x0000_8000;
+const USN_METADATA_REASON_MASK: u32 = USN_REASON_DATA_OVERWRITE
+    | USN_REASON_DATA_EXTEND
+    | USN_REASON_DATA_TRUNCATION
+    | USN_REASON_BASIC_INFO_CHANGE;
 
 /// USN record versions accepted by the current safe parser scaffold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +55,34 @@ pub struct UsnRecord {
     pub reason: u32,
     pub file_attributes: u32,
     pub name: String,
+}
+
+/// Coarse replay-relevant interpretation of USN reason bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsnJournalChangeKind {
+    Create,
+    Delete,
+    RenameOldName,
+    RenameNewName,
+    Metadata,
+    Other,
+}
+
+#[must_use]
+pub const fn classify_usn_journal_change(reason: u32) -> UsnJournalChangeKind {
+    if reason & USN_REASON_RENAME_NEW_NAME != 0 {
+        UsnJournalChangeKind::RenameNewName
+    } else if reason & USN_REASON_RENAME_OLD_NAME != 0 {
+        UsnJournalChangeKind::RenameOldName
+    } else if reason & USN_REASON_FILE_DELETE != 0 {
+        UsnJournalChangeKind::Delete
+    } else if reason & USN_REASON_FILE_CREATE != 0 {
+        UsnJournalChangeKind::Create
+    } else if reason & USN_METADATA_REASON_MASK != 0 {
+        UsnJournalChangeKind::Metadata
+    } else {
+        UsnJournalChangeKind::Other
+    }
 }
 
 /// Validation failures produced while converting a raw USN record buffer.
@@ -126,6 +169,98 @@ pub struct UsnEnumerationBatch {
     pub has_more_data: bool,
 }
 
+/// Input options for one bounded `FSCTL_READ_USN_JOURNAL` batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnJournalReadOptions {
+    pub start_usn: i64,
+    pub reason_mask: u32,
+    pub return_only_on_close: bool,
+    pub timeout: u64,
+    pub bytes_to_wait_for: u64,
+    pub journal_id: u64,
+    pub output_buffer_size: usize,
+}
+
+impl UsnJournalReadOptions {
+    #[must_use]
+    pub fn from_start_usn(journal: &UsnJournalMetadata, start_usn: i64) -> Self {
+        Self {
+            start_usn,
+            reason_mask: DEFAULT_JOURNAL_READ_REASON_MASK,
+            return_only_on_close: false,
+            timeout: 0,
+            bytes_to_wait_for: 0,
+            journal_id: journal.journal_id,
+            output_buffer_size: DEFAULT_JOURNAL_READ_OUTPUT_BUFFER_SIZE,
+        }
+    }
+
+    #[must_use]
+    pub fn continue_from(mut self, next_usn: i64) -> Self {
+        self.start_usn = next_usn;
+        self
+    }
+
+    #[must_use]
+    pub fn with_output_buffer_size(mut self, output_buffer_size: usize) -> Self {
+        self.output_buffer_size = output_buffer_size;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), UsnJournalReadError> {
+        if self.output_buffer_size < JOURNAL_READ_NEXT_USN_LEN {
+            return Err(VolumeDiscoveryError::BufferTooSmall {
+                operation: Win32Operation::ReadUsnJournal,
+                required: JOURNAL_READ_NEXT_USN_LEN,
+                actual: self.output_buffer_size,
+            }
+            .into());
+        }
+
+        Ok(())
+    }
+}
+
+/// Owned output from one `FSCTL_READ_USN_JOURNAL` call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnJournalReadBatch {
+    pub next_usn: i64,
+    pub records: Vec<UsnRecord>,
+}
+
+/// Explicit stop limits for bounded repeated journal reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UsnJournalReadLimits {
+    pub max_batches: usize,
+}
+
+impl UsnJournalReadLimits {
+    #[must_use]
+    pub const fn new(max_batches: usize) -> Self {
+        Self { max_batches }
+    }
+
+    fn validate(self) -> Result<(), UsnJournalReadError> {
+        if self.max_batches == 0 {
+            return Err(UsnJournalReadError::InvalidLimit {
+                name: "max_batches",
+                value: self.max_batches,
+            });
+        }
+
+        Ok(())
+    }
+}
+
+/// Owned output from a bounded repeated journal read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundedUsnJournalRead {
+    pub batches_processed: usize,
+    pub records: Vec<UsnRecord>,
+    pub next_usn: i64,
+    pub limit_reached: bool,
+}
+
 /// Explicit stop limits for a bounded repeated USN enumeration pass.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UsnEnumerationLimits {
@@ -178,7 +313,31 @@ pub enum UsnEnumerationError {
     },
 }
 
+/// Failures while issuing or parsing a USN journal read batch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UsnJournalReadError {
+    Boundary(VolumeDiscoveryError),
+    MalformedResponse {
+        actual: usize,
+        minimum: usize,
+    },
+    MalformedRecord {
+        offset: usize,
+        source: UsnParseError,
+    },
+    InvalidLimit {
+        name: &'static str,
+        value: usize,
+    },
+}
+
 impl From<VolumeDiscoveryError> for UsnEnumerationError {
+    fn from(error: VolumeDiscoveryError) -> Self {
+        Self::Boundary(error)
+    }
+}
+
+impl From<VolumeDiscoveryError> for UsnJournalReadError {
     fn from(error: VolumeDiscoveryError) -> Self {
         Self::Boundary(error)
     }
@@ -189,6 +348,16 @@ impl UsnEnumerationError {
     pub const fn from_win32(code: u32) -> Self {
         Self::Boundary(VolumeDiscoveryError::from_win32(
             Win32Operation::EnumUsnData,
+            code,
+        ))
+    }
+}
+
+impl UsnJournalReadError {
+    #[must_use]
+    pub const fn from_win32(code: u32) -> Self {
+        Self::Boundary(VolumeDiscoveryError::from_win32(
+            Win32Operation::ReadUsnJournal,
             code,
         ))
     }
@@ -234,6 +403,51 @@ where
     })
 }
 
+/// Repeatedly fetch owned USN journal read batches until no progress or limits.
+pub fn collect_usn_journal_read_batches<F>(
+    initial_options: UsnJournalReadOptions,
+    limits: UsnJournalReadLimits,
+    mut fetch_batch: F,
+) -> Result<BoundedUsnJournalRead, UsnJournalReadError>
+where
+    F: FnMut(&UsnJournalReadOptions) -> Result<UsnJournalReadBatch, UsnJournalReadError>,
+{
+    limits.validate()?;
+
+    let mut options = initial_options;
+    let mut records = Vec::new();
+    let mut batches_processed = 0;
+    let mut next_usn = options.start_usn;
+    let mut limit_reached = false;
+
+    while batches_processed < limits.max_batches {
+        let batch = fetch_batch(&options)?;
+        batches_processed += 1;
+        let previous_start = options.start_usn;
+        next_usn = batch.next_usn;
+        let made_progress = next_usn > previous_start;
+        records.extend(batch.records);
+
+        if !made_progress {
+            break;
+        }
+
+        if batches_processed == limits.max_batches {
+            limit_reached = true;
+            break;
+        }
+
+        options = options.continue_from(next_usn);
+    }
+
+    Ok(BoundedUsnJournalRead {
+        batches_processed,
+        records,
+        next_usn,
+        limit_reached,
+    })
+}
+
 /// Walk an owned `FSCTL_ENUM_USN_DATA` response buffer into safe records.
 pub fn parse_usn_enumeration_response(
     bytes: &[u8],
@@ -263,6 +477,32 @@ pub fn parse_usn_enumeration_response(
         records,
         has_more_data,
     })
+}
+
+/// Walk an owned `FSCTL_READ_USN_JOURNAL` response buffer into safe records.
+pub fn parse_usn_journal_read_response(
+    bytes: &[u8],
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    if bytes.len() < JOURNAL_READ_NEXT_USN_LEN {
+        return Err(UsnJournalReadError::MalformedResponse {
+            actual: bytes.len(),
+            minimum: JOURNAL_READ_NEXT_USN_LEN,
+        });
+    }
+
+    let next_usn = read_i64(bytes, 0);
+    let mut offset = JOURNAL_READ_NEXT_USN_LEN;
+    let mut records = Vec::new();
+
+    while offset < bytes.len() {
+        let record = parse_usn_record(&bytes[offset..])
+            .map_err(|source| UsnJournalReadError::MalformedRecord { offset, source })?;
+        let record_len = read_u32(&bytes[offset..], 0) as usize;
+        records.push(record);
+        offset += record_len;
+    }
+
+    Ok(UsnJournalReadBatch { next_usn, records })
 }
 
 /// Parse one USN record byte slice into safe project-owned fields.

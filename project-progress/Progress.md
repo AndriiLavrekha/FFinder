@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 05 replay-core checkpoint pushed
+last_milestone: Phase 05 live journal read boundary verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and li
 
 ## Current Session Result
 
-Implemented, verified, and pushed the first Phase 05 replay-core checkpoint as commit `688cfb1`. RED evidence: focused `ffinder-core-model phase05_journal_replay` failed on missing `CurrentJournalState`, replay start decisions, replay batches/records, `MutableSnapshotModel::with_checkpoint`, and journal replay application; focused `ffinder-ipc service_core_reports_phase05_dirty_volume_freshness_in_status` failed on missing `VolumeFreshness`, `VolumeStatus`, `StatusResponse.volume_statuses`, and `ServiceState::with_volume_statuses`; focused `ffinder-index-store phase05_replay_checkpoint` failed on missing `SnapshotStore::publish_replay_checkpoint`. GREEN/final verification: focused `ffinder-core-model phase05_journal_replay` passed 3 tests; focused `ffinder-ipc` passed 10 transport, 6 protocol, and 5 service-core tests; focused `ffinder-index-store phase05_replay_checkpoint` passed 2 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Implemented and verified the safe live journal read boundary in `crates/winfs-usn`. RED evidence: focused `ffinder-winfs-usn journal_read` failed on missing `UsnJournalReadOptions`, `UsnJournalReadBatch`, parser/collector APIs, `read_usn_journal_batch`, and `Win32Operation::ReadUsnJournal`; focused `classifies_usn_reasons` failed on missing `UsnJournalChangeKind` and `classify_usn_journal_change`. GREEN/final verification: focused `ffinder-winfs-usn` passed with 41 non-ignored tests plus 4 ignored manual/smoke tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 05 with live Windows `FSCTL_READ_USN_JOURNAL` reader integration, starting with safe owned API design and failing tests.
+Commit and push the live journal read boundary, then continue Phase 05 with the service-hosted replay loop.
 
 ## Remaining Work
 
-Phase 05 remaining work after pushed checkpoint `688cfb1` includes live Windows `FSCTL_READ_USN_JOURNAL` reader integration, real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
+Phase 05 remaining work after pushed checkpoint `688cfb1` plus the verified journal-read boundary includes commit/push for the journal-read slice, service-hosted live reader loop, real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
 
 ## Done
 

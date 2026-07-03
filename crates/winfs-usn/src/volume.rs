@@ -1,5 +1,7 @@
 use crate::{
-    UsnEnumerationBatch, UsnEnumerationError, UsnEnumerationOptions, parse_usn_enumeration_response,
+    UsnEnumerationBatch, UsnEnumerationError, UsnEnumerationOptions, UsnJournalReadBatch,
+    UsnJournalReadError, UsnJournalReadOptions, parse_usn_enumeration_response,
+    parse_usn_journal_read_response,
 };
 
 const FILE_SUPPORTS_USN_JOURNAL_FLAG: u32 = 0x0200_0000;
@@ -199,6 +201,7 @@ pub enum Win32Operation {
     OpenVolumeHandle,
     QueryUsnJournal,
     EnumUsnData,
+    ReadUsnJournal,
 }
 
 /// Stable error categories for the Windows filesystem boundary.
@@ -627,6 +630,84 @@ pub fn enumerate_usn_data_batch(
     Err(VolumeDiscoveryError::UnsupportedPlatform.into())
 }
 
+#[cfg(windows)]
+pub fn read_usn_journal_batch(
+    handle: &VolumeHandle,
+    options: &UsnJournalReadOptions,
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    options.validate()?;
+
+    let mut input = sys::ReadUsnJournalDataV0 {
+        start_usn: options.start_usn,
+        reason_mask: options.reason_mask,
+        return_only_on_close: u32::from(options.return_only_on_close),
+        timeout: options.timeout,
+        bytes_to_wait_for: options.bytes_to_wait_for,
+        usn_journal_id: options.journal_id,
+    };
+    let mut output = vec![0_u8; options.output_buffer_size];
+    let mut bytes_returned = 0_u32;
+
+    let ok = {
+        // SAFETY: handle.raw is owned by VolumeHandle and not exposed outside
+        // this module. input is an owned READ_USN_JOURNAL_DATA_V0 value with
+        // documented fields for FSCTL_READ_USN_JOURNAL. output is an owned,
+        // writable byte buffer whose size is passed in bytes. bytes_returned is
+        // writable DWORD storage, and this boundary uses synchronous I/O.
+        unsafe {
+            sys::DeviceIoControl(
+                handle.raw,
+                sys::FSCTL_READ_USN_JOURNAL,
+                std::ptr::addr_of_mut!(input).cast(),
+                std::mem::size_of::<sys::ReadUsnJournalDataV0>() as u32,
+                output.as_mut_ptr().cast(),
+                output.len() as u32,
+                &mut bytes_returned,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+
+    let returned_len = bytes_returned as usize;
+    if returned_len > output.len() {
+        return Err(VolumeDiscoveryError::BufferTooSmall {
+            operation: Win32Operation::ReadUsnJournal,
+            required: returned_len,
+            actual: output.len(),
+        }
+        .into());
+    }
+    output.truncate(returned_len);
+
+    if ok == 0 {
+        let code = {
+            // SAFETY: GetLastError has no preconditions and reads the
+            // thread-local Win32 error from the DeviceIoControl failure above.
+            unsafe { sys::GetLastError() }
+        };
+
+        return match code {
+            sys::ERROR_INSUFFICIENT_BUFFER => Err(VolumeDiscoveryError::BufferTooSmall {
+                operation: Win32Operation::ReadUsnJournal,
+                required: 8,
+                actual: output.len(),
+            }
+            .into()),
+            _ => Err(UsnJournalReadError::from_win32(code)),
+        };
+    }
+
+    parse_usn_journal_read_response(&output)
+}
+
+#[cfg(not(windows))]
+pub fn read_usn_journal_batch(
+    _handle: &VolumeHandle,
+    _options: &UsnJournalReadOptions,
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    Err(VolumeDiscoveryError::UnsupportedPlatform.into())
+}
+
 fn parse_logical_drive_strings(buffer: &[u16]) -> Result<Vec<DriveRoot>, VolumeDiscoveryError> {
     let mut roots = Vec::new();
 
@@ -667,6 +748,7 @@ mod sys {
     pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
     pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     pub const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
+    pub const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
     pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     pub const ERROR_MORE_DATA: u32 = 234;
 
@@ -675,6 +757,16 @@ mod sys {
         pub start_file_reference_number: u64,
         pub low_usn: i64,
         pub high_usn: i64,
+    }
+
+    #[repr(C)]
+    pub struct ReadUsnJournalDataV0 {
+        pub start_usn: i64,
+        pub reason_mask: u32,
+        pub return_only_on_close: u32,
+        pub timeout: u64,
+        pub bytes_to_wait_for: u64,
+        pub usn_journal_id: u64,
     }
 
     #[repr(C)]

@@ -1,6 +1,6 @@
 # Phase 05: Journal Replay and Live Updates
 
-Status: in progress; replay-core and safe journal-read boundary implemented
+Status: in progress; replay-core, safe journal-read boundary, and persisted replay publication implemented
 
 ## Purpose
 
@@ -60,11 +60,12 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - `index-store` exposes replay checkpoint publication that refuses to publish checkpoints ahead of the durable snapshot generation.
 - `winfs-usn` exposes a safe owned `FSCTL_READ_USN_JOURNAL` batch API, bounded collection helper, response parser, and replay-relevant reason-bit classifier.
 - `core-model` exposes an injectable replay cycle that returns dirty, up-to-date, or applied outcomes and only fetches journal batches after checkpoint/current-journal validation.
+- `index-store` exposes a persisted replay publication boundary that decodes current snapshot segments, applies replay through `MutableSnapshotModel`, publishes the replayed current generation, and advances the replay checkpoint only after the target generation is durable. Up-to-date replay publishes only the checkpoint without rewriting the existing generation.
 
 ## Deferred Phase 05 Work
 
 - Long-running service-hosted live journal reader loop using the safe `winfs-usn` batch API.
-- Restart catch-up wired to real persisted segment loading and generation publication.
+- Service-hosted restart catch-up orchestration around the persisted replay publication helper.
 - Directory descendant path-cache invalidation beyond direct parent-key updates.
 - High-change-rate stress tests over the live reader.
 - Dirty-volume state publication from live journal mismatch handling.

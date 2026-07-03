@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 05 replay cycle pushed
+last_milestone: Phase 05 persisted replay publication verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -64,13 +64,15 @@ Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and li
 
 Implemented, verified, and pushed a pure injectable replay cycle in `crates/core-model` as commit `9162553`. RED evidence: focused `ffinder-core-model phase05_replay_cycle` failed on missing `run_journal_replay_cycle` and `JournalReplayCycleOutcome`. GREEN/final verification: focused `ffinder-core-model phase05_replay_cycle` passed 3 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
+Continued Phase 05 with persisted replay publication in `crates/index-store`. Added `SnapshotStore::publish_replayed_current_snapshot_generation`, which decodes the loaded current snapshot segment set, applies a `JournalReplayBatch` through `MutableSnapshotModel`, writes the replayed generation as current, and publishes the replay checkpoint only after the durable generation exists. Up-to-date replay reuses the existing generation path and publishes only the checkpoint. RED evidence: focused `ffinder-index-store phase05_persisted_replay_publishes_generation_before_checkpoint` failed on missing `publish_replayed_current_snapshot_generation`; focused `phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation` failed with `GenerationAlreadyExists` before the no-op branch was restored. GREEN/final verification: focused `ffinder-index-store phase05_persisted_replay` passed 2 tests; full `ffinder-index-store` passed 61 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+
 ## Next Action
 
-Continue Phase 05 with persisted replay/generation publication, starting with focused failing `index-store` tests.
+Continue Phase 05 with dirty-volume state publication from live journal mismatch handling, starting with focused failing tests around the service/replay orchestration boundary.
 
 ## Remaining Work
 
-Phase 05 remaining work after pushed checkpoints `688cfb1`, `192338c`, and `9162553` includes real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
+Phase 05 remaining work after pushed checkpoints `688cfb1`, `192338c`, and `9162553` plus the local persisted replay publication checkpoint includes dirty-volume state publication from live journal mismatch handling, service-hosted live Windows journal reader loop, directory descendant path-cache invalidation beyond direct parent-key updates, and high-change-rate stress tests.
 
 ## Done
 
@@ -347,6 +349,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Phase 03 query parser/search engine MVP implemented, verified, and pushed as `d97b9be`.
 - [x] Phase 04 service and IPC foundation implemented and verified through `ServiceCore`, named-pipe transport, identity capture, explicit pipe security descriptor, bounded dev loop, and stable IPC contracts.
 - [x] Phase 05 replay-core checkpoint implemented, verified, and pushed as `688cfb1`.
+- [x] Phase 05 persisted replay publication implemented and verified locally in `crates/index-store`.
 
 ## Resume Instructions
 

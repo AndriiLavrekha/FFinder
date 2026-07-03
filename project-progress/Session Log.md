@@ -638,3 +638,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - GREEN/final verification passed: focused `select_recovery_snapshot` passed with 3 tests and 49 filtered; full `ffinder-index-store` passed with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Pushed `61744c4` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: WAL replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 05 Persisted Replay Publication
+
+- Continued Phase 05 after pushed checkpoint `9162553` with persisted replay publication in `crates/index-store`.
+- Scope: decode loaded current snapshot segments, apply a `JournalReplayBatch` through `MutableSnapshotModel`, publish the replayed current generation, then publish the replay checkpoint only after the durable generation exists.
+- Added an up-to-date path that reuses the existing generation and publishes only the checkpoint instead of rewriting an existing `generation-<n>` directory.
+- RED evidence: focused `ffinder-index-store phase05_persisted_replay_publishes_generation_before_checkpoint` failed on missing `publish_replayed_current_snapshot_generation`; focused `phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation` failed with `GenerationAlreadyExists` before the no-op branch was restored.
+- GREEN/final verification passed: focused `ffinder-index-store phase05_persisted_replay` passed 2 tests; full `ffinder-index-store` passed 61 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining Phase 05 work: dirty-volume state publication from live mismatch handling, service-hosted live journal reader loop, directory descendant path-cache invalidation, and high-change-rate stress tests.

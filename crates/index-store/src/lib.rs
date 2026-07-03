@@ -6,12 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
     CheckpointDurability, DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey,
-    JournalCheckpoint, JournalReplayApplyResult, SegmentPayloadChecksum, SnapshotGeneration,
-    SnapshotManifest, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
-    SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind,
-    UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
-    decode_snapshot_segment_bytes, plan_update_log_replay, validate_snapshot_manifest_segments,
-    validate_update_log_entries,
+    JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayError,
+    MutableSnapshotModel, SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration,
+    SnapshotManifest, SnapshotManifestSegment, SnapshotManifestSegmentValidationError,
+    SnapshotSchemaVersion, SnapshotSegmentDescriptor, SnapshotSegmentKind,
+    SnapshotSegmentSetDecodeError, SnapshotSegmentSetEncodeError, UpdateLogEntry,
+    UpdateLogEntryClass, UpdateLogEntryKind, UpdateLogReplayPlan, UpdateLogValidationError,
+    UpdateSequenceNumber, VolumeId, VolumeKey, decode_snapshot_segment_bytes,
+    decode_snapshot_segment_set, encode_snapshot_segment_set, plan_update_log_replay,
+    validate_snapshot_manifest_segments, validate_update_log_entries,
 };
 
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
@@ -100,6 +103,76 @@ impl SnapshotStore {
         let published = self.publish_snapshot_generation(manifest, expected_schema, segments)?;
         self.publish_last_known_good_generation_pointer(manifest.generation())?;
         Ok(published)
+    }
+
+    pub fn publish_replayed_current_snapshot_generation(
+        &self,
+        current: &LoadedSnapshotSegments,
+        expected_schema: SnapshotSchemaVersion,
+        replay: &JournalReplayBatch,
+    ) -> Result<PublishedReplaySnapshotGeneration, SnapshotStoreError> {
+        let decoded = decode_snapshot_segment_set(
+            current.segments().iter().map(LoadedSnapshotSegment::bytes),
+            current.generation(),
+            loaded_segment_format_version(current)?,
+        )
+        .map_err(SnapshotStoreError::SnapshotSegmentSetDecode)?;
+
+        let mut model = MutableSnapshotModel::new(
+            current.generation(),
+            decoded.item_rows().to_vec(),
+            decoded.metadata_rows().to_vec(),
+        );
+        let replay_result = model
+            .apply_journal_replay_batch(replay)
+            .map_err(SnapshotStoreError::JournalReplay)?;
+
+        let target_generation = match &replay_result {
+            JournalReplayApplyResult::Applied {
+                target_generation, ..
+            } => *target_generation,
+            JournalReplayApplyResult::UpToDate { .. } => current.generation(),
+        };
+        let snapshot_generation = match &replay_result {
+            JournalReplayApplyResult::Applied { .. } => {
+                let segment_set = encode_snapshot_segment_set(
+                    target_generation,
+                    decoded.format_version(),
+                    model.item_rows(),
+                    decoded.names(),
+                    decoded.volumes(),
+                    model.metadata_rows(),
+                )
+                .map_err(SnapshotStoreError::SnapshotSegmentSetEncode)?;
+                let manifest = replay_manifest_from_loaded_segments(
+                    current,
+                    expected_schema,
+                    target_generation,
+                    decoded.format_version(),
+                    replay.target_checkpoint().clone(),
+                );
+                self.publish_current_snapshot_generation(
+                    &manifest,
+                    expected_schema,
+                    segment_set
+                        .segments()
+                        .iter()
+                        .map(ffinder_core_model::OwnedSnapshotSegmentBytes::bytes),
+                )?
+            }
+            JournalReplayApplyResult::UpToDate { .. } => PublishedSnapshotGeneration {
+                generation: current.generation(),
+                path: current.generation_path().to_path_buf(),
+            },
+        };
+        let checkpoint_file =
+            self.publish_replay_checkpoint(&replay_result, snapshot_generation.generation())?;
+
+        Ok(PublishedReplaySnapshotGeneration {
+            snapshot_generation,
+            checkpoint_file,
+            replay_result,
+        })
     }
 
     pub fn publish_current_generation_pointer(
@@ -855,6 +928,31 @@ impl PublishedCheckpointFile {
     }
 }
 
+/// Result of publishing a journal replay through the durable current snapshot path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishedReplaySnapshotGeneration {
+    snapshot_generation: PublishedSnapshotGeneration,
+    checkpoint_file: PublishedCheckpointFile,
+    replay_result: JournalReplayApplyResult,
+}
+
+impl PublishedReplaySnapshotGeneration {
+    #[must_use]
+    pub const fn snapshot_generation(&self) -> &PublishedSnapshotGeneration {
+        &self.snapshot_generation
+    }
+
+    #[must_use]
+    pub const fn checkpoint_file(&self) -> &PublishedCheckpointFile {
+        &self.checkpoint_file
+    }
+
+    #[must_use]
+    pub const fn replay_result(&self) -> &JournalReplayApplyResult {
+        &self.replay_result
+    }
+}
+
 /// Checkpoint metadata loaded from the current checkpoint file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LoadedCheckpointFile {
@@ -973,6 +1071,9 @@ pub enum SnapshotRecoverySelection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SnapshotStoreError {
     ManifestSegments(SnapshotManifestSegmentValidationError),
+    SnapshotSegmentSetDecode(SnapshotSegmentSetDecodeError),
+    SnapshotSegmentSetEncode(SnapshotSegmentSetEncodeError),
+    JournalReplay(JournalReplayError),
     UpdateLogValidation(UpdateLogValidationError),
     UpdateLogDecode(UpdateLogDecodeError),
     CheckpointFileDecode(CheckpointFileDecodeError),
@@ -2058,6 +2159,47 @@ fn only_component(path: &str) -> Option<Component<'_>> {
     }
 }
 
+fn loaded_segment_format_version(
+    loaded: &LoadedSnapshotSegments,
+) -> Result<SegmentFormatVersion, SnapshotStoreError> {
+    let Some(first) = loaded.segments().first() else {
+        return Err(SnapshotStoreError::SnapshotSegmentSetDecode(
+            SnapshotSegmentSetDecodeError::MissingRequiredSegment(SnapshotSegmentKind::Items),
+        ));
+    };
+    let first = decode_snapshot_segment_bytes(first.bytes()).map_err(|error| {
+        SnapshotStoreError::SnapshotSegmentSetDecode(SnapshotSegmentSetDecodeError::SegmentBytes(
+            error,
+        ))
+    })?;
+    Ok(first.envelope().descriptor().format_version())
+}
+
+fn replay_manifest_from_loaded_segments(
+    loaded: &LoadedSnapshotSegments,
+    expected_schema: SnapshotSchemaVersion,
+    target_generation: SnapshotGeneration,
+    format_version: SegmentFormatVersion,
+    checkpoint: JournalCheckpoint,
+) -> SnapshotManifest {
+    let segments = loaded
+        .segments()
+        .iter()
+        .map(|segment| {
+            SnapshotManifestSegment::new(
+                SnapshotSegmentDescriptor::new(segment.kind(), target_generation, format_version),
+                segment.logical_name(),
+            )
+        })
+        .collect();
+    SnapshotManifest::with_segments(
+        expected_schema,
+        target_generation,
+        segments,
+        vec![checkpoint],
+    )
+}
+
 fn generation_dir_name(generation: SnapshotGeneration) -> String {
     format!("generation-{}", generation.get())
 }
@@ -2332,12 +2474,12 @@ mod tests {
     use ffinder_core_model::{
         DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey, ItemId, ItemKind,
         ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, ItemTimestamps,
-        JournalCheckpoint, JournalReplayApplyResult, NameTable, SegmentFormatVersion,
-        SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
-        SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
-        SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
-        UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
-        encode_snapshot_segment_set,
+        JournalCheckpoint, JournalReplayApplyResult, JournalReplayBatch, JournalReplayRecord,
+        NameTable, SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration,
+        SnapshotManifest, SnapshotManifestSegment, SnapshotManifestSegmentValidationError,
+        SnapshotSchemaVersion, SnapshotSegmentDescriptor, SnapshotSegmentKind, UpdateLogEntry,
+        UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+        VolumeRecord, VolumeTable, decode_snapshot_segment_set, encode_snapshot_segment_set,
     };
 
     use super::{
@@ -4076,6 +4218,159 @@ mod tests {
             }
         );
         assert_eq!(after, before);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_persisted_replay_publishes_generation_before_checkpoint() {
+        let root = unique_test_root("phase05_persisted_replay_generation_before_checkpoint");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            20,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_current_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("initial current publishes");
+        let current = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .expect("current snapshot loads");
+        let starting_checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 900);
+        let target_checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 901);
+        let replay = JournalReplayBatch::new(
+            starting_checkpoint,
+            target_checkpoint.clone(),
+            SnapshotGeneration::new(21),
+            vec![JournalReplayRecord::metadata(
+                900,
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(100)),
+                4096,
+                ItemTimestamps::new(10, 20, 30, 40),
+                0x21,
+            )],
+        );
+
+        let published = store
+            .publish_replayed_current_snapshot_generation(&current, expected_schema, &replay)
+            .expect("replayed snapshot generation publishes");
+        let loaded_after = store
+            .load_current_snapshot_segments(
+                &SnapshotManifest::with_segments(
+                    expected_schema,
+                    SnapshotGeneration::new(21),
+                    manifest
+                        .segments()
+                        .iter()
+                        .map(|segment| {
+                            SnapshotManifestSegment::new(
+                                SnapshotSegmentDescriptor::new(
+                                    segment.descriptor().kind(),
+                                    SnapshotGeneration::new(21),
+                                    segment.descriptor().format_version(),
+                                ),
+                                segment.logical_name(),
+                            )
+                        })
+                        .collect(),
+                    vec![target_checkpoint.clone()],
+                ),
+                expected_schema,
+            )
+            .expect("replayed current loads");
+        let decoded = decode_snapshot_segment_set(
+            loaded_after
+                .segments()
+                .iter()
+                .map(|segment| segment.bytes()),
+            SnapshotGeneration::new(21),
+            SegmentFormatVersion::new(1),
+        )
+        .expect("replayed current decodes");
+        let checkpoint = store
+            .read_checkpoint_file()
+            .expect("checkpoint file reads")
+            .expect("checkpoint file exists");
+
+        assert_eq!(
+            published.snapshot_generation().generation(),
+            SnapshotGeneration::new(21)
+        );
+        assert_eq!(
+            published.checkpoint_file().checkpoint_generation(),
+            SnapshotGeneration::new(21)
+        );
+        assert_eq!(checkpoint.journal_checkpoints(), &[target_checkpoint]);
+        assert_eq!(decoded.metadata_rows()[0].size_bytes(), 4096);
+        assert_eq!(decoded.metadata_rows()[0].attributes(), 0x21);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation() {
+        let root = unique_test_root("phase05_persisted_replay_up_to_date_no_rewrite");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            20,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        let initial = store
+            .publish_current_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("initial current publishes");
+        let current = store
+            .load_current_snapshot_segments(&manifest, expected_schema)
+            .expect("current snapshot loads");
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 900);
+        let replay = JournalReplayBatch::new(
+            checkpoint.clone(),
+            checkpoint.clone(),
+            SnapshotGeneration::new(20),
+            Vec::new(),
+        );
+
+        let published = store
+            .publish_replayed_current_snapshot_generation(&current, expected_schema, &replay)
+            .expect("up-to-date replay publishes checkpoint");
+        let loaded_checkpoint = store
+            .read_checkpoint_file()
+            .expect("checkpoint reads")
+            .expect("checkpoint exists");
+
+        assert_eq!(published.snapshot_generation(), &initial);
+        assert_eq!(
+            published.replay_result(),
+            &JournalReplayApplyResult::UpToDate {
+                checkpoint: checkpoint.clone(),
+            }
+        );
+        assert_eq!(loaded_checkpoint.journal_checkpoints(), &[checkpoint]);
+        assert_eq!(
+            fs::read(initial.path().join("metadata.bin")).expect("metadata still exists"),
+            segments[3]
+        );
 
         remove_test_root(&root);
     }

@@ -320,3 +320,14 @@ updated: 2026-07-03
   - [x] Document captured identity behavior and remaining ACL work.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
   - [x] Push client identity capture checkpoint as `a208f6d`.
+- [x] Complete Phase 04 service and IPC foundation.
+  - [x] Add explicit pipe security descriptor defaults and tests.
+  - [x] Add transport-level status/search/cancel/version/malformed/oversized coverage.
+  - [x] Add dev-mode named-pipe service loop with graceful shutdown.
+  - [x] Update Phase 04 docs and progress exit criteria.
+  - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
+  - [x] Push final Phase 04 checkpoint.
+- [ ] Start Phase 05 journal replay and live updates.
+  - [ ] Add restart catch-up and journal mismatch tests behind the service boundary.
+  - [ ] Add rename/move/delete replay handling through mutable snapshots and persistence.
+  - [ ] Add crash-order tests for replay/checkpoint publication.

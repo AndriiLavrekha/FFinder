@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 pipe identity capture pushed
+last_milestone: Phase 04 IPC foundation complete
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 04 after pushed checkpoint `ffd05f2` with a narrow OS-level client identity capture slice for the Windows named-pipe transport. Scope: prove the server does not trust the envelope-provided SID, capture the connected named-pipe client SID via Windows impersonation/token APIs, and route that captured identity into `ServiceCore`. Deferred beyond this slice: production pipe ACL/security descriptors, service loop lifecycle, multi-client concurrency, dev-mode service runner, and Windows service registration.
+Continuing Phase 04 after pushed checkpoint `d6f7bf5` with final Phase 04 hardening work. Scope: explicit project-owned pipe security descriptor defaults, transport-level request/error coverage, and a dev-mode named-pipe service loop with graceful shutdown around the existing `ServiceCore`. Deferred beyond Phase 04: Windows service-control-manager installation, installer integration, live replay hosting, GUI, and production authorization policy.
 
 ## Current Session Result
 
-Added Phase 04 OS-level named-pipe client SID capture and pushed it as commit `a208f6d`. The Windows named-pipe server now ignores the client-supplied envelope SID, impersonates the connected pipe client, opens the thread token, reads `TokenUser`, converts the SID with `ConvertSidToStringSidW`, reverts impersonation via RAII, and passes the captured SID into `ServiceCore`. Added Windows smoke coverage proving a spoofed envelope SID is not trusted. Updated `docs/implementation-phases/04-ipc-protocol.md` to record captured identity behavior and remaining authorization/ACL work. RED evidence: focused named-pipe transport tests failed because status echoed `S-1-5-21-test` and `S-1-5-21-spoofed`. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 4 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Completed the Phase 04 IPC foundation code/docs checkpoint and pushed it as commit `20c32f1`. The Windows named-pipe boundary now has an explicit project-owned default SDDL security descriptor, validates that descriptor in tests, creates server pipes with `ConvertStringSecurityDescriptorToSecurityDescriptorW`, and maps descriptor conversion failures to `InvalidSecurityDescriptor`. Added a bounded `NamedPipeDevServer::serve_request_count` loop for local service-like hosting and tests. Added transport-level coverage for status, search, version mismatch, cancellation through the dev loop, malformed payload close, and oversized frame close. Updated Phase 04 docs to mark the IPC foundation implemented while keeping SCM installation, production authorization, multi-client worker pools, installer/service-account ACL hardening, and live replay hosting deferred. Final verification before commit: focused `ffinder-ipc` exited 0 with 10 transport tests, 5 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 04 with deliberate pipe ACL defaults/security descriptors or service loop lifecycle around the existing transport.
+Begin Phase 05 journal replay and live updates behind the Phase 04 `ServiceCore`/named-pipe boundary, starting with restart catch-up and journal mismatch handling tests.
 
 ## Remaining Work
 
-The named-pipe identity-capture slice is complete and pushed. Remaining Phase 04 work includes deliberate pipe ACL defaults/security descriptors, authorization decisions based on captured SID, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+Phase 04 IPC foundation is complete through the service-core and named-pipe adapter boundary. Remaining deferred work for later phases includes production Windows service-control-manager hosting, production authorization decisions based on captured SID, multi-client/concurrency worker pools, installer/service-account ACL hardening, and read/write timeout policy beyond the bounded client connection retry. Phase 05 should now add journal replay and live update hosting behind the stable IPC contracts.
 
 ## Done
 
@@ -302,6 +302,13 @@ The named-pipe identity-capture slice is complete and pushed. Remaining Phase 04
 - [x] Document captured identity behavior and remaining ACL/authorization work.
 - [x] Verify identity-capture slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
 - [x] Push named-pipe identity-capture checkpoint as `a208f6d`.
+- [x] Added explicit default named-pipe SDDL security descriptor and Windows server-pipe creation wiring.
+- [x] Added bounded `NamedPipeDevServer` dev-loop hosting for local tests/debugging.
+- [x] Added transport-level Phase 04 coverage for search, version mismatch, cancellation, malformed payloads, and oversized frames.
+- [x] Updated Phase 04 IPC/service docs to record implemented and deferred boundaries.
+- [x] Verified final Phase 04 IPC foundation with focused `ffinder-ipc`, full repo verification, and diff whitespace.
+- [x] Committed final Phase 04 IPC foundation checkpoint as `20c32f1`.
+- [x] Pushed final Phase 04 IPC foundation checkpoint `20c32f1` to origin.
 
 ## Blockers
 
@@ -338,6 +345,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Manual elevated bounded scan smoke verified with representative path resolution above zero.
 - [x] File and directory counts reported by the Phase 01 CLI scan.
 - [x] Phase 03 query parser/search engine MVP implemented, verified, and pushed as `d97b9be`.
+- [x] Phase 04 service and IPC foundation implemented and verified through `ServiceCore`, named-pipe transport, identity capture, explicit pipe security descriptor, bounded dev loop, and stable IPC contracts.
 
 ## Resume Instructions
 

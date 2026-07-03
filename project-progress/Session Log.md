@@ -533,3 +533,18 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
 - Pushed `1cd0626` to `origin/phase00-01-foundation-usn-scaffold`.
 - Next: continue Phase 02 with another explicit persistence boundary such as disk-backed WAL/checkpoint files or a narrow load/save integration point.
+
+## 2026-07-03 Phase 02 Update-Log WAL Kickoff
+
+- Continuing Phase 02 after pushed checkpoint `1cd0626` on `phase00-01-foundation-usn-scaffold`.
+- Scope: add the first narrow disk-backed update-log WAL file boundary in `crates/index-store` at `wal/update-log.ffwal`.
+- Planned TDD: focused failing `ffinder-index-store wal` tests first for missing WAL reads, append/read roundtrip of all current update-log kinds, strict sequence rejection without file mutation, malformed header/version/payload rejection, checksum mismatch rejection, and practical invalid UTF-8 / unknown kind/tag rejection.
+- Deferred: automatic recovery selection/fallback policy, replay application, checkpoint compaction/truncation, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync semantics, and extra Windows API coupling.
+
+## 2026-07-03 Phase 02 Update-Log WAL Result
+
+- Implemented `SnapshotStore::append_update_log_entries` and `SnapshotStore::read_update_log_entries` over `wal/update-log.ffwal`.
+- The WAL uses strict dependency-free records with `FFWAL001` magic, version, payload length, checksum, and payload fields for sequence, snapshot generation, entry kind, item identity, rename target, and checkpoint boundary data.
+- RED evidence: focused `ffinder-index-store wal` exited 1 with missing WAL APIs and structured decode/validation error variants.
+- GREEN/final verification passed: focused `wal` passed with 6 tests and 26 filtered; full `ffinder-index-store` passed with 32 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining caveat: recovery selection/fallback policy, replay application, checkpoint compaction/truncation, service/daemon, live updates, CLI/GUI, serde/new dependencies, and durable flush semantics remain deferred.

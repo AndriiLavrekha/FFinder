@@ -1,13 +1,16 @@
 use std::collections::HashMap;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
-    SnapshotGeneration, SnapshotManifest, SnapshotManifestSegmentValidationError,
-    SnapshotSchemaVersion, SnapshotSegmentKind, decode_snapshot_segment_bytes,
-    validate_snapshot_manifest_segments,
+    FileIdentity, FileKey, JournalCheckpoint, SegmentPayloadChecksum, SnapshotGeneration,
+    SnapshotManifest, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
+    SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind,
+    UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+    decode_snapshot_segment_bytes, validate_snapshot_manifest_segments,
+    validate_update_log_entries,
 };
 
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
@@ -182,6 +185,80 @@ impl SnapshotStore {
             expected_schema,
             GenerationPointerKind::LastKnownGood,
         )
+    }
+
+    pub fn append_update_log_entries(
+        &self,
+        entries: &[UpdateLogEntry],
+    ) -> Result<UpdateLogAppend, SnapshotStoreError> {
+        validate_update_log_entries(entries).map_err(SnapshotStoreError::UpdateLogValidation)?;
+
+        let existing_entries = self.read_update_log_entries()?;
+        let mut combined = existing_entries;
+        combined.extend_from_slice(entries);
+        validate_update_log_entries(&combined).map_err(SnapshotStoreError::UpdateLogValidation)?;
+
+        let path = self.update_log_path();
+        if entries.is_empty() {
+            return Ok(UpdateLogAppend {
+                path,
+                entries_appended: 0,
+                first_sequence: None,
+                last_sequence: None,
+            });
+        }
+
+        let wal_dir = self.root.join("wal");
+        fs::create_dir_all(&wal_dir).map_err(|error| SnapshotStoreError::Io {
+            operation: SnapshotStoreIoOperation::CreateUpdateLogDirectory,
+            kind: error.kind(),
+        })?;
+
+        let mut append_bytes = Vec::new();
+        for entry in entries {
+            append_bytes.extend_from_slice(&encode_update_log_record(entry)?);
+        }
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::OpenUpdateLogAppend,
+                kind: error.kind(),
+            })?;
+        file.write_all(&append_bytes)
+            .map_err(|error| SnapshotStoreError::Io {
+                operation: SnapshotStoreIoOperation::WriteUpdateLog,
+                kind: error.kind(),
+            })?;
+
+        Ok(UpdateLogAppend {
+            path,
+            entries_appended: entries.len(),
+            first_sequence: entries.first().map(UpdateLogEntry::sequence),
+            last_sequence: entries.last().map(UpdateLogEntry::sequence),
+        })
+    }
+
+    pub fn read_update_log_entries(&self) -> Result<Vec<UpdateLogEntry>, SnapshotStoreError> {
+        let path = self.update_log_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(SnapshotStoreError::Io {
+                    operation: SnapshotStoreIoOperation::ReadUpdateLog,
+                    kind: error.kind(),
+                });
+            }
+        };
+
+        decode_update_log_records(&bytes).map_err(SnapshotStoreError::UpdateLogDecode)
+    }
+
+    fn update_log_path(&self) -> PathBuf {
+        self.root.join("wal").join("update-log.ffwal")
     }
 
     fn load_snapshot_segments(
@@ -413,10 +490,43 @@ impl PublishedSnapshotGeneration {
     }
 }
 
+/// Summary of entries appended to the update-log WAL file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpdateLogAppend {
+    path: PathBuf,
+    entries_appended: usize,
+    first_sequence: Option<UpdateSequenceNumber>,
+    last_sequence: Option<UpdateSequenceNumber>,
+}
+
+impl UpdateLogAppend {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub const fn entries_appended(&self) -> usize {
+        self.entries_appended
+    }
+
+    #[must_use]
+    pub const fn first_sequence(&self) -> Option<UpdateSequenceNumber> {
+        self.first_sequence
+    }
+
+    #[must_use]
+    pub const fn last_sequence(&self) -> Option<UpdateSequenceNumber> {
+        self.last_sequence
+    }
+}
+
 /// Filesystem snapshot publishing failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SnapshotStoreError {
     ManifestSegments(SnapshotManifestSegmentValidationError),
+    UpdateLogValidation(UpdateLogValidationError),
+    UpdateLogDecode(UpdateLogDecodeError),
     UnsafeLogicalName {
         kind: SnapshotSegmentKind,
         logical_name: String,
@@ -464,6 +574,82 @@ pub enum SnapshotStoreIoOperation {
     WriteLastKnownGoodGenerationPointer,
     ReplaceLastKnownGoodGenerationPointer,
     ReadLastKnownGoodGenerationPointer,
+    CreateUpdateLogDirectory,
+    ReadUpdateLog,
+    OpenUpdateLogAppend,
+    WriteUpdateLog,
+}
+
+/// Strict parser failures for project-owned update-log WAL records.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateLogDecodeError {
+    RecordHeaderTooShort {
+        offset: usize,
+        expected: usize,
+        actual: usize,
+    },
+    UnsupportedMagic {
+        offset: usize,
+        actual: [u8; 8],
+    },
+    UnsupportedVersion {
+        offset: usize,
+        version: u16,
+    },
+    PayloadLengthTooLarge {
+        offset: usize,
+        length: u64,
+    },
+    TruncatedPayload {
+        offset: usize,
+        expected: u64,
+        actual: usize,
+    },
+    ChecksumMismatch {
+        offset: usize,
+        expected: SegmentPayloadChecksum,
+        actual: SegmentPayloadChecksum,
+    },
+    PayloadTooShort {
+        offset: usize,
+        field: &'static str,
+        expected: usize,
+        actual: usize,
+    },
+    UnknownEntryKind {
+        offset: usize,
+        tag: u8,
+    },
+    InvalidIdentityPresence {
+        offset: usize,
+        tag: u8,
+    },
+    MissingItemIdentity {
+        offset: usize,
+        class: UpdateLogEntryClass,
+    },
+    UnexpectedItemIdentity {
+        offset: usize,
+        class: UpdateLogEntryClass,
+    },
+    UnknownFileKeyTag {
+        offset: usize,
+        tag: u8,
+    },
+    InvalidParentPresence {
+        offset: usize,
+        tag: u8,
+    },
+    InvalidUtf8 {
+        offset: usize,
+        field: &'static str,
+    },
+    TrailingPayloadBytes {
+        offset: usize,
+        expected_end: usize,
+        actual_len: usize,
+    },
+    InvalidSequence(UpdateLogValidationError),
 }
 
 /// Strict parser failures for project-owned generation pointer files.
@@ -475,6 +661,403 @@ pub enum CurrentGenerationPointerParseError {
     InvalidGenerationValue,
     MissingFinalNewline,
     TrailingContent,
+}
+
+const UPDATE_LOG_RECORD_MAGIC: [u8; 8] = *b"FFWAL001";
+const UPDATE_LOG_RECORD_VERSION: u16 = 1;
+const UPDATE_LOG_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+
+const UPDATE_LOG_KIND_UPSERT: u8 = 1;
+const UPDATE_LOG_KIND_TOMBSTONE: u8 = 2;
+const UPDATE_LOG_KIND_RENAME: u8 = 3;
+const UPDATE_LOG_KIND_CHECKPOINT_BOUNDARY: u8 = 4;
+
+const FILE_KEY_TAG_NTFS64: u8 = 1;
+const FILE_KEY_TAG_REFS128: u8 = 2;
+const FILE_KEY_TAG_FILE_ID_128: u8 = 3;
+
+fn encode_update_log_record(entry: &UpdateLogEntry) -> Result<Vec<u8>, SnapshotStoreError> {
+    let payload = encode_update_log_payload(entry)?;
+    let checksum = SegmentPayloadChecksum::from_bytes(&payload);
+    let mut bytes = Vec::with_capacity(UPDATE_LOG_RECORD_HEADER_LEN + payload.len());
+    bytes.extend_from_slice(&UPDATE_LOG_RECORD_MAGIC);
+    bytes.extend_from_slice(&UPDATE_LOG_RECORD_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&checksum.get().to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
+}
+
+fn encode_update_log_payload(entry: &UpdateLogEntry) -> Result<Vec<u8>, SnapshotStoreError> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&entry.sequence().get().to_le_bytes());
+    payload.extend_from_slice(&entry.snapshot_generation().get().to_le_bytes());
+
+    match entry.kind() {
+        UpdateLogEntryKind::Upsert => {
+            payload.push(UPDATE_LOG_KIND_UPSERT);
+            encode_item_identity(&mut payload, entry, UpdateLogEntryClass::Upsert)?;
+        }
+        UpdateLogEntryKind::Tombstone => {
+            payload.push(UPDATE_LOG_KIND_TOMBSTONE);
+            encode_item_identity(&mut payload, entry, UpdateLogEntryClass::Tombstone)?;
+        }
+        UpdateLogEntryKind::Rename {
+            new_parent_file_key,
+            new_name,
+        } => {
+            payload.push(UPDATE_LOG_KIND_RENAME);
+            encode_item_identity(&mut payload, entry, UpdateLogEntryClass::Rename)?;
+            encode_optional_file_key(&mut payload, *new_parent_file_key);
+            encode_string(&mut payload, new_name);
+        }
+        UpdateLogEntryKind::CheckpointBoundary { checkpoint } => {
+            payload.push(UPDATE_LOG_KIND_CHECKPOINT_BOUNDARY);
+            payload.push(0);
+            encode_string(&mut payload, checkpoint.volume_key().as_str());
+            payload.extend_from_slice(&checkpoint.journal_id().to_le_bytes());
+            payload.extend_from_slice(&checkpoint.next_usn().to_le_bytes());
+        }
+    }
+
+    Ok(payload)
+}
+
+fn encode_item_identity(
+    payload: &mut Vec<u8>,
+    entry: &UpdateLogEntry,
+    class: UpdateLogEntryClass,
+) -> Result<(), SnapshotStoreError> {
+    let identity = entry
+        .item_identity()
+        .ok_or(SnapshotStoreError::UpdateLogDecode(
+            UpdateLogDecodeError::MissingItemIdentity { offset: 0, class },
+        ))?;
+    payload.push(1);
+    payload.extend_from_slice(&identity.volume_id().get().to_le_bytes());
+    encode_file_key(payload, identity.file_key());
+    Ok(())
+}
+
+fn encode_optional_file_key(payload: &mut Vec<u8>, file_key: Option<FileKey>) {
+    match file_key {
+        Some(file_key) => {
+            payload.push(1);
+            encode_file_key(payload, file_key);
+        }
+        None => payload.push(0),
+    }
+}
+
+fn encode_file_key(payload: &mut Vec<u8>, file_key: FileKey) {
+    match file_key {
+        FileKey::Ntfs64(value) => {
+            payload.push(FILE_KEY_TAG_NTFS64);
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+        FileKey::Refs128(value) => {
+            payload.push(FILE_KEY_TAG_REFS128);
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+        FileKey::FileId128(value) => {
+            payload.push(FILE_KEY_TAG_FILE_ID_128);
+            payload.extend_from_slice(&value);
+        }
+    }
+}
+
+fn encode_string(payload: &mut Vec<u8>, value: &str) {
+    payload.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    payload.extend_from_slice(value.as_bytes());
+}
+
+fn decode_update_log_records(bytes: &[u8]) -> Result<Vec<UpdateLogEntry>, UpdateLogDecodeError> {
+    let mut entries = Vec::new();
+    let mut offset = 0;
+
+    while offset < bytes.len() {
+        let remaining = bytes.len() - offset;
+        if remaining < UPDATE_LOG_RECORD_HEADER_LEN {
+            return Err(UpdateLogDecodeError::RecordHeaderTooShort {
+                offset,
+                expected: UPDATE_LOG_RECORD_HEADER_LEN,
+                actual: remaining,
+            });
+        }
+
+        let mut magic = [0_u8; 8];
+        magic.copy_from_slice(&bytes[offset..offset + 8]);
+        if magic != UPDATE_LOG_RECORD_MAGIC {
+            return Err(UpdateLogDecodeError::UnsupportedMagic {
+                offset,
+                actual: magic,
+            });
+        }
+
+        let version = u16::from_le_bytes(
+            bytes[offset + 8..offset + 10]
+                .try_into()
+                .expect("fixed WAL header range"),
+        );
+        if version != UPDATE_LOG_RECORD_VERSION {
+            return Err(UpdateLogDecodeError::UnsupportedVersion { offset, version });
+        }
+
+        let payload_len = u64::from_le_bytes(
+            bytes[offset + 10..offset + 18]
+                .try_into()
+                .expect("fixed WAL header range"),
+        );
+        let checksum = u64::from_le_bytes(
+            bytes[offset + 18..offset + 26]
+                .try_into()
+                .expect("fixed WAL header range"),
+        );
+        let payload_len_usize = usize::try_from(payload_len).map_err(|_| {
+            UpdateLogDecodeError::PayloadLengthTooLarge {
+                offset,
+                length: payload_len,
+            }
+        })?;
+        let payload_start = offset + UPDATE_LOG_RECORD_HEADER_LEN;
+        let payload_end = payload_start.checked_add(payload_len_usize).ok_or(
+            UpdateLogDecodeError::PayloadLengthTooLarge {
+                offset,
+                length: payload_len,
+            },
+        )?;
+        if payload_end > bytes.len() {
+            return Err(UpdateLogDecodeError::TruncatedPayload {
+                offset,
+                expected: payload_len,
+                actual: bytes.len() - payload_start,
+            });
+        }
+
+        let payload = &bytes[payload_start..payload_end];
+        let expected = SegmentPayloadChecksum::new(checksum);
+        let actual = SegmentPayloadChecksum::from_bytes(payload);
+        if expected != actual {
+            return Err(UpdateLogDecodeError::ChecksumMismatch {
+                offset,
+                expected,
+                actual,
+            });
+        }
+
+        entries.push(decode_update_log_payload(offset, payload)?);
+        offset = payload_end;
+    }
+
+    validate_update_log_entries(&entries).map_err(UpdateLogDecodeError::InvalidSequence)?;
+
+    Ok(entries)
+}
+
+fn decode_update_log_payload(
+    offset: usize,
+    payload: &[u8],
+) -> Result<UpdateLogEntry, UpdateLogDecodeError> {
+    let mut reader = UpdateLogPayloadReader::new(offset, payload);
+    let sequence = UpdateSequenceNumber::new(reader.read_u64("sequence")?);
+    let snapshot_generation = SnapshotGeneration::new(reader.read_u64("snapshot_generation")?);
+    let kind_tag = reader.read_u8("kind")?;
+    let item_identity = reader.read_optional_identity()?;
+
+    let entry = match kind_tag {
+        UPDATE_LOG_KIND_UPSERT => {
+            let identity =
+                require_item_identity(offset, UpdateLogEntryClass::Upsert, item_identity)?;
+            UpdateLogEntry::upsert(sequence, snapshot_generation, identity)
+        }
+        UPDATE_LOG_KIND_TOMBSTONE => {
+            let identity =
+                require_item_identity(offset, UpdateLogEntryClass::Tombstone, item_identity)?;
+            UpdateLogEntry::tombstone(sequence, snapshot_generation, identity)
+        }
+        UPDATE_LOG_KIND_RENAME => {
+            let identity =
+                require_item_identity(offset, UpdateLogEntryClass::Rename, item_identity)?;
+            let new_parent_file_key = reader.read_optional_file_key("rename.parent_presence")?;
+            let new_name = reader.read_string("rename.new_name")?;
+            UpdateLogEntry::rename(
+                sequence,
+                snapshot_generation,
+                identity,
+                new_parent_file_key,
+                new_name,
+            )
+        }
+        UPDATE_LOG_KIND_CHECKPOINT_BOUNDARY => {
+            if item_identity.is_some() {
+                return Err(UpdateLogDecodeError::UnexpectedItemIdentity {
+                    offset,
+                    class: UpdateLogEntryClass::CheckpointBoundary,
+                });
+            }
+            let volume_key = reader.read_string("checkpoint.volume_key")?;
+            let journal_id = reader.read_u64("checkpoint.journal_id")?;
+            let next_usn = reader.read_i64("checkpoint.next_usn")?;
+            UpdateLogEntry::checkpoint_boundary(
+                sequence,
+                snapshot_generation,
+                JournalCheckpoint::new(VolumeKey::new(volume_key), journal_id, next_usn),
+            )
+        }
+        tag => return Err(UpdateLogDecodeError::UnknownEntryKind { offset, tag }),
+    };
+
+    reader.finish()?;
+    Ok(entry)
+}
+
+fn require_item_identity(
+    offset: usize,
+    class: UpdateLogEntryClass,
+    identity: Option<FileIdentity>,
+) -> Result<FileIdentity, UpdateLogDecodeError> {
+    identity.ok_or(UpdateLogDecodeError::MissingItemIdentity { offset, class })
+}
+
+struct UpdateLogPayloadReader<'a> {
+    offset: usize,
+    bytes: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> UpdateLogPayloadReader<'a> {
+    const fn new(offset: usize, bytes: &'a [u8]) -> Self {
+        Self {
+            offset,
+            bytes,
+            cursor: 0,
+        }
+    }
+
+    fn finish(self) -> Result<(), UpdateLogDecodeError> {
+        if self.cursor == self.bytes.len() {
+            Ok(())
+        } else {
+            Err(UpdateLogDecodeError::TrailingPayloadBytes {
+                offset: self.offset,
+                expected_end: self.cursor,
+                actual_len: self.bytes.len(),
+            })
+        }
+    }
+
+    fn read_u8(&mut self, field: &'static str) -> Result<u8, UpdateLogDecodeError> {
+        Ok(self.read_exact(field, 1)?[0])
+    }
+
+    fn read_u32(&mut self, field: &'static str) -> Result<u32, UpdateLogDecodeError> {
+        Ok(u32::from_le_bytes(
+            self.read_exact(field, 4)?
+                .try_into()
+                .expect("fixed u32 field length"),
+        ))
+    }
+
+    fn read_u64(&mut self, field: &'static str) -> Result<u64, UpdateLogDecodeError> {
+        Ok(u64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed u64 field length"),
+        ))
+    }
+
+    fn read_i64(&mut self, field: &'static str) -> Result<i64, UpdateLogDecodeError> {
+        Ok(i64::from_le_bytes(
+            self.read_exact(field, 8)?
+                .try_into()
+                .expect("fixed i64 field length"),
+        ))
+    }
+
+    fn read_string(&mut self, field: &'static str) -> Result<String, UpdateLogDecodeError> {
+        let len = self.read_u32(field)? as usize;
+        let bytes = self.read_exact(field, len)?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| UpdateLogDecodeError::InvalidUtf8 {
+            offset: self.offset,
+            field,
+        })
+    }
+
+    fn read_optional_identity(&mut self) -> Result<Option<FileIdentity>, UpdateLogDecodeError> {
+        match self.read_u8("identity_presence")? {
+            0 => Ok(None),
+            1 => {
+                let volume_id = VolumeId::new(self.read_u32("identity.volume_id")?);
+                let file_key = self.read_file_key("identity.file_key")?;
+                Ok(Some(FileIdentity::new(volume_id, file_key)))
+            }
+            tag => Err(UpdateLogDecodeError::InvalidIdentityPresence {
+                offset: self.offset,
+                tag,
+            }),
+        }
+    }
+
+    fn read_optional_file_key(
+        &mut self,
+        field: &'static str,
+    ) -> Result<Option<FileKey>, UpdateLogDecodeError> {
+        match self.read_u8(field)? {
+            0 => Ok(None),
+            1 => Ok(Some(self.read_file_key(field)?)),
+            tag => Err(UpdateLogDecodeError::InvalidParentPresence {
+                offset: self.offset,
+                tag,
+            }),
+        }
+    }
+
+    fn read_file_key(&mut self, field: &'static str) -> Result<FileKey, UpdateLogDecodeError> {
+        match self.read_u8(field)? {
+            FILE_KEY_TAG_NTFS64 => Ok(FileKey::Ntfs64(self.read_u64(field)?)),
+            FILE_KEY_TAG_REFS128 => {
+                let mut bytes = [0_u8; 16];
+                bytes.copy_from_slice(self.read_exact(field, 16)?);
+                Ok(FileKey::Refs128(u128::from_le_bytes(bytes)))
+            }
+            FILE_KEY_TAG_FILE_ID_128 => {
+                let mut bytes = [0_u8; 16];
+                bytes.copy_from_slice(self.read_exact(field, 16)?);
+                Ok(FileKey::FileId128(bytes))
+            }
+            tag => Err(UpdateLogDecodeError::UnknownFileKeyTag {
+                offset: self.offset,
+                tag,
+            }),
+        }
+    }
+
+    fn read_exact(
+        &mut self,
+        field: &'static str,
+        len: usize,
+    ) -> Result<&'a [u8], UpdateLogDecodeError> {
+        let end = self
+            .cursor
+            .checked_add(len)
+            .ok_or(UpdateLogDecodeError::PayloadTooShort {
+                offset: self.offset,
+                field,
+                expected: len,
+                actual: self.bytes.len().saturating_sub(self.cursor),
+            })?;
+        if end > self.bytes.len() {
+            return Err(UpdateLogDecodeError::PayloadTooShort {
+                offset: self.offset,
+                field,
+                expected: len,
+                actual: self.bytes.len().saturating_sub(self.cursor),
+            });
+        }
+        let bytes = &self.bytes[self.cursor..end];
+        self.cursor = end;
+        Ok(bytes)
+    }
 }
 
 fn validate_logical_name(
@@ -753,13 +1336,16 @@ mod tests {
 
     use ffinder_core_model::{
         FileIdentity, FileKey, ItemId, ItemKind, ItemLifecycle, ItemMetadata, ItemMetadataInput,
-        ItemRecord, NameTable, SegmentFormatVersion, SnapshotGeneration, SnapshotManifest,
-        SnapshotManifestSegment, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
-        SnapshotSegmentDescriptor, SnapshotSegmentKind, VolumeKey, VolumeRecord, VolumeTable,
-        encode_snapshot_segment_set,
+        ItemRecord, JournalCheckpoint, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
+        SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
+        SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
+        SnapshotSegmentKind, UpdateLogEntry, UpdateLogValidationError, UpdateSequenceNumber,
+        VolumeId, VolumeKey, VolumeRecord, VolumeTable, encode_snapshot_segment_set,
     };
 
-    use super::{CurrentGenerationPointerParseError, SnapshotStore, SnapshotStoreError};
+    use super::{
+        CurrentGenerationPointerParseError, SnapshotStore, SnapshotStoreError, UpdateLogDecodeError,
+    };
 
     #[test]
     fn publishes_valid_manifest_segments_to_generation_directory_with_exact_bytes() {
@@ -1775,6 +2361,319 @@ mod tests {
         );
 
         remove_test_root(&root);
+    }
+
+    #[test]
+    fn wal_missing_file_reads_as_empty() {
+        let root = unique_test_root("wal_missing_file_reads_as_empty");
+        let store = SnapshotStore::new(&root);
+
+        let entries = store.read_update_log_entries().expect("missing WAL reads");
+
+        assert_eq!(entries, Vec::<UpdateLogEntry>::new());
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn wal_appends_and_reads_all_entry_kinds_in_sequence() {
+        let root = unique_test_root("wal_appends_and_reads_all_entry_kinds");
+        let store = SnapshotStore::new(&root);
+        let entries = all_update_log_entry_kinds();
+
+        let append = store
+            .append_update_log_entries(&entries)
+            .expect("WAL append succeeds");
+        let read_back = store
+            .read_update_log_entries()
+            .expect("WAL entries read back");
+
+        assert_eq!(append.entries_appended(), 4);
+        assert_eq!(append.first_sequence(), Some(UpdateSequenceNumber::new(1)));
+        assert_eq!(append.last_sequence(), Some(UpdateSequenceNumber::new(4)));
+        assert_eq!(append.path(), wal_path(&root).as_path());
+        assert_eq!(read_back, entries);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn wal_rejects_non_increasing_append_without_changing_file_bytes() {
+        let root = unique_test_root("wal_rejects_non_increasing_append");
+        let store = SnapshotStore::new(&root);
+        let first = vec![UpdateLogEntry::upsert(
+            UpdateSequenceNumber::new(10),
+            SnapshotGeneration::new(7),
+            FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(10)),
+        )];
+        store
+            .append_update_log_entries(&first)
+            .expect("initial append succeeds");
+        let before = fs::read(wal_path(&root)).expect("WAL bytes read before failed append");
+
+        let err = store
+            .append_update_log_entries(&[UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(10),
+                SnapshotGeneration::new(7),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(11)),
+            )])
+            .unwrap_err();
+        let after = fs::read(wal_path(&root)).expect("WAL bytes read after failed append");
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UpdateLogValidation(
+                UpdateLogValidationError::NonIncreasingSequence {
+                    previous: UpdateSequenceNumber::new(10),
+                    current: UpdateSequenceNumber::new(10),
+                }
+            )
+        );
+        assert_eq!(after, before);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn wal_decode_rejects_truncated_bad_magic_and_bad_version_records() {
+        let cases = [
+            (
+                "wal_decode_rejects_truncated_header",
+                b"FFW".to_vec(),
+                UpdateLogDecodeError::RecordHeaderTooShort {
+                    offset: 0,
+                    expected: TEST_WAL_RECORD_HEADER_LEN,
+                    actual: 3,
+                },
+            ),
+            (
+                "wal_decode_rejects_bad_magic",
+                test_wal_record_with_header(*b"BADWAL!!", 1, &[]),
+                UpdateLogDecodeError::UnsupportedMagic {
+                    offset: 0,
+                    actual: *b"BADWAL!!",
+                },
+            ),
+            (
+                "wal_decode_rejects_bad_version",
+                test_wal_record_with_header(TEST_WAL_MAGIC, 2, &[]),
+                UpdateLogDecodeError::UnsupportedVersion {
+                    offset: 0,
+                    version: 2,
+                },
+            ),
+            (
+                "wal_decode_rejects_truncated_payload",
+                test_wal_header(
+                    TEST_WAL_MAGIC,
+                    1,
+                    4,
+                    SegmentPayloadChecksum::from_bytes(&[]),
+                ),
+                UpdateLogDecodeError::TruncatedPayload {
+                    offset: 0,
+                    expected: 4,
+                    actual: 0,
+                },
+            ),
+        ];
+
+        for (test_name, bytes, expected) in cases {
+            let root = unique_test_root(test_name);
+            write_wal_bytes(&root, &bytes);
+            let store = SnapshotStore::new(&root);
+
+            let err = store.read_update_log_entries().unwrap_err();
+
+            assert_eq!(err, SnapshotStoreError::UpdateLogDecode(expected));
+            remove_test_root(&root);
+        }
+    }
+
+    #[test]
+    fn wal_decode_rejects_checksum_mismatch() {
+        let root = unique_test_root("wal_decode_rejects_checksum_mismatch");
+        let payload = test_upsert_payload(1);
+        let mut bytes = test_wal_header(
+            TEST_WAL_MAGIC,
+            1,
+            payload.len() as u64,
+            SegmentPayloadChecksum::new(SegmentPayloadChecksum::from_bytes(&payload).get() ^ 1),
+        );
+        bytes.extend_from_slice(&payload);
+        write_wal_bytes(&root, &bytes);
+        let store = SnapshotStore::new(&root);
+
+        let err = store.read_update_log_entries().unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UpdateLogDecode(UpdateLogDecodeError::ChecksumMismatch {
+                offset: 0,
+                expected: SegmentPayloadChecksum::new(
+                    SegmentPayloadChecksum::from_bytes(&payload).get() ^ 1
+                ),
+                actual: SegmentPayloadChecksum::from_bytes(&payload),
+            })
+        );
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn wal_decode_rejects_invalid_utf8_unknown_kind_and_unknown_file_key_tag() {
+        let cases = [
+            (
+                "wal_decode_rejects_unknown_kind",
+                {
+                    let mut payload = test_upsert_payload(1);
+                    payload[16] = 99;
+                    test_wal_record_with_header(TEST_WAL_MAGIC, 1, &payload)
+                },
+                UpdateLogDecodeError::UnknownEntryKind { offset: 0, tag: 99 },
+            ),
+            (
+                "wal_decode_rejects_unknown_file_key_tag",
+                {
+                    let mut payload = test_upsert_payload(1);
+                    payload[22] = 99;
+                    test_wal_record_with_header(TEST_WAL_MAGIC, 1, &payload)
+                },
+                UpdateLogDecodeError::UnknownFileKeyTag { offset: 0, tag: 99 },
+            ),
+            (
+                "wal_decode_rejects_invalid_utf8",
+                test_wal_record_with_header(TEST_WAL_MAGIC, 1, &test_rename_payload_invalid_utf8()),
+                UpdateLogDecodeError::InvalidUtf8 {
+                    offset: 0,
+                    field: "rename.new_name",
+                },
+            ),
+        ];
+
+        for (test_name, bytes, expected) in cases {
+            let root = unique_test_root(test_name);
+            write_wal_bytes(&root, &bytes);
+            let store = SnapshotStore::new(&root);
+
+            let err = store.read_update_log_entries().unwrap_err();
+
+            assert_eq!(err, SnapshotStoreError::UpdateLogDecode(expected));
+            remove_test_root(&root);
+        }
+    }
+
+    const TEST_WAL_MAGIC: [u8; 8] = *b"FFWAL001";
+    const TEST_WAL_RECORD_HEADER_LEN: usize = 8 + 2 + 8 + 8;
+
+    fn all_update_log_entry_kinds() -> Vec<UpdateLogEntry> {
+        vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(10),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(10),
+                FileIdentity::new(VolumeId::new(2), FileKey::Refs128(0x1234_5678_90ab_cdef)),
+            ),
+            UpdateLogEntry::rename(
+                UpdateSequenceNumber::new(3),
+                SnapshotGeneration::new(10),
+                FileIdentity::new(VolumeId::new(3), FileKey::FileId128([3; 16])),
+                Some(FileKey::Ntfs64(5)),
+                "renamed.txt",
+            ),
+            UpdateLogEntry::checkpoint_boundary(
+                UpdateSequenceNumber::new(4),
+                SnapshotGeneration::new(10),
+                JournalCheckpoint::new(VolumeKey::new("fixture-volume"), 77, 12_345),
+            ),
+        ]
+    }
+
+    fn wal_path(root: &Path) -> PathBuf {
+        root.join("wal").join("update-log.ffwal")
+    }
+
+    fn write_wal_bytes(root: &Path, bytes: &[u8]) {
+        let wal_dir = root.join("wal");
+        fs::create_dir_all(&wal_dir).expect("WAL directory exists");
+        fs::write(wal_dir.join("update-log.ffwal"), bytes).expect("WAL bytes write");
+    }
+
+    fn test_wal_record_with_header(magic: [u8; 8], version: u16, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = test_wal_header(
+            magic,
+            version,
+            payload.len() as u64,
+            SegmentPayloadChecksum::from_bytes(payload),
+        );
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn test_wal_header(
+        magic: [u8; 8],
+        version: u16,
+        payload_len: u64,
+        checksum: SegmentPayloadChecksum,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(TEST_WAL_RECORD_HEADER_LEN);
+        bytes.extend_from_slice(&magic);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&payload_len.to_le_bytes());
+        bytes.extend_from_slice(&checksum.get().to_le_bytes());
+        bytes
+    }
+
+    fn test_upsert_payload(sequence: u64) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&sequence.to_le_bytes());
+        payload.extend_from_slice(&SnapshotGeneration::new(10).get().to_le_bytes());
+        payload.push(1);
+        encode_test_identity(
+            &mut payload,
+            FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+        );
+        payload
+    }
+
+    fn test_rename_payload_invalid_utf8() -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1_u64.to_le_bytes());
+        payload.extend_from_slice(&SnapshotGeneration::new(10).get().to_le_bytes());
+        payload.push(3);
+        encode_test_identity(
+            &mut payload,
+            FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(42)),
+        );
+        payload.push(0);
+        payload.extend_from_slice(&1_u32.to_le_bytes());
+        payload.push(0xff);
+        payload
+    }
+
+    fn encode_test_identity(payload: &mut Vec<u8>, identity: FileIdentity) {
+        payload.push(1);
+        payload.extend_from_slice(&identity.volume_id().get().to_le_bytes());
+        encode_test_file_key(payload, identity.file_key());
+    }
+
+    fn encode_test_file_key(payload: &mut Vec<u8>, file_key: FileKey) {
+        match file_key {
+            FileKey::Ntfs64(value) => {
+                payload.push(1);
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FileKey::Refs128(value) => {
+                payload.push(2);
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            FileKey::FileId128(value) => {
+                payload.push(3);
+                payload.extend_from_slice(&value);
+            }
+        }
     }
 
     fn fixture_manifest_and_segments(

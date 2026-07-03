@@ -224,4 +224,10 @@ updated: 2026-07-03
     - [x] Commit locally as `1cd0626`.
     - [x] Controller rerun focused LKG load tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push Phase 02 LKG segment loading boundary to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Continue Phase 02 with disk-backed WAL/checkpoint files or another narrow load/save integration boundary.
+  - [x] Continue Phase 02 with a narrow disk-backed update-log WAL file boundary.
+    - [x] Add focused failing `ffinder-index-store wal` tests before production code.
+    - [x] Implement `SnapshotStore` append/read APIs over `wal/update-log.ffwal`.
+    - [x] Encode/decode all current update-log entry kinds with strict malformed-byte errors.
+    - [x] Validate appended entries plus existing WAL sequence before writing.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Commit locally without pushing.

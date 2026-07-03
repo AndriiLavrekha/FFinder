@@ -525,3 +525,11 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store load_last_known_good` exited 1 with missing `load_last_known_good_snapshot_segments` and `LastKnownGoodGenerationMismatch`.
 - GREEN/final verification passed: focused `load_last_known_good` passed with 6 tests and 20 filtered; full `ffinder-index-store` passed with 26 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Remaining caveat: automatic fallback/recovery selection, WAL/checkpoint files, mutable replay, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 02 LKG Snapshot Segment Loading Controller Checkpoint
+
+- Controller reran focused tests after commit `1cd0626`: `ffinder-index-store load_last_known_good` passed with 6 tests and 20 filtered.
+- Controller reran full `ffinder-index-store`: 26 tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `1cd0626` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as disk-backed WAL/checkpoint files or a narrow load/save integration point.

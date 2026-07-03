@@ -221,4 +221,7 @@ updated: 2026-07-03
     - [x] Return owned segment bytes in deterministic manifest order with generation/path metadata.
     - [x] Distinguish LKG pointer mismatch/read/parse paths from current-pointer load errors.
     - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-    - [x] Commit locally without pushing.
+    - [x] Commit locally as `1cd0626`.
+    - [x] Controller rerun focused LKG load tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push Phase 02 LKG segment loading boundary to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Continue Phase 02 with disk-backed WAL/checkpoint files or another narrow load/save integration boundary.

@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `58c8f65` with a narrow filesystem-b
 
 ## Current Session Result
 
-Added the filesystem-backed LKG snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_last_known_good` exited 1 with missing `load_last_known_good_snapshot_segments` and `LastKnownGoodGenerationMismatch`. GREEN/final verification: focused `load_last_known_good` exited 0 with 6 tests passed and 20 filtered; full `ffinder-index-store` exited 0 with 26 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. The API reads `snapshots/last-known-good`, requires it to match `manifest.generation()`, loads exact `snapshots/generation-<n>/<logical_name>` files in deterministic manifest order, validates the owned bytes with `validate_snapshot_manifest_segments`, and returns existing `LoadedSnapshotSegments` / `LoadedSnapshotSegment` values. WAL/checkpoint files, mutable replay, automatic fallback policy/recovery selection, service/daemon, live updates, CLI/GUI, extra Windows API coupling, serde/new dependencies, and fsync/durable flushing remain deferred.
+Added the filesystem-backed LKG snapshot segment loading boundary with TDD. RED: focused `ffinder-index-store load_last_known_good` exited 1 with missing `load_last_known_good_snapshot_segments` and `LastKnownGoodGenerationMismatch`. GREEN/final verification: focused `load_last_known_good` exited 0 with 6 tests passed and 20 filtered; full `ffinder-index-store` exited 0 with 26 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Controller verification after commit `1cd0626` passed with the same focused/full checks, and `1cd0626` is pushed to `origin/phase00-01-foundation-usn-scaffold`. The API reads `snapshots/last-known-good`, requires it to match `manifest.generation()`, loads exact `snapshots/generation-<n>/<logical_name>` files in deterministic manifest order, validates the owned bytes with `validate_snapshot_manifest_segments`, and returns existing `LoadedSnapshotSegments` / `LoadedSnapshotSegment` values. WAL/checkpoint files, mutable replay, automatic fallback policy/recovery selection, service/daemon, live updates, CLI/GUI, extra Windows API coupling, serde/new dependencies, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -238,6 +238,8 @@ Phase 02 persistence work remains: disk-backed WAL/checkpoint files, crash-order
 - [x] Added filesystem-backed `SnapshotStore::load_last_known_good_snapshot_segments`.
 - [x] Covered deterministic LKG segment byte loading, LKG pointer/manifest mismatch, missing generation directory, missing segment file, corrupt loaded bytes, and unsafe logical names.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Controller reran focused LKG load tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 LKG segment loading boundary as `1cd0626`.
 
 ## Blockers
 

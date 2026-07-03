@@ -265,3 +265,9 @@ updated: 2026-07-03
     - [x] Prove validation failure leaves an existing current pointer unchanged.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push publish-as-current integration as `6794d6f`.
+  - [x] Continue Phase 02 with a narrow publish-as-last-known-good load/save integration boundary.
+    - [x] Add focused failing `ffinder-index-store publish_last_known_good_snapshot_generation` tests before production code.
+    - [x] Implement `SnapshotStore::publish_last_known_good_snapshot_generation`.
+    - [x] Prove the saved generation advances `snapshots/last-known-good` and loads back exact bytes.
+    - [x] Prove validation failure leaves an existing LKG pointer unchanged.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.

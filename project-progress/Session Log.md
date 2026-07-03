@@ -618,3 +618,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - GREEN/final verification passed: focused `publish_current_snapshot_generation` passed with 2 tests and 45 filtered; full `ffinder-index-store` passed with 47 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Pushed `6794d6f` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: recovery fallback selection, replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 02 Publish-As-Last-Known-Good Integration
+
+- Continued Phase 02 after pushed checkpoint `28392f8` with a narrow LKG load/save integration boundary in `crates/index-store`.
+- Scope: publish a validated snapshot generation and advance `snapshots/last-known-good` through one API, then load it back through the existing LKG loader.
+- RED evidence: focused `ffinder-index-store publish_last_known_good_snapshot_generation` exited 1 with missing `publish_last_known_good_snapshot_generation`.
+- Implemented `SnapshotStore::publish_last_known_good_snapshot_generation` as a thin composition of validated generation publish plus LKG pointer publish.
+- GREEN/final verification passed: focused `publish_last_known_good_snapshot_generation` passed with 2 tests and 47 filtered; full `ffinder-index-store` passed with 49 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining caveat: recovery fallback selection, replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

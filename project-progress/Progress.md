@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 publish-as-current integration pushed
+last_milestone: Phase 02 publish-as-last-known-good integration verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,15 +58,15 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `edd1b7c` with a narrow load/save integration boundary in `crates/index-store`. Planned TDD scope: publish a validated snapshot generation and advance `snapshots/current` through one API, then load the saved current snapshot back through the existing loader; prove generation validation failure leaves any existing current pointer unchanged. Deferred: recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `28392f8` with a narrow last-known-good load/save integration boundary in `crates/index-store`. Planned TDD scope: publish a validated snapshot generation and advance `snapshots/last-known-good` through one API, then load the saved LKG snapshot back through the existing loader; prove generation validation failure leaves any existing LKG pointer unchanged. Deferred: recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added a narrow publish-as-current load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_current_snapshot_generation` exited 1 with missing `publish_current_snapshot_generation`. GREEN/final verification: focused `publish_current_snapshot_generation` exited 0 with 2 tests passed and 45 filtered; full `ffinder-index-store` exited 0 with 47 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `6794d6f` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::publish_current_snapshot_generation` now composes existing validated generation publish plus current-pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_current_snapshot_segments`. Validation failures leave an existing current pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow publish-as-last-known-good load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_last_known_good_snapshot_generation` exited 1 with missing `publish_last_known_good_snapshot_generation`. GREEN/final verification: focused `publish_last_known_good_snapshot_generation` exited 0 with 2 tests passed and 47 filtered; full `ffinder-index-store` exited 0 with 49 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::publish_last_known_good_snapshot_generation` now composes existing validated generation publish plus LKG pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_last_known_good_snapshot_segments`. Validation failures leave an existing LKG pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary such as recovery selection modeling, LKG publish/load integration, or migration tests. Do not add replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
+Continue Phase 02 only with the next explicitly scoped persistence boundary such as recovery selection modeling, migration tests, or another narrow crash-order/staging regression. Do not add replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
 
 ## Remaining Work
 
@@ -260,6 +260,9 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Covered publishing current plus loading exact bytes back and validation failure preserving the old current pointer.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 publish-as-current integration as `6794d6f`.
+- [x] Added `SnapshotStore::publish_last_known_good_snapshot_generation` load/save integration.
+- [x] Covered publishing LKG plus loading exact bytes back and validation failure preserving the old LKG pointer.
+- [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 
 ## Blockers
 

@@ -87,6 +87,20 @@ impl SnapshotStore {
         Ok(published)
     }
 
+    pub fn publish_last_known_good_snapshot_generation<'a, I>(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+        segments: I,
+    ) -> Result<PublishedSnapshotGeneration, SnapshotStoreError>
+    where
+        I: IntoIterator<Item = &'a [u8]>,
+    {
+        let published = self.publish_snapshot_generation(manifest, expected_schema, segments)?;
+        self.publish_last_known_good_generation_pointer(manifest.generation())?;
+        Ok(published)
+    }
+
     pub fn publish_current_generation_pointer(
         &self,
         generation: SnapshotGeneration,
@@ -2140,6 +2154,112 @@ mod tests {
         );
         assert!(!root.join("snapshots").join("generation-45").exists());
         assert_no_temp_pointer_files(&root);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn publish_last_known_good_snapshot_generation_publishes_pointer_and_loads_back_exact_bytes() {
+        let root = unique_test_root("publish_last_known_good_snapshot_generation_loads_back");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            46,
+            [
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+
+        let published = store
+            .publish_last_known_good_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("last-known-good snapshot generation publishes");
+        let loaded = store
+            .load_last_known_good_snapshot_segments(&manifest, expected_schema)
+            .expect("published LKG snapshot loads");
+
+        assert_eq!(published.generation(), SnapshotGeneration::new(46));
+        assert_eq!(
+            published.path(),
+            root.join("snapshots").join("generation-46").as_path()
+        );
+        assert_eq!(
+            store
+                .read_last_known_good_generation_pointer()
+                .expect("LKG pointer reads"),
+            SnapshotGeneration::new(46)
+        );
+        assert_eq!(loaded.generation(), SnapshotGeneration::new(46));
+        let expected = [
+            (SnapshotSegmentKind::Items, "items.bin", &segments[1]),
+            (SnapshotSegmentKind::Names, "names.bin", &segments[3]),
+            (SnapshotSegmentKind::Volumes, "volumes.bin", &segments[2]),
+            (SnapshotSegmentKind::Metadata, "metadata.bin", &segments[0]),
+        ];
+        assert_eq!(loaded.segments().len(), expected.len());
+        for (loaded_segment, (kind, logical_name, expected_bytes)) in
+            loaded.segments().iter().zip(expected)
+        {
+            assert_eq!(loaded_segment.kind(), kind);
+            assert_eq!(loaded_segment.logical_name(), logical_name);
+            assert_eq!(loaded_segment.bytes(), expected_bytes.as_slice());
+        }
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn publish_last_known_good_snapshot_generation_validation_failure_keeps_existing_lkg_pointer() {
+        let root =
+            unique_test_root("publish_last_known_good_snapshot_generation_validation_failure");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        create_generation_dir(&root, 45);
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_last_known_good_generation_pointer(SnapshotGeneration::new(45))
+            .expect("existing LKG pointer publishes");
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            46,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+
+        let err = store
+            .publish_last_known_good_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments[0..3].iter().map(Vec::as_slice),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::ManifestSegments(
+                SnapshotManifestSegmentValidationError::MissingSegmentBytes(
+                    SnapshotSegmentKind::Metadata,
+                ),
+            )
+        );
+        assert_eq!(
+            store
+                .read_last_known_good_generation_pointer()
+                .expect("LKG pointer remains readable"),
+            SnapshotGeneration::new(45)
+        );
+        assert!(!root.join("snapshots").join("generation-46").exists());
+        assert_no_last_known_good_temp_pointer_files(&root);
 
         remove_test_root(&root);
     }

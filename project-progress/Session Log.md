@@ -571,5 +571,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Publishing rejects checkpoint generations after the durable snapshot generation before creating directories or writing temp files.
 - RED evidence: focused `ffinder-index-store checkpoint_file` exited 1 with missing checkpoint-file APIs and structured decode/durability error variants.
 - GREEN/final verification passed: focused `checkpoint_file` passed with 6 tests and 32 filtered; full `ffinder-index-store` passed with 38 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
-- Committed locally; not pushed.
 - Remaining caveat: WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, and durable flush semantics remain deferred.
+
+## 2026-07-03 Phase 02 Checkpoint File Controller Checkpoint
+
+- Controller reran focused tests after commit `fa44cda`: `ffinder-index-store checkpoint_file` passed with 6 tests and 32 filtered.
+- Controller reran full `ffinder-index-store`: 38 tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `fa44cda` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as a narrow WAL/checkpoint load integration point or crash-order test boundary.

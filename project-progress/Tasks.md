@@ -239,4 +239,7 @@ updated: 2026-07-03
     - [x] Encode/decode checkpoint generation, durable snapshot generation, and ordered journal checkpoints with strict malformed-byte errors.
     - [x] Reject checkpoint generations newer than durable snapshot generations before mutating an existing checkpoint file.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-    - [x] Commit locally without pushing.
+    - [x] Commit locally as `fa44cda`.
+    - [x] Controller rerun focused checkpoint-file tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push Phase 02 checkpoint file boundary to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Continue Phase 02 with a narrow WAL/checkpoint load integration point or crash-order test boundary.

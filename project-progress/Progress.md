@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `294712b` with a narrow disk-backed 
 
 ## Current Session Result
 
-Added a narrow disk-backed checkpoint metadata file boundary with TDD and committed locally without pushing. RED: focused `ffinder-index-store checkpoint_file` exited 1 with missing `CheckpointFileDecodeError`, `read_checkpoint_file`, `publish_checkpoint_file`, `CheckpointAfterDurableSnapshot`, and `CheckpointFileDecode` API/error shapes. GREEN/final verification: focused `checkpoint_file` exited 0 with 6 tests passed and 32 filtered; full `ffinder-index-store` exited 0 with 38 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore` now publishes and reads `checkpoints/current.ffchk` using strict file magic/version/length/checksum headers plus dependency-free payload encoding for checkpoint generation, durable snapshot generation, and ordered journal checkpoint rows. Publishing rejects checkpoint generations newer than the durable snapshot generation before creating directories or writing temp files. WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow disk-backed checkpoint metadata file boundary with TDD. RED: focused `ffinder-index-store checkpoint_file` exited 1 with missing `CheckpointFileDecodeError`, `read_checkpoint_file`, `publish_checkpoint_file`, `CheckpointAfterDurableSnapshot`, and `CheckpointFileDecode` API/error shapes. GREEN/final verification: focused `checkpoint_file` exited 0 with 6 tests passed and 32 filtered; full `ffinder-index-store` exited 0 with 38 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Controller verification after commit `fa44cda` passed with the same focused/full checks, and `fa44cda` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore` now publishes and reads `checkpoints/current.ffchk` using strict file magic/version/length/checksum headers plus dependency-free payload encoding for checkpoint generation, durable snapshot generation, and ordered journal checkpoint rows. Publishing rejects checkpoint generations newer than the durable snapshot generation before creating directories or writing temp files. WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -244,6 +244,10 @@ Phase 02 persistence work remains: crash-order tests around real durable writes,
 - [x] Covered missing WAL reads, all current entry-kind roundtrips, non-increasing append rejection without byte mutation, malformed headers/payloads, checksum mismatch, invalid UTF-8, unknown entry kinds, and unknown file-key tags.
 - [x] Controller reran focused WAL tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 update-log WAL file boundary as `294712b`.
+- [x] Added filesystem-backed checkpoint metadata file boundary at `checkpoints/current.ffchk`.
+- [x] Covered missing checkpoint reads, ordered publish/read roundtrip, replacement, generation durability gating without mutation, malformed checkpoint headers/payloads, checksum mismatch, invalid UTF-8, and trailing payload bytes.
+- [x] Controller reran focused checkpoint-file tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 checkpoint file boundary as `fa44cda`.
 
 ## Blockers
 

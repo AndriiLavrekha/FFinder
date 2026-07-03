@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 05 dirty replay outcome publication verified
+last_milestone: Phase 05 dirty replay outcome publication pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -66,7 +66,7 @@ Implemented, verified, and pushed a pure injectable replay cycle in `crates/core
 
 Continued Phase 05 with persisted replay publication in `crates/index-store`, pushed as `847aa56`. Added `SnapshotStore::publish_replayed_current_snapshot_generation`, which decodes the loaded current snapshot segment set, applies a `JournalReplayBatch` through `MutableSnapshotModel`, writes the replayed generation as current, and publishes the replay checkpoint only after the durable generation exists. Up-to-date replay reuses the existing generation path and publishes only the checkpoint. RED evidence: focused `ffinder-index-store phase05_persisted_replay_publishes_generation_before_checkpoint` failed on missing `publish_replayed_current_snapshot_generation`; focused `phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation` failed with `GenerationAlreadyExists` before the no-op branch was restored. GREEN/final verification: focused `ffinder-index-store phase05_persisted_replay` passed 2 tests; full `ffinder-index-store` passed 61 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
-Continued Phase 05 with dirty replay outcome publication in `crates/index-store`. Added `SnapshotStore::publish_dirty_volume_state_from_replay_outcome`, which persists dirty-volume state only for `JournalReplayCycleOutcome::Dirty` and leaves applied/up-to-date outcomes as dirty-state no-ops. RED evidence: focused `ffinder-index-store phase05_dirty_replay_outcome` failed on missing `publish_dirty_volume_state_from_replay_outcome`. GREEN/final verification: focused dirty and non-dirty replay outcome tests passed; full `ffinder-index-store` passed 63 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Continued Phase 05 with dirty replay outcome publication in `crates/index-store`, pushed as `39044ec`. Added `SnapshotStore::publish_dirty_volume_state_from_replay_outcome`, which persists dirty-volume state only for `JournalReplayCycleOutcome::Dirty` and leaves applied/up-to-date outcomes as dirty-state no-ops. RED evidence: focused `ffinder-index-store phase05_dirty_replay_outcome` failed on missing `publish_dirty_volume_state_from_replay_outcome`. GREEN/final verification: focused dirty and non-dirty replay outcome tests passed; full `ffinder-index-store` passed 63 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
@@ -74,7 +74,7 @@ Continue Phase 05 with service-hosted live journal reader orchestration around t
 
 ## Remaining Work
 
-Phase 05 remaining work after pushed checkpoints `688cfb1`, `192338c`, `9162553`, and `847aa56` plus the local dirty replay outcome publication checkpoint includes service-hosted live Windows journal reader loop, service-visible status refresh after persisted dirty-state publication, directory descendant path-cache invalidation beyond direct parent-key updates, and high-change-rate stress tests.
+Phase 05 remaining work after pushed checkpoints `688cfb1`, `192338c`, `9162553`, `847aa56`, and `39044ec` includes service-hosted live Windows journal reader loop, service-visible status refresh after persisted dirty-state publication, directory descendant path-cache invalidation beyond direct parent-key updates, and high-change-rate stress tests.
 
 ## Done
 
@@ -352,7 +352,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Phase 04 service and IPC foundation implemented and verified through `ServiceCore`, named-pipe transport, identity capture, explicit pipe security descriptor, bounded dev loop, and stable IPC contracts.
 - [x] Phase 05 replay-core checkpoint implemented, verified, and pushed as `688cfb1`.
 - [x] Phase 05 persisted replay publication implemented, verified, and pushed as `847aa56`.
-- [x] Phase 05 dirty replay outcome publication implemented and verified locally in `crates/index-store`.
+- [x] Phase 05 dirty replay outcome publication implemented, verified, and pushed as `39044ec`.
 
 ## Resume Instructions
 

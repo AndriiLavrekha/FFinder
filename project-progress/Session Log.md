@@ -650,7 +650,7 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 
 ## 2026-07-03 Phase 05 Dirty Replay Outcome Publication
 
-- Continued Phase 05 with a narrow dirty-state publication helper in `crates/index-store`.
+- Continued Phase 05 with a narrow dirty-state publication helper in `crates/index-store`, pushed as `39044ec`.
 - Added `SnapshotStore::publish_dirty_volume_state_from_replay_outcome`, which persists `DirtyVolumeState` only when the replay cycle returns `JournalReplayCycleOutcome::Dirty`.
 - Applied and up-to-date replay outcomes are accepted as no-ops for the dirty-state file.
 - RED evidence: focused `ffinder-index-store phase05_dirty_replay_outcome` failed on missing `publish_dirty_volume_state_from_replay_outcome`.

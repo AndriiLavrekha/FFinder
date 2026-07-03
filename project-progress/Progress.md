@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 named-pipe transport pushed
+last_milestone: Phase 04 pipe identity capture verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 04 after pushed checkpoint `d69f16d` with a narrow Windows named-pipe transport adapter around the existing `ServiceCore`. Scope: owned pipe-name validation, length-prefixed frame codec, one-shot request/response named-pipe server/client path, and a Windows transport smoke test. Deferred beyond this slice: production pipe ACLs, asynchronous multi-client worker pool, Windows service registration, live replay hosting, GUI, installer integration, and production authorization policy.
+Continuing Phase 04 after pushed checkpoint `ffd05f2` with a narrow OS-level client identity capture slice for the Windows named-pipe transport. Scope: prove the server does not trust the envelope-provided SID, capture the connected named-pipe client SID via Windows impersonation/token APIs, and route that captured identity into `ServiceCore`. Deferred beyond this slice: production pipe ACL/security descriptors, service loop lifecycle, multi-client concurrency, dev-mode service runner, and Windows service registration.
 
 ## Current Session Result
 
-Added the Phase 04 one-shot Windows named-pipe transport adapter on top of `ServiceCore` and pushed it as commit `d277a60`. `ffinder-ipc` now has owned `NamedPipeName` validation for local `ffinder-*` pipe segments, `PipeFrame` length-prefix encoding/decoding, transport error categories, Windows-only RAII pipe handles, one-shot `NamedPipeTransport::serve_one`, and `NamedPipeTransport::send_request`. The Windows transport smoke test roundtrips a `Status` request through a local pipe without elevation. Updated `docs/implementation-phases/04-ipc-protocol.md` with the transport boundary and deferred ACL/impersonation/multi-client work. RED evidence: focused `ffinder-ipc` tests first failed with unresolved named-pipe transport imports. First GREEN attempt exposed a real `ReadFile` `ERROR_PIPE_NOT_CONNECTED` response-read race; adding `FlushFileBuffers` before server disconnect fixed it. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 3 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added Phase 04 OS-level named-pipe client SID capture. The Windows named-pipe server now ignores the client-supplied envelope SID, impersonates the connected pipe client, opens the thread token, reads `TokenUser`, converts the SID with `ConvertSidToStringSidW`, reverts impersonation via RAII, and passes the captured SID into `ServiceCore`. Added Windows smoke coverage proving a spoofed envelope SID is not trusted. Updated `docs/implementation-phases/04-ipc-protocol.md` to record captured identity behavior and remaining authorization/ACL work. RED evidence: focused named-pipe transport tests failed because status echoed `S-1-5-21-test` and `S-1-5-21-spoofed`. GREEN/final verification: focused `ffinder-ipc` exited 0 with 4 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 04 with deliberate pipe ACL defaults and/or OS-level client SID capture via named-pipe impersonation around the existing transport.
+Commit and push the Phase 04 named-pipe client identity capture checkpoint.
 
 ## Remaining Work
 
-The one-shot Windows named-pipe transport slice is complete and pushed. Remaining Phase 04 work includes deliberate pipe ACL defaults, OS-level client SID capture via named-pipe impersonation, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+The named-pipe identity-capture slice is implemented and verified pending commit/push. Remaining Phase 04 work includes deliberate pipe ACL defaults/security descriptors, authorization decisions based on captured SID, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -297,6 +297,11 @@ The one-shot Windows named-pipe transport slice is complete and pushed. Remainin
 - [x] Document the named-pipe transport boundary and deferred ACL/service-host work.
 - [x] Verify named-pipe transport slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
 - [x] Push named-pipe transport checkpoint as `d277a60`.
+- [x] Add Phase 04 named-pipe client SID spoofing regression coverage.
+- [x] Implement OS-level named-pipe client SID capture through impersonation/token APIs.
+- [x] Document captured identity behavior and remaining ACL/authorization work.
+- [x] Verify identity-capture slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
+- [ ] Push named-pipe identity-capture checkpoint.
 
 ## Blockers
 

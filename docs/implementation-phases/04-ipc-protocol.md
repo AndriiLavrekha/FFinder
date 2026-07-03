@@ -18,6 +18,7 @@ Implemented in the first Phase 04 slice:
 - owned local named-pipe name validation;
 - length-prefixed pipe frame codec;
 - one-shot Windows named-pipe request/response adapter;
+- OS-level client SID capture through named-pipe impersonation and token lookup;
 - status endpoint with service health, current generation, volume roots, and captured client SID;
 - search endpoint wired to the Phase 03 query engine;
 - explicit cancellation ID registration and cancellation responses.
@@ -88,7 +89,7 @@ Current transport constraints:
 - frames are `u32` little-endian payload length followed by encoded envelope bytes;
 - server writes are flushed before disconnect to avoid dropping the response;
 - the adapter handles one client request per server instance;
-- client identity still flows through the project-owned envelope contract.
+- the server captures the connected client's Windows SID and ignores any client-supplied SID in the envelope.
 
 Deferred transport work:
 
@@ -96,6 +97,6 @@ Deferred transport work:
 - server loop lifecycle and graceful shutdown;
 - multiple concurrent clients;
 - transport-level timeout policy beyond bounded client connection retry;
-- OS-level client SID capture via named-pipe impersonation.
+- authorization decisions based on captured SID.
 
 Future Windows service-host adapters should remain thin wrappers around `ServiceCore` so protocol behavior stays covered by contract tests.

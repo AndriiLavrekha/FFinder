@@ -71,16 +71,65 @@ fn named_pipe_transport_smoke_roundtrips_status_request() {
     )
     .expect("client receives response");
 
-    assert_eq!(
-        response,
-        IpcResponse::Status(StatusResponse {
-            health: ServiceHealth::Ready,
-            generation: Some(SnapshotGeneration::new(17)),
-            volumes: vec!["C:\\".to_owned()],
-            client_sid: "S-1-5-21-test".to_owned(),
-        })
-    );
+    assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(17));
     server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn named_pipe_transport_ignores_spoofed_envelope_sid() {
+    let pipe = NamedPipeName::new(format!(
+        "ffinder-test-{}-{}",
+        std::process::id(),
+        unique_suffix()
+    ))
+    .expect("pipe name is valid");
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(18),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&server_pipe, &service).expect("server handles one request")
+    });
+
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("client receives response");
+
+    match response {
+        IpcResponse::Status(status) => {
+            assert_eq!(status.health, ServiceHealth::Ready);
+            assert_eq!(status.generation, Some(SnapshotGeneration::new(18)));
+            assert_ne!(status.client_sid, "S-1-5-21-spoofed");
+            assert!(status.client_sid.starts_with("S-1-"));
+        }
+        other => panic!("expected status response, got {other:?}"),
+    }
+    server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+fn assert_status_response_uses_captured_sid(response: IpcResponse, generation: SnapshotGeneration) {
+    match response {
+        IpcResponse::Status(StatusResponse {
+            health,
+            generation: actual_generation,
+            volumes,
+            client_sid,
+        }) => {
+            assert_eq!(health, ServiceHealth::Ready);
+            assert_eq!(actual_generation, Some(generation));
+            assert_eq!(volumes, vec!["C:\\".to_owned()]);
+            assert_ne!(client_sid, "S-1-5-21-test");
+            assert!(client_sid.starts_with("S-1-"));
+        }
+        other => panic!("expected status response, got {other:?}"),
+    }
 }
 
 #[cfg(windows)]

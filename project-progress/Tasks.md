@@ -314,3 +314,9 @@ updated: 2026-07-03
   - [x] Document the transport boundary and deferred ACL/service-host work.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
   - [x] Push named-pipe transport checkpoint as `d277a60`.
+- [ ] Continue Phase 04 with named-pipe client identity capture.
+  - [x] Add Windows transport smoke coverage proving envelope SID spoofing is ignored.
+  - [x] Implement OS-level client SID capture through named-pipe impersonation/token APIs.
+  - [x] Document captured identity behavior and remaining ACL work.
+  - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
+  - [ ] Push client identity capture checkpoint.

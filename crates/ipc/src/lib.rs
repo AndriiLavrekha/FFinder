@@ -818,6 +818,7 @@ pub enum PipeTransportErrorCode {
     FrameTooLarge,
     TruncatedFrame,
     IpcDecodeFailed,
+    IdentityCaptureFailed,
     Win32,
     UnsupportedPlatform,
 }
@@ -905,6 +906,7 @@ fn serve_one_platform(
     let pipe = PipeHandle::create_server(pipe_name)?;
     pipe.connect()?;
     let request_bytes = pipe.read_frame()?;
+    let client_identity = pipe.capture_client_identity()?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
         PipeTransportError::new(
             PipeTransportErrorCode::IpcDecodeFailed,
@@ -912,9 +914,7 @@ fn serve_one_platform(
         )
     })?;
     let response = match envelope.payload() {
-        IpcPayload::Request(request) => {
-            service.handle_request(envelope.client_identity().clone(), request.clone())
-        }
+        IpcPayload::Request(request) => service.handle_request(client_identity, request.clone()),
         IpcPayload::Response(_) => IpcResponse::Error {
             code: IpcErrorCode::MalformedMessage,
             message: "server expected request envelope".to_owned(),
@@ -1024,6 +1024,42 @@ impl PipeHandle {
         }
     }
 
+    fn capture_client_identity(&self) -> Result<ClientIdentity, PipeTransportError> {
+        let impersonated = unsafe { pipe_sys::ImpersonateNamedPipeClient(self.raw) } != 0;
+        if !impersonated {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!(
+                    "ImpersonateNamedPipeClient failed with Win32 error {}",
+                    unsafe { pipe_sys::GetLastError() }
+                ),
+            ));
+        }
+        let _revert = RevertToSelfGuard;
+
+        let mut token = null_mut();
+        let opened = unsafe {
+            pipe_sys::OpenThreadToken(
+                pipe_sys::GetCurrentThread(),
+                pipe_sys::TOKEN_QUERY,
+                1,
+                &mut token,
+            )
+        } != 0;
+        if !opened {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!("OpenThreadToken failed with Win32 error {}", unsafe {
+                    pipe_sys::GetLastError()
+                }),
+            ));
+        }
+        let token = TokenHandle { raw: token };
+
+        let sid_string = token.user_sid_string()?;
+        Ok(ClientIdentity::local_user(sid_string))
+    }
+
     fn disconnect(&self) -> Result<(), PipeTransportError> {
         let disconnected = unsafe { pipe_sys::DisconnectNamedPipe(self.raw) } != 0;
         if disconnected {
@@ -1119,6 +1155,107 @@ impl PipeHandle {
 }
 
 #[cfg(windows)]
+struct RevertToSelfGuard;
+
+#[cfg(windows)]
+impl Drop for RevertToSelfGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::RevertToSelf();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct TokenHandle {
+    raw: pipe_sys::Handle,
+}
+
+#[cfg(windows)]
+impl TokenHandle {
+    fn user_sid_string(&self) -> Result<String, PipeTransportError> {
+        let mut required = 0_u32;
+        unsafe {
+            let _ = pipe_sys::GetTokenInformation(
+                self.raw,
+                pipe_sys::TOKEN_USER_CLASS,
+                null_mut(),
+                0,
+                &mut required,
+            );
+        }
+        if required == 0 {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!(
+                    "GetTokenInformation size query failed with Win32 error {}",
+                    unsafe { pipe_sys::GetLastError() }
+                ),
+            ));
+        }
+
+        let mut buffer = vec![0_u8; required as usize];
+        let loaded = unsafe {
+            pipe_sys::GetTokenInformation(
+                self.raw,
+                pipe_sys::TOKEN_USER_CLASS,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                required,
+                &mut required,
+            )
+        } != 0;
+        if !loaded {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!("GetTokenInformation failed with Win32 error {}", unsafe {
+                    pipe_sys::GetLastError()
+                }),
+            ));
+        }
+
+        let token_user =
+            unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<pipe_sys::TokenUser>()) };
+        sid_to_string(token_user.user.sid)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TokenHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::CloseHandle(self.raw);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn sid_to_string(sid: *mut c_void) -> Result<String, PipeTransportError> {
+    let mut raw_string = null_mut();
+    let converted = unsafe { pipe_sys::ConvertSidToStringSidW(sid, &mut raw_string) } != 0;
+    if !converted {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IdentityCaptureFailed,
+            format!(
+                "ConvertSidToStringSidW failed with Win32 error {}",
+                unsafe { pipe_sys::GetLastError() }
+            ),
+        ));
+    }
+    let sid_string = unsafe {
+        let mut len = 0_usize;
+        while *raw_string.add(len) != 0 {
+            len += 1;
+        }
+        let wide = std::slice::from_raw_parts(raw_string, len);
+        String::from_utf16_lossy(wide)
+    };
+    unsafe {
+        let _ = pipe_sys::LocalFree(raw_string.cast::<c_void>());
+    }
+    Ok(sid_string)
+}
+
+#[cfg(windows)]
 impl Drop for PipeHandle {
     fn drop(&mut self) {
         unsafe {
@@ -1141,9 +1278,25 @@ mod pipe_sys {
     pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_WAIT: u32 = 0x0000_0000;
     pub const ERROR_PIPE_CONNECTED: u32 = 535;
+    pub const TOKEN_QUERY: u32 = 0x0008;
+    pub const TOKEN_USER_CLASS: u32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SidAndAttributes {
+        pub sid: *mut c_void,
+        pub attributes: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct TokenUser {
+        pub user: SidAndAttributes,
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        pub fn GetCurrentThread() -> Handle;
         pub fn CreateNamedPipeW(
             lpName: *const u16,
             dwOpenMode: u32,
@@ -1182,5 +1335,26 @@ mod pipe_sys {
         pub fn FlushFileBuffers(hFile: Handle) -> i32;
         pub fn CloseHandle(hObject: Handle) -> i32;
         pub fn GetLastError() -> u32;
+        pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        pub fn ImpersonateNamedPipeClient(hNamedPipe: Handle) -> i32;
+        pub fn RevertToSelf() -> i32;
+        pub fn OpenThreadToken(
+            ThreadHandle: Handle,
+            DesiredAccess: u32,
+            OpenAsSelf: i32,
+            TokenHandle: *mut Handle,
+        ) -> i32;
+        pub fn GetTokenInformation(
+            TokenHandle: Handle,
+            TokenInformationClass: u32,
+            TokenInformation: *mut c_void,
+            TokenInformationLength: u32,
+            ReturnLength: *mut u32,
+        ) -> i32;
+        pub fn ConvertSidToStringSidW(Sid: *mut c_void, StringSid: *mut *mut u16) -> i32;
     }
 }

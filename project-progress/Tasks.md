@@ -278,3 +278,16 @@ updated: 2026-07-03
     - [x] Return current, LKG fallback, or rebuild decisions with structured load errors.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push recovery selection as `61744c4`.
+  - [x] Add pure in-memory mutable replay in `crates/core-model`.
+    - [x] Cover ordered upsert/rename/tombstone/checkpoint replay and unknown-identity rollback behavior.
+    - [x] Verify focused RED/GREEN, full `ffinder-core-model`, full repo verification, and `rtk git diff --check`.
+    - [x] Push mutable replay checkpoint as `84c589f`.
+  - [x] Add filesystem-backed dirty-volume state persistence in `crates/index-store`.
+    - [x] Cover missing reads, publish/read with checkpoint, replacement, failed replacement rollback, and malformed dirty-state bytes.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push dirty-volume persistence checkpoint as `190715c`.
+  - [x] Close Phase 02 core-model gaps.
+    - [x] Add project-owned item metadata timestamps and metadata segment persistence.
+    - [x] Add pure snapshot schema migration planning scaffold.
+    - [x] Verify focused timestamp/migration tests, full `ffinder-core-model`, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push final Phase 02 completion checkpoint.

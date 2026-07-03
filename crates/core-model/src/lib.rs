@@ -286,6 +286,57 @@ pub enum ItemLifecycle {
     Unknown,
 }
 
+/// Project-owned filesystem timestamps in 100ns ticks.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ItemTimestamps {
+    created_utc_100ns: u64,
+    modified_utc_100ns: u64,
+    accessed_utc_100ns: u64,
+    changed_utc_100ns: u64,
+}
+
+impl ItemTimestamps {
+    #[must_use]
+    pub const fn new(
+        created_utc_100ns: u64,
+        modified_utc_100ns: u64,
+        accessed_utc_100ns: u64,
+        changed_utc_100ns: u64,
+    ) -> Self {
+        Self {
+            created_utc_100ns,
+            modified_utc_100ns,
+            accessed_utc_100ns,
+            changed_utc_100ns,
+        }
+    }
+
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self::new(0, 0, 0, 0)
+    }
+
+    #[must_use]
+    pub const fn created_utc_100ns(self) -> u64 {
+        self.created_utc_100ns
+    }
+
+    #[must_use]
+    pub const fn modified_utc_100ns(self) -> u64 {
+        self.modified_utc_100ns
+    }
+
+    #[must_use]
+    pub const fn accessed_utc_100ns(self) -> u64 {
+        self.accessed_utc_100ns
+    }
+
+    #[must_use]
+    pub const fn changed_utc_100ns(self) -> u64 {
+        self.changed_utc_100ns
+    }
+}
+
 /// Named input for constructing an item metadata row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ItemMetadataInput {
@@ -296,6 +347,7 @@ pub struct ItemMetadataInput {
     pub name: String,
     pub kind: ItemKind,
     pub size_bytes: u64,
+    pub timestamps: ItemTimestamps,
     pub attributes: u32,
     pub lifecycle: ItemLifecycle,
 }
@@ -310,6 +362,7 @@ pub struct ItemMetadata {
     name: String,
     kind: ItemKind,
     size_bytes: u64,
+    timestamps: ItemTimestamps,
     attributes: u32,
     lifecycle: ItemLifecycle,
 }
@@ -325,6 +378,7 @@ impl ItemMetadata {
             name: input.name,
             kind: input.kind,
             size_bytes: input.size_bytes,
+            timestamps: input.timestamps,
             attributes: input.attributes,
             lifecycle: input.lifecycle,
         }
@@ -363,6 +417,11 @@ impl ItemMetadata {
     #[must_use]
     pub const fn size_bytes(&self) -> u64 {
         self.size_bytes
+    }
+
+    #[must_use]
+    pub const fn timestamps(&self) -> ItemTimestamps {
+        self.timestamps
     }
 
     #[must_use]
@@ -683,6 +742,120 @@ pub fn decide_snapshot_schema_compatibility(
         SnapshotSchemaCompatibility::RequiresMigration { observed, current }
     } else {
         SnapshotSchemaCompatibility::UnsupportedFuture { observed, current }
+    }
+}
+
+/// One owned snapshot schema migration edge for future migration tests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotSchemaMigrationStep {
+    from: SnapshotSchemaVersion,
+    to: SnapshotSchemaVersion,
+}
+
+impl SnapshotSchemaMigrationStep {
+    #[must_use]
+    pub const fn new(from: SnapshotSchemaVersion, to: SnapshotSchemaVersion) -> Self {
+        Self { from, to }
+    }
+
+    #[must_use]
+    pub const fn from(self) -> SnapshotSchemaVersion {
+        self.from
+    }
+
+    #[must_use]
+    pub const fn to(self) -> SnapshotSchemaVersion {
+        self.to
+    }
+}
+
+/// Planned migration action for a snapshot schema before loading row bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SnapshotSchemaMigrationPlan {
+    UseAsIs {
+        schema_version: SnapshotSchemaVersion,
+    },
+    Apply {
+        observed: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+        steps: Vec<SnapshotSchemaMigrationStep>,
+    },
+    Rebuild {
+        reason: SnapshotSchemaMigrationRebuildReason,
+    },
+}
+
+/// Reason an on-disk snapshot cannot be migrated safely.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSchemaMigrationRebuildReason {
+    InvalidZero,
+    UnsupportedFuture {
+        observed: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+    },
+    MissingMigrationStep {
+        from: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+    },
+    InvalidMigrationStep {
+        from: SnapshotSchemaVersion,
+        to: SnapshotSchemaVersion,
+        current: SnapshotSchemaVersion,
+    },
+}
+
+#[must_use]
+pub fn plan_snapshot_schema_migration(
+    observed: SnapshotSchemaVersion,
+    current: SnapshotSchemaVersion,
+    available_steps: &[SnapshotSchemaMigrationStep],
+) -> SnapshotSchemaMigrationPlan {
+    match decide_snapshot_schema_compatibility(observed, current) {
+        SnapshotSchemaCompatibility::Current => SnapshotSchemaMigrationPlan::UseAsIs {
+            schema_version: current,
+        },
+        SnapshotSchemaCompatibility::InvalidZero => SnapshotSchemaMigrationPlan::Rebuild {
+            reason: SnapshotSchemaMigrationRebuildReason::InvalidZero,
+        },
+        SnapshotSchemaCompatibility::UnsupportedFuture { observed, current } => {
+            SnapshotSchemaMigrationPlan::Rebuild {
+                reason: SnapshotSchemaMigrationRebuildReason::UnsupportedFuture {
+                    observed,
+                    current,
+                },
+            }
+        }
+        SnapshotSchemaCompatibility::RequiresMigration { observed, current } => {
+            let mut cursor = observed;
+            let mut planned = Vec::new();
+            while cursor < current {
+                let Some(step) = available_steps.iter().find(|step| step.from() == cursor) else {
+                    return SnapshotSchemaMigrationPlan::Rebuild {
+                        reason: SnapshotSchemaMigrationRebuildReason::MissingMigrationStep {
+                            from: cursor,
+                            current,
+                        },
+                    };
+                };
+                if step.to() <= step.from() || step.to() > current {
+                    return SnapshotSchemaMigrationPlan::Rebuild {
+                        reason: SnapshotSchemaMigrationRebuildReason::InvalidMigrationStep {
+                            from: step.from(),
+                            to: step.to(),
+                            current,
+                        },
+                    };
+                }
+                planned.push(*step);
+                cursor = step.to();
+            }
+
+            SnapshotSchemaMigrationPlan::Apply {
+                observed,
+                current,
+                steps: planned,
+            }
+        }
     }
 }
 
@@ -2004,7 +2177,8 @@ pub enum ItemSegmentDecodeError {
 pub const METADATA_SEGMENT_ROW_COUNT_LEN: usize = 4;
 
 /// Fixed byte length of one metadata row header before file-key and name bytes.
-pub const METADATA_SEGMENT_ROW_HEADER_LEN: usize = 8 + 4 + 4 + 1 + 1 + 1 + 1 + 1 + 8 + 4;
+pub const METADATA_SEGMENT_ROW_HEADER_LEN: usize =
+    8 + 4 + 4 + 1 + 1 + 1 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4;
 
 const PARENT_FILE_KEY_ABSENT_TAG: u8 = 0;
 const PARENT_FILE_KEY_PRESENT_TAG: u8 = 1;
@@ -2079,6 +2253,10 @@ pub fn encode_metadata_segment_rows(
         bytes.push(item_kind_tag(row.kind()));
         bytes.push(item_lifecycle_tag(row.lifecycle()));
         bytes.extend_from_slice(&row.size_bytes().to_le_bytes());
+        bytes.extend_from_slice(&row.timestamps().created_utc_100ns().to_le_bytes());
+        bytes.extend_from_slice(&row.timestamps().modified_utc_100ns().to_le_bytes());
+        bytes.extend_from_slice(&row.timestamps().accessed_utc_100ns().to_le_bytes());
+        bytes.extend_from_slice(&row.timestamps().changed_utc_100ns().to_le_bytes());
         bytes.extend_from_slice(&row.attributes().to_le_bytes());
         write_file_key_bytes(row.file_key(), &mut bytes);
         if let Some(parent_file_key) = row.parent_file_key() {
@@ -2144,6 +2322,13 @@ pub fn decode_metadata_segment_rows(
         offset += 1;
         let size_bytes = read_metadata_row_u64(bytes, offset);
         offset += 8;
+        let timestamps = ItemTimestamps::new(
+            read_metadata_row_u64(bytes, offset),
+            read_metadata_row_u64(bytes, offset + 8),
+            read_metadata_row_u64(bytes, offset + 16),
+            read_metadata_row_u64(bytes, offset + 24),
+        );
+        offset += 32;
         let attributes = read_metadata_row_u32(bytes, offset);
         offset += 4;
 
@@ -2191,6 +2376,7 @@ pub fn decode_metadata_segment_rows(
             name,
             kind,
             size_bytes,
+            timestamps,
             attributes,
             lifecycle,
         }));
@@ -3458,6 +3644,7 @@ fn metadata_with_lifecycle(row: ItemMetadata, lifecycle: ItemLifecycle) -> ItemM
         name: row.name().to_owned(),
         kind: row.kind(),
         size_bytes: row.size_bytes(),
+        timestamps: row.timestamps(),
         attributes: row.attributes(),
         lifecycle,
     })
@@ -3476,6 +3663,7 @@ fn metadata_with_parent_and_name(
         name,
         kind: row.kind(),
         size_bytes: row.size_bytes(),
+        timestamps: row.timestamps(),
         attributes: row.attributes(),
         lifecycle: row.lifecycle(),
     })
@@ -3523,6 +3711,7 @@ mod tests {
             name: "report.txt".to_owned(),
             kind: ItemKind::File,
             size_bytes: 4096,
+            timestamps: ItemTimestamps::new(10, 20, 30, 40),
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         });
@@ -3534,6 +3723,7 @@ mod tests {
         assert_eq!(metadata.name(), "report.txt");
         assert_eq!(metadata.kind(), ItemKind::File);
         assert_eq!(metadata.size_bytes(), 4096);
+        assert_eq!(metadata.timestamps(), ItemTimestamps::new(10, 20, 30, 40));
         assert_eq!(metadata.attributes(), 0x20);
         assert_eq!(metadata.lifecycle(), ItemLifecycle::Active);
     }
@@ -4259,6 +4449,7 @@ mod tests {
                     name: "alpha.txt".to_owned(),
                     kind: ItemKind::File,
                     size_bytes: 0,
+                    timestamps: ItemTimestamps::zero(),
                     attributes: 0,
                     lifecycle: ItemLifecycle::Active,
                 }),
@@ -4270,6 +4461,7 @@ mod tests {
                     name: "beta.txt".to_owned(),
                     kind: ItemKind::File,
                     size_bytes: 0,
+                    timestamps: ItemTimestamps::zero(),
                     attributes: 0,
                     lifecycle: ItemLifecycle::Active,
                 }),
@@ -4345,6 +4537,7 @@ mod tests {
                 name: "alpha.txt".to_owned(),
                 kind: ItemKind::File,
                 size_bytes: 0,
+                timestamps: ItemTimestamps::zero(),
                 attributes: 0,
                 lifecycle: ItemLifecycle::Active,
             })],
@@ -4612,6 +4805,7 @@ mod tests {
             name: "notes.txt".to_owned(),
             kind: ItemKind::File,
             size_bytes: 1024,
+            timestamps: ItemTimestamps::zero(),
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })];
@@ -5302,6 +5496,7 @@ mod tests {
                 name: "beta.bin".to_owned(),
                 kind: ItemKind::Directory,
                 size_bytes: 2048,
+                timestamps: ItemTimestamps::new(201, 202, 203, 204),
                 attributes: 0x10,
                 lifecycle: ItemLifecycle::Tombstoned,
             }),
@@ -5313,6 +5508,7 @@ mod tests {
                 name: "alpha.txt".to_owned(),
                 kind: ItemKind::File,
                 size_bytes: 1024,
+                timestamps: ItemTimestamps::new(101, 102, 103, 104),
                 attributes: 0x20,
                 lifecycle: ItemLifecycle::Active,
             }),
@@ -5326,6 +5522,7 @@ mod tests {
                 name: "gamma".to_owned(),
                 kind: ItemKind::Other,
                 size_bytes: 0,
+                timestamps: ItemTimestamps::new(301, 302, 303, 304),
                 attributes: 0x400,
                 lifecycle: ItemLifecycle::Dirty,
             }),
@@ -5458,6 +5655,7 @@ mod tests {
                 name: String::new(),
                 kind: ItemKind::File,
                 size_bytes: 0,
+                timestamps: ItemTimestamps::zero(),
                 attributes: 0,
                 lifecycle: ItemLifecycle::Active,
             })])
@@ -5483,6 +5681,7 @@ mod tests {
                 name: String::new(),
                 kind: ItemKind::File,
                 size_bytes: 0,
+                timestamps: ItemTimestamps::zero(),
                 attributes: 0,
                 lifecycle: ItemLifecycle::Active,
             })])
@@ -5626,6 +5825,90 @@ mod tests {
             SegmentFormatCompatibility::UnsupportedFuture {
                 observed: SegmentFormatVersion::new(3),
                 current: SegmentFormatVersion::new(2),
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_schema_migration_plan_uses_current_schema_without_steps() {
+        assert_eq!(
+            plan_snapshot_schema_migration(
+                SnapshotSchemaVersion::new(3),
+                SnapshotSchemaVersion::new(3),
+                &[],
+            ),
+            SnapshotSchemaMigrationPlan::UseAsIs {
+                schema_version: SnapshotSchemaVersion::new(3),
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_schema_migration_plan_requires_contiguous_owned_steps() {
+        let migrations = [
+            SnapshotSchemaMigrationStep::new(
+                SnapshotSchemaVersion::new(1),
+                SnapshotSchemaVersion::new(2),
+            ),
+            SnapshotSchemaMigrationStep::new(
+                SnapshotSchemaVersion::new(2),
+                SnapshotSchemaVersion::new(3),
+            ),
+        ];
+
+        assert_eq!(
+            plan_snapshot_schema_migration(
+                SnapshotSchemaVersion::new(1),
+                SnapshotSchemaVersion::new(3),
+                &migrations,
+            ),
+            SnapshotSchemaMigrationPlan::Apply {
+                observed: SnapshotSchemaVersion::new(1),
+                current: SnapshotSchemaVersion::new(3),
+                steps: migrations.to_vec(),
+            }
+        );
+    }
+
+    #[test]
+    fn snapshot_schema_migration_plan_rebuilds_when_steps_are_missing_or_schema_is_unsafe() {
+        assert_eq!(
+            plan_snapshot_schema_migration(
+                SnapshotSchemaVersion::new(1),
+                SnapshotSchemaVersion::new(3),
+                &[SnapshotSchemaMigrationStep::new(
+                    SnapshotSchemaVersion::new(1),
+                    SnapshotSchemaVersion::new(2),
+                )],
+            ),
+            SnapshotSchemaMigrationPlan::Rebuild {
+                reason: SnapshotSchemaMigrationRebuildReason::MissingMigrationStep {
+                    from: SnapshotSchemaVersion::new(2),
+                    current: SnapshotSchemaVersion::new(3),
+                },
+            }
+        );
+        assert_eq!(
+            plan_snapshot_schema_migration(
+                SnapshotSchemaVersion::new(4),
+                SnapshotSchemaVersion::new(3),
+                &[],
+            ),
+            SnapshotSchemaMigrationPlan::Rebuild {
+                reason: SnapshotSchemaMigrationRebuildReason::UnsupportedFuture {
+                    observed: SnapshotSchemaVersion::new(4),
+                    current: SnapshotSchemaVersion::new(3),
+                },
+            }
+        );
+        assert_eq!(
+            plan_snapshot_schema_migration(
+                SnapshotSchemaVersion::new(0),
+                SnapshotSchemaVersion::new(3),
+                &[],
+            ),
+            SnapshotSchemaMigrationPlan::Rebuild {
+                reason: SnapshotSchemaMigrationRebuildReason::InvalidZero,
             }
         );
     }
@@ -5853,6 +6136,7 @@ mod tests {
             name: name.to_owned(),
             kind: ItemKind::File,
             size_bytes: 0,
+            timestamps: ItemTimestamps::zero(),
             attributes: 0,
             lifecycle: ItemLifecycle::Active,
         })
@@ -5920,6 +6204,7 @@ mod tests {
             name: "alpha.txt".to_owned(),
             kind: ItemKind::File,
             size_bytes: 1024,
+            timestamps: ItemTimestamps::zero(),
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })

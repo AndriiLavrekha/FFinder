@@ -2308,12 +2308,13 @@ mod tests {
 
     use ffinder_core_model::{
         DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey, ItemId, ItemKind,
-        ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, JournalCheckpoint, NameTable,
-        SegmentFormatVersion, SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest,
-        SnapshotManifestSegment, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
-        SnapshotSegmentDescriptor, SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan,
-        UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord,
-        VolumeTable, encode_snapshot_segment_set,
+        ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, ItemTimestamps,
+        JournalCheckpoint, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
+        SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
+        SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
+        SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
+        UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
+        encode_snapshot_segment_set,
     };
 
     use super::{
@@ -4936,6 +4937,7 @@ mod tests {
             name: "README.md".to_string(),
             kind: ItemKind::File,
             size_bytes: 64,
+            timestamps: ItemTimestamps::zero(),
             attributes: 0x20,
             lifecycle: ItemLifecycle::Active,
         })];

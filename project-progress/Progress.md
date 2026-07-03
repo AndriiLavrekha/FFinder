@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 dirty-volume persistence verified
+last_milestone: Phase 02 complete and ready for Phase 03
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `1192f67` with a narrow filesystem-backed dirty-volume state file boundary in `crates/index-store`. Planned TDD scope: missing dirty state reads as absent, dirty-volume state publishes and loads with an optional last checkpoint, replacement preserves old state on failure, and malformed dirty-state bytes fail with structured decode errors. Deferred: service/daemon, live updates, CLI/GUI, WAL truncation/compaction, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `190715c` with the final core-model gaps for Phase 02 exit readiness: a pure schema migration planning scaffold and timestamp fields on item metadata persisted through metadata segments. Deferred beyond Phase 02: service/daemon, live updates, CLI/GUI, WAL truncation/compaction, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added a dirty-volume state persistence boundary in `crates/index-store` at `state/dirty-volume.ffdirty`. `SnapshotStore` can publish/read `DirtyVolumeState` values with optional last checkpoints, uses same-directory temp replacement, preserves the previous state on replacement failure, removes temp files after failures, and rejects malformed dirty-state files with structured decode errors. RED evidence: focused `ffinder-index-store dirty_volume_file` exited 1 with missing `DirtyVolumeFileDecodeError`, dirty-volume publish/read APIs, and dirty-volume I/O operations. GREEN/final verification: focused `dirty_volume_file` exited 0 with 5 tests passed and 52 filtered; full `ffinder-index-store` exited 0 with 57 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit and push are next.
+Added final Phase 02 core-model gaps. `ItemMetadata` now owns project timestamp fields via `ItemTimestamps`, and metadata segment row encoding/decoding persists those timestamp values. Added a pure `SnapshotSchemaMigrationStep` / `SnapshotSchemaMigrationPlan` scaffold that plans no-op current schema, contiguous owned migration steps, and fail-closed rebuild decisions for missing steps, future schemas, and zero schema versions. RED evidence: timestamp-focused metadata test failed with missing `ItemTimestamps`/field/accessor; migration-focused test failed with missing migration planner/types. GREEN/final verification: focused `metadata` exited 0 with 4 tests passed and 51 filtered; focused `snapshot_schema_migration_plan` exited 0 with 3 tests passed and 52 filtered; full `ffinder-core-model` exited 0 with 55 unit tests and 0 doctests; full `ffinder-index-store` exited 0 with 57 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Phase 02 is complete and ready for Phase 03 after this checkpoint is pushed.
 
 ## Next Action
 
-Commit and push the dirty-volume persistence checkpoint. Then continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
+Start Phase 03 query language and search engine in the next implementation pass. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics as part of Phase 03 setup unless that phase explicitly calls for them.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: dirty-volume persistence commit/push, migration test harness scaffolding, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
+Phase 02 implementation work is complete. Remaining implementation moves to Phase 03 query language and search engine. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -275,7 +275,11 @@ Phase 02 persistence work remains: dirty-volume persistence commit/push, migrati
 - [x] Added filesystem-backed dirty-volume state file boundary in `crates/index-store`.
 - [x] Covered missing reads, publish/read with checkpoint, replacement, failed replacement rollback, and malformed dirty-state bytes.
 - [x] Verified focused dirty-volume tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-- [ ] Push Phase 02 dirty-volume persistence checkpoint.
+- [x] Push Phase 02 dirty-volume persistence checkpoint as `190715c`.
+- [x] Added project-owned item metadata timestamps and persisted them through metadata segment rows.
+- [x] Added pure snapshot schema migration planning scaffold with fail-closed rebuild decisions.
+- [x] Verified focused timestamp/migration tests, full `ffinder-core-model`, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Push final Phase 02 completion checkpoint.
 
 ## Blockers
 

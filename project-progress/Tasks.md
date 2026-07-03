@@ -313,4 +313,4 @@ updated: 2026-07-03
   - [x] Implement minimal Windows named-pipe server/client adapter around `ServiceCore`.
   - [x] Document the transport boundary and deferred ACL/service-host work.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
-  - [ ] Push named-pipe transport checkpoint.
+  - [x] Push named-pipe transport checkpoint as `d277a60`.

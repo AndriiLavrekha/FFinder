@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 named-pipe transport verified
+last_milestone: Phase 04 named-pipe transport pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing Phase 04 after pushed checkpoint `d69f16d` with a narrow Windows name
 
 ## Current Session Result
 
-Added the Phase 04 one-shot Windows named-pipe transport adapter on top of `ServiceCore`. `ffinder-ipc` now has owned `NamedPipeName` validation for local `ffinder-*` pipe segments, `PipeFrame` length-prefix encoding/decoding, transport error categories, Windows-only RAII pipe handles, one-shot `NamedPipeTransport::serve_one`, and `NamedPipeTransport::send_request`. The Windows transport smoke test roundtrips a `Status` request through a local pipe without elevation. Updated `docs/implementation-phases/04-ipc-protocol.md` with the transport boundary and deferred ACL/impersonation/multi-client work. RED evidence: focused `ffinder-ipc` tests first failed with unresolved named-pipe transport imports. First GREEN attempt exposed a real `ReadFile` `ERROR_PIPE_NOT_CONNECTED` response-read race; adding `FlushFileBuffers` before server disconnect fixed it. GREEN/final verification: focused `ffinder-ipc` exited 0 with 3 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added the Phase 04 one-shot Windows named-pipe transport adapter on top of `ServiceCore` and pushed it as commit `d277a60`. `ffinder-ipc` now has owned `NamedPipeName` validation for local `ffinder-*` pipe segments, `PipeFrame` length-prefix encoding/decoding, transport error categories, Windows-only RAII pipe handles, one-shot `NamedPipeTransport::serve_one`, and `NamedPipeTransport::send_request`. The Windows transport smoke test roundtrips a `Status` request through a local pipe without elevation. Updated `docs/implementation-phases/04-ipc-protocol.md` with the transport boundary and deferred ACL/impersonation/multi-client work. RED evidence: focused `ffinder-ipc` tests first failed with unresolved named-pipe transport imports. First GREEN attempt exposed a real `ReadFile` `ERROR_PIPE_NOT_CONNECTED` response-read race; adding `FlushFileBuffers` before server disconnect fixed it. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 3 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the Phase 04 named-pipe transport checkpoint.
+Continue Phase 04 with deliberate pipe ACL defaults and/or OS-level client SID capture via named-pipe impersonation around the existing transport.
 
 ## Remaining Work
 
-The one-shot Windows named-pipe transport slice is implemented and verified pending commit/push. Remaining Phase 04 work includes deliberate pipe ACL defaults, OS-level client SID capture via named-pipe impersonation, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+The one-shot Windows named-pipe transport slice is complete and pushed. Remaining Phase 04 work includes deliberate pipe ACL defaults, OS-level client SID capture via named-pipe impersonation, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -296,7 +296,7 @@ The one-shot Windows named-pipe transport slice is implemented and verified pend
 - [x] Implement one-shot Windows named-pipe server/client adapter around `ServiceCore`.
 - [x] Document the named-pipe transport boundary and deferred ACL/service-host work.
 - [x] Verify named-pipe transport slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
-- [ ] Push named-pipe transport checkpoint.
+- [x] Push named-pipe transport checkpoint as `d277a60`.
 
 ## Blockers
 

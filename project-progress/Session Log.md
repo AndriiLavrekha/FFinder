@@ -636,4 +636,5 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store select_recovery_snapshot` exited 1 with missing `select_recovery_snapshot_segments` and `SnapshotRecoverySelection`.
 - Implemented `SnapshotStore::select_recovery_snapshot_segments` plus `SnapshotRecoverySelection`, preserving structured load errors in fallback/rebuild decisions.
 - GREEN/final verification passed: focused `select_recovery_snapshot` passed with 3 tests and 49 filtered; full `ffinder-index-store` passed with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Pushed `61744c4` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: WAL replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

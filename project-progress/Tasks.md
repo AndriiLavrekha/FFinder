@@ -277,3 +277,4 @@ updated: 2026-07-03
     - [x] Implement `SnapshotStore::select_recovery_snapshot_segments`.
     - [x] Return current, LKG fallback, or rebuild decisions with structured load errors.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push recovery selection as `61744c4`.

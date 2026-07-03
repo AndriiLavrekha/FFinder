@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 recovery selection verified locally
+last_milestone: Phase 02 recovery selection pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `6112242` with a narrow read-only sn
 
 ## Current Session Result
 
-Added a narrow read-only snapshot recovery selection boundary with TDD. RED: focused `ffinder-index-store select_recovery_snapshot` exited 1 with missing `select_recovery_snapshot_segments` and `SnapshotRecoverySelection`. GREEN/final verification: focused `select_recovery_snapshot` exited 0 with 3 tests passed and 49 filtered; full `ffinder-index-store` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::select_recovery_snapshot_segments` now selects current when it loads cleanly, falls back to LKG when current loading fails, and returns rebuild with captured structured errors when no valid candidate remains. Applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow read-only snapshot recovery selection boundary with TDD. RED: focused `ffinder-index-store select_recovery_snapshot` exited 1 with missing `select_recovery_snapshot_segments` and `SnapshotRecoverySelection`. GREEN/final verification: focused `select_recovery_snapshot` exited 0 with 3 tests passed and 49 filtered; full `ffinder-index-store` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `61744c4` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::select_recovery_snapshot_segments` now selects current when it loads cleanly, falls back to LKG when current loading fails, and returns rebuild with captured structured errors when no valid candidate remains. Applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -267,6 +267,7 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Added read-only `SnapshotStore::select_recovery_snapshot_segments`.
 - [x] Covered current selection, LKG fallback after current corruption, and rebuild when no candidate loads cleanly.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 recovery selection as `61744c4`.
 
 ## Blockers
 

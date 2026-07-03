@@ -2,6 +2,14 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+#[cfg(windows)]
+use std::ffi::c_void;
+#[cfg(windows)]
+use std::ptr::null_mut;
+#[cfg(windows)]
+use std::thread;
+#[cfg(windows)]
+use std::time::Duration;
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_query_engine::{
@@ -10,6 +18,7 @@ use ffinder_query_engine::{
 
 pub const CURRENT_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RequestId(u64);
@@ -711,4 +720,467 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
 
 fn malformed(message: impl Into<String>) -> IpcError {
     IpcError::new(IpcErrorCode::MalformedMessage, message)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedPipeName {
+    segment: String,
+    full_name: String,
+}
+
+impl NamedPipeName {
+    pub fn new(segment: impl AsRef<str>) -> Result<Self, PipeTransportError> {
+        let segment = segment.as_ref();
+        if !is_valid_pipe_segment(segment) {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::InvalidPipeName,
+                "pipe name must be a project-owned ffinder-* segment",
+            ));
+        }
+        Ok(Self {
+            segment: segment.to_owned(),
+            full_name: format!(r"\\.\pipe\{segment}"),
+        })
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.full_name
+    }
+
+    #[must_use]
+    pub fn segment(&self) -> &str {
+        &self.segment
+    }
+
+    #[cfg(windows)]
+    fn to_wide_null(&self) -> Vec<u16> {
+        self.full_name.encode_utf16().chain([0]).collect()
+    }
+}
+
+fn is_valid_pipe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment.starts_with("ffinder-")
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+pub struct PipeFrame;
+
+impl PipeFrame {
+    pub const MAX_PAYLOAD_BYTES: usize = MAX_REQUEST_BYTES;
+
+    pub fn encode(payload: &[u8]) -> Result<Vec<u8>, PipeTransportError> {
+        if payload.len() > Self::MAX_PAYLOAD_BYTES {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::FrameTooLarge,
+                "pipe frame payload exceeds maximum size",
+            ));
+        }
+        let mut output = Vec::with_capacity(4 + payload.len());
+        output.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        output.extend_from_slice(payload);
+        Ok(output)
+    }
+
+    pub fn decode(frame: &[u8]) -> Result<Vec<u8>, PipeTransportError> {
+        if frame.len() < 4 {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::TruncatedFrame,
+                "pipe frame is missing the length prefix",
+            ));
+        }
+        let mut raw_len = [0_u8; 4];
+        raw_len.copy_from_slice(&frame[..4]);
+        let payload_len = u32::from_le_bytes(raw_len) as usize;
+        if payload_len > Self::MAX_PAYLOAD_BYTES {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::FrameTooLarge,
+                "pipe frame payload exceeds maximum size",
+            ));
+        }
+        if frame.len() - 4 != payload_len {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::TruncatedFrame,
+                "pipe frame payload length does not match available bytes",
+            ));
+        }
+        Ok(frame[4..].to_vec())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PipeTransportErrorCode {
+    InvalidPipeName,
+    FrameTooLarge,
+    TruncatedFrame,
+    IpcDecodeFailed,
+    Win32,
+    UnsupportedPlatform,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PipeTransportError {
+    code: PipeTransportErrorCode,
+    message: String,
+    win32_code: Option<u32>,
+}
+
+impl PipeTransportError {
+    #[must_use]
+    pub fn new(code: PipeTransportErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            win32_code: None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn win32(operation: &'static str) -> Self {
+        let code = unsafe { pipe_sys::GetLastError() };
+        Self {
+            code: PipeTransportErrorCode::Win32,
+            message: operation.to_owned(),
+            win32_code: Some(code),
+        }
+    }
+
+    #[must_use]
+    pub const fn code(&self) -> PipeTransportErrorCode {
+        self.code
+    }
+}
+
+pub struct NamedPipeTransport;
+
+impl NamedPipeTransport {
+    pub fn serve_one(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+    ) -> Result<(), PipeTransportError> {
+        serve_one_platform(pipe_name, service)
+    }
+
+    pub fn send_request(
+        pipe_name: &NamedPipeName,
+        identity: ClientIdentity,
+        request: IpcRequest,
+    ) -> Result<IpcResponse, PipeTransportError> {
+        send_request_platform(pipe_name, identity, request)
+    }
+}
+
+#[cfg(not(windows))]
+fn serve_one_platform(
+    _pipe_name: &NamedPipeName,
+    _service: &ServiceCore,
+) -> Result<(), PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "named-pipe transport is only implemented on Windows",
+    ))
+}
+
+#[cfg(not(windows))]
+fn send_request_platform(
+    _pipe_name: &NamedPipeName,
+    _identity: ClientIdentity,
+    _request: IpcRequest,
+) -> Result<IpcResponse, PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "named-pipe transport is only implemented on Windows",
+    ))
+}
+
+#[cfg(windows)]
+fn serve_one_platform(
+    pipe_name: &NamedPipeName,
+    service: &ServiceCore,
+) -> Result<(), PipeTransportError> {
+    let pipe = PipeHandle::create_server(pipe_name)?;
+    pipe.connect()?;
+    let request_bytes = pipe.read_frame()?;
+    let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
+        PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            format!("IPC request decode failed: {:?}", error.code()),
+        )
+    })?;
+    let response = match envelope.payload() {
+        IpcPayload::Request(request) => {
+            service.handle_request(envelope.client_identity().clone(), request.clone())
+        }
+        IpcPayload::Response(_) => IpcResponse::Error {
+            code: IpcErrorCode::MalformedMessage,
+            message: "server expected request envelope".to_owned(),
+        },
+    };
+    pipe.write_frame(&IpcEnvelope::response(envelope.request_id(), response).encode())?;
+    pipe.flush()?;
+    pipe.disconnect()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn send_request_platform(
+    pipe_name: &NamedPipeName,
+    identity: ClientIdentity,
+    request: IpcRequest,
+) -> Result<IpcResponse, PipeTransportError> {
+    let pipe = PipeHandle::connect_client(pipe_name)?;
+    pipe.write_frame(
+        &IpcEnvelope::request(DEFAULT_TRANSPORT_REQUEST_ID, identity, request).encode(),
+    )?;
+    let response_bytes = pipe.read_frame()?;
+    let response_envelope = IpcEnvelope::decode(&response_bytes).map_err(|error| {
+        PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            format!("IPC response decode failed: {:?}", error.code()),
+        )
+    })?;
+    match response_envelope.payload() {
+        IpcPayload::Response(response) => Ok(response.clone()),
+        IpcPayload::Request(_) => Err(PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            "client expected response envelope",
+        )),
+    }
+}
+
+#[cfg(windows)]
+struct PipeHandle {
+    raw: pipe_sys::Handle,
+}
+
+#[cfg(windows)]
+impl PipeHandle {
+    fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
+        let wide_name = pipe_name.to_wide_null();
+        let raw = unsafe {
+            pipe_sys::CreateNamedPipeW(
+                wide_name.as_ptr(),
+                pipe_sys::PIPE_ACCESS_DUPLEX,
+                pipe_sys::PIPE_TYPE_BYTE | pipe_sys::PIPE_READMODE_BYTE | pipe_sys::PIPE_WAIT,
+                1,
+                (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
+                (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
+                5000,
+                null_mut(),
+            )
+        };
+        if raw == pipe_sys::INVALID_HANDLE_VALUE {
+            return Err(PipeTransportError::win32("CreateNamedPipeW"));
+        }
+        Ok(Self { raw })
+    }
+
+    fn connect_client(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
+        let wide_name = pipe_name.to_wide_null();
+        let mut last_error = None;
+        for _ in 0..100 {
+            let raw = unsafe {
+                pipe_sys::CreateFileW(
+                    wide_name.as_ptr(),
+                    pipe_sys::GENERIC_READ | pipe_sys::GENERIC_WRITE,
+                    0,
+                    null_mut(),
+                    pipe_sys::OPEN_EXISTING,
+                    0,
+                    null_mut(),
+                )
+            };
+            if raw != pipe_sys::INVALID_HANDLE_VALUE {
+                return Ok(Self { raw });
+            }
+            last_error = Some(unsafe { pipe_sys::GetLastError() });
+            thread::sleep(Duration::from_millis(10));
+        }
+        Err(PipeTransportError {
+            code: PipeTransportErrorCode::Win32,
+            message: "CreateFileW".to_owned(),
+            win32_code: last_error,
+        })
+    }
+
+    fn connect(&self) -> Result<(), PipeTransportError> {
+        let connected = unsafe { pipe_sys::ConnectNamedPipe(self.raw, null_mut()) } != 0;
+        if connected {
+            return Ok(());
+        }
+        let error = unsafe { pipe_sys::GetLastError() };
+        if error == pipe_sys::ERROR_PIPE_CONNECTED {
+            Ok(())
+        } else {
+            Err(PipeTransportError {
+                code: PipeTransportErrorCode::Win32,
+                message: "ConnectNamedPipe".to_owned(),
+                win32_code: Some(error),
+            })
+        }
+    }
+
+    fn disconnect(&self) -> Result<(), PipeTransportError> {
+        let disconnected = unsafe { pipe_sys::DisconnectNamedPipe(self.raw) } != 0;
+        if disconnected {
+            Ok(())
+        } else {
+            Err(PipeTransportError::win32("DisconnectNamedPipe"))
+        }
+    }
+
+    fn flush(&self) -> Result<(), PipeTransportError> {
+        let flushed = unsafe { pipe_sys::FlushFileBuffers(self.raw) } != 0;
+        if flushed {
+            Ok(())
+        } else {
+            Err(PipeTransportError::win32("FlushFileBuffers"))
+        }
+    }
+
+    fn write_frame(&self, payload: &[u8]) -> Result<(), PipeTransportError> {
+        let frame = PipeFrame::encode(payload)?;
+        self.write_all(&frame)
+    }
+
+    fn read_frame(&self) -> Result<Vec<u8>, PipeTransportError> {
+        let mut raw_len = [0_u8; 4];
+        self.read_exact(&mut raw_len)?;
+        let payload_len = u32::from_le_bytes(raw_len) as usize;
+        if payload_len > PipeFrame::MAX_PAYLOAD_BYTES {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::FrameTooLarge,
+                "pipe frame payload exceeds maximum size",
+            ));
+        }
+        let mut payload = vec![0_u8; payload_len];
+        self.read_exact(&mut payload)?;
+        Ok(payload)
+    }
+
+    fn write_all(&self, mut bytes: &[u8]) -> Result<(), PipeTransportError> {
+        while !bytes.is_empty() {
+            let chunk_len = bytes.len().min(u32::MAX as usize);
+            let mut written = 0_u32;
+            let ok = unsafe {
+                pipe_sys::WriteFile(
+                    self.raw,
+                    bytes.as_ptr().cast::<c_void>(),
+                    chunk_len as u32,
+                    &mut written,
+                    null_mut(),
+                )
+            } != 0;
+            if !ok {
+                return Err(PipeTransportError::win32("WriteFile"));
+            }
+            if written == 0 {
+                return Err(PipeTransportError::new(
+                    PipeTransportErrorCode::TruncatedFrame,
+                    "WriteFile wrote zero bytes",
+                ));
+            }
+            bytes = &bytes[written as usize..];
+        }
+        Ok(())
+    }
+
+    fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), PipeTransportError> {
+        while !bytes.is_empty() {
+            let chunk_len = bytes.len().min(u32::MAX as usize);
+            let mut read = 0_u32;
+            let ok = unsafe {
+                pipe_sys::ReadFile(
+                    self.raw,
+                    bytes.as_mut_ptr().cast::<c_void>(),
+                    chunk_len as u32,
+                    &mut read,
+                    null_mut(),
+                )
+            } != 0;
+            if !ok {
+                return Err(PipeTransportError::win32("ReadFile"));
+            }
+            if read == 0 {
+                return Err(PipeTransportError::new(
+                    PipeTransportErrorCode::TruncatedFrame,
+                    "ReadFile returned zero bytes",
+                ));
+            }
+            let (_, remaining) = bytes.split_at_mut(read as usize);
+            bytes = remaining;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PipeHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::CloseHandle(self.raw);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod pipe_sys {
+    use std::ffi::c_void;
+
+    pub type Handle = *mut c_void;
+    pub const INVALID_HANDLE_VALUE: Handle = -1_isize as Handle;
+    pub const GENERIC_READ: u32 = 0x8000_0000;
+    pub const GENERIC_WRITE: u32 = 0x4000_0000;
+    pub const OPEN_EXISTING: u32 = 3;
+    pub const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+    pub const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+    pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+    pub const PIPE_WAIT: u32 = 0x0000_0000;
+    pub const ERROR_PIPE_CONNECTED: u32 = 535;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn CreateNamedPipeW(
+            lpName: *const u16,
+            dwOpenMode: u32,
+            dwPipeMode: u32,
+            nMaxInstances: u32,
+            nOutBufferSize: u32,
+            nInBufferSize: u32,
+            nDefaultTimeOut: u32,
+            lpSecurityAttributes: *mut c_void,
+        ) -> Handle;
+        pub fn ConnectNamedPipe(hNamedPipe: Handle, lpOverlapped: *mut c_void) -> i32;
+        pub fn DisconnectNamedPipe(hNamedPipe: Handle) -> i32;
+        pub fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: Handle,
+        ) -> Handle;
+        pub fn ReadFile(
+            hFile: Handle,
+            lpBuffer: *mut c_void,
+            nNumberOfBytesToRead: u32,
+            lpNumberOfBytesRead: *mut u32,
+            lpOverlapped: *mut c_void,
+        ) -> i32;
+        pub fn WriteFile(
+            hFile: Handle,
+            lpBuffer: *const c_void,
+            nNumberOfBytesToWrite: u32,
+            lpNumberOfBytesWritten: *mut u32,
+            lpOverlapped: *mut c_void,
+        ) -> i32;
+        pub fn FlushFileBuffers(hFile: Handle) -> i32;
+        pub fn CloseHandle(hObject: Handle) -> i32;
+        pub fn GetLastError() -> u32;
+    }
 }

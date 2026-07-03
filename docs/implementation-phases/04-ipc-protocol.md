@@ -15,13 +15,15 @@ Implemented in the first Phase 04 slice:
 - status, search, cancellation, negotiation, and error payload shapes;
 - request size limit enforcement;
 - in-process service core that can be hosted by a future named-pipe server;
+- owned local named-pipe name validation;
+- length-prefixed pipe frame codec;
+- one-shot Windows named-pipe request/response adapter;
 - status endpoint with service health, current generation, volume roots, and captured client SID;
 - search endpoint wired to the Phase 03 query engine;
 - explicit cancellation ID registration and cancellation responses.
 
 Deferred:
 
-- real Windows named-pipe server/client transport;
 - pipe ACL defaults;
 - Windows service installation and service-control-manager integration;
 - asynchronous multi-client worker pool;
@@ -78,4 +80,22 @@ Error messages are owned by FFinder and are not compatibility promises. Clients 
 
 ## Hosting Boundary
 
-The first implementation exposes an in-process `ServiceCore`. Future Windows named-pipe and service-host adapters should be thin wrappers around this core so protocol behavior remains covered by contract tests.
+The first implementation exposes an in-process `ServiceCore`. The initial Windows named-pipe adapter is intentionally a one-shot request/response host around that core. It proves non-admin local IPC status flow in tests without claiming production service hosting.
+
+Current transport constraints:
+
+- pipe names must be project-owned `ffinder-*` local pipe segments;
+- frames are `u32` little-endian payload length followed by encoded envelope bytes;
+- server writes are flushed before disconnect to avoid dropping the response;
+- the adapter handles one client request per server instance;
+- client identity still flows through the project-owned envelope contract.
+
+Deferred transport work:
+
+- explicit security descriptors and ACL tests;
+- server loop lifecycle and graceful shutdown;
+- multiple concurrent clients;
+- transport-level timeout policy beyond bounded client connection retry;
+- OS-level client SID capture via named-pipe impersonation.
+
+Future Windows service-host adapters should remain thin wrappers around `ServiceCore` so protocol behavior stays covered by contract tests.

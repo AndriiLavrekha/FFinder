@@ -308,3 +308,9 @@ updated: 2026-07-03
   - [x] Document the initial Phase 04 IPC protocol contract.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
   - [x] Push first Phase 04 checkpoint as `b1ed0ff`.
+- [x] Continue Phase 04 with Windows named-pipe transport.
+  - [x] Add pipe-name validation, frame codec, and one-shot transport tests.
+  - [x] Implement minimal Windows named-pipe server/client adapter around `ServiceCore`.
+  - [x] Document the transport boundary and deferred ACL/service-host work.
+  - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
+  - [ ] Push named-pipe transport checkpoint.

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 IPC service core pushed
+last_milestone: Phase 04 named-pipe transport verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing with Phase 04 after pushed checkpoint `cf53457`. Scope for the first Phase 04 slice: establish the project-owned IPC protocol and in-process service core before any real Windows service installation or named-pipe ACL work. Coverage includes version negotiation, request IDs, structured errors, request size limits, client identity representation, status contract, search contract over the Phase 03 query engine, and cancellation contract. Deferred beyond this slice: actual Windows named-pipe transport, Windows service registration, production ACL defaults, live replay hosting, GUI, and installer integration.
+Continuing Phase 04 after pushed checkpoint `d69f16d` with a narrow Windows named-pipe transport adapter around the existing `ServiceCore`. Scope: owned pipe-name validation, length-prefixed frame codec, one-shot request/response named-pipe server/client path, and a Windows transport smoke test. Deferred beyond this slice: production pipe ACLs, asynchronous multi-client worker pool, Windows service registration, live replay hosting, GUI, installer integration, and production authorization policy.
 
 ## Current Session Result
 
-Added the first Phase 04 IPC/service-core slice and pushed it as commit `b1ed0ff`. New crate `crates/ipc` / `ffinder-ipc` defines project-owned IPC envelopes, protocol version negotiation, request IDs, client identity, status/search/cancel request payloads, response payloads, stable error categories, request size/page limits, dependency-free encode/decode, and an in-process `ServiceCore` backed by the Phase 03 query engine. Added `docs/implementation-phases/04-ipc-protocol.md` and linked it from the Phase 04 execution doc. RED evidence: focused `ffinder-ipc` tests first failed with unresolved protocol and service-core APIs. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 4 protocol tests and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added the Phase 04 one-shot Windows named-pipe transport adapter on top of `ServiceCore`. `ffinder-ipc` now has owned `NamedPipeName` validation for local `ffinder-*` pipe segments, `PipeFrame` length-prefix encoding/decoding, transport error categories, Windows-only RAII pipe handles, one-shot `NamedPipeTransport::serve_one`, and `NamedPipeTransport::send_request`. The Windows transport smoke test roundtrips a `Status` request through a local pipe without elevation. Updated `docs/implementation-phases/04-ipc-protocol.md` with the transport boundary and deferred ACL/impersonation/multi-client work. RED evidence: focused `ffinder-ipc` tests first failed with unresolved named-pipe transport imports. First GREEN attempt exposed a real `ReadFile` `ERROR_PIPE_NOT_CONNECTED` response-read race; adding `FlushFileBuffers` before server disconnect fixed it. GREEN/final verification: focused `ffinder-ipc` exited 0 with 3 transport tests, 4 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Continue Phase 04 by adding the Windows named-pipe transport adapter and transport-level tests around the existing `ServiceCore`.
+Commit and push the Phase 04 named-pipe transport checkpoint.
 
 ## Remaining Work
 
-The first Phase 04 service-core/protocol slice is complete and pushed. Remaining Phase 04 work includes Windows named-pipe server/client transport, deliberate pipe ACL defaults, dev-mode service runner, transport smoke tests, and more realistic cancellation/concurrency behavior. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+The one-shot Windows named-pipe transport slice is implemented and verified pending commit/push. Remaining Phase 04 work includes deliberate pipe ACL defaults, OS-level client SID capture via named-pipe impersonation, service loop lifecycle and graceful shutdown, multi-client/concurrency behavior, dev-mode service runner, and timeout policy. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -291,6 +291,12 @@ The first Phase 04 service-core/protocol slice is complete and pushed. Remaining
 - [x] Document the Phase 04 IPC protocol contract.
 - [x] Verify focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
 - [x] Push first Phase 04 IPC/service-core checkpoint as `b1ed0ff`.
+- [x] Add Phase 04 named-pipe transport contract and smoke tests.
+- [x] Implement owned pipe-name validation and pipe frame codec.
+- [x] Implement one-shot Windows named-pipe server/client adapter around `ServiceCore`.
+- [x] Document the named-pipe transport boundary and deferred ACL/service-host work.
+- [x] Verify named-pipe transport slice with focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
+- [ ] Push named-pipe transport checkpoint.
 
 ## Blockers
 

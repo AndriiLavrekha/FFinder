@@ -626,4 +626,5 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store publish_last_known_good_snapshot_generation` exited 1 with missing `publish_last_known_good_snapshot_generation`.
 - Implemented `SnapshotStore::publish_last_known_good_snapshot_generation` as a thin composition of validated generation publish plus LKG pointer publish.
 - GREEN/final verification passed: focused `publish_last_known_good_snapshot_generation` passed with 2 tests and 47 filtered; full `ffinder-index-store` passed with 49 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Pushed `56f3b46` to `origin/phase00-01-foundation-usn-scaffold`.
 - Remaining caveat: recovery fallback selection, replay application, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

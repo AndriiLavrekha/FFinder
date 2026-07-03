@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 publish-as-last-known-good integration verified locally
+last_milestone: Phase 02 publish-as-last-known-good integration pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `28392f8` with a narrow last-known-g
 
 ## Current Session Result
 
-Added a narrow publish-as-last-known-good load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_last_known_good_snapshot_generation` exited 1 with missing `publish_last_known_good_snapshot_generation`. GREEN/final verification: focused `publish_last_known_good_snapshot_generation` exited 0 with 2 tests passed and 47 filtered; full `ffinder-index-store` exited 0 with 49 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::publish_last_known_good_snapshot_generation` now composes existing validated generation publish plus LKG pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_last_known_good_snapshot_segments`. Validation failures leave an existing LKG pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow publish-as-last-known-good load/save integration boundary with TDD. RED: focused `ffinder-index-store publish_last_known_good_snapshot_generation` exited 1 with missing `publish_last_known_good_snapshot_generation`. GREEN/final verification: focused `publish_last_known_good_snapshot_generation` exited 0 with 2 tests passed and 47 filtered; full `ffinder-index-store` exited 0 with 49 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `56f3b46` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::publish_last_known_good_snapshot_generation` now composes existing validated generation publish plus LKG pointer publish, returns `PublishedSnapshotGeneration`, and can be loaded back through `load_last_known_good_snapshot_segments`. Validation failures leave an existing LKG pointer unchanged and do not publish a final generation directory. Recovery fallback selection, applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -263,6 +263,7 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Added `SnapshotStore::publish_last_known_good_snapshot_generation` load/save integration.
 - [x] Covered publishing LKG plus loading exact bytes back and validation failure preserving the old LKG pointer.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 publish-as-last-known-good integration as `56f3b46`.
 
 ## Blockers
 

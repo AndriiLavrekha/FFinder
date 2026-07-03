@@ -271,3 +271,4 @@ updated: 2026-07-03
     - [x] Prove the saved generation advances `snapshots/last-known-good` and loads back exact bytes.
     - [x] Prove validation failure leaves an existing LKG pointer unchanged.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push publish-as-last-known-good integration as `56f3b46`.

@@ -336,7 +336,7 @@ updated: 2026-07-03
   - [x] Add crash-order tests for replay/checkpoint publication.
   - [x] Update Phase 05 docs and progress.
   - [x] Verify focused crates, full Rust verification, and diff whitespace.
-  - [ ] Push Phase 05 checkpoint.
+  - [x] Push Phase 05 checkpoint.
   - [ ] Add live Windows journal reader integration.
   - [ ] Wire restart catch-up to persisted snapshot replay and generation publication.
   - [ ] Add high-change-rate live reader stress tests.

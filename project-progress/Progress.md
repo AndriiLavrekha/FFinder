@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 05 replay cycle verified locally
+last_milestone: Phase 05 replay cycle pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and li
 
 ## Current Session Result
 
-Implemented and verified a pure injectable replay cycle in `crates/core-model`. RED evidence: focused `ffinder-core-model phase05_replay_cycle` failed on missing `run_journal_replay_cycle` and `JournalReplayCycleOutcome`. GREEN/final verification: focused `ffinder-core-model phase05_replay_cycle` passed 3 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Implemented, verified, and pushed a pure injectable replay cycle in `crates/core-model` as commit `9162553`. RED evidence: focused `ffinder-core-model phase05_replay_cycle` failed on missing `run_journal_replay_cycle` and `JournalReplayCycleOutcome`. GREEN/final verification: focused `ffinder-core-model phase05_replay_cycle` passed 3 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the replay-cycle service core checkpoint.
+Continue Phase 05 with persisted replay/generation publication, starting with focused failing `index-store` tests.
 
 ## Remaining Work
 
-Phase 05 remaining work after pushed checkpoints `688cfb1` and `192338c` plus verified local replay-cycle work includes commit/push for the replay cycle, real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
+Phase 05 remaining work after pushed checkpoints `688cfb1`, `192338c`, and `9162553` includes real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
 
 ## Done
 

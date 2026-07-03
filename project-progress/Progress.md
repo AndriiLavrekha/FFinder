@@ -1,11 +1,11 @@
 ---
 project: FFinder
 progress_schema_version: 1
-status: blocked
+status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 index-store LKG pointer pushed
+last_milestone: Phase 02 recovery input observation verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,15 +58,15 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `294712b` with a narrow disk-backed checkpoint metadata file boundary in `crates/index-store`. Planned TDD scope: focused failing `ffinder-index-store checkpoint_file` tests for missing checkpoint reads, publish/read roundtrip with ordered journal checkpoints, replacement of an existing checkpoint, durable-snapshot generation gating before mutation, and strict decode rejection for bad magic/version, truncated header/payload, checksum mismatch, invalid UTF-8, and trailing payload bytes. The API will use `checkpoints/current.ffchk` under the store root with a dependency-free project-owned binary format and reuse the existing checksum/payload-reader style. Deferred: WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling beyond the existing private replacement helper.
+Continuing Phase 02 after pushed checkpoint `4e52824` with a narrow read-only recovery observation boundary in `crates/index-store`. The user explicitly lifted the prior separate-agent-only constraint, so this slice is implemented locally in this controller agent. Planned TDD scope: focused failing `ffinder-index-store observe_recovery` tests for current snapshot observation with no checkpoint/WAL, matching checkpoint plus WAL replay planning, checkpoint durable-generation mismatch, corrupt WAL propagation, and current snapshot load error propagation. Deferred: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added a narrow disk-backed checkpoint metadata file boundary with TDD. RED: focused `ffinder-index-store checkpoint_file` exited 1 with missing `CheckpointFileDecodeError`, `read_checkpoint_file`, `publish_checkpoint_file`, `CheckpointAfterDurableSnapshot`, and `CheckpointFileDecode` API/error shapes. GREEN/final verification: focused `checkpoint_file` exited 0 with 6 tests passed and 32 filtered; full `ffinder-index-store` exited 0 with 38 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Controller verification after commit `fa44cda` passed with the same focused/full checks, and `fa44cda` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore` now publishes and reads `checkpoints/current.ffchk` using strict file magic/version/length/checksum headers plus dependency-free payload encoding for checkpoint generation, durable snapshot generation, and ordered journal checkpoint rows. Publishing rejects checkpoint generations newer than the durable snapshot generation before creating directories or writing temp files. WAL truncation/compaction, replay application, automatic recovery selection/fallback policy, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added a narrow read-only recovery observation boundary with TDD. RED: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`. GREEN/final verification: focused `observe_recovery` exited 0 with 5 tests passed and 38 filtered; full `ffinder-index-store` exited 0 with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore::observe_current_recovery_inputs` now loads current snapshot segment bytes, reads the optional checkpoint file, reads WAL entries, validates checkpoint durable snapshot generation against the loaded current snapshot generation, and returns an owned `ObservedRecoveryInputs` with `UpdateLogReplayPlan` from `plan_update_log_replay`. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Resume Phase 02 once the separate-agent quota is available again, or if the user explicitly allows local implementation. Next planned slice: a narrow read-only recovery observation boundary that loads current snapshot bytes, optional checkpoint metadata, WAL entries, and computes `UpdateLogReplayPlan` without applying entries or choosing fallback policy.
+Commit and push the recovery observation boundary after local verification, then continue Phase 02 only with the next explicitly scoped persistence boundary such as crash-order tests around real durable writes or narrow load/save integration. Do not add automatic recovery selection/fallback policy, replay application, daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics unless explicitly requested.
 
 ## Remaining Work
 
@@ -251,7 +251,7 @@ Phase 02 persistence work remains: crash-order tests around real durable writes,
 
 ## Blockers
 
-Current implementation blocker: the user requested implementation only through one separate `gpt-5.5 high` agent, and the attempted recovery-observation worker hit the multi-agent usage limit before producing changes. Tool message said quota resets at July 8, 2026 10:42 PM. No worker is active, and the repo is clean/synced at `4e52824`.
+No current implementation blocker. The prior separate-agent quota blocker was cleared by the user explicitly allowing local implementation in this controller agent.
 
 The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
 

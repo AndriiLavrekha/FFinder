@@ -588,3 +588,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Controller closed the errored worker; no separate agents remain active.
 - Repository remained clean and synced at `4e52824`.
 - Next when unblocked: implement `SnapshotStore` recovery input observation in a separate worker, or proceed locally only if the user explicitly lifts the separate-agent-only constraint.
+
+## 2026-07-03 Phase 02 Recovery Observation Local Override
+
+- User explicitly allowed continuing in the controller agent instead of a separate worker.
+- Scope: add a narrow read-only `SnapshotStore::observe_current_recovery_inputs` boundary that loads current snapshot bytes, optional checkpoint metadata, WAL entries, and computes `UpdateLogReplayPlan`.
+- RED evidence: focused `ffinder-index-store observe_recovery` exited 1 with missing `observe_current_recovery_inputs` and `CheckpointDurableSnapshotMismatch`.
+- Implemented owned `ObservedRecoveryInputs` plus a checkpoint durable/current snapshot mismatch error.
+- GREEN/final verification passed: focused `observe_recovery` passed with 5 tests and 38 filtered; full `ffinder-index-store` passed with 43 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining caveat: applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, and durable flush semantics remain deferred.

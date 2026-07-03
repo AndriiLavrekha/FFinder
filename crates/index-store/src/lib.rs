@@ -8,9 +8,9 @@ use ffinder_core_model::{
     CheckpointDurability, FileIdentity, FileKey, JournalCheckpoint, SegmentPayloadChecksum,
     SnapshotGeneration, SnapshotManifest, SnapshotManifestSegmentValidationError,
     SnapshotSchemaVersion, SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass,
-    UpdateLogEntryKind, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
-    decode_snapshot_segment_bytes, validate_snapshot_manifest_segments,
-    validate_update_log_entries,
+    UpdateLogEntryKind, UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber,
+    VolumeId, VolumeKey, decode_snapshot_segment_bytes, plan_update_log_replay,
+    validate_snapshot_manifest_segments, validate_update_log_entries,
 };
 
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(1);
@@ -325,6 +325,35 @@ impl SnapshotStore {
             durable_snapshot_generation: decoded.durable_snapshot_generation,
             journal_checkpoints: decoded.journal_checkpoints,
         }))
+    }
+
+    pub fn observe_current_recovery_inputs(
+        &self,
+        manifest: &SnapshotManifest,
+        expected_schema: SnapshotSchemaVersion,
+    ) -> Result<ObservedRecoveryInputs, SnapshotStoreError> {
+        let current_snapshot = self.load_current_snapshot_segments(manifest, expected_schema)?;
+        let checkpoint_file = self.read_checkpoint_file()?;
+        if let Some(checkpoint_file) = &checkpoint_file {
+            if checkpoint_file.durable_snapshot_generation() != current_snapshot.generation() {
+                return Err(SnapshotStoreError::CheckpointDurableSnapshotMismatch {
+                    current: current_snapshot.generation(),
+                    checkpoint_durable: checkpoint_file.durable_snapshot_generation(),
+                });
+            }
+        }
+
+        let update_log_entries = self.read_update_log_entries()?;
+        let replay_plan =
+            plan_update_log_replay(current_snapshot.generation(), &update_log_entries)
+                .map_err(SnapshotStoreError::UpdateLogValidation)?;
+
+        Ok(ObservedRecoveryInputs {
+            current_snapshot,
+            checkpoint_file,
+            update_log_entries,
+            replay_plan,
+        })
     }
 
     fn update_log_path(&self) -> PathBuf {
@@ -670,6 +699,37 @@ impl LoadedCheckpointFile {
     }
 }
 
+/// Read-only recovery inputs observed from the current persistence files.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedRecoveryInputs {
+    current_snapshot: LoadedSnapshotSegments,
+    checkpoint_file: Option<LoadedCheckpointFile>,
+    update_log_entries: Vec<UpdateLogEntry>,
+    replay_plan: UpdateLogReplayPlan,
+}
+
+impl ObservedRecoveryInputs {
+    #[must_use]
+    pub const fn current_snapshot(&self) -> &LoadedSnapshotSegments {
+        &self.current_snapshot
+    }
+
+    #[must_use]
+    pub const fn checkpoint_file(&self) -> Option<&LoadedCheckpointFile> {
+        self.checkpoint_file.as_ref()
+    }
+
+    #[must_use]
+    pub fn update_log_entries(&self) -> &[UpdateLogEntry] {
+        &self.update_log_entries
+    }
+
+    #[must_use]
+    pub const fn replay_plan(&self) -> UpdateLogReplayPlan {
+        self.replay_plan
+    }
+}
+
 /// Filesystem snapshot publishing failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SnapshotStoreError {
@@ -680,6 +740,10 @@ pub enum SnapshotStoreError {
     CheckpointAfterDurableSnapshot {
         checkpoint: SnapshotGeneration,
         durable_snapshot: SnapshotGeneration,
+    },
+    CheckpointDurableSnapshotMismatch {
+        current: SnapshotGeneration,
+        checkpoint_durable: SnapshotGeneration,
     },
     UnsafeLogicalName {
         kind: SnapshotSegmentKind,
@@ -1760,8 +1824,9 @@ mod tests {
         ItemRecord, JournalCheckpoint, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
         SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
         SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
-        SnapshotSegmentKind, UpdateLogEntry, UpdateLogValidationError, UpdateSequenceNumber,
-        VolumeId, VolumeKey, VolumeRecord, VolumeTable, encode_snapshot_segment_set,
+        SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
+        UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
+        encode_snapshot_segment_set,
     };
 
     use super::{
@@ -3242,6 +3307,265 @@ mod tests {
             assert_eq!(err, SnapshotStoreError::CheckpointFileDecode(expected));
             remove_test_root(&root);
         }
+    }
+
+    #[test]
+    fn observe_recovery_without_checkpoint_or_wal_reports_up_to_date_current_snapshot() {
+        let root = unique_test_root("observe_recovery_without_checkpoint_or_wal");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            81,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(81))
+            .expect("current pointer publishes");
+
+        let observed = store
+            .observe_current_recovery_inputs(&manifest, expected_schema)
+            .expect("recovery inputs observe");
+
+        assert_eq!(
+            observed.current_snapshot().generation(),
+            SnapshotGeneration::new(81)
+        );
+        assert_eq!(observed.checkpoint_file(), None);
+        assert_eq!(observed.update_log_entries(), &[]);
+        assert_eq!(
+            observed.replay_plan(),
+            UpdateLogReplayPlan::UpToDate {
+                snapshot_generation: SnapshotGeneration::new(81),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn observe_recovery_with_matching_checkpoint_and_wal_reports_apply_plan() {
+        let root = unique_test_root("observe_recovery_with_matching_checkpoint_and_wal");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            82,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(82))
+            .expect("current pointer publishes");
+        let checkpoints = checkpoint_rows();
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(82),
+                SnapshotGeneration::new(82),
+                &checkpoints,
+            )
+            .expect("checkpoint publishes");
+        let entries = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(83),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(83)),
+            ),
+            UpdateLogEntry::rename(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(84),
+                FileIdentity::new(VolumeId::new(1), FileKey::Ntfs64(83)),
+                Some(FileKey::Ntfs64(5)),
+                "after-checkpoint.txt",
+            ),
+        ];
+        store
+            .append_update_log_entries(&entries)
+            .expect("WAL appends");
+
+        let observed = store
+            .observe_current_recovery_inputs(&manifest, expected_schema)
+            .expect("recovery inputs observe");
+
+        assert_eq!(
+            observed.current_snapshot().generation(),
+            SnapshotGeneration::new(82)
+        );
+        assert_eq!(
+            observed
+                .checkpoint_file()
+                .expect("checkpoint observed")
+                .journal_checkpoints(),
+            checkpoints.as_slice()
+        );
+        assert_eq!(observed.update_log_entries(), entries.as_slice());
+        assert_eq!(
+            observed.replay_plan(),
+            UpdateLogReplayPlan::Apply {
+                snapshot_generation: SnapshotGeneration::new(82),
+                first_sequence: UpdateSequenceNumber::new(1),
+                last_sequence: UpdateSequenceNumber::new(2),
+                target_generation: SnapshotGeneration::new(84),
+                entry_count: 2,
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn observe_recovery_rejects_checkpoint_durable_generation_mismatch() {
+        let root = unique_test_root("observe_recovery_rejects_checkpoint_mismatch");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            85,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(85))
+            .expect("current pointer publishes");
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(84),
+                SnapshotGeneration::new(84),
+                &checkpoint_rows(),
+            )
+            .expect("mismatched checkpoint publishes");
+
+        let err = store
+            .observe_current_recovery_inputs(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::CheckpointDurableSnapshotMismatch {
+                current: SnapshotGeneration::new(85),
+                checkpoint_durable: SnapshotGeneration::new(84),
+            }
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn observe_recovery_propagates_wal_decode_errors() {
+        let root = unique_test_root("observe_recovery_propagates_wal_decode_errors");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            86,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(86))
+            .expect("current pointer publishes");
+        write_wal_bytes(&root, &test_wal_record_with_header(*b"BADWAL!!", 1, &[]));
+
+        let err = store
+            .observe_current_recovery_inputs(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::UpdateLogDecode(UpdateLogDecodeError::UnsupportedMagic {
+                offset: 0,
+                actual: *b"BADWAL!!",
+            })
+        );
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn observe_recovery_propagates_current_snapshot_load_errors() {
+        let root = unique_test_root("observe_recovery_propagates_current_load_errors");
+        let expected_schema = SnapshotSchemaVersion::new(1);
+        let (manifest, segments) = fixture_manifest_and_segments(
+            expected_schema,
+            87,
+            [
+                (SnapshotSegmentKind::Items, "items.bin"),
+                (SnapshotSegmentKind::Names, "names.bin"),
+                (SnapshotSegmentKind::Volumes, "volumes.bin"),
+                (SnapshotSegmentKind::Metadata, "metadata.bin"),
+            ],
+        );
+        let store = SnapshotStore::new(&root);
+        store
+            .publish_snapshot_generation(
+                &manifest,
+                expected_schema,
+                segments.iter().map(Vec::as_slice),
+            )
+            .expect("snapshot publish succeeds");
+        create_generation_dir(&root, 88);
+        store
+            .publish_current_generation_pointer(SnapshotGeneration::new(88))
+            .expect("mismatched current pointer publishes");
+
+        let err = store
+            .observe_current_recovery_inputs(&manifest, expected_schema)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::CurrentGenerationMismatch {
+                expected: SnapshotGeneration::new(87),
+                actual: SnapshotGeneration::new(88),
+            }
+        );
+
+        remove_test_root(&root);
     }
 
     const TEST_WAL_MAGIC: [u8; 8] = *b"FFWAL001";

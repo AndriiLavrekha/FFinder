@@ -242,5 +242,13 @@ updated: 2026-07-03
     - [x] Commit locally as `fa44cda`.
     - [x] Controller rerun focused checkpoint-file tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
     - [x] Push Phase 02 checkpoint file boundary to `origin/phase00-01-foundation-usn-scaffold`.
-  - [ ] Continue Phase 02 with a narrow WAL/checkpoint load integration point or crash-order test boundary.
-    - [ ] Blocked under the current separate-agent-only constraint because the `gpt-5.5 high` worker hit the usage limit before producing changes.
+  - [x] Continue Phase 02 with a narrow WAL/checkpoint load integration point or crash-order test boundary.
+    - [x] Separate-agent-only blocker superseded when the user explicitly allowed local implementation.
+  - [x] Continue Phase 02 locally with a narrow read-only recovery observation boundary.
+    - [x] User explicitly lifted the separate-agent-only constraint for this slice.
+    - [x] Add focused failing `ffinder-index-store observe_recovery` tests before production code.
+    - [x] Implement `SnapshotStore::observe_current_recovery_inputs`.
+    - [x] Return owned current snapshot segments, optional checkpoint file, WAL entries, and `UpdateLogReplayPlan`.
+    - [x] Reject checkpoint durable snapshot generation mismatch without choosing fallback policy.
+    - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [ ] Commit and push recovery input observation boundary.

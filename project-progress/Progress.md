@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 mutable replay verified
+last_milestone: Phase 02 mutable replay pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing Phase 02 after pushed checkpoint `61744c4` with a narrow pure in-memo
 
 ## Current Session Result
 
-Added `MutableSnapshotModel` in `crates/core-model` for pure in-memory replay of `UpdateLogEntry` values onto loaded snapshot rows. Upserts mark metadata dirty, tombstones mark metadata tombstoned, renames update parent/name while preserving lifecycle, checkpoint boundaries record the last checkpoint, and failed replay stages mutations on a clone so unknown identities leave the model unchanged. RED evidence from the previous run: focused `ffinder-core-model mutable_snapshot_replay` failed with missing `MutableSnapshotModel` and `SnapshotReplayError`. GREEN/final verification: focused `mutable_snapshot_replay` exited 0 with 2 tests passed and 50 filtered; full `ffinder-core-model` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit and push are next.
+Added `MutableSnapshotModel` in `crates/core-model` for pure in-memory replay of `UpdateLogEntry` values onto loaded snapshot rows. Upserts mark metadata dirty, tombstones mark metadata tombstoned, renames update parent/name while preserving lifecycle, checkpoint boundaries record the last checkpoint, and failed replay stages mutations on a clone so unknown identities leave the model unchanged. RED evidence from the previous run: focused `ffinder-core-model mutable_snapshot_replay` failed with missing `MutableSnapshotModel` and `SnapshotReplayError`. GREEN/final verification: focused `mutable_snapshot_replay` exited 0 with 2 tests passed and 50 filtered; full `ffinder-core-model` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `84c589f` is pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## Next Action
 
-Commit and push the mutable replay checkpoint. Then continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding or dirty-volume persistence decisions. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
+Continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding or dirty-volume persistence decisions. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: mutable replay commit/push, migration test harness scaffolding, dirty-volume persistence decisions, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
+Phase 02 persistence work remains: migration test harness scaffolding, dirty-volume persistence decisions, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
 
 ## Done
 
@@ -271,7 +271,7 @@ Phase 02 persistence work remains: mutable replay commit/push, migration test ha
 - [x] Added pure in-memory `MutableSnapshotModel` replay in `crates/core-model`.
 - [x] Covered ordered upsert/rename/tombstone/checkpoint replay and unknown-identity rollback behavior.
 - [x] Run final mutable replay diff check and full repo verification.
-- [ ] Push Phase 02 mutable replay checkpoint.
+- [x] Push Phase 02 mutable replay checkpoint as `84c589f`.
 
 ## Blockers
 

@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-02
+updated: 2026-07-03
 ---
 
 # Tasks
@@ -212,4 +212,7 @@ updated: 2026-07-02
   - [x] Reject malformed LKG pointer contents with structured parse/read errors.
   - [x] Keep WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, and third-party dependencies deferred.
   - [x] Verify with focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
-  - [x] Commit locally without pushing.
+  - [x] Commit locally as `58c8f65`.
+  - [x] Controller rerun focused LKG pointer tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+  - [x] Push Phase 02 LKG pointer boundary to `origin/phase00-01-foundation-usn-scaffold`.
+  - [ ] Continue Phase 02 with a narrow LKG segment loading/validation boundary or disk-backed WAL/checkpoint files.

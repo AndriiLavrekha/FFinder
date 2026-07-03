@@ -501,3 +501,11 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store last_known_good` exited 1 with missing LKG pointer APIs and LKG structured error categories.
 - GREEN/final verification passed: focused `last_known_good` tests passed with 4 tests and 16 filtered; full `ffinder-index-store` passed with 20 unit tests and 0 doctests; `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0; `rtk git diff --check` exited 0.
 - Remaining caveat: WAL/checkpoint files, mutable replay, automatic fallback policy, LKG segment validation, service/daemon, live replay, GUI, and fsync/durable flushing remain deferred.
+
+## 2026-07-03 Phase 02 LKG Pointer Controller Checkpoint
+
+- Controller reran focused tests after commit `58c8f65`: `ffinder-index-store last_known_good` passed with 4 tests and 16 filtered.
+- Controller reran full `ffinder-index-store`: 20 tests passed and 0 doctests failed.
+- Controller reran `rtk git diff --check` and `rtk powershell -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`; both exited 0.
+- Pushed `58c8f65` to `origin/phase00-01-foundation-usn-scaffold`.
+- Next: continue Phase 02 with another explicit persistence boundary such as LKG segment validation/loading or disk-backed WAL/checkpoint files.

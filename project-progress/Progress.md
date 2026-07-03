@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-02
-last_milestone: Phase 02 index-store recovery loading pushed
+updated: 2026-07-03
+last_milestone: Phase 02 index-store LKG pointer pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,11 +62,11 @@ Continuing Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-b
 
 ## Current Session Result
 
-Added the filesystem-backed LKG generation pointer boundary with TDD. RED: focused `ffinder-index-store last_known_good` exited 1 with missing `publish_last_known_good_generation_pointer`, `read_last_known_good_generation_pointer`, LKG read I/O operation, and LKG parse error variant. GREEN/final verification: focused `ffinder-index-store last_known_good` exited 0 with 4 tests passed and 16 filtered; full `ffinder-index-store` exited 0 with 20 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. The API writes `snapshots/last-known-good`, requires an existing generation directory, reuses the shared safe pointer replacement helper, parses the same strict `generation=<n>\n` format, and distinguishes LKG read/write/replace/parse error categories. WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, and fsync/durable flushing remain deferred.
+Added the filesystem-backed LKG generation pointer boundary with TDD. RED: focused `ffinder-index-store last_known_good` exited 1 with missing `publish_last_known_good_generation_pointer`, `read_last_known_good_generation_pointer`, LKG read I/O operation, and LKG parse error variant. GREEN/final verification: focused `ffinder-index-store last_known_good` exited 0 with 4 tests passed and 16 filtered; full `ffinder-index-store` exited 0 with 20 unit tests and 0 doctests; full `scripts/verify-rust.ps1` exited 0; `rtk git diff --check` exited 0. Controller verification after commit `58c8f65` passed with the same focused/full checks, and `58c8f65` is pushed to `origin/phase00-01-foundation-usn-scaffold`. The API writes `snapshots/last-known-good`, requires an existing generation directory, reuses the shared safe pointer replacement helper, parses the same strict `generation=<n>\n` format, and distinguishes LKG read/write/replace/parse error categories. WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary, such as disk-backed WAL/checkpoint files or a narrow recovery observation API. Daemon/service, live replay, GUI, extra Windows API coupling, mutable replay, automatic fallback policy, and fsync/durable flush semantics remain deferred until specifically requested.
+Continue Phase 02 only with the next explicitly scoped persistence boundary. Recommended next slice: add `SnapshotStore::load_last_known_good_snapshot_segments` to load and validate LKG segment bytes using an already-provided manifest, without automatic fallback policy, WAL/checkpoint files, daemon/service, live replay, GUI, or fsync/durable flush semantics.
 
 ## Remaining Work
 
@@ -233,6 +233,8 @@ Phase 02 persistence work remains: disk-backed WAL/checkpoint files, crash-order
 - [x] Added filesystem-backed `SnapshotStore` last-known-good generation pointer boundary at `snapshots/last-known-good`.
 - [x] Covered LKG pointer publish/read, missing generation rejection with temp cleanup, replacement between existing generations, and malformed pointer parse errors.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full Rust verification, and `rtk git diff --check`.
+- [x] Controller reran focused LKG pointer tests, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 LKG pointer boundary as `58c8f65`.
 
 ## Blockers
 

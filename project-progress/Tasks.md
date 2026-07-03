@@ -257,3 +257,4 @@ updated: 2026-07-03
     - [x] Implement private replacement-injection helpers for those publish paths.
     - [x] Prove failed replacement preserves the existing durable file and removes temp files.
     - [x] Verify focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+    - [x] Push replacement crash-order regression tests as `4af892f`.

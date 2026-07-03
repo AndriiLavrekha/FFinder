@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 replacement crash-order regression tests verified locally
+last_milestone: Phase 02 replacement crash-order regression tests pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,7 +62,7 @@ Continuing Phase 02 after pushed checkpoint `81850e4` with a narrow replacement 
 
 ## Current Session Result
 
-Added replacement crash-order regression coverage with TDD. RED: focused `ffinder-index-store failed_replacement` first failed cleanly with missing `publish_last_known_good_generation_pointer_with_replacer` and `publish_checkpoint_file_with_replacer`. GREEN/final verification: focused `failed_replacement` exited 0 with 2 tests passed and 43 filtered; focused `last_known_good_pointer_failed_publish` exited 0 with 1 test passed and 44 filtered; full `ffinder-index-store` exited 0 with 45 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. `SnapshotStore` now has private replacement-injection helpers for LKG pointer and checkpoint file publish paths, with public APIs delegating through the existing safe replacement functions. Failed injected replacements preserve the existing durable file and remove temp files. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added replacement crash-order regression coverage with TDD. RED: focused `ffinder-index-store failed_replacement` first failed cleanly with missing `publish_last_known_good_generation_pointer_with_replacer` and `publish_checkpoint_file_with_replacer`. GREEN/final verification: focused `failed_replacement` exited 0 with 2 tests passed and 43 filtered; focused `last_known_good_pointer_failed_publish` exited 0 with 1 test passed and 44 filtered; full `ffinder-index-store` exited 0 with 45 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `4af892f` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore` now has private replacement-injection helpers for LKG pointer and checkpoint file publish paths, with public APIs delegating through the existing safe replacement functions. Failed injected replacements preserve the existing durable file and remove temp files. Applying WAL entries, mutable replay integration, fallback selection between current/LKG/rebuild, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
 
 ## Next Action
 
@@ -255,6 +255,7 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Added LKG pointer and checkpoint file replacement crash-order regression tests.
 - [x] Added private replacement injection helpers for LKG pointer and checkpoint publish paths.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
+- [x] Pushed Phase 02 replacement crash-order regression tests as `4af892f`.
 
 ## Blockers
 

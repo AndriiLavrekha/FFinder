@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 03 query engine verified
+last_milestone: Phase 03 query engine pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing with Phase 03 after pushed checkpoint `7f655a1`. Scope: document the 
 
 ## Current Session Result
 
-Added Phase 03 query language and search engine MVP. Docs now include `docs/implementation-phases/03-mvp-query-grammar.md` and `03-benchmark-baseline.md`. Added `crates/query-engine` / `ffinder-query-engine` with parser diagnostics and AST for literals, phrases, implicit AND, unary NOT, `ext:`, `path:`, `type:`, `size:`, and `modified:` filters, including quoted field values with spaces. Added normalization, trigram-backed literal/path candidate generation, extension indexing, type/size/modified filtering, stable paging, cancellation checks, result/diagnostic accessors, and synthetic small/medium/large corpus helpers with benchmark-report API. RED evidence: focused `ffinder-query-engine` tests first failed with missing parser/evaluator APIs; follow-up focused tests failed with missing public accessors before the lexer fix was applied. GREEN/final verification: focused `ffinder-query-engine` exited 0 with parser/evaluator tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added Phase 03 query language and search engine MVP and pushed it as commit `d97b9be`. Docs now include `docs/implementation-phases/03-mvp-query-grammar.md` and `03-benchmark-baseline.md`. Added `crates/query-engine` / `ffinder-query-engine` with parser diagnostics and AST for literals, phrases, implicit AND, unary NOT, `ext:`, `path:`, `type:`, `size:`, and `modified:` filters, including quoted field values with spaces. Added normalization, trigram-backed literal/path candidate generation, extension indexing, type/size/modified filtering, stable paging, cancellation checks, result/diagnostic accessors, and synthetic small/medium/large corpus helpers with benchmark-report API. RED evidence: focused `ffinder-query-engine` tests first failed with missing parser/evaluator APIs; follow-up focused tests failed with missing public accessors before the lexer fix was applied. GREEN/final verification before push: focused `ffinder-query-engine` exited 0 with 5 evaluator tests and 4 parser tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the Phase 03 query engine checkpoint. Next phase is Phase 04 service and IPC foundation.
+Start Phase 04 service and IPC foundation from pushed checkpoint `d97b9be`. Keep the Phase 04 slice minimal: service/IPC status and version negotiation first, no live replay, GUI, production privilege claims, or broad Windows API expansion unless the phase specifically requires it.
 
 ## Remaining Work
 
-Phase 03 implementation work is complete pending commit/push. Remaining implementation moves to Phase 04 service and IPC foundation. Daemon/service/IPC begin there; live update replay, GUI, Windows API expansion, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to their later phases.
+Phase 03 implementation work is complete and pushed. Remaining implementation moves to Phase 04 service and IPC foundation. Daemon/service/IPC begin there; live update replay, GUI, Windows API expansion, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred to their later phases.
 
 ## Done
 
@@ -284,7 +284,7 @@ Phase 03 implementation work is complete pending commit/push. Remaining implemen
 - [x] Add `ffinder-query-engine` crate.
 - [x] Add parser, quoted field values, normalization, index/evaluator, paging, cancellation, and synthetic corpus tests.
 - [x] Verify focused `ffinder-query-engine`, full repo verification, and `rtk git diff --check`.
-- [ ] Push Phase 03 query engine checkpoint.
+- [x] Push Phase 03 query engine checkpoint as `d97b9be`.
 
 ## Blockers
 
@@ -320,6 +320,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Bounded repeated enumeration loop over the batch API.
 - [x] Manual elevated bounded scan smoke verified with representative path resolution above zero.
 - [x] File and directory counts reported by the Phase 01 CLI scan.
+- [x] Phase 03 query parser/search engine MVP implemented, verified, and pushed as `d97b9be`.
 
 ## Resume Instructions
 

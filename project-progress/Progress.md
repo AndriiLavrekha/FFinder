@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 IPC service core verified
+last_milestone: Phase 04 IPC service core pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,15 +62,15 @@ Continuing with Phase 04 after pushed checkpoint `cf53457`. Scope for the first 
 
 ## Current Session Result
 
-Added the first Phase 04 IPC/service-core slice. New crate `crates/ipc` / `ffinder-ipc` defines project-owned IPC envelopes, protocol version negotiation, request IDs, client identity, status/search/cancel request payloads, response payloads, stable error categories, request size/page limits, dependency-free encode/decode, and an in-process `ServiceCore` backed by the Phase 03 query engine. Added `docs/implementation-phases/04-ipc-protocol.md` and linked it from the Phase 04 execution doc. RED evidence: focused `ffinder-ipc` tests first failed with unresolved protocol and service-core APIs. GREEN/final verification: focused `ffinder-ipc` exited 0 with 4 protocol tests and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Added the first Phase 04 IPC/service-core slice and pushed it as commit `b1ed0ff`. New crate `crates/ipc` / `ffinder-ipc` defines project-owned IPC envelopes, protocol version negotiation, request IDs, client identity, status/search/cancel request payloads, response payloads, stable error categories, request size/page limits, dependency-free encode/decode, and an in-process `ServiceCore` backed by the Phase 03 query engine. Added `docs/implementation-phases/04-ipc-protocol.md` and linked it from the Phase 04 execution doc. RED evidence: focused `ffinder-ipc` tests first failed with unresolved protocol and service-core APIs. GREEN/final verification before push: focused `ffinder-ipc` exited 0 with 4 protocol tests and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the first Phase 04 IPC/service-core checkpoint. Next Phase 04 work should add the Windows named-pipe transport adapter and transport-level tests around the existing `ServiceCore`.
+Continue Phase 04 by adding the Windows named-pipe transport adapter and transport-level tests around the existing `ServiceCore`.
 
 ## Remaining Work
 
-The first Phase 04 service-core/protocol slice is complete pending commit/push. Remaining Phase 04 work includes Windows named-pipe server/client transport, deliberate pipe ACL defaults, dev-mode service runner, transport smoke tests, and more realistic cancellation/concurrency behavior. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
+The first Phase 04 service-core/protocol slice is complete and pushed. Remaining Phase 04 work includes Windows named-pipe server/client transport, deliberate pipe ACL defaults, dev-mode service runner, transport smoke tests, and more realistic cancellation/concurrency behavior. Live update replay, GUI, installer integration, and production privilege claims remain deferred to later phases.
 
 ## Done
 
@@ -290,7 +290,7 @@ The first Phase 04 service-core/protocol slice is complete pending commit/push. 
 - [x] Add in-process `ServiceCore` over Phase 03 query engine.
 - [x] Document the Phase 04 IPC protocol contract.
 - [x] Verify focused `ffinder-ipc`, full repo verification, and `rtk git diff --check`.
-- [ ] Push first Phase 04 IPC/service-core checkpoint.
+- [x] Push first Phase 04 IPC/service-core checkpoint as `b1ed0ff`.
 
 ## Blockers
 

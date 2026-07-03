@@ -307,4 +307,4 @@ updated: 2026-07-03
   - [x] Add in-process service core over Phase 03 query engine.
   - [x] Document the initial Phase 04 IPC protocol contract.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
-  - [ ] Push first Phase 04 checkpoint.
+  - [x] Push first Phase 04 checkpoint as `b1ed0ff`.

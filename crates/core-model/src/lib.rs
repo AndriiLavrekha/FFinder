@@ -3293,6 +3293,194 @@ pub fn plan_update_log_replay(
     })
 }
 
+/// Mutable in-memory snapshot rows after applying a validated update log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MutableSnapshotModel {
+    generation: SnapshotGeneration,
+    item_rows: Vec<ItemRecord>,
+    metadata_rows: Vec<ItemMetadata>,
+    last_checkpoint: Option<JournalCheckpoint>,
+}
+
+impl MutableSnapshotModel {
+    #[must_use]
+    pub fn new(
+        generation: SnapshotGeneration,
+        item_rows: Vec<ItemRecord>,
+        metadata_rows: Vec<ItemMetadata>,
+    ) -> Self {
+        Self {
+            generation,
+            item_rows,
+            metadata_rows,
+            last_checkpoint: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn item_rows(&self) -> &[ItemRecord] {
+        &self.item_rows
+    }
+
+    #[must_use]
+    pub fn metadata_rows(&self) -> &[ItemMetadata] {
+        &self.metadata_rows
+    }
+
+    #[must_use]
+    pub const fn last_checkpoint(&self) -> Option<&JournalCheckpoint> {
+        self.last_checkpoint.as_ref()
+    }
+
+    pub fn metadata_for_identity(
+        &self,
+        identity: FileIdentity,
+    ) -> Result<&ItemMetadata, SnapshotReplayError> {
+        let item_id = self.item_id_for_identity(identity)?;
+        let index = self
+            .metadata_index_for_item_id(item_id)
+            .ok_or(SnapshotReplayError::MissingMetadataRow { item_id, identity })?;
+        Ok(&self.metadata_rows[index])
+    }
+
+    pub fn apply_update_log_entries(
+        &mut self,
+        entries: &[UpdateLogEntry],
+    ) -> Result<UpdateLogReplayPlan, SnapshotReplayError> {
+        let plan = plan_update_log_replay(self.generation, entries)
+            .map_err(SnapshotReplayError::UpdateLogValidation)?;
+        let UpdateLogReplayPlan::Apply {
+            target_generation, ..
+        } = plan
+        else {
+            return Ok(plan);
+        };
+
+        let mut next = self.clone();
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.snapshot_generation() > self.generation)
+        {
+            next.apply_entry(entry)?;
+        }
+        next.generation = target_generation;
+        *self = next;
+        Ok(plan)
+    }
+
+    fn apply_entry(&mut self, entry: &UpdateLogEntry) -> Result<(), SnapshotReplayError> {
+        match entry.kind() {
+            UpdateLogEntryKind::Upsert => {
+                let index = self.metadata_index_for_entry_identity(entry)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] = metadata_with_lifecycle(row, ItemLifecycle::Dirty);
+                Ok(())
+            }
+            UpdateLogEntryKind::Tombstone => {
+                let index = self.metadata_index_for_entry_identity(entry)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] = metadata_with_lifecycle(row, ItemLifecycle::Tombstoned);
+                Ok(())
+            }
+            UpdateLogEntryKind::Rename {
+                new_parent_file_key,
+                new_name,
+            } => {
+                let index = self.metadata_index_for_entry_identity(entry)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] =
+                    metadata_with_parent_and_name(row, *new_parent_file_key, new_name.clone());
+                Ok(())
+            }
+            UpdateLogEntryKind::CheckpointBoundary { checkpoint } => {
+                self.last_checkpoint = Some(checkpoint.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn metadata_index_for_entry_identity(
+        &self,
+        entry: &UpdateLogEntry,
+    ) -> Result<usize, SnapshotReplayError> {
+        let identity = entry
+            .item_identity()
+            .ok_or(SnapshotReplayError::MissingEntryIdentity {
+                class: entry.class(),
+            })?;
+        let item_id = self.item_id_for_identity(identity)?;
+        self.metadata_index_for_item_id(item_id)
+            .ok_or(SnapshotReplayError::MissingMetadataRow { item_id, identity })
+    }
+
+    fn item_id_for_identity(&self, identity: FileIdentity) -> Result<ItemId, SnapshotReplayError> {
+        self.item_rows
+            .iter()
+            .find(|row| row.identity() == identity)
+            .map(|row| row.item_id())
+            .ok_or(SnapshotReplayError::MissingItemIdentity { identity })
+    }
+
+    fn metadata_index_for_item_id(&self, item_id: ItemId) -> Option<usize> {
+        self.metadata_rows
+            .iter()
+            .position(|row| row.item_id() == item_id)
+    }
+}
+
+/// Pure mutable replay failures before integrating with the filesystem store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotReplayError {
+    UpdateLogValidation(UpdateLogValidationError),
+    MissingEntryIdentity {
+        class: UpdateLogEntryClass,
+    },
+    MissingItemIdentity {
+        identity: FileIdentity,
+    },
+    MissingMetadataRow {
+        item_id: ItemId,
+        identity: FileIdentity,
+    },
+}
+
+fn metadata_with_lifecycle(row: ItemMetadata, lifecycle: ItemLifecycle) -> ItemMetadata {
+    ItemMetadata::new(ItemMetadataInput {
+        item_id: row.item_id(),
+        volume_id: row.volume_id(),
+        file_key: row.file_key(),
+        parent_file_key: row.parent_file_key(),
+        name: row.name().to_owned(),
+        kind: row.kind(),
+        size_bytes: row.size_bytes(),
+        attributes: row.attributes(),
+        lifecycle,
+    })
+}
+
+fn metadata_with_parent_and_name(
+    row: ItemMetadata,
+    parent_file_key: Option<FileKey>,
+    name: String,
+) -> ItemMetadata {
+    ItemMetadata::new(ItemMetadataInput {
+        item_id: row.item_id(),
+        volume_id: row.volume_id(),
+        file_key: row.file_key(),
+        parent_file_key,
+        name,
+        kind: row.kind(),
+        size_bytes: row.size_bytes(),
+        attributes: row.attributes(),
+        lifecycle: row.lifecycle(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4049,6 +4237,141 @@ mod tests {
                 current: UpdateSequenceNumber::new(1),
             }
         );
+    }
+
+    #[test]
+    fn mutable_snapshot_replay_applies_item_updates_and_checkpoint_boundaries() {
+        let volume_id = VolumeId::new(1);
+        let alpha_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(42));
+        let beta_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(43));
+        let mut model = MutableSnapshotModel::new(
+            SnapshotGeneration::new(10),
+            vec![
+                ItemRecord::new(ItemId::new(1), alpha_identity),
+                ItemRecord::new(ItemId::new(2), beta_identity),
+            ],
+            vec![
+                metadata_row(ItemMetadataInput {
+                    item_id: ItemId::new(1),
+                    volume_id,
+                    file_key: FileKey::Ntfs64(42),
+                    parent_file_key: None,
+                    name: "alpha.txt".to_owned(),
+                    kind: ItemKind::File,
+                    size_bytes: 0,
+                    attributes: 0,
+                    lifecycle: ItemLifecycle::Active,
+                }),
+                metadata_row(ItemMetadataInput {
+                    item_id: ItemId::new(2),
+                    volume_id,
+                    file_key: FileKey::Ntfs64(43),
+                    parent_file_key: None,
+                    name: "beta.txt".to_owned(),
+                    kind: ItemKind::File,
+                    size_bytes: 0,
+                    attributes: 0,
+                    lifecycle: ItemLifecycle::Active,
+                }),
+            ],
+        );
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 9001);
+        let entries = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(11),
+                alpha_identity,
+            ),
+            UpdateLogEntry::rename(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(12),
+                beta_identity,
+                Some(FileKey::Ntfs64(5)),
+                "renamed.txt",
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(3),
+                SnapshotGeneration::new(13),
+                alpha_identity,
+            ),
+            UpdateLogEntry::checkpoint_boundary(
+                UpdateSequenceNumber::new(4),
+                SnapshotGeneration::new(13),
+                checkpoint.clone(),
+            ),
+        ];
+
+        let plan = model
+            .apply_update_log_entries(&entries)
+            .expect("replay applies");
+
+        assert_eq!(
+            plan,
+            UpdateLogReplayPlan::Apply {
+                snapshot_generation: SnapshotGeneration::new(10),
+                first_sequence: UpdateSequenceNumber::new(1),
+                last_sequence: UpdateSequenceNumber::new(4),
+                target_generation: SnapshotGeneration::new(13),
+                entry_count: 4,
+            }
+        );
+        assert_eq!(model.generation(), SnapshotGeneration::new(13));
+        assert_eq!(model.last_checkpoint(), Some(&checkpoint));
+        let alpha = model
+            .metadata_for_identity(alpha_identity)
+            .expect("alpha metadata remains");
+        assert_eq!(alpha.lifecycle(), ItemLifecycle::Tombstoned);
+        let beta = model
+            .metadata_for_identity(beta_identity)
+            .expect("beta metadata remains");
+        assert_eq!(beta.name(), "renamed.txt");
+        assert_eq!(beta.parent_file_key(), Some(FileKey::Ntfs64(5)));
+        assert_eq!(beta.lifecycle(), ItemLifecycle::Active);
+    }
+
+    #[test]
+    fn mutable_snapshot_replay_rejects_unknown_identity_without_partial_mutation() {
+        let volume_id = VolumeId::new(1);
+        let known_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(42));
+        let unknown_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(99));
+        let mut model = MutableSnapshotModel::new(
+            SnapshotGeneration::new(10),
+            vec![ItemRecord::new(ItemId::new(1), known_identity)],
+            vec![metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(1),
+                volume_id,
+                file_key: FileKey::Ntfs64(42),
+                parent_file_key: None,
+                name: "alpha.txt".to_owned(),
+                kind: ItemKind::File,
+                size_bytes: 0,
+                attributes: 0,
+                lifecycle: ItemLifecycle::Active,
+            })],
+        );
+        let before = model.clone();
+        let entries = vec![
+            UpdateLogEntry::upsert(
+                UpdateSequenceNumber::new(1),
+                SnapshotGeneration::new(11),
+                known_identity,
+            ),
+            UpdateLogEntry::tombstone(
+                UpdateSequenceNumber::new(2),
+                SnapshotGeneration::new(12),
+                unknown_identity,
+            ),
+        ];
+
+        let err = model.apply_update_log_entries(&entries).unwrap_err();
+
+        assert_eq!(
+            err,
+            SnapshotReplayError::MissingItemIdentity {
+                identity: unknown_identity,
+            }
+        );
+        assert_eq!(model, before);
     }
 
     #[test]

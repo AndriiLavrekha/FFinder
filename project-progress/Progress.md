@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 02 recovery selection pushed
+last_milestone: Phase 02 mutable replay verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 02 after pushed checkpoint `6112242` with a narrow read-only snapshot recovery selection boundary in `crates/index-store`. Planned TDD scope: select the current snapshot when it loads cleanly, fall back to last-known-good when current loading fails, and return rebuild when no valid snapshot candidate remains. Deferred: applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
+Continuing Phase 02 after pushed checkpoint `61744c4` with a narrow pure in-memory mutable replay boundary in `crates/core-model`. Planned TDD scope: apply ordered update-log entries after a loaded snapshot generation to owned item/metadata rows, record checkpoint boundaries, and reject unknown item identities without partial mutation. Deferred: index-store recovery application, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, fsync/durable flush semantics, and extra Windows API coupling.
 
 ## Current Session Result
 
-Added a narrow read-only snapshot recovery selection boundary with TDD. RED: focused `ffinder-index-store select_recovery_snapshot` exited 1 with missing `select_recovery_snapshot_segments` and `SnapshotRecoverySelection`. GREEN/final verification: focused `select_recovery_snapshot` exited 0 with 3 tests passed and 49 filtered; full `ffinder-index-store` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit `61744c4` is pushed to `origin/phase00-01-foundation-usn-scaffold`. `SnapshotStore::select_recovery_snapshot_segments` now selects current when it loads cleanly, falls back to LKG when current loading fails, and returns rebuild with captured structured errors when no valid candidate remains. Applying WAL entries, mutable replay integration, WAL truncation/compaction, service/daemon, live updates, CLI/GUI, serde/new dependencies, extra Windows API coupling, and fsync/durable flushing remain deferred.
+Added `MutableSnapshotModel` in `crates/core-model` for pure in-memory replay of `UpdateLogEntry` values onto loaded snapshot rows. Upserts mark metadata dirty, tombstones mark metadata tombstoned, renames update parent/name while preserving lifecycle, checkpoint boundaries record the last checkpoint, and failed replay stages mutations on a clone so unknown identities leave the model unchanged. RED evidence from the previous run: focused `ffinder-core-model mutable_snapshot_replay` failed with missing `MutableSnapshotModel` and `SnapshotReplayError`. GREEN/final verification: focused `mutable_snapshot_replay` exited 0 with 2 tests passed and 50 filtered; full `ffinder-core-model` exited 0 with 52 unit tests and 0 doctests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0. Commit and push are next.
 
 ## Next Action
 
-Continue Phase 02 only with the next explicitly scoped persistence boundary such as migration tests, dirty-volume persistence decisions, mutable replay integration, or another narrow crash-order/staging regression. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
+Commit and push the mutable replay checkpoint. Then continue Phase 02 only with remaining exit-criteria gaps such as migration test harness scaffolding or dirty-volume persistence decisions. Do not add daemon/service, live replay, GUI, WAL truncation/compaction, or fsync/durable flush semantics.
 
 ## Remaining Work
 
-Phase 02 persistence work remains: migration tests, mutable replay integration, explicit recovery selection/fallback policy, broader load/save integration, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
+Phase 02 persistence work remains: mutable replay commit/push, migration test harness scaffolding, dirty-volume persistence decisions, and any further generation-publish staging failure tests that can be added without widening runtime behavior. Daemon, service, live update replay, GUI, Windows API coupling, fsync/durable flush semantics, WAL truncation/compaction, and production privilege claims remain deferred.
 
 ## Done
 
@@ -268,6 +268,10 @@ Phase 02 persistence work remains: migration tests, mutable replay integration, 
 - [x] Covered current selection, LKG fallback after current corruption, and rebuild when no candidate loads cleanly.
 - [x] Verified focused RED/GREEN, full `ffinder-index-store`, full repo verification, and `rtk git diff --check`.
 - [x] Pushed Phase 02 recovery selection as `61744c4`.
+- [x] Added pure in-memory `MutableSnapshotModel` replay in `crates/core-model`.
+- [x] Covered ordered upsert/rename/tombstone/checkpoint replay and unknown-identity rollback behavior.
+- [x] Run final mutable replay diff check and full repo verification.
+- [ ] Push Phase 02 mutable replay checkpoint.
 
 ## Blockers
 

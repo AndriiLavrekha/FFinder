@@ -1,7 +1,8 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
     CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, SearchRequest,
-    ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse,
+    ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse, VolumeFreshness,
+    VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
 
@@ -22,6 +23,39 @@ fn service_core_reports_status_with_identity_and_generation() {
             health: ServiceHealth::Ready,
             generation: Some(SnapshotGeneration::new(11)),
             volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::fresh("C:\\")],
+            client_sid: identity.sid().to_owned(),
+        })
+    );
+}
+
+#[test]
+fn service_core_reports_phase05_dirty_volume_freshness_in_status() {
+    let service = ServiceCore::new(ServiceState::with_volume_statuses(
+        Some(SnapshotGeneration::new(12)),
+        ServiceHealth::RebuildRequired,
+        vec![VolumeStatus::dirty(
+            "C:\\",
+            VolumeFreshness::RebuildRequired,
+            "journal-mismatch",
+        )],
+        vec![],
+    ));
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+
+    let response = service.handle_request(identity.clone(), IpcRequest::Status);
+
+    assert_eq!(
+        response,
+        IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: Some(SnapshotGeneration::new(12)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::RebuildRequired,
+                "journal-mismatch",
+            )],
             client_sid: identity.sid().to_owned(),
         })
     );

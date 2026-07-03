@@ -1,6 +1,8 @@
+use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, ClientIdentity, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest,
-    IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation, RequestId,
+    IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation, RequestId, ServiceHealth, StatusResponse,
+    VolumeFreshness, VolumeStatus,
 };
 
 #[test]
@@ -98,4 +100,26 @@ fn response_errors_roundtrip_with_stable_code_and_message() {
             message: "bad request".to_owned(),
         })
     );
+}
+
+#[test]
+fn status_response_roundtrips_phase05_volume_freshness() {
+    let response = IpcEnvelope::response(
+        RequestId::new(8),
+        IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: Some(SnapshotGeneration::new(42)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::RebuildRequired,
+                "journal-mismatch",
+            )],
+            client_sid: "S-1-5-21-test".to_owned(),
+        }),
+    );
+
+    let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded.payload(), response.payload());
 }

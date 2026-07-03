@@ -328,6 +328,15 @@ updated: 2026-07-03
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
   - [x] Push final Phase 04 checkpoint.
 - [ ] Start Phase 05 journal replay and live updates.
-  - [ ] Add restart catch-up and journal mismatch tests behind the service boundary.
-  - [ ] Add rename/move/delete replay handling through mutable snapshots and persistence.
-  - [ ] Add crash-order tests for replay/checkpoint publication.
+  - [x] Add failing replay-core tests for journal mismatch detection.
+  - [x] Add failing replay-core tests for restart catch-up idempotence.
+  - [x] Add failing replay-core tests for create/delete/rename/move/metadata update semantics.
+  - [x] Implement replay-core model in the narrowest crate boundary.
+  - [x] Add dirty-volume/freshness status surfacing through IPC.
+  - [x] Add crash-order tests for replay/checkpoint publication.
+  - [x] Update Phase 05 docs and progress.
+  - [x] Verify focused crates, full Rust verification, and diff whitespace.
+  - [ ] Push Phase 05 checkpoint.
+  - [ ] Add live Windows journal reader integration.
+  - [ ] Wire restart catch-up to persisted snapshot replay and generation publication.
+  - [ ] Add high-change-rate live reader stress tests.

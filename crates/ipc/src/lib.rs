@@ -221,6 +221,7 @@ pub struct StatusResponse {
     pub health: ServiceHealth,
     pub generation: Option<SnapshotGeneration>,
     pub volumes: Vec<String>,
+    pub volume_statuses: Vec<VolumeStatus>,
     pub client_sid: String,
 }
 
@@ -229,6 +230,45 @@ pub enum ServiceHealth {
     Starting,
     Ready,
     RebuildRequired,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VolumeFreshness {
+    Fresh,
+    Replaying,
+    Dirty,
+    RebuildRequired,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VolumeStatus {
+    pub root: String,
+    pub freshness: VolumeFreshness,
+    pub dirty_reason: Option<String>,
+}
+
+impl VolumeStatus {
+    #[must_use]
+    pub fn fresh(root: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            freshness: VolumeFreshness::Fresh,
+            dirty_reason: None,
+        }
+    }
+
+    #[must_use]
+    pub fn dirty(
+        root: impl Into<String>,
+        freshness: VolumeFreshness,
+        dirty_reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            freshness,
+            dirty_reason: Some(dirty_reason.into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -295,6 +335,7 @@ pub struct ServiceState {
     generation: Option<SnapshotGeneration>,
     health: ServiceHealth,
     volumes: Vec<String>,
+    volume_statuses: Vec<VolumeStatus>,
     documents: Vec<SearchDocument>,
 }
 
@@ -305,10 +346,34 @@ impl ServiceState {
         volumes: Vec<String>,
         documents: Vec<SearchDocument>,
     ) -> Self {
+        let volume_statuses = volumes
+            .iter()
+            .map(|root| VolumeStatus::fresh(root.clone()))
+            .collect();
+        Self::with_volume_statuses(
+            Some(generation),
+            ServiceHealth::Ready,
+            volume_statuses,
+            documents,
+        )
+    }
+
+    #[must_use]
+    pub fn with_volume_statuses(
+        generation: Option<SnapshotGeneration>,
+        health: ServiceHealth,
+        volume_statuses: Vec<VolumeStatus>,
+        documents: Vec<SearchDocument>,
+    ) -> Self {
+        let volumes = volume_statuses
+            .iter()
+            .map(|status| status.root.clone())
+            .collect();
         Self {
-            generation: Some(generation),
-            health: ServiceHealth::Ready,
+            generation,
+            health,
             volumes,
+            volume_statuses,
             documents,
         }
     }
@@ -372,6 +437,7 @@ impl ServiceCore {
                 health: self.state.health,
                 generation: self.state.generation,
                 volumes: self.state.volumes.clone(),
+                volume_statuses: self.state.volume_statuses.clone(),
                 client_sid: identity.sid().to_owned(),
             }),
             IpcRequest::Search(request) => self.handle_search(request),
@@ -484,6 +550,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(encode_health(response.health));
             write_optional_generation(output, response.generation);
             write_string_vec(output, &response.volumes);
+            write_volume_status_vec(output, &response.volume_statuses);
             write_string(output, &response.client_sid);
         }
         IpcPayload::Response(IpcResponse::Search {
@@ -539,6 +606,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             health: decode_health(cursor.read_u8()?)?,
             generation: cursor.read_optional_generation()?,
             volumes: cursor.read_string_vec()?,
+            volume_statuses: cursor.read_volume_status_vec()?,
             client_sid: cursor.read_string()?,
         }))),
         103 => {
@@ -587,6 +655,15 @@ fn write_string_vec(output: &mut Vec<u8>, values: &[String]) {
     write_u64(output, values.len() as u64);
     for value in values {
         write_string(output, value);
+    }
+}
+
+fn write_volume_status_vec(output: &mut Vec<u8>, values: &[VolumeStatus]) {
+    write_u64(output, values.len() as u64);
+    for value in values {
+        write_string(output, &value.root);
+        output.push(encode_volume_freshness(value.freshness));
+        write_optional_string(output, value.dirty_reason.as_deref());
     }
 }
 
@@ -674,6 +751,19 @@ impl<'a> ByteCursor<'a> {
         }
         Ok(values)
     }
+
+    fn read_volume_status_vec(&mut self) -> Result<Vec<VolumeStatus>, IpcError> {
+        let count = self.read_usize()?;
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(VolumeStatus {
+                root: self.read_string()?,
+                freshness: decode_volume_freshness(self.read_u8()?)?,
+                dirty_reason: self.read_optional_string()?,
+            });
+        }
+        Ok(values)
+    }
 }
 
 fn encode_health(value: ServiceHealth) -> u8 {
@@ -690,6 +780,25 @@ fn decode_health(value: u8) -> Result<ServiceHealth, IpcError> {
         2 => Ok(ServiceHealth::Ready),
         3 => Ok(ServiceHealth::RebuildRequired),
         _ => Err(malformed("unknown service health tag")),
+    }
+}
+
+fn encode_volume_freshness(value: VolumeFreshness) -> u8 {
+    match value {
+        VolumeFreshness::Fresh => 1,
+        VolumeFreshness::Replaying => 2,
+        VolumeFreshness::Dirty => 3,
+        VolumeFreshness::RebuildRequired => 4,
+    }
+}
+
+fn decode_volume_freshness(value: u8) -> Result<VolumeFreshness, IpcError> {
+    match value {
+        1 => Ok(VolumeFreshness::Fresh),
+        2 => Ok(VolumeFreshness::Replaying),
+        3 => Ok(VolumeFreshness::Dirty),
+        4 => Ok(VolumeFreshness::RebuildRequired),
+        _ => Err(malformed("unknown volume freshness")),
     }
 }
 

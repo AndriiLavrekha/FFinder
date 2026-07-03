@@ -1,6 +1,6 @@
 # Phase 05: Journal Replay and Live Updates
 
-Status: planned execution reference
+Status: in progress; replay-core checkpoint implemented
 
 ## Purpose
 
@@ -27,9 +27,9 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 ## Deliverables
 
 - Stored journal checkpoint per indexed volume.
-- Replay loop from last durable USN.
+- Replay planning from last durable USN.
+- Pure replay-core application for create, delete, rename, move, attribute, size, and timestamp update handling.
 - Live journal reader loop.
-- Create, delete, rename, move, attribute, size, and timestamp update handling.
 - Directory descendant update strategy for moves and renames.
 - Journal mismatch detection.
 - Dirty-volume and rebuild-required states.
@@ -49,6 +49,22 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - Batch updates into generation publications with clear ordering.
 - Resume replay after service restart without losing or double-applying records.
 - Surface volume freshness, dirty state, and rebuild requirements through status IPC.
+
+## Implemented Checkpoints
+
+- Pure `core-model` replay start decisions compare stored checkpoints with current journal metadata and return replay, up-to-date, or dirty-volume decisions.
+- Pure `core-model` replay batches apply create, delete, rename, move, size, timestamp, and attribute records to `MutableSnapshotModel`.
+- Replay application is restart-idempotent when the model already carries the target checkpoint.
+- IPC status responses now include structured per-volume freshness and dirty reasons while preserving the simple `volumes` list.
+- `index-store` exposes replay checkpoint publication that refuses to publish checkpoints ahead of the durable snapshot generation.
+
+## Deferred Phase 05 Work
+
+- Live `FSCTL_READ_USN_JOURNAL` reader loop.
+- Restart catch-up wired to real persisted segment loading and generation publication.
+- Directory descendant path-cache invalidation beyond direct parent-key updates.
+- High-change-rate stress tests over the live reader.
+- Dirty-volume state publication from live journal mismatch handling.
 
 ## Security and Clean-Room Requirements
 

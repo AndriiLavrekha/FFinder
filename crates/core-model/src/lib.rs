@@ -3479,6 +3479,280 @@ pub fn plan_update_log_replay(
     })
 }
 
+/// Current journal metadata observed from the filesystem boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CurrentJournalState {
+    volume_key: VolumeKey,
+    journal_id: u64,
+    first_usn: i64,
+    next_usn: i64,
+}
+
+impl CurrentJournalState {
+    #[must_use]
+    pub const fn new(
+        volume_key: VolumeKey,
+        journal_id: u64,
+        first_usn: i64,
+        next_usn: i64,
+    ) -> Self {
+        Self {
+            volume_key,
+            journal_id,
+            first_usn,
+            next_usn,
+        }
+    }
+
+    #[must_use]
+    pub const fn volume_key(&self) -> &VolumeKey {
+        &self.volume_key
+    }
+
+    #[must_use]
+    pub const fn journal_id(&self) -> u64 {
+        self.journal_id
+    }
+
+    #[must_use]
+    pub const fn first_usn(&self) -> i64 {
+        self.first_usn
+    }
+
+    #[must_use]
+    pub const fn next_usn(&self) -> i64 {
+        self.next_usn
+    }
+}
+
+/// Phase 05 replay start decision after comparing a stored checkpoint to the current journal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JournalReplayStartDecision {
+    UpToDate { checkpoint: JournalCheckpoint },
+    Replay { from_usn: i64, to_usn: i64 },
+    Dirty(DirtyVolumeState),
+}
+
+#[must_use]
+pub fn plan_journal_replay_from_checkpoint(
+    checkpoint: &JournalCheckpoint,
+    current: &CurrentJournalState,
+) -> JournalReplayStartDecision {
+    if checkpoint.volume_key() != current.volume_key()
+        || checkpoint.journal_id() != current.journal_id()
+    {
+        return JournalReplayStartDecision::Dirty(DirtyVolumeState::new(
+            checkpoint.volume_key().clone(),
+            DirtyVolumeReason::RebuildRequired,
+            Some(checkpoint.clone()),
+        ));
+    }
+
+    if checkpoint.next_usn() < current.first_usn() {
+        return JournalReplayStartDecision::Dirty(DirtyVolumeState::new(
+            checkpoint.volume_key().clone(),
+            DirtyVolumeReason::UntrustedCheckpoint,
+            Some(checkpoint.clone()),
+        ));
+    }
+
+    if checkpoint.next_usn() >= current.next_usn() {
+        return JournalReplayStartDecision::UpToDate {
+            checkpoint: checkpoint.clone(),
+        };
+    }
+
+    JournalReplayStartDecision::Replay {
+        from_usn: checkpoint.next_usn(),
+        to_usn: current.next_usn(),
+    }
+}
+
+/// Phase 05 journal replay record kind after OS-specific record parsing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JournalReplayRecordKind {
+    Create {
+        metadata: ItemMetadata,
+    },
+    Delete {
+        identity: FileIdentity,
+    },
+    Rename {
+        identity: FileIdentity,
+        new_name: String,
+    },
+    Move {
+        identity: FileIdentity,
+        new_parent_file_key: Option<FileKey>,
+    },
+    Metadata {
+        identity: FileIdentity,
+        size_bytes: u64,
+        timestamps: ItemTimestamps,
+        attributes: u32,
+    },
+}
+
+/// Project-owned replay record with the USN used for restart catch-up idempotence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JournalReplayRecord {
+    usn: i64,
+    kind: JournalReplayRecordKind,
+}
+
+impl JournalReplayRecord {
+    #[must_use]
+    pub const fn create(usn: i64, metadata: ItemMetadata) -> Self {
+        Self {
+            usn,
+            kind: JournalReplayRecordKind::Create { metadata },
+        }
+    }
+
+    #[must_use]
+    pub const fn delete(usn: i64, identity: FileIdentity) -> Self {
+        Self {
+            usn,
+            kind: JournalReplayRecordKind::Delete { identity },
+        }
+    }
+
+    #[must_use]
+    pub fn rename(usn: i64, identity: FileIdentity, new_name: impl Into<String>) -> Self {
+        Self {
+            usn,
+            kind: JournalReplayRecordKind::Rename {
+                identity,
+                new_name: new_name.into(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn move_to(
+        usn: i64,
+        identity: FileIdentity,
+        new_parent_file_key: Option<FileKey>,
+    ) -> Self {
+        Self {
+            usn,
+            kind: JournalReplayRecordKind::Move {
+                identity,
+                new_parent_file_key,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn metadata(
+        usn: i64,
+        identity: FileIdentity,
+        size_bytes: u64,
+        timestamps: ItemTimestamps,
+        attributes: u32,
+    ) -> Self {
+        Self {
+            usn,
+            kind: JournalReplayRecordKind::Metadata {
+                identity,
+                size_bytes,
+                timestamps,
+                attributes,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn usn(&self) -> i64 {
+        self.usn
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> &JournalReplayRecordKind {
+        &self.kind
+    }
+}
+
+/// Bounded replay batch from one durable checkpoint to a target checkpoint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JournalReplayBatch {
+    starting_checkpoint: JournalCheckpoint,
+    target_checkpoint: JournalCheckpoint,
+    target_generation: SnapshotGeneration,
+    records: Vec<JournalReplayRecord>,
+}
+
+impl JournalReplayBatch {
+    #[must_use]
+    pub fn new(
+        starting_checkpoint: JournalCheckpoint,
+        target_checkpoint: JournalCheckpoint,
+        target_generation: SnapshotGeneration,
+        records: Vec<JournalReplayRecord>,
+    ) -> Self {
+        Self {
+            starting_checkpoint,
+            target_checkpoint,
+            target_generation,
+            records,
+        }
+    }
+
+    #[must_use]
+    pub const fn starting_checkpoint(&self) -> &JournalCheckpoint {
+        &self.starting_checkpoint
+    }
+
+    #[must_use]
+    pub const fn target_checkpoint(&self) -> &JournalCheckpoint {
+        &self.target_checkpoint
+    }
+
+    #[must_use]
+    pub const fn target_generation(&self) -> SnapshotGeneration {
+        self.target_generation
+    }
+
+    #[must_use]
+    pub fn records(&self) -> &[JournalReplayRecord] {
+        &self.records
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum JournalReplayApplyResult {
+    UpToDate {
+        checkpoint: JournalCheckpoint,
+    },
+    Applied {
+        applied_records: usize,
+        target_generation: SnapshotGeneration,
+        checkpoint: JournalCheckpoint,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JournalReplayError {
+    JournalMismatch,
+    NonMonotonicRecordUsn {
+        previous: i64,
+        current: i64,
+    },
+    DuplicateItemIdentity {
+        identity: FileIdentity,
+    },
+    DuplicateItemId {
+        item_id: ItemId,
+    },
+    MissingItemIdentity {
+        identity: FileIdentity,
+    },
+    MissingMetadataRow {
+        item_id: ItemId,
+        identity: FileIdentity,
+    },
+}
+
 /// Mutable in-memory snapshot rows after applying a validated update log.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MutableSnapshotModel {
@@ -3500,6 +3774,21 @@ impl MutableSnapshotModel {
             item_rows,
             metadata_rows,
             last_checkpoint: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_checkpoint(
+        generation: SnapshotGeneration,
+        item_rows: Vec<ItemRecord>,
+        metadata_rows: Vec<ItemMetadata>,
+        last_checkpoint: Option<JournalCheckpoint>,
+    ) -> Self {
+        Self {
+            generation,
+            item_rows,
+            metadata_rows,
+            last_checkpoint,
         }
     }
 
@@ -3559,6 +3848,45 @@ impl MutableSnapshotModel {
         Ok(plan)
     }
 
+    pub fn apply_journal_replay_batch(
+        &mut self,
+        batch: &JournalReplayBatch,
+    ) -> Result<JournalReplayApplyResult, JournalReplayError> {
+        validate_journal_replay_batch(batch)?;
+        self.validate_journal_replay_checkpoint(batch)?;
+
+        let effective_next_usn = self.last_checkpoint.as_ref().map_or(
+            batch.starting_checkpoint().next_usn(),
+            JournalCheckpoint::next_usn,
+        );
+        if effective_next_usn >= batch.target_checkpoint().next_usn() {
+            return Ok(JournalReplayApplyResult::UpToDate {
+                checkpoint: batch.target_checkpoint().clone(),
+            });
+        }
+
+        let mut next = self.clone();
+        let mut applied_records = 0_usize;
+        for record in batch
+            .records()
+            .iter()
+            .filter(|record| record.usn() >= effective_next_usn)
+        {
+            next.apply_journal_record(record)?;
+            applied_records += 1;
+        }
+
+        next.generation = batch.target_generation();
+        next.last_checkpoint = Some(batch.target_checkpoint().clone());
+        *self = next;
+
+        Ok(JournalReplayApplyResult::Applied {
+            applied_records,
+            target_generation: batch.target_generation(),
+            checkpoint: batch.target_checkpoint().clone(),
+        })
+    }
+
     fn apply_entry(&mut self, entry: &UpdateLogEntry) -> Result<(), SnapshotReplayError> {
         match entry.kind() {
             UpdateLogEntryKind::Upsert => {
@@ -3590,6 +3918,97 @@ impl MutableSnapshotModel {
         }
     }
 
+    fn apply_journal_record(
+        &mut self,
+        record: &JournalReplayRecord,
+    ) -> Result<(), JournalReplayError> {
+        match record.kind() {
+            JournalReplayRecordKind::Create { metadata } => {
+                let identity = FileIdentity::new(metadata.volume_id(), metadata.file_key());
+                if self.item_rows.iter().any(|row| row.identity() == identity) {
+                    return Err(JournalReplayError::DuplicateItemIdentity { identity });
+                }
+                if self
+                    .metadata_rows
+                    .iter()
+                    .any(|row| row.item_id() == metadata.item_id())
+                {
+                    return Err(JournalReplayError::DuplicateItemId {
+                        item_id: metadata.item_id(),
+                    });
+                }
+                self.item_rows
+                    .push(ItemRecord::new(metadata.item_id(), identity));
+                self.metadata_rows.push(metadata.clone());
+                Ok(())
+            }
+            JournalReplayRecordKind::Delete { identity } => {
+                let index = self.metadata_index_for_identity(*identity)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] = metadata_with_lifecycle(row, ItemLifecycle::Tombstoned);
+                Ok(())
+            }
+            JournalReplayRecordKind::Rename { identity, new_name } => {
+                let index = self.metadata_index_for_identity(*identity)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] =
+                    metadata_with_name_and_lifecycle(row, new_name.clone(), ItemLifecycle::Dirty);
+                Ok(())
+            }
+            JournalReplayRecordKind::Move {
+                identity,
+                new_parent_file_key,
+            } => {
+                let index = self.metadata_index_for_identity(*identity)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] = metadata_with_parent_and_lifecycle(
+                    row,
+                    *new_parent_file_key,
+                    ItemLifecycle::Dirty,
+                );
+                Ok(())
+            }
+            JournalReplayRecordKind::Metadata {
+                identity,
+                size_bytes,
+                timestamps,
+                attributes,
+            } => {
+                let index = self.metadata_index_for_identity(*identity)?;
+                let row = self.metadata_rows[index].clone();
+                self.metadata_rows[index] = metadata_with_size_timestamps_attributes(
+                    row,
+                    *size_bytes,
+                    *timestamps,
+                    *attributes,
+                    ItemLifecycle::Dirty,
+                );
+                Ok(())
+            }
+        }
+    }
+
+    fn validate_journal_replay_checkpoint(
+        &self,
+        batch: &JournalReplayBatch,
+    ) -> Result<(), JournalReplayError> {
+        if batch.starting_checkpoint().volume_key() != batch.target_checkpoint().volume_key()
+            || batch.starting_checkpoint().journal_id() != batch.target_checkpoint().journal_id()
+        {
+            return Err(JournalReplayError::JournalMismatch);
+        }
+
+        if let Some(checkpoint) = &self.last_checkpoint {
+            if checkpoint.volume_key() != batch.target_checkpoint().volume_key()
+                || checkpoint.journal_id() != batch.target_checkpoint().journal_id()
+            {
+                return Err(JournalReplayError::JournalMismatch);
+            }
+        }
+
+        Ok(())
+    }
+
     fn metadata_index_for_entry_identity(
         &self,
         entry: &UpdateLogEntry,
@@ -3602,6 +4021,20 @@ impl MutableSnapshotModel {
         let item_id = self.item_id_for_identity(identity)?;
         self.metadata_index_for_item_id(item_id)
             .ok_or(SnapshotReplayError::MissingMetadataRow { item_id, identity })
+    }
+
+    fn metadata_index_for_identity(
+        &self,
+        identity: FileIdentity,
+    ) -> Result<usize, JournalReplayError> {
+        let item_id = self
+            .item_rows
+            .iter()
+            .find(|row| row.identity() == identity)
+            .map(|row| row.item_id())
+            .ok_or(JournalReplayError::MissingItemIdentity { identity })?;
+        self.metadata_index_for_item_id(item_id)
+            .ok_or(JournalReplayError::MissingMetadataRow { item_id, identity })
     }
 
     fn item_id_for_identity(&self, identity: FileIdentity) -> Result<ItemId, SnapshotReplayError> {
@@ -3617,6 +4050,23 @@ impl MutableSnapshotModel {
             .iter()
             .position(|row| row.item_id() == item_id)
     }
+}
+
+fn validate_journal_replay_batch(batch: &JournalReplayBatch) -> Result<(), JournalReplayError> {
+    let mut previous = None;
+    for record in batch.records() {
+        if let Some(previous) = previous {
+            if record.usn() <= previous {
+                return Err(JournalReplayError::NonMonotonicRecordUsn {
+                    previous,
+                    current: record.usn(),
+                });
+            }
+        }
+        previous = Some(record.usn());
+    }
+
+    Ok(())
 }
 
 /// Pure mutable replay failures before integrating with the filesystem store.
@@ -3666,6 +4116,65 @@ fn metadata_with_parent_and_name(
         timestamps: row.timestamps(),
         attributes: row.attributes(),
         lifecycle: row.lifecycle(),
+    })
+}
+
+fn metadata_with_name_and_lifecycle(
+    row: ItemMetadata,
+    name: String,
+    lifecycle: ItemLifecycle,
+) -> ItemMetadata {
+    ItemMetadata::new(ItemMetadataInput {
+        item_id: row.item_id(),
+        volume_id: row.volume_id(),
+        file_key: row.file_key(),
+        parent_file_key: row.parent_file_key(),
+        name,
+        kind: row.kind(),
+        size_bytes: row.size_bytes(),
+        timestamps: row.timestamps(),
+        attributes: row.attributes(),
+        lifecycle,
+    })
+}
+
+fn metadata_with_parent_and_lifecycle(
+    row: ItemMetadata,
+    parent_file_key: Option<FileKey>,
+    lifecycle: ItemLifecycle,
+) -> ItemMetadata {
+    ItemMetadata::new(ItemMetadataInput {
+        item_id: row.item_id(),
+        volume_id: row.volume_id(),
+        file_key: row.file_key(),
+        parent_file_key,
+        name: row.name().to_owned(),
+        kind: row.kind(),
+        size_bytes: row.size_bytes(),
+        timestamps: row.timestamps(),
+        attributes: row.attributes(),
+        lifecycle,
+    })
+}
+
+fn metadata_with_size_timestamps_attributes(
+    row: ItemMetadata,
+    size_bytes: u64,
+    timestamps: ItemTimestamps,
+    attributes: u32,
+    lifecycle: ItemLifecycle,
+) -> ItemMetadata {
+    ItemMetadata::new(ItemMetadataInput {
+        item_id: row.item_id(),
+        volume_id: row.volume_id(),
+        file_key: row.file_key(),
+        parent_file_key: row.parent_file_key(),
+        name: row.name().to_owned(),
+        kind: row.kind(),
+        size_bytes,
+        timestamps,
+        attributes,
+        lifecycle,
     })
 }
 
@@ -4565,6 +5074,197 @@ mod tests {
             }
         );
         assert_eq!(model, before);
+    }
+
+    #[test]
+    fn phase05_journal_replay_plans_dirty_on_mismatch_or_truncated_range() {
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 10, 500);
+
+        let mismatch = plan_journal_replay_from_checkpoint(
+            &checkpoint,
+            &CurrentJournalState::new(VolumeKey::new("vol-a"), 11, 100, 900),
+        );
+        assert_eq!(
+            mismatch,
+            JournalReplayStartDecision::Dirty(DirtyVolumeState::new(
+                VolumeKey::new("vol-a"),
+                DirtyVolumeReason::RebuildRequired,
+                Some(checkpoint.clone()),
+            ))
+        );
+
+        let truncated = plan_journal_replay_from_checkpoint(
+            &checkpoint,
+            &CurrentJournalState::new(VolumeKey::new("vol-a"), 10, 600, 900),
+        );
+        assert_eq!(
+            truncated,
+            JournalReplayStartDecision::Dirty(DirtyVolumeState::new(
+                VolumeKey::new("vol-a"),
+                DirtyVolumeReason::UntrustedCheckpoint,
+                Some(checkpoint.clone()),
+            ))
+        );
+
+        let ready = plan_journal_replay_from_checkpoint(
+            &checkpoint,
+            &CurrentJournalState::new(VolumeKey::new("vol-a"), 10, 400, 900),
+        );
+        assert_eq!(
+            ready,
+            JournalReplayStartDecision::Replay {
+                from_usn: 500,
+                to_usn: 900,
+            }
+        );
+    }
+
+    #[test]
+    fn phase05_journal_replay_applies_create_delete_rename_move_metadata_and_checkpoint() {
+        let volume_id = VolumeId::new(1);
+        let alpha_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(42));
+        let beta_identity = FileIdentity::new(volume_id, FileKey::Ntfs64(43));
+        let starting_checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 100);
+        let target_checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 105);
+        let mut model = MutableSnapshotModel::with_checkpoint(
+            SnapshotGeneration::new(10),
+            vec![ItemRecord::new(ItemId::new(1), alpha_identity)],
+            vec![metadata_row(ItemMetadataInput {
+                item_id: ItemId::new(1),
+                volume_id,
+                file_key: FileKey::Ntfs64(42),
+                parent_file_key: Some(FileKey::Ntfs64(5)),
+                name: "alpha.txt".to_owned(),
+                kind: ItemKind::File,
+                size_bytes: 1,
+                timestamps: ItemTimestamps::zero(),
+                attributes: 0x20,
+                lifecycle: ItemLifecycle::Active,
+            })],
+            Some(starting_checkpoint.clone()),
+        );
+
+        let batch = JournalReplayBatch::new(
+            starting_checkpoint,
+            target_checkpoint.clone(),
+            SnapshotGeneration::new(11),
+            vec![
+                JournalReplayRecord::create(
+                    100,
+                    ItemMetadata::new(ItemMetadataInput {
+                        item_id: ItemId::new(2),
+                        volume_id,
+                        file_key: FileKey::Ntfs64(43),
+                        parent_file_key: Some(FileKey::Ntfs64(5)),
+                        name: "beta.txt".to_owned(),
+                        kind: ItemKind::File,
+                        size_bytes: 2,
+                        timestamps: ItemTimestamps::new(1, 2, 3, 4),
+                        attributes: 0x20,
+                        lifecycle: ItemLifecycle::Active,
+                    }),
+                ),
+                JournalReplayRecord::metadata(
+                    101,
+                    alpha_identity,
+                    4096,
+                    ItemTimestamps::new(10, 20, 30, 40),
+                    0x21,
+                ),
+                JournalReplayRecord::rename(102, alpha_identity, "renamed.txt"),
+                JournalReplayRecord::move_to(103, alpha_identity, Some(FileKey::Ntfs64(99))),
+                JournalReplayRecord::delete(104, beta_identity),
+            ],
+        );
+
+        let result = model
+            .apply_journal_replay_batch(&batch)
+            .expect("journal replay applies");
+
+        assert_eq!(
+            result,
+            JournalReplayApplyResult::Applied {
+                applied_records: 5,
+                target_generation: SnapshotGeneration::new(11),
+                checkpoint: target_checkpoint.clone(),
+            }
+        );
+        assert_eq!(model.generation(), SnapshotGeneration::new(11));
+        assert_eq!(model.last_checkpoint(), Some(&target_checkpoint));
+        assert_eq!(model.item_rows().len(), 2);
+
+        let alpha = model
+            .metadata_for_identity(alpha_identity)
+            .expect("alpha remains active");
+        assert_eq!(alpha.name(), "renamed.txt");
+        assert_eq!(alpha.parent_file_key(), Some(FileKey::Ntfs64(99)));
+        assert_eq!(alpha.size_bytes(), 4096);
+        assert_eq!(alpha.timestamps(), ItemTimestamps::new(10, 20, 30, 40));
+        assert_eq!(alpha.attributes(), 0x21);
+        assert_eq!(alpha.lifecycle(), ItemLifecycle::Dirty);
+
+        let beta = model
+            .metadata_for_identity(beta_identity)
+            .expect("created beta remains addressable");
+        assert_eq!(beta.lifecycle(), ItemLifecycle::Tombstoned);
+    }
+
+    #[test]
+    fn phase05_journal_replay_is_idempotent_after_restart_checkpoint() {
+        let volume_id = VolumeId::new(1);
+        let identity = FileIdentity::new(volume_id, FileKey::Ntfs64(42));
+        let starting_checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 100);
+        let target_checkpoint = JournalCheckpoint::new(VolumeKey::new("vol-a"), 777, 101);
+        let mut model = MutableSnapshotModel::with_checkpoint(
+            SnapshotGeneration::new(10),
+            Vec::new(),
+            Vec::new(),
+            Some(starting_checkpoint.clone()),
+        );
+        let batch = JournalReplayBatch::new(
+            starting_checkpoint,
+            target_checkpoint.clone(),
+            SnapshotGeneration::new(11),
+            vec![JournalReplayRecord::create(
+                100,
+                ItemMetadata::new(ItemMetadataInput {
+                    item_id: ItemId::new(1),
+                    volume_id,
+                    file_key: FileKey::Ntfs64(42),
+                    parent_file_key: None,
+                    name: "created.txt".to_owned(),
+                    kind: ItemKind::File,
+                    size_bytes: 1,
+                    timestamps: ItemTimestamps::zero(),
+                    attributes: 0x20,
+                    lifecycle: ItemLifecycle::Active,
+                }),
+            )],
+        );
+
+        let first = model
+            .apply_journal_replay_batch(&batch)
+            .expect("first replay applies");
+        let after_first = model.clone();
+        let second = model
+            .apply_journal_replay_batch(&batch)
+            .expect("restart replay is idempotent");
+
+        assert!(matches!(first, JournalReplayApplyResult::Applied { .. }));
+        assert_eq!(
+            second,
+            JournalReplayApplyResult::UpToDate {
+                checkpoint: target_checkpoint,
+            }
+        );
+        assert_eq!(model, after_first);
+        assert_eq!(
+            model
+                .metadata_for_identity(identity)
+                .expect("created item remains")
+                .name(),
+            "created.txt"
+        );
     }
 
     #[test]

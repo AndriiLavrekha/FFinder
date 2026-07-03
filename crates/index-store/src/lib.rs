@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ffinder_core_model::{
     CheckpointDurability, DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey,
-    JournalCheckpoint, SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest,
-    SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentKind,
-    UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind, UpdateLogReplayPlan,
-    UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
+    JournalCheckpoint, JournalReplayApplyResult, SegmentPayloadChecksum, SnapshotGeneration,
+    SnapshotManifest, SnapshotManifestSegmentValidationError, SnapshotSchemaVersion,
+    SnapshotSegmentKind, UpdateLogEntry, UpdateLogEntryClass, UpdateLogEntryKind,
+    UpdateLogReplayPlan, UpdateLogValidationError, UpdateSequenceNumber, VolumeId, VolumeKey,
     decode_snapshot_segment_bytes, plan_update_log_replay, validate_snapshot_manifest_segments,
     validate_update_log_entries,
 };
@@ -312,6 +312,29 @@ impl SnapshotStore {
             journal_checkpoints,
             rename_checkpoint_file,
         )
+    }
+
+    pub fn publish_replay_checkpoint(
+        &self,
+        replay: &JournalReplayApplyResult,
+        durable_snapshot_generation: SnapshotGeneration,
+    ) -> Result<PublishedCheckpointFile, SnapshotStoreError> {
+        match replay {
+            JournalReplayApplyResult::Applied {
+                target_generation,
+                checkpoint,
+                ..
+            } => self.publish_checkpoint_file(
+                *target_generation,
+                durable_snapshot_generation,
+                std::slice::from_ref(checkpoint),
+            ),
+            JournalReplayApplyResult::UpToDate { checkpoint } => self.publish_checkpoint_file(
+                durable_snapshot_generation,
+                durable_snapshot_generation,
+                std::slice::from_ref(checkpoint),
+            ),
+        }
     }
 
     fn publish_checkpoint_file_with_replacer<F>(
@@ -2309,8 +2332,8 @@ mod tests {
     use ffinder_core_model::{
         DirtyVolumeReason, DirtyVolumeState, FileIdentity, FileKey, ItemId, ItemKind,
         ItemLifecycle, ItemMetadata, ItemMetadataInput, ItemRecord, ItemTimestamps,
-        JournalCheckpoint, NameTable, SegmentFormatVersion, SegmentPayloadChecksum,
-        SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
+        JournalCheckpoint, JournalReplayApplyResult, NameTable, SegmentFormatVersion,
+        SegmentPayloadChecksum, SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
         SnapshotManifestSegmentValidationError, SnapshotSchemaVersion, SnapshotSegmentDescriptor,
         SnapshotSegmentKind, UpdateLogEntry, UpdateLogReplayPlan, UpdateLogValidationError,
         UpdateSequenceNumber, VolumeId, VolumeKey, VolumeRecord, VolumeTable,
@@ -3976,6 +3999,80 @@ mod tests {
             SnapshotStoreError::CheckpointAfterDurableSnapshot {
                 checkpoint: SnapshotGeneration::new(8),
                 durable_snapshot: SnapshotGeneration::new(7),
+            }
+        );
+        assert_eq!(after, before);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_replay_checkpoint_publishes_only_after_target_generation_is_durable() {
+        let root = unique_test_root("phase05_replay_checkpoint_publishes_when_durable");
+        let store = SnapshotStore::new(&root);
+        let checkpoint = JournalCheckpoint::new(VolumeKey::new("volume-a"), 77, 900);
+        let replay = JournalReplayApplyResult::Applied {
+            applied_records: 3,
+            target_generation: SnapshotGeneration::new(12),
+            checkpoint: checkpoint.clone(),
+        };
+
+        let published = store
+            .publish_replay_checkpoint(&replay, SnapshotGeneration::new(12))
+            .expect("replay checkpoint publishes after generation is durable");
+        let loaded = store
+            .read_checkpoint_file()
+            .expect("checkpoint reads")
+            .expect("checkpoint exists");
+
+        assert_eq!(
+            published.checkpoint_generation(),
+            SnapshotGeneration::new(12)
+        );
+        assert_eq!(
+            published.durable_snapshot_generation(),
+            SnapshotGeneration::new(12)
+        );
+        assert_eq!(loaded.journal_checkpoints(), &[checkpoint]);
+
+        remove_test_root(&root);
+    }
+
+    #[test]
+    fn phase05_replay_checkpoint_rejects_publication_before_target_generation_is_durable() {
+        let root = unique_test_root("phase05_replay_checkpoint_rejects_before_durable");
+        let store = SnapshotStore::new(&root);
+        let original = vec![JournalCheckpoint::new(
+            VolumeKey::new("volume-before"),
+            70,
+            700,
+        )];
+        store
+            .publish_checkpoint_file(
+                SnapshotGeneration::new(10),
+                SnapshotGeneration::new(10),
+                &original,
+            )
+            .expect("initial checkpoint publishes");
+        let before =
+            fs::read(checkpoint_path(&root)).expect("checkpoint bytes read before rejection");
+        let replay = JournalReplayApplyResult::Applied {
+            applied_records: 3,
+            target_generation: SnapshotGeneration::new(12),
+            checkpoint: JournalCheckpoint::new(VolumeKey::new("volume-after"), 77, 900),
+        };
+
+        let err = store
+            .publish_replay_checkpoint(&replay, SnapshotGeneration::new(11))
+            .unwrap_err();
+        let after =
+            fs::read(checkpoint_path(&root)).expect("checkpoint bytes read after rejection");
+
+        assert_eq!(
+            err,
+            SnapshotStoreError::CheckpointAfterDurableSnapshot {
+                checkpoint: SnapshotGeneration::new(12),
+                durable_snapshot: SnapshotGeneration::new(11),
             }
         );
         assert_eq!(after, before);

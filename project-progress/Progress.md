@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 04 IPC foundation complete
+last_milestone: Phase 05 replay-core checkpoint verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -58,19 +58,19 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing Phase 04 after pushed checkpoint `d6f7bf5` with final Phase 04 hardening work. Scope: explicit project-owned pipe security descriptor defaults, transport-level request/error coverage, and a dev-mode named-pipe service loop with graceful shutdown around the existing `ServiceCore`. Deferred beyond Phase 04: Windows service-control-manager installation, installer integration, live replay hosting, GUI, and production authorization policy.
+Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and live updates. First checkpoint scope: create a testable replay-core boundary for restart catch-up, journal mismatch detection, create/delete/rename/move/metadata updates, and checkpoint publication gating. Keep live Windows polling, production SCM hosting, GUI, non-NTFS fallback, installer integration, and broad multi-client behavior deferred until the replay correctness model is in place.
 
 ## Current Session Result
 
-Completed the Phase 04 IPC foundation code/docs checkpoint and pushed it as commit `20c32f1`. The Windows named-pipe boundary now has an explicit project-owned default SDDL security descriptor, validates that descriptor in tests, creates server pipes with `ConvertStringSecurityDescriptorToSecurityDescriptorW`, and maps descriptor conversion failures to `InvalidSecurityDescriptor`. Added a bounded `NamedPipeDevServer::serve_request_count` loop for local service-like hosting and tests. Added transport-level coverage for status, search, version mismatch, cancellation through the dev loop, malformed payload close, and oversized frame close. Updated Phase 04 docs to mark the IPC foundation implemented while keeping SCM installation, production authorization, multi-client worker pools, installer/service-account ACL hardening, and live replay hosting deferred. Final verification before commit: focused `ffinder-ipc` exited 0 with 10 transport tests, 5 protocol tests, and 4 service-core tests passing; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Implemented and verified the first Phase 05 replay-core checkpoint locally. RED evidence: focused `ffinder-core-model phase05_journal_replay` failed on missing `CurrentJournalState`, replay start decisions, replay batches/records, `MutableSnapshotModel::with_checkpoint`, and journal replay application; focused `ffinder-ipc service_core_reports_phase05_dirty_volume_freshness_in_status` failed on missing `VolumeFreshness`, `VolumeStatus`, `StatusResponse.volume_statuses`, and `ServiceState::with_volume_statuses`; focused `ffinder-index-store phase05_replay_checkpoint` failed on missing `SnapshotStore::publish_replay_checkpoint`. GREEN/final verification: focused `ffinder-core-model phase05_journal_replay` passed 3 tests; focused `ffinder-ipc` passed 10 transport, 6 protocol, and 5 service-core tests; focused `ffinder-index-store phase05_replay_checkpoint` passed 2 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Begin Phase 05 journal replay and live updates behind the Phase 04 `ServiceCore`/named-pipe boundary, starting with restart catch-up and journal mismatch handling tests.
+Commit and push the Phase 05 replay-core checkpoint, then continue with live Windows journal reader integration.
 
 ## Remaining Work
 
-Phase 04 IPC foundation is complete through the service-core and named-pipe adapter boundary. Remaining deferred work for later phases includes production Windows service-control-manager hosting, production authorization decisions based on captured SID, multi-client/concurrency worker pools, installer/service-account ACL hardening, and read/write timeout policy beyond the bounded client connection retry. Phase 05 should now add journal replay and live update hosting behind the stable IPC contracts.
+Phase 05 remaining work after this checkpoint includes commit/push, live Windows `FSCTL_READ_USN_JOURNAL` reader integration, real persisted snapshot replay/generation publication, directory descendant path-cache invalidation beyond direct parent-key updates, high-change-rate stress tests, and dirty-volume state publication from live journal mismatch handling.
 
 ## Done
 

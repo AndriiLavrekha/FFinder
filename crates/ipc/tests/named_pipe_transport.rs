@@ -3,7 +3,7 @@ use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
     NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
     PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
-    ServiceState, StatusResponse,
+    ServiceState, StatusResponse, VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
 
@@ -284,11 +284,13 @@ fn assert_status_response_uses_captured_sid(response: IpcResponse, generation: S
             health,
             generation: actual_generation,
             volumes,
+            volume_statuses,
             client_sid,
         }) => {
             assert_eq!(health, ServiceHealth::Ready);
             assert_eq!(actual_generation, Some(generation));
             assert_eq!(volumes, vec!["C:\\".to_owned()]);
+            assert_eq!(volume_statuses, vec![VolumeStatus::fresh("C:\\")]);
             assert_ne!(client_sid, "S-1-5-21-test");
             assert!(client_sid.starts_with("S-1-"));
         }

@@ -641,7 +641,7 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 
 ## 2026-07-03 Phase 05 Persisted Replay Publication
 
-- Continued Phase 05 after pushed checkpoint `9162553` with persisted replay publication in `crates/index-store`.
+- Continued Phase 05 after pushed checkpoint `9162553` with persisted replay publication in `crates/index-store`, pushed as `847aa56`.
 - Scope: decode loaded current snapshot segments, apply a `JournalReplayBatch` through `MutableSnapshotModel`, publish the replayed current generation, then publish the replay checkpoint only after the durable generation exists.
 - Added an up-to-date path that reuses the existing generation and publishes only the checkpoint instead of rewriting an existing `generation-<n>` directory.
 - RED evidence: focused `ffinder-index-store phase05_persisted_replay_publishes_generation_before_checkpoint` failed on missing `publish_replayed_current_snapshot_generation`; focused `phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation` failed with `GenerationAlreadyExists` before the no-op branch was restored.

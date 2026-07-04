@@ -15,7 +15,7 @@ updated: 2026-07-02
 - Added `docs/20_folder_indexing_fallback.md` and updated CLI, GUI, docs index, and Phase 08 docs.
 - TDD evidence: focused tests were added before implementation for query source rows, IPC roundtrips, folder scanner/rules, CLI folder/source output, and GUI folder/source state.
 - Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
-- Remaining for this checkpoint: commit and push, then record the commit hash.
+- Implementation checkpoint `7360c22` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## 2026-07-04 - Phase 07 GUI MVP
 

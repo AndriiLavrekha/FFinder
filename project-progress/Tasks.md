@@ -362,3 +362,11 @@ updated: 2026-07-03
   - [x] Implement Phase 06 CLI behavior.
   - [x] Add CLI reference and troubleshooting documentation.
   - [x] Verify focused tests, full Rust verification, and diff whitespace.
+- [x] Close Phase 06 hardening gaps before Phase 07 handoff.
+  - [x] Add failing CLI tests proving IPC commands negotiate protocol version before command requests.
+  - [x] Implement CLI negotiation behavior and error mapping.
+  - [x] Add failing CLI tests proving Ctrl+C-triggered cancellation sends a cancel request.
+  - [x] Implement injectable Ctrl+C cancellation signal handling for CLI search.
+  - [x] Update CLI reference and Phase 06 docs.
+  - [x] Verify focused tests and full Rust verification.
+  - [ ] Commit and push.

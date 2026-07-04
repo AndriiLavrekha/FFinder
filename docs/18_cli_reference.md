@@ -4,6 +4,8 @@ Status: Phase 06 implemented contract
 
 The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. The Phase 06 commands use the service IPC boundary and are intended for automation, diagnostics, and install smoke tests.
 
+Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
+
 ## Commands
 
 ```powershell
@@ -44,6 +46,10 @@ ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
 ```
 
+## Cancellation
+
+`search` supports timeout and Ctrl+C cancellation. Timeout cancellation uses `--timeout-ms`; Ctrl+C is captured by the CLI's console handler. Cancellation-aware search requests include a cancellation ID, and the CLI sends a service `Cancel` request when cancellation is observed.
+
 ## Service Unavailable
 
 When the service is not running, the CLI exits with code `3` and prints an actionable error:
@@ -64,4 +70,4 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 - Real indexing service installation is not part of Phase 06.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
-- `--timeout-ms` creates a cancellation-aware request and sends a cancellation request on client timeout; production asynchronous cancellation policy can be hardened in later service-host work.
+- Service installation and production service-host lifecycle are later-phase work.

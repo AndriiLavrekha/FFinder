@@ -26,7 +26,7 @@ Turn the CLI into a scriptable automation surface with search, status, volumes, 
 
 ## Deliverables
 
-- [x] `search` command with paging and cancellation.
+- [x] `search` command with paging, timeout cancellation, and Ctrl+C cancellation.
 - [x] `status` command.
 - [x] `volumes` command.
 - [x] `rebuild` command with explicit confirmation or force flag.
@@ -38,11 +38,11 @@ Turn the CLI into a scriptable automation surface with search, status, volumes, 
 ## Implementation Tasks
 
 - Define command names, arguments, flags, output modes, and exit codes.
-- Implement IPC client initialization and version negotiation.
+- [x] Implement IPC client initialization and version negotiation.
 - Implement `status` using structured service health fields.
 - Implement `volumes` using indexed volume state and freshness fields.
 - Implement `search` with query text, limit, page size, output mode, and timeout.
-- Implement cancellation on Ctrl+C or timeout.
+- [x] Implement cancellation on Ctrl+C or timeout.
 - Implement `rebuild` with scoped volume or folder target.
 - Convert IPC errors into stable CLI messages and machine-readable JSON errors.
 - Add CSV escaping and path-only output tests.

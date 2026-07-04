@@ -682,3 +682,14 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Verification: focused `ffinder-ipc` passed; focused `ffinder-cli` passed with 12 automation tests and 7 scan tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Pushed Phase 06 implementation as `6bfda1b` on branch `phase00-01-foundation-usn-scaffold`.
 - Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.
+
+## 2026-07-04 - Phase 06 negotiation and Ctrl+C hardening
+
+- Reopened Phase 06 to close two remaining gaps before Phase 07 handoff.
+- RED evidence: focused `ffinder-cli --test automation_cli` failed on missing `CliCancellationSignal` and `run_with_ipc_and_cancellation`.
+- Added explicit IPC protocol negotiation before service-backed CLI commands.
+- Added safe Ctrl+C console handler wiring through the `ctrlc` crate plus an injectable `CliCancellationSignal` test boundary.
+- Added CLI coverage proving negotiation precedes command requests and Ctrl+C-triggered search cancellation sends a `Cancel` request with a cancellation ID.
+- Updated `docs/18_cli_reference.md` and `docs/implementation-phases/06-cli-and-automation.md`.
+- Focused GREEN evidence so far: `ffinder-cli --test automation_cli` passed 13 tests.
+- Final verification: focused `ffinder-cli --test automation_cli` passed 13 tests; focused `ffinder-cli --test scan_cli` passed 7 tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.

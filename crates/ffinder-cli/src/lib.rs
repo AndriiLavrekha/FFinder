@@ -1,8 +1,13 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use ffinder_core_model::{FileKey, SnapshotGeneration};
 use ffinder_ipc::{
-    CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName,
-    NamedPipeTransport, PageSpec, PipeTransportError, PipeTransportErrorCode, RebuildRequest,
-    SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
+    NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError, PipeTransportErrorCode,
+    RebuildRequest, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchResultRow;
 use ffinder_winfs_usn::{
@@ -95,6 +100,54 @@ impl CliServiceError {
 
 pub trait CliIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError>;
+}
+
+pub trait CliCancellationSignal {
+    fn cancellation_id(&self) -> Option<&str>;
+    fn is_cancelled(&self) -> bool;
+}
+
+pub struct NoCancellationSignal;
+
+impl CliCancellationSignal for NoCancellationSignal {
+    fn cancellation_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+pub struct CtrlCSignal {
+    cancellation_id: &'static str,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CtrlCSignal {
+    pub fn install() -> Result<Self, CliError> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let handler_cancelled = Arc::clone(&cancelled);
+        ctrlc::set_handler(move || {
+            handler_cancelled.store(true, Ordering::SeqCst);
+        })
+        .map_err(|error| CliError::internal(format!("install Ctrl+C handler failed: {error}")))?;
+
+        Ok(Self {
+            cancellation_id: DEFAULT_CLI_CANCELLATION_ID,
+            cancelled,
+        })
+    }
+}
+
+impl CliCancellationSignal for CtrlCSignal {
+    fn cancellation_id(&self) -> Option<&str> {
+        Some(self.cancellation_id)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 pub struct RealIpcClient {
@@ -380,7 +433,31 @@ fn parse_u64_flag(value: Option<&String>, usage: &str) -> Result<u64, CliError> 
         .map_err(|_| CliError::usage(usage))
 }
 
+fn negotiate<C: CliIpcClient>(client: &mut C, output: OutputMode) -> Result<(), CliOutcome> {
+    match client.send(IpcRequest::Negotiate {
+        client_min_version: CURRENT_PROTOCOL_VERSION,
+        client_max_version: CURRENT_PROTOCOL_VERSION,
+    }) {
+        Ok(IpcResponse::Negotiated { version }) if version == CURRENT_PROTOCOL_VERSION => Ok(()),
+        Ok(IpcResponse::Negotiated { version }) => Err(CliOutcome {
+            exit_code: EXIT_INTERNAL_ERROR,
+            stdout: String::new(),
+            stderr: render_error(
+                output,
+                "unsupported_version",
+                &format!("service negotiated unsupported protocol version {version}"),
+            ),
+        }),
+        Ok(response) => Err(ipc_response_outcome(response, output)),
+        Err(error) => Err(service_error_outcome(error, output)),
+    }
+}
+
 fn run_status<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
     match client.send(IpcRequest::Status) {
         Ok(IpcResponse::Status(status)) => CliOutcome {
             exit_code: EXIT_SUCCESS,
@@ -393,6 +470,10 @@ fn run_status<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome
 }
 
 fn run_volumes<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
     match client.send(IpcRequest::Status) {
         Ok(IpcResponse::Status(status)) => CliOutcome {
             exit_code: EXIT_SUCCESS,
@@ -411,8 +492,26 @@ fn run_search<C: CliIpcClient>(
     limit: usize,
     offset: usize,
     timeout_ms: Option<u64>,
+    cancellation_signal: &impl CliCancellationSignal,
 ) -> CliOutcome {
-    let cancellation_id = timeout_ms.map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned());
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    let cancellation_id = timeout_ms
+        .map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned())
+        .or_else(|| cancellation_signal.cancellation_id().map(str::to_owned));
+    if cancellation_signal.is_cancelled() {
+        if let Some(cancellation_id) = cancellation_id {
+            let _ = client.send(IpcRequest::Cancel(CancelRequest { cancellation_id }));
+        }
+        return CliOutcome {
+            exit_code: EXIT_CANCELLED,
+            stdout: String::new(),
+            stderr: render_error(output, "cancelled", "search cancelled by Ctrl+C"),
+        };
+    }
+
     let request = IpcRequest::Search(SearchRequest {
         query: query.to_owned(),
         page: PageSpec { offset, limit },
@@ -457,6 +556,10 @@ fn run_rebuild<C: CliIpcClient>(
     force: bool,
     output: OutputMode,
 ) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
     match client.send(IpcRequest::Rebuild(RebuildRequest {
         target: target.to_owned(),
         force,
@@ -491,6 +594,22 @@ where
     F: FnOnce(&DriveRoot) -> Result<ScanSnapshot, CliError>,
     C: CliIpcClient,
 {
+    run_with_ipc_and_cancellation(args, scan, client, &NoCancellationSignal)
+}
+
+pub fn run_with_ipc_and_cancellation<I, S, F, C, N>(
+    args: I,
+    scan: F,
+    client: &mut C,
+    cancellation_signal: &N,
+) -> CliOutcome
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+    F: FnOnce(&DriveRoot) -> Result<ScanSnapshot, CliError>,
+    C: CliIpcClient,
+    N: CliCancellationSignal,
+{
     match parse_args(args) {
         Ok(CliCommand::Scan { root }) => match scan(&root) {
             Ok(snapshot) => CliOutcome {
@@ -508,7 +627,15 @@ where
             limit,
             offset,
             timeout_ms,
-        }) => run_search(client, &query, output, limit, offset, timeout_ms),
+        }) => run_search(
+            client,
+            &query,
+            output,
+            limit,
+            offset,
+            timeout_ms,
+            cancellation_signal,
+        ),
         Ok(CliCommand::Rebuild {
             target,
             force,
@@ -519,7 +646,15 @@ where
 }
 
 pub fn run(args: impl IntoIterator<Item = String>) -> CliOutcome {
-    run_with(args, scan_drive_once)
+    let mut client = match RealIpcClient::default_local_service() {
+        Ok(client) => client,
+        Err(error) => return error_outcome(error),
+    };
+    let cancellation_signal = match CtrlCSignal::install() {
+        Ok(signal) => signal,
+        Err(error) => return error_outcome(error),
+    };
+    run_with_ipc_and_cancellation(args, scan_drive_once, &mut client, &cancellation_signal)
 }
 
 pub fn scan_drive_once(root: &DriveRoot) -> Result<ScanSnapshot, CliError> {

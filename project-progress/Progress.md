@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 06 CLI and automation pushed
+last_milestone: Phase 06 CLI hardening verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -74,11 +74,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Proceed to Phase 07 GUI MVP when requested. Phase 06 CLI and automation is implemented, verified, and pushed as `6bfda1b`.
+Commit and push the verified Phase 06 hardening checkpoint, then provide the Phase 07 kickoff prompt.
 
 ## Remaining Work
 
-Phase 06 implementation work is complete and pushed as `6bfda1b`. Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.
+Phase 06 hardening is verified locally: explicit CLI IPC version negotiation and Ctrl+C cancellation are implemented. Deferred to later phases: production service installation/SCM hosting and installer smoke tests.
 
 ## Done
 

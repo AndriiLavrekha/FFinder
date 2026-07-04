@@ -1,8 +1,8 @@
 # CLI Reference
 
-Status: Phase 06 implemented contract
+Status: Phase 10 implemented contract
 
-The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. The Phase 06 commands use the service IPC boundary and are intended for automation, diagnostics, and install smoke tests.
+The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile and file-list commands are local file-format utilities and do not contact the service.
 
 Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
 
@@ -14,6 +14,12 @@ ffinder volumes [--output human|json|csv]
 ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
+ffinder profile show <profile-file> [--output human|json|csv]
+ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
+ffinder profile add-filter <profile-file> <name> <query> [--output human|json|csv]
+ffinder profile add-bookmark <profile-file> <name> <path> [--output human|json|csv]
+ffinder file-list export <file-list-file> [--source <source>] <path>... [--output human|json|csv]
+ffinder file-list import <file-list-file> [--output human|json|csv]
 ffinder scan <drive-root>
 ```
 
@@ -46,6 +52,12 @@ ffinder folders --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
+ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
+ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
+ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
+ffinder profile show .\profile.ffprofile --output json
+ffinder file-list export .\files.fflist --source manual "D:\depot\FFinder\Cargo.toml" --output json
+ffinder file-list import .\files.fflist --output json
 ```
 
 ## Cancellation
@@ -68,9 +80,16 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `rebuild` requires `--force` before the CLI contacts the service. The command is intended for explicit operator action because rebuilds can be expensive and may discard stale index state. The service still makes the final authorization decision.
 
+## Local Profile And File Lists
+
+`profile` commands read and write project-owned profile text files. `record-search` is an explicit opt-in history write; if the profile does not exist, it creates one with history enabled up to `--history-limit`. `add-filter` and `add-bookmark` update the same local profile file.
+
+`file-list` commands read and write project-owned file-list text files. Export rows contain a path and caller-supplied source label. These commands do not query the service, do not validate path existence, and do not bypass service authorization for search or rebuild operations.
+
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
+- GUI profile persistence is not wired yet.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

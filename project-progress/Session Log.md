@@ -17,6 +17,11 @@ updated: 2026-07-02
 - Updated Phase 10, user, security, known-limitations, docs index, README, progress, and Obsidian notes.
 - Verification passed: focused profile tests, focused profile clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
 - Implementation checkpoint `d0393b1` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
+- Continued Phase 10 with explicit local CLI utilities for project-owned profile and file-list files.
+- RED evidence: focused `ffinder-cli --test automation_cli` failed with usage exit `2` for missing `profile` and `file-list` commands.
+- Implemented `profile show`, `profile record-search`, `profile add-filter`, `profile add-bookmark`, `file-list export`, and `file-list import` over caller-provided local files without IPC requests.
+- Updated CLI reference, user guide, security model, known limitations, and V1 power-feature docs.
+- Verification passed: focused CLI automation tests, focused profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
 
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 

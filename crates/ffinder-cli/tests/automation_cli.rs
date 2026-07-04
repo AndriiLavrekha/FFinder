@@ -12,6 +12,15 @@ use ffinder_ipc::{
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 use ffinder_winfs_usn::DriveRoot;
 
+fn temp_cli_path(name: &str) -> std::path::PathBuf {
+    let unique = format!(
+        "ffinder-cli-{}-{}",
+        std::process::id(),
+        name.replace([' ', ':', '\\', '/'], "_")
+    );
+    std::env::temp_dir().join(unique)
+}
+
 #[derive(Default)]
 struct FakeClient {
     responses: Vec<Result<IpcResponse, CliServiceError>>,
@@ -66,6 +75,141 @@ fn negotiated_response() -> Result<IpcResponse, CliServiceError> {
 
 fn unused_scan(_: &DriveRoot) -> Result<ScanSnapshot, CliError> {
     panic!("scan should not run for IPC command")
+}
+
+#[test]
+fn profile_commands_update_local_profile_without_ipc() {
+    let profile_path = temp_cli_path("profile_commands_update_local_profile_without_ipc.profile");
+    let _ = std::fs::remove_file(&profile_path);
+    let profile_arg = profile_path.to_string_lossy().to_string();
+    let mut client = FakeClient::default();
+
+    let record = run_with_ipc(
+        [
+            "ffinder",
+            "profile",
+            "record-search",
+            &profile_arg,
+            "ext:rs path:src",
+            "--history-limit",
+            "3",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+    let filter = run_with_ipc(
+        [
+            "ffinder",
+            "profile",
+            "add-filter",
+            &profile_arg,
+            "Rust sources",
+            "ext:rs path:src",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+    let bookmark = run_with_ipc(
+        [
+            "ffinder",
+            "profile",
+            "add-bookmark",
+            &profile_arg,
+            "Workspace",
+            "D:/depot/FFinder",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+    let show = run_with_ipc(
+        [
+            "ffinder",
+            "profile",
+            "show",
+            &profile_arg,
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(record.exit_code, 0);
+    assert_eq!(filter.exit_code, 0);
+    assert_eq!(bookmark.exit_code, 0);
+    assert_eq!(show.exit_code, 0);
+    assert!(client.requests.is_empty());
+    assert!(
+        show.stdout
+            .contains("\"search_history\":[\"ext:rs path:src\"]")
+    );
+    assert!(
+        show.stdout.contains(
+            "\"saved_filters\":[{\"name\":\"Rust sources\",\"query\":\"ext:rs path:src\"}]"
+        )
+    );
+    assert!(
+        show.stdout
+            .contains("\"bookmarks\":[{\"name\":\"Workspace\",\"path\":\"D:/depot/FFinder\"}]")
+    );
+
+    let stored = std::fs::read_to_string(&profile_path).expect("profile text should be written");
+    assert!(stored.starts_with("FFINDER-USER-PROFILE\t1\n"));
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn file_list_commands_export_and_import_project_owned_rows_without_ipc() {
+    let list_path = temp_cli_path("file_list_commands_export_and_import.fflist");
+    let _ = std::fs::remove_file(&list_path);
+    let list_arg = list_path.to_string_lossy().to_string();
+    let mut client = FakeClient::default();
+
+    let export = run_with_ipc(
+        [
+            "ffinder",
+            "file-list",
+            "export",
+            &list_arg,
+            "--source",
+            "manual",
+            "D:/depot/FFinder/Cargo.toml",
+            "C:/Windows/notepad.exe",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+    let import = run_with_ipc(
+        [
+            "ffinder",
+            "file-list",
+            "import",
+            &list_arg,
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(export.exit_code, 0);
+    assert_eq!(import.exit_code, 0);
+    assert!(client.requests.is_empty());
+    assert!(export.stdout.contains("\"entries\":2"));
+    assert!(import.stdout.contains("\"entries\":2"));
+
+    let stored = std::fs::read_to_string(&list_path).expect("file list should be written");
+    assert!(stored.starts_with("FFINDER-FILE-LIST\t1\n"));
+    assert!(stored.contains("file\tD:/depot/FFinder/Cargo.toml\tmanual\n"));
+    let _ = std::fs::remove_file(list_path);
 }
 
 #[test]

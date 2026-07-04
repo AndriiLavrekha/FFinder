@@ -14,5 +14,6 @@ path = "src/main.rs"
 ffinder-core-model = { path = "../core-model" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }
+ffinder-user-profile = { path = "../user-profile" }
 ffinder-winfs-usn = { path = "../winfs-usn" }
 ctrlc = "3"

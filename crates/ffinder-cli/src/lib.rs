@@ -2,6 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::{fs, path::Path};
 
 use ffinder_core_model::{FileKey, SnapshotGeneration};
 use ffinder_ipc::{
@@ -12,6 +13,9 @@ use ffinder_ipc::{
 };
 use ffinder_query_engine::SearchResultRow;
 use ffinder_query_engine::SearchResultSource;
+use ffinder_user_profile::{
+    Bookmark, FileListEntry, FileListExport, SavedFilter, UserProfile, UserProfileSettings,
+};
 use ffinder_winfs_usn::{
     BoundedUsnEnumeration, DriveRoot, PathEntry, PathTable, UsnEnumerationError,
     UsnEnumerationLimits, UsnEnumerationOptions, UsnJournalMetadata, VolumeDiscoveryError,
@@ -25,6 +29,7 @@ const NTFS_ROOT_FILE_REFERENCE: FileKey = FileKey::Ntfs64(NTFS_ROOT_MFT_ENTRY_IN
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 const DEFAULT_SEARCH_LIMIT: usize = 50;
+const DEFAULT_PROFILE_HISTORY_LIMIT: usize = 50;
 const DEFAULT_SERVICE_PIPE_SEGMENT: &str = "ffinder-service";
 const DEFAULT_CLI_CANCELLATION_ID: &str = "cli-search-1";
 
@@ -61,6 +66,38 @@ pub enum CliCommand {
     Rebuild {
         target: String,
         force: bool,
+        output: OutputMode,
+    },
+    ProfileShow {
+        profile_path: String,
+        output: OutputMode,
+    },
+    ProfileRecordSearch {
+        profile_path: String,
+        query: String,
+        history_limit: usize,
+        output: OutputMode,
+    },
+    ProfileAddFilter {
+        profile_path: String,
+        name: String,
+        query: String,
+        output: OutputMode,
+    },
+    ProfileAddBookmark {
+        profile_path: String,
+        name: String,
+        path: String,
+        output: OutputMode,
+    },
+    FileListExport {
+        output_path: String,
+        paths: Vec<String>,
+        source: String,
+        output: OutputMode,
+    },
+    FileListImport {
+        input_path: String,
         output: OutputMode,
     },
 }
@@ -291,6 +328,8 @@ where
         }
         Some("search") => parse_search_args(&args[2..]),
         Some("rebuild") => parse_rebuild_args(&args[2..]),
+        Some("profile") => parse_profile_args(&args[2..]),
+        Some("file-list") => parse_file_list_args(&args[2..]),
         _ => Err(CliError::usage(scan_usage())),
     }
 }
@@ -416,6 +455,156 @@ fn parse_rebuild_args(args: &[String]) -> Result<CliCommand, CliError> {
         force,
         output,
     })
+}
+
+fn parse_profile_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("show") => {
+            let (profile_path, rest) = take_required_arg(&args[1..], profile_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::ProfileShow {
+                profile_path: profile_path.to_owned(),
+                output,
+            })
+        }
+        Some("record-search") => {
+            let (profile_path, rest) = take_required_arg(&args[1..], profile_usage())?;
+            let mut query_parts = Vec::new();
+            let mut output = OutputMode::Human;
+            let mut history_limit = DEFAULT_PROFILE_HISTORY_LIMIT;
+            let mut index = 0_usize;
+            while index < rest.len() {
+                match rest[index].as_str() {
+                    "--history-limit" => {
+                        history_limit = parse_usize_flag(rest.get(index + 1), profile_usage())?;
+                        index += 2;
+                    }
+                    "--output" => {
+                        let value = rest
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(profile_usage()))?;
+                        output = parse_output_mode(value, false)?;
+                        index += 2;
+                    }
+                    "--json" => {
+                        output = OutputMode::Json;
+                        index += 1;
+                    }
+                    value if value.starts_with('-') => {
+                        return Err(CliError::usage(profile_usage()));
+                    }
+                    value => {
+                        query_parts.push(value.to_owned());
+                        index += 1;
+                    }
+                }
+            }
+            if query_parts.is_empty() {
+                return Err(CliError::usage(profile_usage()));
+            }
+            Ok(CliCommand::ProfileRecordSearch {
+                profile_path: profile_path.to_owned(),
+                query: query_parts.join(" "),
+                history_limit,
+                output,
+            })
+        }
+        Some("add-filter") => {
+            let (profile_path, rest) = take_required_arg(&args[1..], profile_usage())?;
+            let (name, rest) = take_required_arg(rest, profile_usage())?;
+            let (query, rest) = take_required_arg(rest, profile_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::ProfileAddFilter {
+                profile_path: profile_path.to_owned(),
+                name: name.to_owned(),
+                query: query.to_owned(),
+                output,
+            })
+        }
+        Some("add-bookmark") => {
+            let (profile_path, rest) = take_required_arg(&args[1..], profile_usage())?;
+            let (name, rest) = take_required_arg(rest, profile_usage())?;
+            let (path, rest) = take_required_arg(rest, profile_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::ProfileAddBookmark {
+                profile_path: profile_path.to_owned(),
+                name: name.to_owned(),
+                path: path.to_owned(),
+                output,
+            })
+        }
+        _ => Err(CliError::usage(profile_usage())),
+    }
+}
+
+fn parse_file_list_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("export") => {
+            let (output_path, rest) = take_required_arg(&args[1..], file_list_usage())?;
+            let mut output = OutputMode::Human;
+            let mut source = "manual".to_owned();
+            let mut paths = Vec::new();
+            let mut index = 0_usize;
+            while index < rest.len() {
+                match rest[index].as_str() {
+                    "--source" => {
+                        source = rest
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(file_list_usage()))?
+                            .to_owned();
+                        index += 2;
+                    }
+                    "--output" => {
+                        let value = rest
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(file_list_usage()))?;
+                        output = parse_output_mode(value, false)?;
+                        index += 2;
+                    }
+                    "--json" => {
+                        output = OutputMode::Json;
+                        index += 1;
+                    }
+                    value if value.starts_with('-') => {
+                        return Err(CliError::usage(file_list_usage()));
+                    }
+                    value => {
+                        paths.push(value.to_owned());
+                        index += 1;
+                    }
+                }
+            }
+            if paths.is_empty() {
+                return Err(CliError::usage(file_list_usage()));
+            }
+            Ok(CliCommand::FileListExport {
+                output_path: output_path.to_owned(),
+                paths,
+                source,
+                output,
+            })
+        }
+        Some("import") => {
+            let (input_path, rest) = take_required_arg(&args[1..], file_list_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::FileListImport {
+                input_path: input_path.to_owned(),
+                output,
+            })
+        }
+        _ => Err(CliError::usage(file_list_usage())),
+    }
+}
+
+fn take_required_arg<'a>(
+    args: &'a [String],
+    usage: &'static str,
+) -> Result<(&'a str, &'a [String]), CliError> {
+    let value = args.first().ok_or_else(|| CliError::usage(usage))?;
+    if value.starts_with('-') {
+        return Err(CliError::usage(usage));
+    }
+    Ok((value, &args[1..]))
 }
 
 fn parse_output_mode(value: &str, allow_paths: bool) -> Result<OutputMode, CliError> {
@@ -667,6 +856,37 @@ where
             force,
             output,
         }) => run_rebuild(client, &target, force, output),
+        Ok(CliCommand::ProfileShow {
+            profile_path,
+            output,
+        }) => run_profile_show(&profile_path, output),
+        Ok(CliCommand::ProfileRecordSearch {
+            profile_path,
+            query,
+            history_limit,
+            output,
+        }) => run_profile_record_search(&profile_path, &query, history_limit, output),
+        Ok(CliCommand::ProfileAddFilter {
+            profile_path,
+            name,
+            query,
+            output,
+        }) => run_profile_add_filter(&profile_path, &name, &query, output),
+        Ok(CliCommand::ProfileAddBookmark {
+            profile_path,
+            name,
+            path,
+            output,
+        }) => run_profile_add_bookmark(&profile_path, &name, &path, output),
+        Ok(CliCommand::FileListExport {
+            output_path,
+            paths,
+            source,
+            output,
+        }) => run_file_list_export(&output_path, &paths, &source, output),
+        Ok(CliCommand::FileListImport { input_path, output }) => {
+            run_file_list_import(&input_path, output)
+        }
         Err(error) => error_outcome(error),
     }
 }
@@ -1006,6 +1226,245 @@ fn render_rebuild(target: &str, output: OutputMode) -> String {
     }
 }
 
+fn run_profile_show(profile_path: &str, output: OutputMode) -> CliOutcome {
+    match read_profile_or_default(profile_path, UserProfileSettings::history_disabled()) {
+        Ok(profile) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_profile_show(&profile, output),
+            stderr: String::new(),
+        },
+        Err(error) => error_outcome(error),
+    }
+}
+
+fn run_profile_record_search(
+    profile_path: &str,
+    query: &str,
+    history_limit: usize,
+    output: OutputMode,
+) -> CliOutcome {
+    let mut profile = match read_profile_or_default(
+        profile_path,
+        UserProfileSettings::history_enabled(history_limit),
+    ) {
+        Ok(profile) if profile.settings().is_history_enabled() => profile,
+        Ok(_) => UserProfile::new(UserProfileSettings::history_enabled(history_limit)),
+        Err(error) => return error_outcome(error),
+    };
+    profile.record_search(query);
+    write_profile(profile_path, &profile)
+        .map(|()| CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_profile_mutation("profile record-search", &profile, output),
+            stderr: String::new(),
+        })
+        .unwrap_or_else(error_outcome)
+}
+
+fn run_profile_add_filter(
+    profile_path: &str,
+    name: &str,
+    query: &str,
+    output: OutputMode,
+) -> CliOutcome {
+    let mut profile =
+        match read_profile_or_default(profile_path, UserProfileSettings::history_disabled()) {
+            Ok(profile) => profile,
+            Err(error) => return error_outcome(error),
+        };
+    profile.add_saved_filter(SavedFilter::new(name, query));
+    write_profile(profile_path, &profile)
+        .map(|()| CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_profile_mutation("profile add-filter", &profile, output),
+            stderr: String::new(),
+        })
+        .unwrap_or_else(error_outcome)
+}
+
+fn run_profile_add_bookmark(
+    profile_path: &str,
+    name: &str,
+    path: &str,
+    output: OutputMode,
+) -> CliOutcome {
+    let mut profile =
+        match read_profile_or_default(profile_path, UserProfileSettings::history_disabled()) {
+            Ok(profile) => profile,
+            Err(error) => return error_outcome(error),
+        };
+    profile.add_bookmark(Bookmark::new(name, path));
+    write_profile(profile_path, &profile)
+        .map(|()| CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_profile_mutation("profile add-bookmark", &profile, output),
+            stderr: String::new(),
+        })
+        .unwrap_or_else(error_outcome)
+}
+
+fn run_file_list_export(
+    output_path: &str,
+    paths: &[String],
+    source: &str,
+    output: OutputMode,
+) -> CliOutcome {
+    let mut export = FileListExport::new();
+    for path in paths {
+        export = export.with_entry(FileListEntry::new(path, source));
+    }
+
+    write_text_file(output_path, &export.to_project_text())
+        .map(|()| CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_file_list_summary("file-list export", export.entries().len(), output),
+            stderr: String::new(),
+        })
+        .unwrap_or_else(error_outcome)
+}
+
+fn run_file_list_import(input_path: &str, output: OutputMode) -> CliOutcome {
+    let input = match fs::read_to_string(input_path) {
+        Ok(input) => input,
+        Err(error) => {
+            return error_outcome(CliError::internal(format!(
+                "read file list failed: {error}"
+            )));
+        }
+    };
+    match FileListExport::from_project_text(&input) {
+        Ok(export) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_file_list_summary("file-list import", export.entries().len(), output),
+            stderr: String::new(),
+        },
+        Err(error) => error_outcome(CliError::internal(format!(
+            "decode file list failed: {error}"
+        ))),
+    }
+}
+
+fn read_profile_or_default(
+    profile_path: &str,
+    default_settings: UserProfileSettings,
+) -> Result<UserProfile, CliError> {
+    match fs::read_to_string(profile_path) {
+        Ok(input) => UserProfile::from_project_text(&input)
+            .map_err(|error| CliError::internal(format!("decode profile failed: {error}"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(UserProfile::new(default_settings))
+        }
+        Err(error) => Err(CliError::internal(format!("read profile failed: {error}"))),
+    }
+}
+
+fn write_profile(profile_path: &str, profile: &UserProfile) -> Result<(), CliError> {
+    write_text_file(profile_path, &profile.to_project_text())
+}
+
+fn write_text_file(path: &str, contents: &str) -> Result<(), CliError> {
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| {
+                CliError::internal(format!("create parent directory failed: {error}"))
+            })?;
+        }
+    }
+    fs::write(path, contents)
+        .map_err(|error| CliError::internal(format!("write file failed: {error}")))
+}
+
+fn render_profile_mutation(command: &str, profile: &UserProfile, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => format!(
+            "status=ok\ncommand={command}\nsearch_history={}\nrun_history={}\nsaved_filters={}\nbookmarks={}\n",
+            profile.search_history().len(),
+            profile.run_history().len(),
+            profile.saved_filters().len(),
+            profile.bookmarks().len()
+        ),
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":{},\"search_history\":{},\"run_history\":{},\"saved_filters\":{},\"bookmarks\":{}}}\n",
+            json_string(command),
+            profile.search_history().len(),
+            profile.run_history().len(),
+            profile.saved_filters().len(),
+            profile.bookmarks().len()
+        ),
+        OutputMode::Csv => format!(
+            "command,search_history,run_history,saved_filters,bookmarks\n{},{},{},{},{}\n",
+            csv_field(command),
+            profile.search_history().len(),
+            profile.run_history().len(),
+            profile.saved_filters().len(),
+            profile.bookmarks().len()
+        ),
+        OutputMode::Paths => String::new(),
+    }
+}
+
+fn render_profile_show(profile: &UserProfile, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => format!(
+            "status=ok\ncommand=profile show\nhistory_enabled={}\nhistory_limit={}\nsearch_history={}\nrun_history={}\nsaved_filters={}\nbookmarks={}\n",
+            profile.settings().is_history_enabled(),
+            profile.settings().max_history_entries(),
+            profile.search_history().len(),
+            profile.run_history().len(),
+            profile.saved_filters().len(),
+            profile.bookmarks().len()
+        ),
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":\"profile show\",\"history_enabled\":{},\"history_limit\":{},\"search_history\":{},\"run_history\":{},\"saved_filters\":{},\"bookmarks\":{}}}\n",
+            profile.settings().is_history_enabled(),
+            profile.settings().max_history_entries(),
+            json_string_array(profile.search_history()),
+            json_string_array(profile.run_history()),
+            json_saved_filters(profile.saved_filters()),
+            json_bookmarks(profile.bookmarks())
+        ),
+        OutputMode::Csv => {
+            let mut output = "kind,name,value\n".to_owned();
+            for query in profile.search_history() {
+                output.push_str(&format!("search,,{}\n", csv_field(query)));
+            }
+            for path in profile.run_history() {
+                output.push_str(&format!("run,,{}\n", csv_field(path)));
+            }
+            for filter in profile.saved_filters() {
+                output.push_str(&format!(
+                    "filter,{},{}\n",
+                    csv_field(filter.name()),
+                    csv_field(filter.query())
+                ));
+            }
+            for bookmark in profile.bookmarks() {
+                output.push_str(&format!(
+                    "bookmark,{},{}\n",
+                    csv_field(bookmark.name()),
+                    csv_field(bookmark.path())
+                ));
+            }
+            output
+        }
+        OutputMode::Paths => String::new(),
+    }
+}
+
+fn render_file_list_summary(command: &str, entries: usize, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            format!("status=ok\ncommand={command}\nentries={entries}\n")
+        }
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":{},\"entries\":{entries}}}\n",
+            json_string(command)
+        ),
+        OutputMode::Csv => format!("command,entries\n{},{}\n", csv_field(command), entries),
+        OutputMode::Paths => String::new(),
+    }
+}
+
 fn ipc_response_outcome(response: IpcResponse, output: OutputMode) -> CliOutcome {
     match response {
         IpcResponse::Error { code, message } => CliOutcome {
@@ -1213,6 +1672,39 @@ fn json_string(value: &str) -> String {
     rendered
 }
 
+fn json_string_array(values: &[String]) -> String {
+    let rendered: Vec<String> = values.iter().map(|value| json_string(value)).collect();
+    format!("[{}]", rendered.join(","))
+}
+
+fn json_saved_filters(filters: &[SavedFilter]) -> String {
+    let rendered: Vec<String> = filters
+        .iter()
+        .map(|filter| {
+            format!(
+                "{{\"name\":{},\"query\":{}}}",
+                json_string(filter.name()),
+                json_string(filter.query())
+            )
+        })
+        .collect();
+    format!("[{}]", rendered.join(","))
+}
+
+fn json_bookmarks(bookmarks: &[Bookmark]) -> String {
+    let rendered: Vec<String> = bookmarks
+        .iter()
+        .map(|bookmark| {
+            format!(
+                "{{\"name\":{},\"path\":{}}}",
+                json_string(bookmark.name()),
+                json_string(bookmark.path())
+            )
+        })
+        .collect();
+    format!("[{}]", rendered.join(","))
+}
+
 fn csv_field(value: &str) -> String {
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
@@ -1300,7 +1792,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|folders|search|rebuild> [options]"
+    "usage: ffinder <scan|status|volumes|folders|search|rebuild|profile|file-list> [options]"
 }
 
 fn search_usage() -> &'static str {
@@ -1309,6 +1801,14 @@ fn search_usage() -> &'static str {
 
 fn rebuild_usage() -> &'static str {
     "usage: ffinder rebuild <target> --force [--output <human|json|csv>]"
+}
+
+fn profile_usage() -> &'static str {
+    "usage: ffinder profile <show|record-search|add-filter|add-bookmark> <profile-file> [args] [--output <human|json|csv>]"
+}
+
+fn file_list_usage() -> &'static str {
+    "usage: ffinder file-list <export|import> <file-list-file> [paths...] [--source <source>] [--output <human|json|csv>]"
 }
 
 fn volume_error(operation: &str, error: VolumeDiscoveryError) -> CliError {

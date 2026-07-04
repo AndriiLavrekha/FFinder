@@ -14,13 +14,13 @@ Implemented in `crates/user-profile`:
 - bookmarks;
 - versioned file-list export/import rows.
 
-This is a local data-format and state-model boundary only. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
+This is a local data-format and state-model boundary with scriptable CLI file utilities. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
 
 ## Privacy Model
 
 Search and run history can reveal sensitive filenames, paths, and intent. The profile model supports history-disabled mode, and disabled history records no search or run entries.
 
-Callers must make history behavior clear before wiring this into persistent GUI or CLI surfaces. Until that wiring exists, preview packages must not claim end-user history persistence.
+Callers must make history behavior clear before wiring this into persistent GUI surfaces. The CLI `profile record-search` command is an explicit opt-in local history write to a caller-provided profile file.
 
 ## Project-Owned Formats
 
@@ -40,7 +40,7 @@ Rows are tab-separated and use percent escapes for tabs, newlines, carriage retu
 
 ## Current Limits
 
-- No GUI or CLI persistence wiring is included in this slice.
+- No automatic GUI persistence wiring is included in this slice.
 - No automatic profile file location is defined yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
@@ -55,3 +55,4 @@ Focused tests cover:
 - saved filter/bookmark text roundtrip;
 - file-list export/import roundtrip;
 - unsupported file-list format rejection.
+- CLI profile and file-list commands operate on local files without sending IPC requests.

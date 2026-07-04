@@ -43,9 +43,23 @@ The current Phase 08 foundation lists service-reported folder roots. Persistent 
 
 ## Local Profile Data
 
-Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. This foundation is not yet wired into persistent GUI or CLI user workflows.
+Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. The CLI can read and write explicit local profile files:
 
-Until profile persistence is exposed in the clients, preview packages should treat history/bookmark behavior as internal foundation work rather than a user-facing feature.
+```powershell
+.\bin\ffinder.exe profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
+.\bin\ffinder.exe profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
+.\bin\ffinder.exe profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
+.\bin\ffinder.exe profile show .\profile.ffprofile --output json
+```
+
+File-list export/import uses a separate project-owned text format:
+
+```powershell
+.\bin\ffinder.exe file-list export .\files.fflist --source manual "D:\depot\FFinder\Cargo.toml" --output json
+.\bin\ffinder.exe file-list import .\files.fflist --output json
+```
+
+These commands operate on explicit local files only. Automatic GUI profile persistence is not wired yet.
 
 ## Checksums
 

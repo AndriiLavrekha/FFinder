@@ -415,3 +415,8 @@ updated: 2026-07-03
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 10 user-profile checkpoint as `d0393b1`.
+  - [x] Add failing CLI tests for explicit local profile and file-list commands.
+  - [x] Implement local `profile` and `file-list` CLI commands without IPC.
+  - [x] Update CLI/user/security/known-limitations docs for local profile commands.
+  - [x] Verify focused CLI/profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [ ] Commit and push Phase 10 local profile CLI checkpoint.

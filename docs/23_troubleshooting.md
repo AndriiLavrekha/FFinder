@@ -1,0 +1,72 @@
+# FFinder Troubleshooting Guide
+
+Status: pre-alpha troubleshooting guide
+
+## Service Unavailable
+
+Symptom:
+
+```text
+status=error
+code=service_unavailable
+```
+
+Meaning: the CLI or GUI could not reach the FFinder IPC endpoint.
+
+Actions:
+
+- Confirm a compatible FFinder service or dev server is running.
+- Use `ffinder status --output human` to check whether the CLI can connect.
+- Do not expect the portable ZIP to install or start a production service.
+
+## Rebuild Required
+
+Symptom: status or GUI diagnostics report a stale or rebuild-required volume.
+
+Meaning: the service detected a journal mismatch, truncated range, corrupt snapshot, or another condition that requires a rebuild before freshness can be trusted.
+
+Actions:
+
+- Inspect `ffinder status --output json`.
+- Run `ffinder rebuild <target> --force` only when intentionally requesting rebuild work.
+- Treat rebuild as an explicit operator action; the service still makes the authorization decision.
+
+## Folder Root Offline Or Stale
+
+Symptom: `ffinder folders` reports `freshness=offline` or `freshness=stale`.
+
+Meaning:
+
+- `offline` means the configured folder root is not currently available.
+- `stale` means the service has state for the root but freshness is not current.
+
+Actions:
+
+- Confirm the path is reachable.
+- Reconnect removable or network storage.
+- Use service diagnostics to confirm whether a scan or rebuild is required.
+
+## Invalid Query
+
+Symptom: `ffinder search` exits with code `4`.
+
+Actions:
+
+- Check field spelling and quoting.
+- Start with a simple literal query and add filters one at a time.
+- Use `--output json` for stable machine-readable diagnostics.
+
+## Permission Denied
+
+Symptom: CLI exits with code `6`.
+
+Meaning: the service rejected the request as unauthorized or not explicitly confirmed.
+
+Actions:
+
+- Confirm the current user is allowed to perform the requested operation.
+- Remember search and administrative actions are separate authorization surfaces.
+
+## Unsigned Artifact Warning
+
+Windows may warn when running unsigned preview binaries. Verify `SHA256SUMS.txt` and use only artifacts from the project release page or local builds you created yourself.

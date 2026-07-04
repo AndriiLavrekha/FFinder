@@ -1,4 +1,5 @@
 /target/
+/artifacts/
 **/*.rs.bk
 *.pdb
 *.ilk
@@ -14,4 +15,3 @@
 .idea/
 Thumbs.db
 Desktop.ini
-

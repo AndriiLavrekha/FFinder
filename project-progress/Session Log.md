@@ -5,6 +5,16 @@ updated: 2026-07-02
 
 # Session Log
 
+## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
+
+- Continued from pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4`.
+- Source reference: `docs/implementation-phases/09-packaging-release-and-ops.md`.
+- First bounded scope: portable ZIP packaging, SHA-256 checksums, release content tests, release workflow scaffolding, release docs/templates, issue templates, and unsigned/MSI preflight metadata.
+- Constraint: a real MSI that registers/removes a production service is blocked until the project has a production service executable and installer project. This checkpoint will make that explicit in release metadata and docs.
+- RED evidence: `scripts/test-release-packaging.ps1` failed first because `scripts/package-release.ps1` did not exist.
+- Implemented portable packaging script, release metadata/checksum generation, CI/release workflows, issue templates, release docs, and alpha checklist.
+- Verification passed: `scripts/test-release-packaging.ps1`, `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+
 ## 2026-07-04 - Phase 08 Folder Fallback Foundation
 
 - Continued from pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `64a8a0e`.

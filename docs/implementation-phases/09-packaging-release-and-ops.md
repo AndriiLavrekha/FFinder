@@ -1,6 +1,6 @@
 # Phase 09: Packaging, Release, and Ops
 
-Status: planned execution reference
+Status: portable packaging checkpoint in progress
 
 ## Purpose
 
@@ -40,15 +40,18 @@ Produce GitHub Releases artifacts, portable ZIP, MSI installer, checksums, relea
 ## Implementation Tasks
 
 - Define artifact names and versioning scheme.
-- Build release workflow for Windows artifacts.
-- Package CLI, GUI, service binary, docs, license files, and `NOTICE`.
-- Create MSI installer that registers and removes the service cleanly.
-- Create portable ZIP mode with documented limitations.
-- Generate SHA-256 checksums for artifacts.
-- Add release notes template with known limitations and verification checklist.
-- Add install, upgrade, uninstall, and portable smoke tests.
-- Add troubleshooting docs for service, permissions, indexing, stale roots, and rebuild states.
-- Define signing path and label unsigned builds clearly when signing is unavailable.
+- [x] Define artifact names and versioning scheme.
+- [x] Build release workflow for Windows portable artifacts.
+- [x] Package CLI, GUI, docs, license files, and `NOTICE`.
+- [ ] Package production service binary. Blocked until a production service executable exists.
+- [ ] Create MSI installer that registers and removes the service cleanly. Blocked until service binary and installer project exist.
+- [x] Create portable ZIP mode with documented limitations.
+- [x] Generate SHA-256 checksums for artifacts.
+- [x] Add release notes template with known limitations and verification checklist.
+- [ ] Add install, upgrade, uninstall smoke tests for MSI. Blocked until installer exists.
+- [x] Add portable packaging/content test.
+- [x] Add troubleshooting docs for service, permissions, indexing, stale roots, and rebuild states.
+- [x] Define signing path and label unsigned builds clearly when signing is unavailable.
 
 ## Security and Clean-Room Requirements
 
@@ -71,6 +74,13 @@ Produce GitHub Releases artifacts, portable ZIP, MSI installer, checksums, relea
 - Run `cargo clippy --workspace --all-targets`.
 - Run `cargo test --workspace`.
 - Run release workflow dry run or local package build where practical.
+
+Current executable tests:
+
+- `scripts/test-release-packaging.ps1` validates portable ZIP contents, SHA-256 listing, release metadata, license/notice inclusion, and known limitations.
+- `scripts/package-release.ps1 -Version <version> -NoMsi` builds the portable release package.
+
+Installer install/upgrade/uninstall tests remain blocked until the project has an installer.
 
 ## Performance or Reliability Gates
 

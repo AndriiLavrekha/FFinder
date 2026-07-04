@@ -12,3 +12,7 @@ updated: 2026-07-01
 - Resolved: read-only volume handle and `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL)` journal-query boundary is implemented without widening into `FSCTL_ENUM_USN_DATA` enumeration.
 - Resolved: `FSCTL_ENUM_USN_DATA` now has a bounded one-batch owned-buffer boundary using `UsnJournalMetadata::snapshot_high_usn()` as the initial `HighUsn`.
 - Next implementation question: how to wire the bounded enumeration batch into a CLI path and parent/name reconstruction flow without widening the Windows boundary.
+
+## Phase 09 Packaging
+
+- Blocked for full MSI acceptance: when should the project add a production Windows service executable and MSI/WiX installer project so install, upgrade, uninstall, and service-permission tests can become executable rather than preflight/documentation checks?

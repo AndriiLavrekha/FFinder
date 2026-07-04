@@ -56,3 +56,7 @@ Store the current snapshot generation pointer at `snapshots/current` as project-
 ## 2026-07-04: Phase 08 Folder Fallback Foundation Boundary
 
 Represent search result provenance explicitly with `SearchResultSource` values (`unknown`, `volume`, `folder_root`) and expose configured folder roots through IPC status-style listing before adding persistent root mutation commands. The first folder fallback scanner is a project-owned recursive scan boundary with validated rules, cancellation checks, offline/stale state reporting, and source-tagged documents. Watcher hosting, root add/remove persistence, reconciliation with the live service index, network-share manual checks, and root rebuild workflows remain deferred.
+
+## 2026-07-04: Phase 09 Portable Release Checkpoint
+
+Implement Phase 09 first as a repeatable portable ZIP packaging path with checksums, release metadata, release workflow scaffolding, release docs, and issue templates. Do not pretend MSI install/upgrade/uninstall behavior exists before a production Windows service executable and installer project exist. The packaging script labels unsigned artifacts and `msi=not-built` explicitly.

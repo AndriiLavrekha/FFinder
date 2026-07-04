@@ -32,9 +32,20 @@ Each public release should attach:
 
 Pre-alpha builds may provide only the portable ZIP while installer work is still unstable.
 
+Current Phase 09 packaging provides a repeatable portable ZIP path through:
+
+```powershell
+.\scripts\test-release-packaging.ps1
+.\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi
+```
+
+The package script emits `FFinder-<version>-windows-x64.zip`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt`. The metadata file labels preview artifacts as unsigned and records `msi=not-built` when MSI output is intentionally omitted.
+
 ## Installer Strategy
 
 MVP installer target: MSI built with WiX Toolset after the service and CLI paths stabilize.
+
+As of the Phase 09 portable packaging checkpoint, MSI output is blocked because there is no production Windows service executable or installer project. The package script fails clearly unless `-NoMsi` is provided.
 
 Installer responsibilities:
 

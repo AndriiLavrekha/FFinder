@@ -32,6 +32,13 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `18_cli_reference.md` | Phase 06 CLI commands, output modes, exit codes, examples, and service-unavailable behavior. |
 | `19_gui_mvp.md` | Phase 07 GUI MVP run instructions, search/status surfaces, metadata warning, and current limits. |
 | `20_folder_indexing_fallback.md` | Phase 08 folder fallback root model, rules, stale/offline behavior, and current limits. |
+| `21_user_guide.md` | Phase 09 pre-alpha user guide for portable packages, CLI/GUI use, and checksums. |
+| `22_admin_guide.md` | Phase 09 operations guide for service posture, portable deployment, retention, and release review. |
+| `23_troubleshooting.md` | Phase 09 troubleshooting guide for service, rebuild, folder freshness, query, permission, and unsigned artifact issues. |
+| `24_alpha_release_checklist.md` | Manual alpha release checklist for build/package, contents, smoke tests, and review. |
+| `25_security_model.md` | Pre-alpha security model covering metadata visibility, privilege boundary, IPC, distribution, and diagnostics. |
+| `26_known_limitations.md` | Current known limitations for packaging, indexing, security, search, and operations. |
+| `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 
 ## Core design assumption

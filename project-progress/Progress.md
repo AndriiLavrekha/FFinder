@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 08 folder fallback foundation pushed as 7360c22
+last_milestone: Phase 09 portable release packaging verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,9 +62,13 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
+Continuing after pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4` with Phase 09 packaging, release, and ops. Source of truth is `docs/implementation-phases/09-packaging-release-and-ops.md`. First bounded implementation scope is a repeatable portable release artifact path with checksum/content verification, release workflow scaffolding, release notes/checklist/docs, issue templates, and explicit unsigned/MSI preflight labeling. A real MSI that registers/removes a production service is blocked until a production service executable and installer project exist; this checkpoint will document that rather than implying installer behavior exists.
+
 Continuing after pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `64a8a0e` with Phase 08 folder indexing fallback. Source of truth is `docs/implementation-phases/08-folder-indexing-fallback.md`. Initial bounded scope is an end-to-end foundation slice: folder root config/rule/scanner model, cancellable recursive scan over configured roots, source-aware search rows, IPC status exposure for folder roots, and CLI/GUI state surfaces for listing root state. Defer watcher production integration, network-share manual checks, persistent service installation, shell integration, content indexing, and ACL-aware enterprise behavior unless this slice naturally exposes a smaller testable boundary.
 
 ## Current Session Result
+
+Phase 09 portable release packaging is implemented and locally verified. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
@@ -82,11 +86,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 08 only if requested: next slices are watcher hosting, persistent folder root mutation/config storage, root rebuild workflows, and service-side scan reconciliation.
+Commit and push the verified Phase 09 portable release packaging checkpoint, then record the commit hash in progress notes.
 
 ## Remaining Work
 
-Phase 08 folder fallback foundation is pushed. Deferred unless explicitly pulled in: production watcher hosting, persistent folder root add/remove/config storage, root rebuild workflows, scan-to-service reconciliation, network-share manual checks, persistent service installation, shell integration, content indexing, and ACL-aware enterprise mode.
+Phase 09 portable release packaging is locally verified. Remaining work for this checkpoint: commit and push, then update the progress checkpoint with the hash. Known blocker for full Phase 09 MSI acceptance: no production Windows service executable or installer project exists yet.
 
 ## Done
 

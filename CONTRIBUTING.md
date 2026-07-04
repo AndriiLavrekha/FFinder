@@ -20,9 +20,20 @@ See `docs/17_clean_room_policy.md`.
 
 - Rust edition: 2024.
 - Run `.\scripts\verify-rust.ps1` before opening a pull request.
+- Run `.\scripts\test-release-packaging.ps1` when changing packaging scripts, release docs, release workflows, issue templates, or packaged file lists.
 - CI-equivalent checks are `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
 - Keep unsafe code out of new crates unless an ADR explicitly approves it.
 - Put Windows API unsafe boundaries in narrow crates with documented invariants.
+
+## Release Validation
+
+Release-related pull requests should include:
+
+- packaging test output;
+- whether artifacts are signed or unsigned;
+- whether MSI output is built or explicitly not built;
+- package content changes, especially license, notice, security model, and known limitations;
+- manual smoke status for portable packages when practical.
 
 ## Pull Requests
 

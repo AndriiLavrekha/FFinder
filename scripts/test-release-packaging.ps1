@@ -1,0 +1,89 @@
+param(
+    [string]$Version = "0.0.0-test"
+)
+
+$ErrorActionPreference = "Stop"
+
+function Assert-True {
+    param(
+        [bool]$Condition,
+        [string]$Message
+    )
+
+    if (-not $Condition) {
+        throw $Message
+    }
+}
+
+function Assert-FileExists {
+    param([string]$Path)
+
+    Assert-True (Test-Path -LiteralPath $Path -PathType Leaf) "Expected file to exist: $Path"
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$packageScript = Join-Path $PSScriptRoot "package-release.ps1"
+Assert-FileExists $packageScript
+
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-release-test-" + [System.Guid]::NewGuid().ToString("N"))
+$fakeTarget = Join-Path $tempRoot "target-release"
+$outDir = Join-Path $tempRoot "artifacts"
+$extractDir = Join-Path $tempRoot "extract"
+
+try {
+    New-Item -ItemType Directory -Path $fakeTarget -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder.exe") -Value "fake cli binary" -NoNewline
+    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder-gui.exe") -Value "fake gui binary" -NoNewline
+
+    & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild -NoMsi
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "package-release.ps1 exited with $LASTEXITCODE"
+    }
+
+    $zipName = "FFinder-$Version-windows-x64.zip"
+    $zipPath = Join-Path $outDir $zipName
+    $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
+    $metadataPath = Join-Path $outDir "RELEASE-METADATA.txt"
+
+    Assert-FileExists $zipPath
+    Assert-FileExists $sumsPath
+    Assert-FileExists $metadataPath
+
+    $sums = Get-Content -LiteralPath $sumsPath -Raw
+    Assert-True ($sums -match [regex]::Escape($zipName)) "Checksum file must include the portable ZIP name."
+
+    $metadata = Get-Content -LiteralPath $metadataPath -Raw
+    Assert-True ($metadata -match "signing=unsigned") "Release metadata must label unsigned artifacts."
+    Assert-True ($metadata -match "msi=not-built") "Release metadata must label MSI as not built when -NoMsi is used."
+
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+    $packageRoot = Join-Path $extractDir "FFinder-$Version-windows-x64"
+
+    Assert-FileExists (Join-Path $packageRoot "bin/ffinder.exe")
+    Assert-FileExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
+    Assert-FileExists (Join-Path $packageRoot "README.md")
+    Assert-FileExists (Join-Path $packageRoot "LICENSE")
+    Assert-FileExists (Join-Path $packageRoot "LICENSE-MIT")
+    Assert-FileExists (Join-Path $packageRoot "LICENSE-APACHE")
+    Assert-FileExists (Join-Path $packageRoot "NOTICE")
+    Assert-FileExists (Join-Path $packageRoot "SECURITY.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/21_user_guide.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/22_admin_guide.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/23_troubleshooting.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/24_alpha_release_checklist.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/25_security_model.md")
+    Assert-FileExists (Join-Path $packageRoot "docs/26_known_limitations.md")
+    Assert-FileExists (Join-Path $packageRoot "RELEASE-NOTES-TEMPLATE.md")
+    Assert-FileExists (Join-Path $packageRoot "RELEASE-METADATA.txt")
+
+    $knownLimitations = Get-Content -LiteralPath (Join-Path $packageRoot "docs/26_known_limitations.md") -Raw
+    Assert-True ($knownLimitations -match "unsigned") "Known limitations must mention unsigned artifacts."
+    Assert-True ($knownLimitations -match "MSI") "Known limitations must mention MSI status."
+
+    Write-Host "release packaging test passed"
+}
+finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    }
+}

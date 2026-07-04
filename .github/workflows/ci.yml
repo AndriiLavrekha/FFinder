@@ -29,3 +29,6 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Test release packaging script
+        shell: pwsh
+        run: .\scripts\test-release-packaging.ps1

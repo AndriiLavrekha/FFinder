@@ -6,9 +6,9 @@ FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everythi
 
 ## Current Status
 
-Status: Phase 0 project shell and architecture baseline.
+Status: pre-alpha implementation workspace.
 
-The repository currently contains design docs, governance files, and a minimal Rust workspace. NTFS indexing, the service, IPC, GUI, and release packaging are not implemented yet.
+The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contracts, NTFS/USN foundations, folder fallback foundations, and a repeatable portable release packaging path. Production Windows service installation and MSI packaging are not implemented yet.
 
 ## MVP Direction
 
@@ -27,8 +27,11 @@ The repository currently contains design docs, governance files, and a minimal R
 - `docs/` - product, architecture, roadmap, security, testing, and Phase 0 decision docs.
 - `crates/core-model/` - foundational identity/model types.
 - `crates/winfs-usn/` - safe NTFS USN parser/path scaffolding for the Phase 01 proof of concept.
-- `crates/ffinder-cli/` - placeholder CLI entry point.
+- `crates/ffinder-cli/` - scriptable CLI client and Phase 01 scan proof of concept.
+- `crates/ffinder-gui/` - egui/eframe GUI MVP over IPC.
+- `crates/folder-index/` - folder fallback scanner/model foundation.
 - `.github/workflows/` - CI baseline.
+- `scripts/package-release.ps1` - portable ZIP release packaging script.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
 
 ## Build From Source
@@ -54,6 +57,23 @@ cargo run -p ffinder-cli
 ```
 
 On Windows machines where PATH resolves non-rustup Rust or MinGW tools first, use `scripts/verify-rust.ps1`; it pins rustup stable `RUSTC` and `RUSTDOC` and writes build artifacts under `target/stable-msvc`.
+
+## Portable Preview Package
+
+Build a local portable ZIP preview:
+
+```powershell
+.\scripts\test-release-packaging.ps1
+.\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi
+```
+
+Artifacts are written under `artifacts/release/`:
+
+- `FFinder-<version>-windows-x64.zip`
+- `SHA256SUMS.txt`
+- `RELEASE-METADATA.txt`
+
+Current packages are unsigned portable previews. MSI installer output is not built yet because the repository does not have a production Windows service executable or installer project.
 
 ## Project Decisions
 

@@ -1,0 +1,37 @@
+# Known Limitations
+
+Status: pre-alpha release notes input
+
+This document must be reviewed before publishing any release artifact.
+
+## Packaging
+
+- Current Phase 09 artifacts are portable ZIP packages.
+- MSI installer output is not built yet because the repository does not have a production Windows service executable or installer project.
+- Portable mode does not register a Windows service, add the CLI to PATH, configure startup, or manage uninstall.
+- Current preview artifacts are unsigned unless release metadata states otherwise. Windows may show warnings for unsigned binaries.
+
+## Indexing And Freshness
+
+- NTFS enumeration and replay boundaries exist, but production service lifecycle is not complete.
+- Folder fallback has a scanner/model and visible root state, but persistent root mutation, watcher hosting, reconciliation, and root rebuild workflows are deferred.
+- Offline/stale states are surfaced, but a packaged service is not yet responsible for automatic recovery.
+
+## Security
+
+- ACL-aware search is not implemented.
+- The MVP warning states that local system-wide metadata can expose filenames and paths.
+- Production service account ACL hardening is deferred until installer work exists.
+- No remote API is enabled.
+
+## Search
+
+- Search covers filename/path metadata first.
+- Content indexing and property extraction are not part of the MVP.
+- Regex mode and advanced ranking are deferred.
+
+## Operations
+
+- Clean install, upgrade, uninstall, and reboot-start service tests are not executable until a production installer exists.
+- Diagnostic bundle export is not implemented.
+- Public release artifacts must remain draft/manual-review artifacts until the release checklist is complete.

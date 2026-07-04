@@ -395,3 +395,13 @@ updated: 2026-07-03
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 08 checkpoint as `7360c22`.
+- [ ] Start Phase 09 packaging, release, and ops.
+  - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
+  - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.
+  - [x] Implement portable release packaging script.
+  - [x] Add release workflow scaffolding and issue templates.
+  - [x] Add user/admin/security/troubleshooting/known-limitations docs and release notes/checklist.
+  - [x] Run packaging tests.
+  - [x] Run `rtk git diff --check`.
+  - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+  - [ ] Commit and push Phase 09 checkpoint.

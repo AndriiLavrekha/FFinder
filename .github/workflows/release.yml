@@ -1,0 +1,59 @@
+name: Release Artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.4.0-preview.1"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  windows-portable:
+    name: Windows portable package
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+
+      - name: Verify Rust workspace
+        shell: pwsh
+        run: .\scripts\verify-rust.ps1
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "value=${{ inputs.version }}" >> $env:GITHUB_OUTPUT
+          } else {
+            $tag = "${{ github.ref_name }}"
+            "value=$($tag.TrimStart('v'))" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Run packaging test
+        shell: pwsh
+        run: .\scripts\test-release-packaging.ps1
+
+      - name: Build portable package
+        shell: pwsh
+        run: .\scripts\package-release.ps1 -Version "${{ steps.version.outputs.value }}" -NoMsi
+
+      - name: Upload portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FFinder-${{ steps.version.outputs.value }}-windows-x64
+          path: |
+            artifacts/release/FFinder-${{ steps.version.outputs.value }}-windows-x64.zip
+            artifacts/release/SHA256SUMS.txt
+            artifacts/release/RELEASE-METADATA.txt
+          if-no-files-found: error

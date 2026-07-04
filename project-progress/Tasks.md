@@ -414,4 +414,4 @@ updated: 2026-07-03
   - [x] Run focused Phase 10 tests.
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
-  - [ ] Commit and push Phase 10 user-profile checkpoint.
+  - [x] Commit and push Phase 10 user-profile checkpoint as `d0393b1`.

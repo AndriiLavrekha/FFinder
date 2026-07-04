@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 10 user-profile power-feature slice started
+last_milestone: Phase 10 user-profile foundation pushed as d0393b1
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -70,7 +70,7 @@ Continuing after pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `6
 
 ## Current Session Result
 
-Phase 10 user-profile power-feature foundation is implemented and locally verified. Added `crates/user-profile` with dependency-free local data models for history settings, optional search/run history, saved filters, bookmarks, and versioned file-list export/import text. TDD red evidence: focused `ffinder-user-profile --test profile_store` first failed on missing `Bookmark`, `SavedFilter`, `UserProfile`, `UserProfileSettings`, `FileListEntry`, and `FileListExport` APIs. Green verification passed: focused `ffinder-user-profile --test profile_store` passed 3 tests; focused `ffinder-user-profile` clippy passed; `rtk git diff --check` passed; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. Docs added/updated: `docs/27_v1_power_features.md`, Phase 10 plan, user guide, security model, known limitations, docs index, and README. Persistent GUI/CLI profile workflows remain deferred until a user-visible storage location and UX are defined. MSI install/upgrade/uninstall polish remains a deferred TODO by user decision.
+Phase 10 user-profile power-feature foundation is implemented, verified, committed, and pushed as `d0393b1`. Added `crates/user-profile` with dependency-free local data models for history settings, optional search/run history, saved filters, bookmarks, and versioned file-list export/import text. TDD red evidence: focused `ffinder-user-profile --test profile_store` first failed on missing `Bookmark`, `SavedFilter`, `UserProfile`, `UserProfileSettings`, `FileListEntry`, and `FileListExport` APIs. Green verification passed: focused `ffinder-user-profile --test profile_store` passed 3 tests; focused `ffinder-user-profile` clippy passed; `rtk git diff --check` passed; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. Docs added/updated: `docs/27_v1_power_features.md`, Phase 10 plan, user guide, security model, known limitations, docs index, and README. Persistent GUI/CLI profile workflows remain deferred until a user-visible storage location and UX are defined. MSI install/upgrade/uninstall polish remains a deferred TODO by user decision.
 
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
@@ -90,7 +90,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Commit and push the Phase 10 user-profile checkpoint, then continue Phase 10 with the next bounded hardening slice.
+Continue Phase 10 with the next bounded hardening slice: likely profile persistence UX/wiring, diagnostics expansion, or alpha issue triage before riskier ReFS/regex/shell work.
 
 ## Remaining Work
 

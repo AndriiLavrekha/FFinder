@@ -16,6 +16,7 @@ updated: 2026-07-02
 - Implemented `crates/user-profile` with history privacy controls, most-recent deduplicated history, saved filters, bookmarks, versioned profile text, and versioned file-list export/import.
 - Updated Phase 10, user, security, known-limitations, docs index, README, progress, and Obsidian notes.
 - Verification passed: focused profile tests, focused profile clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+- Implementation checkpoint `d0393b1` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 

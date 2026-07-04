@@ -1,6 +1,6 @@
 # Phase 05: Journal Replay and Live Updates
 
-Status: in progress; replay-core, safe journal-read boundary, and persisted replay publication implemented
+Status: implemented; elevated live Windows smoke remains manual
 
 ## Purpose
 
@@ -55,6 +55,7 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 
 - Pure `core-model` replay start decisions compare stored checkpoints with current journal metadata and return replay, up-to-date, or dirty-volume decisions.
 - Pure `core-model` replay batches apply create, delete, rename, move, size, timestamp, and attribute records to `MutableSnapshotModel`.
+- Move replay updates parent references in metadata; the current implementation has no separate path cache, so descendant path freshness follows reconstruction from updated parent metadata.
 - Replay application is restart-idempotent when the model already carries the target checkpoint.
 - IPC status responses now include structured per-volume freshness and dirty reasons while preserving the simple `volumes` list.
 - `index-store` exposes replay checkpoint publication that refuses to publish checkpoints ahead of the durable snapshot generation.
@@ -62,14 +63,15 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - `core-model` exposes an injectable replay cycle that returns dirty, up-to-date, or applied outcomes and only fetches journal batches after checkpoint/current-journal validation.
 - `index-store` exposes a persisted replay publication boundary that decodes current snapshot segments, applies replay through `MutableSnapshotModel`, publishes the replayed current generation, and advances the replay checkpoint only after the target generation is durable. Up-to-date replay publishes only the checkpoint without rewriting the existing generation.
 - `index-store` can publish dirty-volume state directly from a replay-cycle dirty outcome while leaving up-to-date and applied outcomes as no-ops for the dirty-state file.
+- `daemon` hosts live replay orchestration over `core-model`, `index-store`, `ipc`, and `winfs-usn`: one replay tick plans journal state, publishes replayed generations or dirty state, and returns a service state with fresh or rebuild-required volume status.
+- `daemon` exposes a bounded live replay loop with explicit tick limits and stress coverage over repeated high-change replay ticks.
+- `daemon` includes a safe `winfs-usn` adapter that reads bounded `FSCTL_READ_USN_JOURNAL` batches through `collect_usn_journal_read_batches` and maps owned USN records into `JournalReplayBatch` records through a caller-supplied metadata mapper.
 
 ## Deferred Phase 05 Work
 
-- Long-running service-hosted live journal reader loop using the safe `winfs-usn` batch API.
-- Service-hosted restart catch-up orchestration around the persisted replay publication helper.
-- Directory descendant path-cache invalidation beyond direct parent-key updates.
-- High-change-rate stress tests over the live reader.
-- Service-hosted dirty-volume status refresh after persisted dirty-state publication.
+- Elevated/manual smoke test against a real NTFS volume from an administrator shell.
+- Production SCM installation and multi-client worker hosting remain Phase 09 operational packaging work.
+- Full create-record metadata enrichment still depends on the caller-supplied metadata mapper because USN records alone do not contain all snapshot metadata fields.
 
 ## Security and Clean-Room Requirements
 
@@ -88,6 +90,8 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - Crash-order tests around checkpoint and generation publication.
 - High-change-rate stress test.
 - Dirty-volume status contract test.
+- Bounded daemon live replay loop test.
+- Safe USN journal-read to replay-batch adapter test.
 - Run `cargo fmt --all`.
 - Run `cargo clippy --workspace --all-targets`.
 - Run `cargo test --workspace`.
@@ -98,6 +102,7 @@ Harden USN replay, live updates, restart catch-up, journal mismatch handling, re
 - Batch publication must not expose partially applied generations.
 - High-change-rate workloads must preserve bounded memory growth.
 - Journal mismatch must force rebuild state instead of silently serving stale data.
+- The daemon loop must stop at explicit tick limits and avoid accumulating per-record history.
 
 ## Documentation Updates
 

@@ -1,0 +1,18 @@
+[package]
+name = "ffinder-daemon"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "ffinder_daemon"
+path = "src/lib.rs"
+
+[dependencies]
+ffinder-core-model = { path = "../core-model" }
+ffinder-index-store = { path = "../index-store" }
+ffinder-ipc = { path = "../ipc" }
+ffinder-query-engine = { path = "../query-engine" }
+ffinder-winfs-usn = { path = "../winfs-usn" }

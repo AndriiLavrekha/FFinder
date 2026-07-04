@@ -327,7 +327,7 @@ updated: 2026-07-03
   - [x] Update Phase 04 docs and progress exit criteria.
   - [x] Verify focused `ffinder-ipc`, full repo verification, and diff whitespace.
   - [x] Push final Phase 04 checkpoint.
-- [ ] Start Phase 05 journal replay and live updates.
+- [x] Start Phase 05 journal replay and live updates.
   - [x] Add failing replay-core tests for journal mismatch detection.
   - [x] Add failing replay-core tests for restart catch-up idempotence.
   - [x] Add failing replay-core tests for create/delete/rename/move/metadata update semantics.
@@ -348,6 +348,7 @@ updated: 2026-07-03
   - [x] Verify persisted replay publication with focused RED/GREEN tests, full `ffinder-index-store`, full Rust verification, and diff whitespace.
   - [x] Publish dirty-volume state from live journal mismatch handling.
   - [x] Verify dirty replay outcome publication with focused RED/GREEN tests, full `ffinder-index-store`, full Rust verification, and diff whitespace.
-  - [ ] Add long-running service-hosted live Windows journal reader loop.
-  - [ ] Refresh service-visible volume status after persisted dirty-state publication.
-  - [ ] Add high-change-rate live reader stress tests.
+  - [x] Add long-running service-hosted live Windows journal reader loop.
+  - [x] Refresh service-visible volume status after persisted dirty-state publication.
+  - [x] Add high-change-rate live reader stress tests.
+  - [x] Add safe `winfs-usn` journal-read to replay-batch adapter.

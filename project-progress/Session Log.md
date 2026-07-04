@@ -656,3 +656,15 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-index-store phase05_dirty_replay_outcome` failed on missing `publish_dirty_volume_state_from_replay_outcome`.
 - GREEN/final verification passed: focused dirty and non-dirty replay outcome tests passed; full `ffinder-index-store` passed 63 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Remaining Phase 05 work: service-hosted live journal reader orchestration, service-visible status refresh after dirty-state publication, directory descendant path-cache invalidation, and high-change-rate stress tests.
+
+## 2026-07-04 Phase 05 Daemon Live Replay Orchestration
+
+- Added `crates/daemon` as the orchestration crate over `core-model`, `index-store`, `ipc`, `query-engine`, and `winfs-usn`.
+- Added `LiveReplayVolume`, `run_live_replay_tick`, and `run_live_replay_loop`.
+- Dirty journal mismatch publishes durable dirty-volume state and returns `ServiceState` with rebuild-required volume status.
+- Applied replay loads current snapshot segments, publishes the replayed current generation, advances the replay checkpoint, and returns fresh service status.
+- The bounded loop rejects zero limits and has stress coverage for 64 applied change ticks without accumulating per-record history.
+- Added `fetch_replay_batch_from_usn_journal`, which uses safe `winfs-usn` journal-read options and bounded collection before mapping owned USN records into replay records.
+- RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`.
+- GREEN/final verification passed: focused `ffinder-daemon` passed 5 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+- Remaining before Phase 05 completion: commit and push the daemon checkpoint. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.

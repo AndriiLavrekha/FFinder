@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/core-model",
+    "crates/daemon",
     "crates/ffinder-cli",
     "crates/index-store",
     "crates/ipc",

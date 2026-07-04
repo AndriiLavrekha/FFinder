@@ -680,4 +680,5 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Implemented CLI `status`, `volumes`, `search`, and `rebuild`; stable exit codes; human/JSON/CSV/path output; service-unavailable mapping; rebuild `--force`; and timeout-triggered cancellation request behavior.
 - Added `docs/18_cli_reference.md` and linked it from `docs/README.md`.
 - Verification: focused `ffinder-ipc` passed; focused `ffinder-cli` passed with 12 automation tests and 7 scan tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Pushed Phase 06 implementation as `6bfda1b` on branch `phase00-01-foundation-usn-scaffold`.
 - Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.

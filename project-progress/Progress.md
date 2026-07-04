@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 06 CLI and automation implemented and verified
+last_milestone: Phase 06 CLI and automation pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -74,11 +74,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Proceed to Phase 07 GUI MVP when requested. Phase 06 CLI and automation is implemented and verified locally.
+Proceed to Phase 07 GUI MVP when requested. Phase 06 CLI and automation is implemented, verified, and pushed as `6bfda1b`.
 
 ## Remaining Work
 
-Phase 06 implementation work is complete. Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.
+Phase 06 implementation work is complete and pushed as `6bfda1b`. Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.
 
 ## Done
 

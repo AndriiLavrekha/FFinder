@@ -116,6 +116,7 @@ Recommended default:
 MVP requirements:
 
 - The first-run flow must state that indexed filenames and paths can be visible to local clients authorized to query the service.
+- The Phase 07 GUI shows this warning at startup and requires an in-process acknowledgement before it disappears. Persistent first-run storage remains a later packaging/settings concern.
 - Search permission and administrative permission must be separate.
 - Rebuild, settings mutation, diagnostics export, and future remote access require explicit authorization gates.
 - Logs and diagnostic bundles must avoid dumping full result sets by default.

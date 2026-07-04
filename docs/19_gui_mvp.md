@@ -1,0 +1,53 @@
+# GUI MVP Reference
+
+Status: Phase 07 implemented MVP client
+
+The `ffinder-gui` binary is a local Windows desktop client for the FFinder service. It is an unprivileged IPC client: status, search, paging, cancellation, and service errors go through the same project-owned named-pipe protocol used by the Phase 06 CLI.
+
+## Run
+
+```powershell
+cargo run -p ffinder-gui
+```
+
+The GUI expects the local service named pipe `ffinder-service`. If the service is not running, the Diagnostics and Search surfaces show an actionable service-unavailable message. The GUI does not perform privileged indexing work itself.
+
+## Search
+
+The first screen is the search workspace. Enter an MVP query such as:
+
+```text
+src ext:rs
+```
+
+The result table shows:
+
+- name, derived from the returned path;
+- path, returned by IPC search rows;
+- size, modified, and kind columns, currently shown as `unknown` until richer result metadata is added to the service contract;
+- actions to open the file, open its containing folder, or copy the path.
+
+The table uses paged IPC responses and a virtualized `egui_extras` table. Name and path columns can be sorted locally without refetching.
+
+## Status And Freshness
+
+The Settings and Diagnostics views show indexed volumes, service health, current generation, client SID, dirty/replaying volumes, rebuild-required state, and service-unavailable state.
+
+`rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
+
+## Metadata Warning
+
+On startup the GUI shows the accepted MVP system-wide metadata warning:
+
+```text
+FFinder MVP uses local system-wide metadata mode. Results may include file names and paths from indexed local volumes for clients allowed to query the service. This mode is not ACL-aware and is intended for trusted single-user or developer machines.
+```
+
+This warning remains visible until accepted for the current process. Persistent first-run settings are deferred to packaging/settings phases.
+
+## Current Limits
+
+- Production service installation is not part of Phase 07.
+- Folder indexing fallback is deferred to Phase 08.
+- Shell extension and installer integration are deferred.
+- Content/property indexing and ACL-aware enterprise filtering are not MVP claims.

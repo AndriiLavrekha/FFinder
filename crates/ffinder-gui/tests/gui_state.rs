@@ -1,0 +1,290 @@
+use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_gui::{
+    FFinderGuiState, GuiIpcClient, GuiSearchIssue, GuiServiceError, GuiServiceIssue, GuiSortColumn,
+    SYSTEM_WIDE_METADATA_WARNING, SortDirection,
+};
+use ffinder_ipc::{
+    CURRENT_PROTOCOL_VERSION, CancelRequest, IpcErrorCode, IpcRequest, IpcResponse, PageSpec,
+    SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+};
+use ffinder_query_engine::SearchResultRow;
+
+#[derive(Default)]
+struct FakeGuiClient {
+    responses: Vec<Result<IpcResponse, GuiServiceError>>,
+    requests: Vec<IpcRequest>,
+}
+
+impl FakeGuiClient {
+    fn new(responses: Vec<Result<IpcResponse, GuiServiceError>>) -> Self {
+        Self {
+            responses: responses.into_iter().rev().collect(),
+            requests: Vec::new(),
+        }
+    }
+}
+
+impl GuiIpcClient for FakeGuiClient {
+    fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+        self.requests.push(request);
+        self.responses
+            .pop()
+            .expect("fake GUI IPC response must be provided")
+    }
+}
+
+fn negotiate_request() -> IpcRequest {
+    IpcRequest::Negotiate {
+        client_min_version: CURRENT_PROTOCOL_VERSION,
+        client_max_version: CURRENT_PROTOCOL_VERSION,
+    }
+}
+
+fn negotiated_response() -> Result<IpcResponse, GuiServiceError> {
+    Ok(IpcResponse::Negotiated {
+        version: CURRENT_PROTOCOL_VERSION,
+    })
+}
+
+#[test]
+fn loads_ready_status_and_indexed_volumes() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(42)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::fresh("C:\\")],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        client.requests,
+        vec![negotiate_request(), IpcRequest::Status]
+    );
+    assert_eq!(state.status().unwrap().health, ServiceHealth::Ready);
+    assert_eq!(
+        state.status().unwrap().generation,
+        Some(SnapshotGeneration::new(42))
+    );
+    assert_eq!(state.volumes()[0].root, "C:\\");
+    assert_eq!(state.service_issue(), None);
+}
+
+#[test]
+fn service_unavailable_sets_actionable_issue_without_panicking() {
+    let mut client = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        state.service_issue(),
+        Some(&GuiServiceIssue::ServiceUnavailable {
+            message: "service unavailable: named pipe is not available; start the FFinder service and retry".to_owned(),
+        })
+    );
+    assert!(state.status().is_none());
+}
+
+#[test]
+fn rebuild_required_status_is_visible_in_state() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: None,
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::RebuildRequired,
+                "journal-mismatch",
+            )],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        state.service_issue(),
+        Some(&GuiServiceIssue::RebuildRequired {
+            message: "index rebuild required".to_owned(),
+        })
+    );
+    assert_eq!(
+        state.volumes()[0].freshness,
+        VolumeFreshness::RebuildRequired
+    );
+}
+
+#[test]
+fn dirty_volume_status_is_visible_as_stale_index_issue() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(11)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::Dirty,
+                "checkpoint-behind",
+            )],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        state.service_issue(),
+        Some(&GuiServiceIssue::StaleIndex {
+            message: "index is stale or replaying".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn search_maps_path_rows_to_table_ready_results() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/docs/readme.md"),
+            ],
+            next_offset: Some(50),
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("src ext:rs");
+
+    state.run_search(&mut client);
+
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Search(SearchRequest {
+                query: "src ext:rs".to_owned(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 50,
+                },
+                cancellation_id: Some("gui-search-1".to_owned()),
+            }),
+        ]
+    );
+    assert_eq!(state.search_results()[0].name, "main.rs");
+    assert_eq!(state.search_results()[0].path, "C:/src/main.rs");
+    assert_eq!(state.search_results()[0].size_text, "unknown");
+    assert_eq!(state.search_results()[0].modified_text, "unknown");
+    assert_eq!(state.search_results()[0].kind_text, "unknown");
+    assert_eq!(state.next_offset(), Some(50));
+    assert_eq!(state.search_issue(), None);
+}
+
+#[test]
+fn search_results_can_be_sorted_by_name_and_path_without_refetching() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/zeta.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/docs/alpha.md"),
+            ],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("a");
+    state.run_search(&mut client);
+
+    state.set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+    assert_eq!(state.search_results()[0].name, "alpha.md");
+    assert_eq!(state.search_results()[1].name, "zeta.rs");
+
+    state.set_sort(GuiSortColumn::Path, SortDirection::Descending);
+    assert_eq!(state.search_results()[0].path, "C:/src/zeta.rs");
+    assert_eq!(state.search_results()[1].path, "C:/docs/alpha.md");
+    assert_eq!(client.requests.len(), 2);
+}
+
+#[test]
+fn invalid_query_and_permission_denied_are_mapped_for_display() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::InvalidQuery,
+            message: "invalid query: InvalidNumber".to_owned(),
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("size:abc");
+
+    state.run_search(&mut client);
+
+    assert_eq!(
+        state.search_issue(),
+        Some(&GuiSearchIssue::InvalidQuery {
+            message: "invalid query: InvalidNumber".to_owned(),
+        })
+    );
+
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "not authorized".to_owned(),
+        }),
+    ]);
+    state.run_search(&mut client);
+
+    assert_eq!(
+        state.search_issue(),
+        Some(&GuiSearchIssue::PermissionDenied {
+            message: "not authorized".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn cancelling_active_search_sends_cancel_request_and_updates_state() {
+    let mut client = FakeGuiClient::new(vec![Ok(IpcResponse::Cancelled)]);
+    let mut state = FFinderGuiState::new();
+    state.mark_search_in_progress_for_test("gui-search-9");
+
+    state.cancel_search(&mut client);
+
+    assert_eq!(
+        client.requests,
+        vec![IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "gui-search-9".to_owned(),
+        })]
+    );
+    assert_eq!(state.search_issue(), Some(&GuiSearchIssue::Cancelled));
+    assert!(!state.is_searching());
+}
+
+#[test]
+fn system_wide_metadata_warning_is_present_until_accepted() {
+    let mut state = FFinderGuiState::new();
+
+    assert!(state.should_show_metadata_warning());
+    assert!(SYSTEM_WIDE_METADATA_WARNING.contains("not ACL-aware"));
+
+    state.accept_metadata_warning();
+
+    assert!(!state.should_show_metadata_warning());
+}

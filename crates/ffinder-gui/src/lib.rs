@@ -1,0 +1,851 @@
+//! GUI state and eframe application boundary for FFinder.
+
+use std::process::Command;
+
+use eframe::egui;
+use egui_extras::{Column, TableBuilder};
+use ffinder_core_model::SnapshotGeneration;
+use ffinder_ipc::{
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
+    NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError, PipeTransportErrorCode,
+    SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+};
+
+pub const DEFAULT_GUI_PIPE_SEGMENT: &str = "ffinder-service";
+pub const DEFAULT_PAGE_LIMIT: usize = 50;
+pub const SYSTEM_WIDE_METADATA_WARNING: &str = "FFinder MVP uses local system-wide metadata mode. Results may include file names and paths from indexed local volumes for clients allowed to query the service. This mode is not ACL-aware and is intended for trusted single-user or developer machines.";
+
+pub trait GuiIpcClient {
+    fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GuiServiceError {
+    ServiceUnavailable { message: String },
+    Transport { message: String },
+    TimedOut { cancellation_id: String },
+}
+
+impl GuiServiceError {
+    #[must_use]
+    pub fn service_unavailable(message: impl Into<String>) -> Self {
+        Self::ServiceUnavailable {
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn transport(message: impl Into<String>) -> Self {
+        Self::Transport {
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn timed_out(cancellation_id: impl Into<String>) -> Self {
+        Self::TimedOut {
+            cancellation_id: cancellation_id.into(),
+        }
+    }
+}
+
+pub struct RealGuiIpcClient {
+    pipe_name: NamedPipeName,
+}
+
+impl RealGuiIpcClient {
+    #[must_use]
+    pub fn with_pipe_name(pipe_name: NamedPipeName) -> Self {
+        Self { pipe_name }
+    }
+
+    pub fn default_local_service() -> Result<Self, GuiServiceError> {
+        let pipe_name = NamedPipeName::new(DEFAULT_GUI_PIPE_SEGMENT).map_err(|error| {
+            GuiServiceError::transport(format!("invalid default service pipe name: {error:?}"))
+        })?;
+        Ok(Self { pipe_name })
+    }
+}
+
+impl GuiIpcClient for RealGuiIpcClient {
+    fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+        NamedPipeTransport::send_request(
+            &self.pipe_name,
+            ClientIdentity::local_user("GUI"),
+            request,
+        )
+        .map_err(map_transport_error)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiStatus {
+    pub health: ServiceHealth,
+    pub generation: Option<SnapshotGeneration>,
+    pub client_sid: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiSearchResult {
+    pub name: String,
+    pub path: String,
+    pub size_text: String,
+    pub modified_text: String,
+    pub kind_text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GuiServiceIssue {
+    ServiceUnavailable { message: String },
+    RebuildRequired { message: String },
+    StaleIndex { message: String },
+    UnsupportedVersion { message: String },
+    UnexpectedResponse { message: String },
+    Transport { message: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GuiSearchIssue {
+    InvalidQuery { message: String },
+    PermissionDenied { message: String },
+    ServiceUnavailable { message: String },
+    Cancelled,
+    UnexpectedResponse { message: String },
+    Transport { message: String },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuiSortColumn {
+    Name,
+    Path,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SortDirection {
+    Ascending,
+    Descending,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GuiPanel {
+    Search,
+    Settings,
+    Diagnostics,
+}
+
+pub struct FFinderGuiState {
+    search_text: String,
+    status: Option<GuiStatus>,
+    volumes: Vec<VolumeStatus>,
+    service_issue: Option<GuiServiceIssue>,
+    search_issue: Option<GuiSearchIssue>,
+    search_results: Vec<GuiSearchResult>,
+    next_offset: Option<usize>,
+    is_searching: bool,
+    active_cancellation_id: Option<String>,
+    next_search_number: u64,
+    metadata_warning_accepted: bool,
+    panel: GuiPanel,
+    sort: Option<(GuiSortColumn, SortDirection)>,
+    last_action_issue: Option<String>,
+}
+
+impl Default for FFinderGuiState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FFinderGuiState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            search_text: String::new(),
+            status: None,
+            volumes: Vec::new(),
+            service_issue: None,
+            search_issue: None,
+            search_results: Vec::new(),
+            next_offset: None,
+            is_searching: false,
+            active_cancellation_id: None,
+            next_search_number: 1,
+            metadata_warning_accepted: false,
+            panel: GuiPanel::Search,
+            sort: None,
+            last_action_issue: None,
+        }
+    }
+
+    pub fn refresh_status<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        self.service_issue = None;
+        if let Err(issue) = negotiate(client).map_err(service_issue_from_error_response) {
+            self.service_issue = Some(issue);
+            self.status = None;
+            return;
+        }
+
+        match client.send(IpcRequest::Status) {
+            Ok(IpcResponse::Status(status)) => self.apply_status(status),
+            Ok(IpcResponse::Error { code, message }) => {
+                self.service_issue = Some(service_issue_from_ipc_error(code, message));
+            }
+            Ok(_) => {
+                self.service_issue = Some(GuiServiceIssue::UnexpectedResponse {
+                    message: "service returned an unexpected status response".to_owned(),
+                });
+            }
+            Err(error) => {
+                self.service_issue = Some(service_issue_from_service_error(error));
+                self.status = None;
+            }
+        }
+    }
+
+    fn apply_status(&mut self, response: StatusResponse) {
+        self.status = Some(GuiStatus {
+            health: response.health,
+            generation: response.generation,
+            client_sid: response.client_sid,
+        });
+        self.volumes = response.volume_statuses;
+        self.service_issue = match response.health {
+            ServiceHealth::RebuildRequired => Some(GuiServiceIssue::RebuildRequired {
+                message: "index rebuild required".to_owned(),
+            }),
+            ServiceHealth::Starting | ServiceHealth::Ready
+                if self.volumes.iter().any(|volume| {
+                    matches!(
+                        volume.freshness,
+                        VolumeFreshness::Dirty
+                            | VolumeFreshness::Replaying
+                            | VolumeFreshness::RebuildRequired
+                    )
+                }) =>
+            {
+                Some(GuiServiceIssue::StaleIndex {
+                    message: "index is stale or replaying".to_owned(),
+                })
+            }
+            ServiceHealth::Starting | ServiceHealth::Ready => None,
+        };
+    }
+
+    pub fn run_search<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        if self.search_text.trim().is_empty() {
+            self.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                message: "enter a search query".to_owned(),
+            });
+            self.search_results.clear();
+            return;
+        }
+
+        if self.active_cancellation_id.is_some() {
+            self.cancel_search(client);
+        }
+
+        if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
+            self.search_issue = Some(issue);
+            self.search_results.clear();
+            return;
+        }
+
+        let cancellation_id = self.next_cancellation_id();
+        self.is_searching = true;
+        self.active_cancellation_id = Some(cancellation_id.clone());
+        self.search_issue = None;
+
+        let request = IpcRequest::Search(SearchRequest {
+            query: self.search_text.clone(),
+            page: PageSpec {
+                offset: 0,
+                limit: DEFAULT_PAGE_LIMIT,
+            },
+            cancellation_id: Some(cancellation_id),
+        });
+        self.apply_search_response(client.send(request));
+    }
+
+    pub fn load_next_page<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        let Some(offset) = self.next_offset else {
+            return;
+        };
+        if self.search_text.trim().is_empty() {
+            return;
+        }
+        if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
+            self.search_issue = Some(issue);
+            return;
+        }
+
+        let cancellation_id = self.next_cancellation_id();
+        self.is_searching = true;
+        self.active_cancellation_id = Some(cancellation_id.clone());
+        let request = IpcRequest::Search(SearchRequest {
+            query: self.search_text.clone(),
+            page: PageSpec {
+                offset,
+                limit: DEFAULT_PAGE_LIMIT,
+            },
+            cancellation_id: Some(cancellation_id),
+        });
+        let previous_len = self.search_results.len();
+        match client.send(request) {
+            Ok(IpcResponse::Search {
+                rows, next_offset, ..
+            }) => {
+                self.search_results
+                    .extend(rows.iter().map(row_to_gui_result));
+                self.apply_sort();
+                self.next_offset = next_offset;
+                self.search_issue = None;
+            }
+            response => {
+                self.search_results.truncate(previous_len);
+                self.apply_search_response(response);
+            }
+        }
+        self.is_searching = false;
+        self.active_cancellation_id = None;
+    }
+
+    fn apply_search_response(&mut self, response: Result<IpcResponse, GuiServiceError>) {
+        match response {
+            Ok(IpcResponse::Search {
+                rows, next_offset, ..
+            }) => {
+                self.search_results = rows.iter().map(row_to_gui_result).collect();
+                self.apply_sort();
+                self.next_offset = next_offset;
+                self.search_issue = None;
+            }
+            Ok(IpcResponse::Cancelled) => {
+                self.search_issue = Some(GuiSearchIssue::Cancelled);
+            }
+            Ok(IpcResponse::Error { code, message }) => {
+                self.search_issue = Some(search_issue_from_ipc_error(code, message));
+                self.search_results.clear();
+                self.next_offset = None;
+            }
+            Ok(_) => {
+                self.search_issue = Some(GuiSearchIssue::UnexpectedResponse {
+                    message: "service returned an unexpected search response".to_owned(),
+                });
+                self.search_results.clear();
+                self.next_offset = None;
+            }
+            Err(GuiServiceError::TimedOut { cancellation_id }) => {
+                self.active_cancellation_id = Some(cancellation_id);
+                self.search_issue = Some(GuiSearchIssue::Cancelled);
+            }
+            Err(error) => {
+                self.search_issue = Some(search_issue_from_service_error(error));
+                self.search_results.clear();
+                self.next_offset = None;
+            }
+        }
+        self.is_searching = false;
+        self.active_cancellation_id = None;
+    }
+
+    pub fn cancel_search<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        if let Some(cancellation_id) = self.active_cancellation_id.take() {
+            let _ = client.send(IpcRequest::Cancel(CancelRequest { cancellation_id }));
+        }
+        self.is_searching = false;
+        self.search_issue = Some(GuiSearchIssue::Cancelled);
+    }
+
+    pub fn set_search_text(&mut self, value: impl Into<String>) {
+        self.search_text = value.into();
+    }
+
+    #[must_use]
+    pub fn search_text(&self) -> &str {
+        &self.search_text
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Option<&GuiStatus> {
+        self.status.as_ref()
+    }
+
+    #[must_use]
+    pub fn volumes(&self) -> &[VolumeStatus] {
+        &self.volumes
+    }
+
+    #[must_use]
+    pub fn service_issue(&self) -> Option<&GuiServiceIssue> {
+        self.service_issue.as_ref()
+    }
+
+    #[must_use]
+    pub fn search_issue(&self) -> Option<&GuiSearchIssue> {
+        self.search_issue.as_ref()
+    }
+
+    #[must_use]
+    pub fn search_results(&self) -> &[GuiSearchResult] {
+        &self.search_results
+    }
+
+    #[must_use]
+    pub const fn next_offset(&self) -> Option<usize> {
+        self.next_offset
+    }
+
+    #[must_use]
+    pub const fn is_searching(&self) -> bool {
+        self.is_searching
+    }
+
+    #[must_use]
+    pub const fn should_show_metadata_warning(&self) -> bool {
+        !self.metadata_warning_accepted
+    }
+
+    pub fn accept_metadata_warning(&mut self) {
+        self.metadata_warning_accepted = true;
+    }
+
+    pub fn set_sort(&mut self, column: GuiSortColumn, direction: SortDirection) {
+        self.sort = Some((column, direction));
+        self.apply_sort();
+    }
+
+    pub fn mark_search_in_progress_for_test(&mut self, cancellation_id: impl Into<String>) {
+        self.active_cancellation_id = Some(cancellation_id.into());
+        self.is_searching = true;
+    }
+
+    fn next_cancellation_id(&mut self) -> String {
+        let id = format!("gui-search-{}", self.next_search_number);
+        self.next_search_number += 1;
+        id
+    }
+
+    fn apply_sort(&mut self) {
+        let Some((column, direction)) = self.sort else {
+            return;
+        };
+        self.search_results.sort_by(|left, right| {
+            let ordering = match column {
+                GuiSortColumn::Name => left.name.cmp(&right.name),
+                GuiSortColumn::Path => left.path.cmp(&right.path),
+            };
+            match direction {
+                SortDirection::Ascending => ordering,
+                SortDirection::Descending => ordering.reverse(),
+            }
+        });
+    }
+}
+
+fn negotiate<C: GuiIpcClient + ?Sized>(client: &mut C) -> Result<(), IpcResponseOrServiceError> {
+    match client.send(IpcRequest::Negotiate {
+        client_min_version: CURRENT_PROTOCOL_VERSION,
+        client_max_version: CURRENT_PROTOCOL_VERSION,
+    }) {
+        Ok(IpcResponse::Negotiated { version }) if version == CURRENT_PROTOCOL_VERSION => Ok(()),
+        Ok(response) => Err(IpcResponseOrServiceError::Response(response)),
+        Err(error) => Err(IpcResponseOrServiceError::Service(error)),
+    }
+}
+
+enum IpcResponseOrServiceError {
+    Response(IpcResponse),
+    Service(GuiServiceError),
+}
+
+fn service_issue_from_error_response(error: IpcResponseOrServiceError) -> GuiServiceIssue {
+    match error {
+        IpcResponseOrServiceError::Response(IpcResponse::Error { code, message }) => {
+            service_issue_from_ipc_error(code, message)
+        }
+        IpcResponseOrServiceError::Response(IpcResponse::Negotiated { version }) => {
+            GuiServiceIssue::UnsupportedVersion {
+                message: format!("service negotiated unsupported protocol version {version}"),
+            }
+        }
+        IpcResponseOrServiceError::Response(_) => GuiServiceIssue::UnexpectedResponse {
+            message: "service returned an unexpected negotiation response".to_owned(),
+        },
+        IpcResponseOrServiceError::Service(error) => service_issue_from_service_error(error),
+    }
+}
+
+fn service_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiServiceIssue {
+    match code {
+        IpcErrorCode::UnsupportedVersion => GuiServiceIssue::UnsupportedVersion { message },
+        IpcErrorCode::PermissionDenied => GuiServiceIssue::Transport { message },
+        _ => GuiServiceIssue::UnexpectedResponse { message },
+    }
+}
+
+fn service_issue_from_service_error(error: GuiServiceError) -> GuiServiceIssue {
+    match error {
+        GuiServiceError::ServiceUnavailable { message } => GuiServiceIssue::ServiceUnavailable {
+            message: format!("service unavailable: {message}; start the FFinder service and retry"),
+        },
+        GuiServiceError::Transport { message } => GuiServiceIssue::Transport { message },
+        GuiServiceError::TimedOut { .. } => GuiServiceIssue::Transport {
+            message: "request timed out".to_owned(),
+        },
+    }
+}
+
+fn search_issue_from_error_response(error: IpcResponseOrServiceError) -> GuiSearchIssue {
+    match error {
+        IpcResponseOrServiceError::Response(IpcResponse::Error { code, message }) => {
+            search_issue_from_ipc_error(code, message)
+        }
+        IpcResponseOrServiceError::Response(_) => GuiSearchIssue::UnexpectedResponse {
+            message: "service returned an unexpected negotiation response".to_owned(),
+        },
+        IpcResponseOrServiceError::Service(error) => search_issue_from_service_error(error),
+    }
+}
+
+fn search_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiSearchIssue {
+    match code {
+        IpcErrorCode::InvalidQuery
+        | IpcErrorCode::PageLimitExceeded
+        | IpcErrorCode::RequestTooLarge => GuiSearchIssue::InvalidQuery { message },
+        IpcErrorCode::PermissionDenied => GuiSearchIssue::PermissionDenied { message },
+        IpcErrorCode::SearchCancelled | IpcErrorCode::CancellationNotFound => {
+            GuiSearchIssue::Cancelled
+        }
+        IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => {
+            GuiSearchIssue::Transport { message }
+        }
+    }
+}
+
+fn search_issue_from_service_error(error: GuiServiceError) -> GuiSearchIssue {
+    match error {
+        GuiServiceError::ServiceUnavailable { message } => GuiSearchIssue::ServiceUnavailable {
+            message: format!("service unavailable: {message}; start the FFinder service and retry"),
+        },
+        GuiServiceError::Transport { message } => GuiSearchIssue::Transport { message },
+        GuiServiceError::TimedOut { .. } => GuiSearchIssue::Cancelled,
+    }
+}
+
+fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchResult {
+    GuiSearchResult {
+        name: display_name_from_path(row.path()),
+        path: row.path().to_owned(),
+        size_text: "unknown".to_owned(),
+        modified_text: "unknown".to_owned(),
+        kind_text: "unknown".to_owned(),
+    }
+}
+
+fn display_name_from_path(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
+    match error.code() {
+        PipeTransportErrorCode::Win32 | PipeTransportErrorCode::UnsupportedPlatform => {
+            GuiServiceError::service_unavailable(format!("{error:?}"))
+        }
+        _ => GuiServiceError::transport(format!("{error:?}")),
+    }
+}
+
+pub struct FFinderGuiApp {
+    state: FFinderGuiState,
+    client: Box<dyn GuiIpcClient>,
+}
+
+impl FFinderGuiApp {
+    #[must_use]
+    pub fn new(client: Box<dyn GuiIpcClient>) -> Self {
+        Self {
+            state: FFinderGuiState::new(),
+            client,
+        }
+    }
+
+    pub fn refresh_status(&mut self) {
+        self.state.refresh_status(self.client.as_mut());
+    }
+}
+
+impl eframe::App for FFinderGuiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("FFinder");
+                ui.separator();
+                if ui
+                    .selectable_label(self.state.panel == GuiPanel::Search, "Search")
+                    .clicked()
+                {
+                    self.state.panel = GuiPanel::Search;
+                }
+                if ui
+                    .selectable_label(self.state.panel == GuiPanel::Settings, "Settings")
+                    .clicked()
+                {
+                    self.state.panel = GuiPanel::Settings;
+                }
+                if ui
+                    .selectable_label(self.state.panel == GuiPanel::Diagnostics, "Diagnostics")
+                    .clicked()
+                {
+                    self.state.panel = GuiPanel::Diagnostics;
+                }
+                ui.separator();
+                if ui.button("Refresh").clicked() {
+                    self.state.refresh_status(self.client.as_mut());
+                }
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.render_metadata_warning(ui);
+            match self.state.panel {
+                GuiPanel::Search => self.render_search(ui),
+                GuiPanel::Settings => self.render_settings(ui),
+                GuiPanel::Diagnostics => self.render_diagnostics(ui),
+            }
+        });
+    }
+}
+
+impl FFinderGuiApp {
+    fn render_metadata_warning(&mut self, ui: &mut egui::Ui) {
+        if !self.state.should_show_metadata_warning() {
+            return;
+        }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(SYSTEM_WIDE_METADATA_WARNING);
+            if ui.button("Accept").clicked() {
+                self.state.accept_metadata_warning();
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    fn render_search(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.state.search_text)
+                    .desired_width(f32::INFINITY),
+            );
+            let pressed_enter =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui.button("Search").clicked() || pressed_enter {
+                self.state.run_search(self.client.as_mut());
+            }
+            if ui.button("Stop").clicked() {
+                self.state.cancel_search(self.client.as_mut());
+            }
+        });
+
+        if let Some(issue) = &self.state.search_issue {
+            ui.colored_label(
+                egui::Color32::from_rgb(150, 45, 35),
+                search_issue_text(issue),
+            );
+        }
+        if let Some(issue) = &self.state.service_issue {
+            ui.colored_label(
+                egui::Color32::from_rgb(150, 45, 35),
+                service_issue_text(issue),
+            );
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(format!("Results: {}", self.state.search_results.len()));
+            if let Some(next_offset) = self.state.next_offset {
+                ui.label(format!("Next page: {next_offset}"));
+                if ui.button("Load More").clicked() {
+                    self.state.load_next_page(self.client.as_mut());
+                }
+            }
+        });
+
+        ui.separator();
+        self.render_result_table(ui);
+    }
+
+    fn render_result_table(&mut self, ui: &mut egui::Ui) {
+        let row_height = 24.0;
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .column(Column::initial(180.0).at_least(120.0))
+            .column(Column::remainder().at_least(240.0))
+            .column(Column::initial(80.0).at_least(70.0))
+            .column(Column::initial(110.0).at_least(90.0))
+            .column(Column::initial(80.0).at_least(70.0))
+            .column(Column::initial(170.0).at_least(150.0))
+            .header(row_height, |mut header| {
+                header.col(|ui| {
+                    if ui.button("Name").clicked() {
+                        self.state
+                            .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+                    }
+                });
+                header.col(|ui| {
+                    if ui.button("Path").clicked() {
+                        self.state
+                            .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
+                    }
+                });
+                header.col(|ui| {
+                    ui.strong("Size");
+                });
+                header.col(|ui| {
+                    ui.strong("Modified");
+                });
+                header.col(|ui| {
+                    ui.strong("Kind");
+                });
+                header.col(|ui| {
+                    ui.strong("Actions");
+                });
+            })
+            .body(|body| {
+                body.rows(row_height, self.state.search_results.len(), |mut row| {
+                    let index = row.index();
+                    let result = &self.state.search_results[index];
+                    row.col(|ui| {
+                        ui.label(&result.name);
+                    });
+                    row.col(|ui| {
+                        ui.label(&result.path);
+                    });
+                    row.col(|ui| {
+                        ui.label(&result.size_text);
+                    });
+                    row.col(|ui| {
+                        ui.label(&result.modified_text);
+                    });
+                    row.col(|ui| {
+                        ui.label(&result.kind_text);
+                    });
+                    let path = result.path.clone();
+                    row.col(|ui| {
+                        if ui.button("Open").clicked() {
+                            self.state.last_action_issue = platform_open_file(&path).err();
+                        }
+                        if ui.button("Folder").clicked() {
+                            self.state.last_action_issue =
+                                platform_open_containing_folder(&path).err();
+                        }
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(path.clone());
+                        }
+                    });
+                });
+            });
+        if let Some(issue) = &self.state.last_action_issue {
+            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), issue);
+        }
+    }
+
+    fn render_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Indexed Volumes");
+        if self.state.volumes.is_empty() {
+            ui.label("No indexed volumes reported by the service.");
+        }
+        for volume in &self.state.volumes {
+            ui.horizontal(|ui| {
+                ui.label(&volume.root);
+                ui.label(format!("{:?}", volume.freshness));
+                if let Some(reason) = &volume.dirty_reason {
+                    ui.label(reason);
+                }
+            });
+        }
+        ui.separator();
+        ui.heading("Folder Roots");
+        ui.label("Unavailable in this MVP.");
+    }
+
+    fn render_diagnostics(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Service");
+        if let Some(status) = &self.state.status {
+            ui.label(format!("Health: {:?}", status.health));
+            ui.label(format!(
+                "Generation: {}",
+                status
+                    .generation
+                    .map(|generation| generation.get().to_string())
+                    .unwrap_or_else(|| "none".to_owned())
+            ));
+            ui.label(format!("Client SID: {}", status.client_sid));
+        } else {
+            ui.label("No status loaded.");
+        }
+        if let Some(issue) = &self.state.service_issue {
+            ui.colored_label(
+                egui::Color32::from_rgb(150, 45, 35),
+                service_issue_text(issue),
+            );
+        }
+    }
+}
+
+fn service_issue_text(issue: &GuiServiceIssue) -> &str {
+    match issue {
+        GuiServiceIssue::ServiceUnavailable { message }
+        | GuiServiceIssue::RebuildRequired { message }
+        | GuiServiceIssue::StaleIndex { message }
+        | GuiServiceIssue::UnsupportedVersion { message }
+        | GuiServiceIssue::UnexpectedResponse { message }
+        | GuiServiceIssue::Transport { message } => message,
+    }
+}
+
+fn search_issue_text(issue: &GuiSearchIssue) -> &str {
+    match issue {
+        GuiSearchIssue::InvalidQuery { message }
+        | GuiSearchIssue::PermissionDenied { message }
+        | GuiSearchIssue::ServiceUnavailable { message }
+        | GuiSearchIssue::UnexpectedResponse { message }
+        | GuiSearchIssue::Transport { message } => message,
+        GuiSearchIssue::Cancelled => "search cancelled",
+    }
+}
+
+fn platform_open_file(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open failed: {error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("open is only implemented for Windows".to_owned())
+    }
+}
+
+fn platform_open_containing_folder(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(format!("/select,{path}"))
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open folder failed: {error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("open folder is only implemented for Windows".to_owned())
+    }
+}

@@ -5,6 +5,14 @@ updated: 2026-07-02
 
 # Session Log
 
+## 2026-07-04 - Phase 07 GUI MVP
+
+- Implemented `crates/ffinder-gui` with a testable state/view-model boundary and `egui`/`eframe` shell.
+- Added fake-IPC GUI tests for status, service unavailable, rebuild required, stale/dirty freshness, search rows, invalid query, permission denied, cancellation, sorting, and metadata warning.
+- Kept the GUI as an unprivileged IPC client using existing Phase 06 contracts and named-pipe adapter.
+- Added `docs/19_gui_mvp.md`; updated Phase 07, security, docs index, Progress, Tasks, and Obsidian notes.
+- Verification passed: focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+
 ## 2026-06-30
 
 - Initialized `project-progress/` from the local project-progress template requirements.

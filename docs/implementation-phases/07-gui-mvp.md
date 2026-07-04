@@ -1,6 +1,6 @@
 # Phase 07: GUI MVP
 
-Status: planned execution reference
+Status: implemented MVP client with packaging and richer result metadata deferred
 
 ## Purpose
 
@@ -28,15 +28,15 @@ Build an `egui`/`eframe` GUI MVP with a search box, virtualized result table, se
 
 ## Deliverables
 
-- GUI crate using `egui`/`eframe`.
-- Search input and result count/status display.
-- Virtualized result table with name, path, size, modified, and kind.
-- Sorting controls for supported columns.
-- Actions: open file, open containing folder, copy path.
-- Settings for indexed volumes and folder roots.
-- Diagnostics/status view.
-- Explicit system-wide metadata mode warning.
-- Fake-IPC tests for normal, error, stale, and service-unavailable states.
+- [x] GUI crate using `egui`/`eframe`.
+- [x] Search input and result count/status display.
+- [x] Virtualized result table with name, path, size, modified, and kind columns. Current IPC search rows carry paths only, so size, modified, and kind show `unknown` until richer service rows are added.
+- [x] Sorting controls for supported columns.
+- [x] Actions: open file, open containing folder, copy path.
+- [x] Settings for indexed volumes and folder roots. Folder roots are visible as unavailable until Phase 08.
+- [x] Diagnostics/status view.
+- [x] Explicit system-wide metadata mode warning.
+- [x] Fake-IPC tests for normal, error, stale, and service-unavailable states.
 
 ## Implementation Tasks
 

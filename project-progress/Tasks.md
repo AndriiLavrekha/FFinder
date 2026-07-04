@@ -370,3 +370,16 @@ updated: 2026-07-03
   - [x] Update CLI reference and Phase 06 docs.
   - [x] Verify focused tests and full Rust verification.
   - [x] Commit and push as `fb274c4`.
+- [x] Start Phase 07 GUI MVP.
+  - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/18_cli_reference.md`, `docs/implementation-phases/04-ipc-protocol.md`, and `docs/implementation-phases/06-cli-and-automation.md`.
+  - [x] Read `docs/implementation-phases/07-gui-mvp.md` and GUI toolkit decision context.
+  - [x] Add `crates/ffinder-gui` workspace wiring.
+  - [x] Add focused failing GUI state/view-model tests over fake IPC.
+  - [x] Implement GUI state/view-model behavior for status, service unavailable, rebuild required, search rows, paging/cancellation, settings, diagnostics, and metadata warning.
+  - [x] Add eframe/egui app shell and real named-pipe IPC adapter.
+  - [x] Add GUI user documentation and update Phase 07 progress notes.
+  - [x] Run focused GUI tests.
+  - [x] Run affected IPC/CLI tests if contracts change.
+  - [x] Run `rtk git diff --check`.
+  - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+  - [ ] Commit and push Phase 07.

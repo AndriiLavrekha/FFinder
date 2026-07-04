@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 06 CLI hardening pushed
+last_milestone: Phase 07 GUI MVP implemented and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -15,6 +15,8 @@ commit_progress: true
 # FFinder
 
 ## Resume Snapshot
+
+Phase 07 GUI MVP is implemented and locally verified on branch `phase00-01-foundation-usn-scaffold`. The new `crates/ffinder-gui` crate builds `ffinder-gui` with `egui`/`eframe` 0.32.3 and `egui_extras` 0.32.3, selected because they match the workspace Rust 1.85 floor while current 0.35.0 requires Rust 1.92. The GUI is an unprivileged IPC client over the existing named-pipe contract: it negotiates protocol version, loads status/volumes, runs paged searches with cancellation IDs, maps service unavailable/rebuild required/stale/invalid query/permission denied states, and does not bypass service authorization. The eframe shell includes search input, virtualized result table, local name/path sorting, open/open-folder/copy path actions, settings volume surface, diagnostics/status surface, and an explicit local system-wide metadata warning. Current IPC search rows only carry paths, so GUI size/modified/kind columns display `unknown` until a later richer-result contract. Docs added/updated: `docs/19_gui_mvp.md`, `docs/implementation-phases/07-gui-mvp.md`, `docs/07_security_privacy_legal.md`, and `docs/README.md`. Verification passed with focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Next action is commit and push Phase 07, then Phase 08 when requested.
 
 This session continues Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-backed last-known-good pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads `snapshots/last-known-good` using the same strict `generation=<n>\n` parser as `snapshots/current`, requires the target `generation-<n>` directory to exist, uses the shared safe pointer replacement helper, and reports distinct LKG read/write/replace/parse categories. It remains narrow: no WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, or fsync/durable flush semantics.
 
@@ -58,9 +60,11 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and live updates. First checkpoint scope: create a testable replay-core boundary for restart catch-up, journal mismatch detection, create/delete/rename/move/metadata updates, and checkpoint publication gating. Keep live Windows polling, production SCM hosting, GUI, non-NTFS fallback, installer integration, and broad multi-client behavior deferred until the replay correctness model is in place.
+Continuing after pushed Phase 06 checkpoint `fb274c4` and progress checkpoint `7130bb3` with Phase 07 GUI MVP. Source of truth is `docs/implementation-phases/07-gui-mvp.md`. Initial scope is a modest `egui`/`eframe` GUI crate that remains an unprivileged IPC client: testable state/view-model first, fake IPC coverage for status/search/error/rebuild-required/service-unavailable/cancellation behavior, then an eframe shell and named-pipe adapter using existing Phase 06 IPC contracts. Out of scope: content indexing, shell integration, installer behavior, folder fallback, and enterprise ACL-aware mode.
 
 ## Current Session Result
+
+Phase 07 GUI MVP is implemented and locally verified. Added `crates/ffinder-gui` with an `egui`/`eframe` binary and a toolkit-independent GUI state/view-model boundary. The GUI remains an unprivileged IPC client over the existing Phase 06 named-pipe contracts, with fake-IPC tests for status loading, service unavailable, rebuild required, stale/dirty freshness, search rows, invalid query, permission denied, cancellation, sorting, and the system-wide metadata warning. The app shell includes search input, paged/virtualized result table, local name/path sorting, open/open-folder/copy actions, settings volume surface, diagnostics/status surface, and explicit metadata warning. Added `docs/19_gui_mvp.md`, updated Phase 07 docs, docs index, and security guidance. Verification passed: focused GUI red/green tests, `rtk cargo clippy -p ffinder-gui --all-targets -- -D warnings`, `rtk cargo test -p ffinder-gui`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
 Phase 06 CLI and automation is implemented and verified. Added path-bearing search result rows in `ffinder-query-engine` and `ffinder-ipc`; added IPC protocol coverage for search rows, rebuild request/response, and permission-denied errors; added CLI `status`, `volumes`, `search`, and `rebuild` commands over a testable IPC client abstraction while preserving `scan`; added stable output modes, exit codes, daemon-not-running handling, CSV/path/JSON rendering, timeout cancellation request behavior, fake-service tests, and a Windows named-pipe dev-server smoke test. Added `docs/superpowers/plans/2026-07-04-phase06-cli-and-automation.md` and `docs/18_cli_reference.md`. Verification: focused `ffinder-ipc` and `ffinder-cli` package tests passed; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 
@@ -74,11 +78,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Proceed to Phase 07 GUI MVP when requested. Phase 06 CLI automation and hardening are complete and pushed through `fb274c4`.
+Commit and push Phase 07 GUI MVP, then proceed to Phase 08 folder indexing fallback when requested.
 
 ## Remaining Work
 
-Phase 06 hardening is complete and pushed as `fb274c4`: explicit CLI IPC version negotiation and Ctrl+C cancellation are implemented. Deferred to later phases: production service installation/SCM hosting and installer smoke tests.
+Phase 07 GUI MVP is implemented and verified. Deferred to later phases: richer search result metadata over IPC, persistent first-run warning/settings storage, production service installation/SCM hosting, installer smoke tests, folder fallback, shell integration, and enterprise ACL-aware mode.
 
 ## Done
 

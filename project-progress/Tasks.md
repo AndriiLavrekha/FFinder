@@ -419,4 +419,4 @@ updated: 2026-07-03
   - [x] Implement local `profile` and `file-list` CLI commands without IPC.
   - [x] Update CLI/user/security/known-limitations docs for local profile commands.
   - [x] Verify focused CLI/profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
-  - [ ] Commit and push Phase 10 local profile CLI checkpoint.
+  - [x] Commit and push Phase 10 local profile CLI checkpoint as `07ad44f`.

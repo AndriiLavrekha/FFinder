@@ -22,6 +22,7 @@ updated: 2026-07-02
 - Implemented `profile show`, `profile record-search`, `profile add-filter`, `profile add-bookmark`, `file-list export`, and `file-list import` over caller-provided local files without IPC requests.
 - Updated CLI reference, user guide, security model, known limitations, and V1 power-feature docs.
 - Verification passed: focused CLI automation tests, focused profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+- Local profile CLI checkpoint `07ad44f` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 

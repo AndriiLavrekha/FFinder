@@ -659,7 +659,7 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 
 ## 2026-07-04 Phase 05 Daemon Live Replay Orchestration
 
-- Added `crates/daemon` as the orchestration crate over `core-model`, `index-store`, `ipc`, `query-engine`, and `winfs-usn`.
+- Added `crates/daemon` as the orchestration crate over `core-model`, `index-store`, `ipc`, `query-engine`, and `winfs-usn`, pushed as `c02a2d5`.
 - Added `LiveReplayVolume`, `run_live_replay_tick`, and `run_live_replay_loop`.
 - Dirty journal mismatch publishes durable dirty-volume state and returns `ServiceState` with rebuild-required volume status.
 - Applied replay loads current snapshot segments, publishes the replayed current generation, advances the replay checkpoint, and returns fresh service status.
@@ -667,4 +667,4 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Added `fetch_replay_batch_from_usn_journal`, which uses safe `winfs-usn` journal-read options and bounded collection before mapping owned USN records into replay records.
 - RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`.
 - GREEN/final verification passed: focused `ffinder-daemon` passed 5 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
-- Remaining before Phase 05 completion: commit and push the daemon checkpoint. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.
+- Phase 05 daemon checkpoint is pushed. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.

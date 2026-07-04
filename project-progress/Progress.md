@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-03
-last_milestone: Phase 05 daemon live replay orchestration complete
+last_milestone: Phase 05 daemon live replay orchestration pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -68,15 +68,15 @@ Continued Phase 05 with persisted replay publication in `crates/index-store`, pu
 
 Continued Phase 05 with dirty replay outcome publication in `crates/index-store`, pushed as `39044ec`. Added `SnapshotStore::publish_dirty_volume_state_from_replay_outcome`, which persists dirty-volume state only for `JournalReplayCycleOutcome::Dirty` and leaves applied/up-to-date outcomes as dirty-state no-ops. RED evidence: focused `ffinder-index-store phase05_dirty_replay_outcome` failed on missing `publish_dirty_volume_state_from_replay_outcome`. GREEN/final verification: focused dirty and non-dirty replay outcome tests passed; full `ffinder-index-store` passed 63 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
-Continued Phase 05 with new `crates/daemon` orchestration. Added `LiveReplayVolume`, `run_live_replay_tick`, `run_live_replay_loop`, bounded loop limits/reporting, service-state freshness updates, dirty-state publication on journal mismatch, replayed generation publication on applied journal batches, and `fetch_replay_batch_from_usn_journal` over the safe `winfs-usn` bounded journal-read API. RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`. GREEN/final verification: focused `ffinder-daemon` passed 5 tests covering dirty status, applied replay, bounded high-change loop, zero-limit rejection, and safe USN read adapter; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
+Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. Added `LiveReplayVolume`, `run_live_replay_tick`, `run_live_replay_loop`, bounded loop limits/reporting, service-state freshness updates, dirty-state publication on journal mismatch, replayed generation publication on applied journal batches, and `fetch_replay_batch_from_usn_journal` over the safe `winfs-usn` bounded journal-read API. RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`. GREEN/final verification: focused `ffinder-daemon` passed 5 tests covering dirty status, applied replay, bounded high-change loop, zero-limit rejection, and safe USN read adapter; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
 
-Commit and push the verified Phase 05 daemon checkpoint, then proceed to Phase 06 when requested.
+Proceed to Phase 06 when requested.
 
 ## Remaining Work
 
-Phase 05 implementation work is complete after the local daemon checkpoint once it is committed and pushed. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.
+Phase 05 implementation work is complete and pushed as `c02a2d5`. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.
 
 ## Done
 
@@ -355,7 +355,7 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 - [x] Phase 05 replay-core checkpoint implemented, verified, and pushed as `688cfb1`.
 - [x] Phase 05 persisted replay publication implemented, verified, and pushed as `847aa56`.
 - [x] Phase 05 dirty replay outcome publication implemented, verified, and pushed as `39044ec`.
-- [x] Phase 05 daemon live replay orchestration implemented and full repo verification passed locally.
+- [x] Phase 05 daemon live replay orchestration implemented, verified, and pushed as `c02a2d5`.
 
 ## Resume Instructions
 

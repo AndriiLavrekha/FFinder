@@ -405,3 +405,13 @@ updated: 2026-07-03
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 09 checkpoint as `b7d76ec`.
+- [ ] Start Phase 10 V1 hardening and power features.
+  - [x] Read `docs/implementation-phases/10-v1-hardening-and-power-features.md` and related backlog/testing context.
+  - [x] Carry forward MSI install/upgrade/uninstall polish as a deferred TODO per user direction.
+  - [x] Add failing tests for optional search/run history, saved filters/bookmarks, and file-list export/import schema behavior.
+  - [x] Implement a project-owned local user-profile crate boundary.
+  - [x] Add documentation for Phase 10 user-profile storage, privacy controls, and export/import format.
+  - [x] Run focused Phase 10 tests.
+  - [x] Run `rtk git diff --check`.
+  - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+  - [ ] Commit and push Phase 10 user-profile checkpoint.

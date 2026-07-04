@@ -53,6 +53,12 @@ Future public alpha requirements:
 - no telemetry unless a future decision explicitly approves it;
 - no remote API enabled by default.
 
+## Local Profile Data
+
+Phase 10 introduces project-owned local profile formats for optional search/run history, saved filters, bookmarks, and file-list export/import. Search and run history can reveal sensitive paths and search intent, so callers must preserve a clear history-disabled mode when wiring this model into GUI or CLI persistence.
+
+The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.
+
 ## Diagnostics
 
 Diagnostic output should avoid dumping full search result sets by default. Diagnostic bundles require explicit user action and must document what data is included before export.

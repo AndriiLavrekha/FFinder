@@ -5,6 +5,18 @@ updated: 2026-07-02
 
 # Session Log
 
+## 2026-07-04 - Phase 10 V1 Hardening Kickoff
+
+- Continued from pushed Phase 09 checkpoint `b7d76ec` and progress checkpoint `10abe87`.
+- Source reference: `docs/implementation-phases/10-v1-hardening-and-power-features.md`.
+- User explicitly deferred MSI install/upgrade/uninstall workflow polish as a TODO until the broader project is complete.
+- First bounded scope: local project-owned user-profile data for optional search/run history, saved filters/bookmarks, and versioned file-list export/import.
+- Deferred from this slice: ReFS, shell integration, regex mode, content indexing, enterprise ACL-aware mode, and installer polish.
+- RED evidence: focused `ffinder-user-profile --test profile_store` failed on missing user-profile and file-list APIs before implementation.
+- Implemented `crates/user-profile` with history privacy controls, most-recent deduplicated history, saved filters, bookmarks, versioned profile text, and versioned file-list export/import.
+- Updated Phase 10, user, security, known-limitations, docs index, README, progress, and Obsidian notes.
+- Verification passed: focused profile tests, focused profile clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 
 - Continued from pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4`.

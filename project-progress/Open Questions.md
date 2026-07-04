@@ -15,4 +15,4 @@ updated: 2026-07-01
 
 ## Phase 09 Packaging
 
-- Blocked for full MSI acceptance: when should the project add a production Windows service executable and MSI/WiX installer project so install, upgrade, uninstall, and service-permission tests can become executable rather than preflight/documentation checks?
+- Deferred TODO by user decision: add a production Windows service executable and MSI/WiX installer project later, after the broader project is complete enough to justify install, upgrade, uninstall, and service-permission workflow polish.

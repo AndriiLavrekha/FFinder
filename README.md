@@ -30,6 +30,7 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - `crates/ffinder-cli/` - scriptable CLI client and Phase 01 scan proof of concept.
 - `crates/ffinder-gui/` - egui/eframe GUI MVP over IPC.
 - `crates/folder-index/` - folder fallback scanner/model foundation.
+- `crates/user-profile/` - local user-profile data boundary for optional history, bookmarks, saved filters, and file-list export/import.
 - `.github/workflows/` - CI baseline.
 - `scripts/package-release.ps1` - portable ZIP release packaging script.
 - `LICENSE*`, `NOTICE` - licensing and attribution.

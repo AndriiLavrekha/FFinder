@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: planned execution reference
+Status: in progress
 
 ## Purpose
 
@@ -27,6 +27,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Deliverables
 
+- Local user-profile data boundary for optional history, saved filters, bookmarks, and file-list export/import.
 - ReFS support where documented APIs and identity model support it.
 - Search and run history.
 - Bookmarks or saved filters.
@@ -39,6 +40,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Implementation Tasks
 
+- Add project-owned local user-profile format and tests for history, saved filters, bookmarks, and file-list export/import.
 - Triage alpha issues into correctness, performance, UX, packaging, and feature categories.
 - Define V1 performance budgets from measured MVP data.
 - Add ReFS support behind filesystem capability checks.
@@ -79,6 +81,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Documentation Updates
 
+- Add V1 power-feature foundation docs for local profile privacy and file-list export/import formats.
 - Update user guide for history, bookmarks, regex, shell actions, and export/import.
 - Update security docs for shell integration and local history storage.
 - Publish benchmark methodology and V1 results.

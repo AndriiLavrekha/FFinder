@@ -29,6 +29,7 @@ This document must be reviewed before publishing any release artifact.
 - Search covers filename/path metadata first.
 - Content indexing and property extraction are not part of the MVP.
 - Regex mode and advanced ranking are deferred.
+- Phase 10 local history, bookmarks, saved filters, and file-list export/import currently exist as a tested data/model boundary only; persistent GUI/CLI workflows are not wired yet.
 
 ## Operations
 

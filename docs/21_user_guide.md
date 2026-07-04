@@ -41,6 +41,12 @@ Folder fallback state can be inspected with:
 
 The current Phase 08 foundation lists service-reported folder roots. Persistent add/remove root commands are not part of the current package.
 
+## Local Profile Data
+
+Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. This foundation is not yet wired into persistent GUI or CLI user workflows.
+
+Until profile persistence is exposed in the clients, preview packages should treat history/bookmark behavior as internal foundation work rather than a user-facing feature.
+
 ## Checksums
 
 Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:

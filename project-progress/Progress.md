@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 09 portable release packaging pushed as b7d76ec
+last_milestone: Phase 10 user-profile power-feature slice started
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -64,9 +64,13 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 Continuing after pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4` with Phase 09 packaging, release, and ops. Source of truth is `docs/implementation-phases/09-packaging-release-and-ops.md`. First bounded implementation scope is a repeatable portable release artifact path with checksum/content verification, release workflow scaffolding, release notes/checklist/docs, issue templates, and explicit unsigned/MSI preflight labeling. A real MSI that registers/removes a production service is blocked until a production service executable and installer project exist; this checkpoint will document that rather than implying installer behavior exists.
 
+Continuing after pushed Phase 09 checkpoint `b7d76ec` and progress checkpoint `10abe87` with Phase 10 V1 hardening and power features. Source of truth is `docs/implementation-phases/10-v1-hardening-and-power-features.md`. User explicitly deferred MSI install/upgrade/uninstall workflow polish as a TODO until the broader project is complete. First bounded Phase 10 slice: project-owned local user-profile data for optional search/run history, bookmarks/saved filters, and versioned file-list export/import. Defer ReFS, shell integration, regex mode, content indexing, enterprise ACL-aware mode, and installer polish unless a smaller testable boundary becomes necessary.
+
 Continuing after pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `64a8a0e` with Phase 08 folder indexing fallback. Source of truth is `docs/implementation-phases/08-folder-indexing-fallback.md`. Initial bounded scope is an end-to-end foundation slice: folder root config/rule/scanner model, cancellable recursive scan over configured roots, source-aware search rows, IPC status exposure for folder roots, and CLI/GUI state surfaces for listing root state. Defer watcher production integration, network-share manual checks, persistent service installation, shell integration, content indexing, and ACL-aware enterprise behavior unless this slice naturally exposes a smaller testable boundary.
 
 ## Current Session Result
+
+Phase 10 user-profile power-feature foundation is implemented and locally verified. Added `crates/user-profile` with dependency-free local data models for history settings, optional search/run history, saved filters, bookmarks, and versioned file-list export/import text. TDD red evidence: focused `ffinder-user-profile --test profile_store` first failed on missing `Bookmark`, `SavedFilter`, `UserProfile`, `UserProfileSettings`, `FileListEntry`, and `FileListExport` APIs. Green verification passed: focused `ffinder-user-profile --test profile_store` passed 3 tests; focused `ffinder-user-profile` clippy passed; `rtk git diff --check` passed; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. Docs added/updated: `docs/27_v1_power_features.md`, Phase 10 plan, user guide, security model, known limitations, docs index, and README. Persistent GUI/CLI profile workflows remain deferred until a user-visible storage location and UX are defined. MSI install/upgrade/uninstall polish remains a deferred TODO by user decision.
 
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
@@ -86,11 +90,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 09 only when production service/installer foundations are ready, or move to Phase 10 hardening if accepting the portable packaging checkpoint as the current release-ops boundary.
+Commit and push the Phase 10 user-profile checkpoint, then continue Phase 10 with the next bounded hardening slice.
 
 ## Remaining Work
 
-Phase 09 portable release packaging is pushed. Known blocker for full Phase 09 MSI acceptance: no production Windows service executable or installer project exists yet.
+Phase 10 user-profile foundation is locally verified. Remaining Phase 10 work includes GUI/CLI persistence wiring for history/bookmarks/saved filters, defining a profile file location and privacy UX, ReFS capability hardening, bounded regex mode, broader diagnostics, performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
 
 ## Done
 

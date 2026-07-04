@@ -1,0 +1,60 @@
+use ffinder_user_profile::{
+    Bookmark, FileListEntry, FileListExport, SavedFilter, UserProfile, UserProfileSettings,
+};
+
+#[test]
+fn history_respects_disabled_privacy_mode_and_capacity() {
+    let mut disabled = UserProfile::new(UserProfileSettings::history_disabled());
+    disabled.record_search("secret query");
+    disabled.record_run("D:/private.txt");
+
+    assert!(disabled.search_history().is_empty());
+    assert!(disabled.run_history().is_empty());
+
+    let mut profile = UserProfile::new(UserProfileSettings::history_enabled(2));
+    profile.record_search("alpha");
+    profile.record_search("beta");
+    profile.record_search("alpha");
+    profile.record_search("gamma");
+    profile.record_run("D:/one.txt");
+    profile.record_run("D:/two.txt");
+    profile.record_run("D:/one.txt");
+
+    assert_eq!(profile.search_history(), &["gamma", "alpha"]);
+    assert_eq!(profile.run_history(), &["D:/one.txt", "D:/two.txt"]);
+}
+
+#[test]
+fn bookmarks_and_saved_filters_roundtrip_project_owned_text() {
+    let mut profile = UserProfile::new(UserProfileSettings::history_enabled(10));
+    profile.record_search("kind:rs path:src");
+    profile.add_saved_filter(SavedFilter::new("Rust sources", "ext:rs path:src"));
+    profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
+
+    let encoded = profile.to_project_text();
+    assert!(encoded.starts_with("FFINDER-USER-PROFILE\t1\n"));
+
+    let decoded = UserProfile::from_project_text(&encoded).expect("profile text should decode");
+    assert_eq!(decoded.search_history(), &["kind:rs path:src"]);
+    assert_eq!(decoded.saved_filters(), profile.saved_filters());
+    assert_eq!(decoded.bookmarks(), profile.bookmarks());
+}
+
+#[test]
+fn file_list_export_import_roundtrips_versioned_rows() {
+    let export = FileListExport::new()
+        .with_entry(FileListEntry::new(
+            "D:/depot/FFinder/Cargo.toml",
+            "folder-root-1",
+        ))
+        .with_entry(FileListEntry::new("C:/Windows/notepad.exe", "volume:C"));
+
+    let encoded = export.to_project_text();
+    assert!(encoded.starts_with("FFINDER-FILE-LIST\t1\n"));
+
+    let decoded = FileListExport::from_project_text(&encoded).expect("file list should decode");
+    assert_eq!(decoded.entries(), export.entries());
+
+    let unsupported = encoded.replacen("FFINDER-FILE-LIST\t1", "FFINDER-FILE-LIST\t99", 1);
+    assert!(FileListExport::from_project_text(&unsupported).is_err());
+}

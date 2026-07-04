@@ -8,6 +8,7 @@ members = [
     "crates/index-store",
     "crates/ipc",
     "crates/query-engine",
+    "crates/user-profile",
     "crates/winfs-usn",
 ]
 resolver = "3"

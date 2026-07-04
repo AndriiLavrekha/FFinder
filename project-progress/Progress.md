@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 07 GUI MVP implemented and verified
+last_milestone: Phase 07 GUI MVP pushed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Phase 07 GUI MVP is implemented and locally verified on branch `phase00-01-foundation-usn-scaffold`. The new `crates/ffinder-gui` crate builds `ffinder-gui` with `egui`/`eframe` 0.32.3 and `egui_extras` 0.32.3, selected because they match the workspace Rust 1.85 floor while current 0.35.0 requires Rust 1.92. The GUI is an unprivileged IPC client over the existing named-pipe contract: it negotiates protocol version, loads status/volumes, runs paged searches with cancellation IDs, maps service unavailable/rebuild required/stale/invalid query/permission denied states, and does not bypass service authorization. The eframe shell includes search input, virtualized result table, local name/path sorting, open/open-folder/copy path actions, settings volume surface, diagnostics/status surface, and an explicit local system-wide metadata warning. Current IPC search rows only carry paths, so GUI size/modified/kind columns display `unknown` until a later richer-result contract. Docs added/updated: `docs/19_gui_mvp.md`, `docs/implementation-phases/07-gui-mvp.md`, `docs/07_security_privacy_legal.md`, and `docs/README.md`. Verification passed with focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Next action is commit and push Phase 07, then Phase 08 when requested.
+Phase 07 GUI MVP is implemented, verified, committed, and pushed on branch `phase00-01-foundation-usn-scaffold` as `d9d6c87`. The new `crates/ffinder-gui` crate builds `ffinder-gui` with `egui`/`eframe` 0.32.3 and `egui_extras` 0.32.3, selected because they match the workspace Rust 1.85 floor while current 0.35.0 requires Rust 1.92. The GUI is an unprivileged IPC client over the existing named-pipe contract: it negotiates protocol version, loads status/volumes, runs paged searches with cancellation IDs, maps service unavailable/rebuild required/stale/invalid query/permission denied states, and does not bypass service authorization. The eframe shell includes search input, virtualized result table, local name/path sorting, open/open-folder/copy path actions, settings volume surface, diagnostics/status surface, and an explicit local system-wide metadata warning. Current IPC search rows only carry paths, so GUI size/modified/kind columns display `unknown` until a later richer-result contract. Docs added/updated: `docs/19_gui_mvp.md`, `docs/implementation-phases/07-gui-mvp.md`, `docs/07_security_privacy_legal.md`, and `docs/README.md`. Verification passed with focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Next action is Phase 08 folder indexing fallback when requested.
 
 This session continues Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-backed last-known-good pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads `snapshots/last-known-good` using the same strict `generation=<n>\n` parser as `snapshots/current`, requires the target `generation-<n>` directory to exist, uses the shared safe pointer replacement helper, and reports distinct LKG read/write/replace/parse categories. It remains narrow: no WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, or fsync/durable flush semantics.
 
@@ -78,7 +78,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Commit and push Phase 07 GUI MVP, then proceed to Phase 08 folder indexing fallback when requested.
+Proceed to Phase 08 folder indexing fallback when requested.
 
 ## Remaining Work
 

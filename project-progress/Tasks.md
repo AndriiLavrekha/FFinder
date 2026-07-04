@@ -382,4 +382,4 @@ updated: 2026-07-03
   - [x] Run affected IPC/CLI tests if contracts change.
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
-  - [ ] Commit and push Phase 07.
+  - [x] Commit and push Phase 07 as `d9d6c87`.

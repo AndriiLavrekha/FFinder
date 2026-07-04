@@ -404,4 +404,4 @@ updated: 2026-07-03
   - [x] Run packaging tests.
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
-  - [ ] Commit and push Phase 09 checkpoint.
+  - [x] Commit and push Phase 09 checkpoint as `b7d76ec`.

@@ -14,6 +14,7 @@ updated: 2026-07-02
 - RED evidence: `scripts/test-release-packaging.ps1` failed first because `scripts/package-release.ps1` did not exist.
 - Implemented portable packaging script, release metadata/checksum generation, CI/release workflows, issue templates, release docs, and alpha checklist.
 - Verification passed: `scripts/test-release-packaging.ps1`, `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+- Implementation checkpoint `b7d76ec` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
 ## 2026-07-04 - Phase 08 Folder Fallback Foundation
 

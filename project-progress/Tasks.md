@@ -369,4 +369,4 @@ updated: 2026-07-03
   - [x] Implement injectable Ctrl+C cancellation signal handling for CLI search.
   - [x] Update CLI reference and Phase 06 docs.
   - [x] Verify focused tests and full Rust verification.
-  - [ ] Commit and push.
+  - [x] Commit and push as `fb274c4`.

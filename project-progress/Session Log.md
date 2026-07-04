@@ -693,3 +693,4 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Updated `docs/18_cli_reference.md` and `docs/implementation-phases/06-cli-and-automation.md`.
 - Focused GREEN evidence so far: `ffinder-cli --test automation_cli` passed 13 tests.
 - Final verification: focused `ffinder-cli --test automation_cli` passed 13 tests; focused `ffinder-cli --test scan_cli` passed 7 tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Pushed Phase 06 hardening as `fb274c4`.

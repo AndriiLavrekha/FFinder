@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-03
-last_milestone: Phase 05 daemon live replay orchestration pushed
+updated: 2026-07-04
+last_milestone: Phase 06 CLI and automation implemented and verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -62,6 +62,8 @@ Continuing after pushed checkpoint `a4ef8fd` with Phase 05 journal replay and li
 
 ## Current Session Result
 
+Phase 06 CLI and automation is implemented and verified. Added path-bearing search result rows in `ffinder-query-engine` and `ffinder-ipc`; added IPC protocol coverage for search rows, rebuild request/response, and permission-denied errors; added CLI `status`, `volumes`, `search`, and `rebuild` commands over a testable IPC client abstraction while preserving `scan`; added stable output modes, exit codes, daemon-not-running handling, CSV/path/JSON rendering, timeout cancellation request behavior, fake-service tests, and a Windows named-pipe dev-server smoke test. Added `docs/superpowers/plans/2026-07-04-phase06-cli-and-automation.md` and `docs/18_cli_reference.md`. Verification: focused `ffinder-ipc` and `ffinder-cli` package tests passed; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+
 Implemented, verified, and pushed a pure injectable replay cycle in `crates/core-model` as commit `9162553`. RED evidence: focused `ffinder-core-model phase05_replay_cycle` failed on missing `run_journal_replay_cycle` and `JournalReplayCycleOutcome`. GREEN/final verification: focused `ffinder-core-model phase05_replay_cycle` passed 3 tests; `cargo fmt --all -- --check` exited 0; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 Continued Phase 05 with persisted replay publication in `crates/index-store`, pushed as `847aa56`. Added `SnapshotStore::publish_replayed_current_snapshot_generation`, which decodes the loaded current snapshot segment set, applies a `JournalReplayBatch` through `MutableSnapshotModel`, writes the replayed generation as current, and publishes the replay checkpoint only after the durable generation exists. Up-to-date replay reuses the existing generation path and publishes only the checkpoint. RED evidence: focused `ffinder-index-store phase05_persisted_replay_publishes_generation_before_checkpoint` failed on missing `publish_replayed_current_snapshot_generation`; focused `phase05_persisted_replay_up_to_date_publishes_checkpoint_without_rewriting_generation` failed with `GenerationAlreadyExists` before the no-op branch was restored. GREEN/final verification: focused `ffinder-index-store phase05_persisted_replay` passed 2 tests; full `ffinder-index-store` passed 61 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
@@ -72,11 +74,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Proceed to Phase 06 when requested.
+Proceed to Phase 07 GUI MVP when requested. Phase 06 CLI and automation is implemented and verified locally.
 
 ## Remaining Work
 
-Phase 05 implementation work is complete and pushed as `c02a2d5`. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.
+Phase 06 implementation work is complete. Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.
 
 ## Done
 

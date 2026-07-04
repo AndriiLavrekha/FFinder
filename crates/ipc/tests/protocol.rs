@@ -1,9 +1,10 @@
-use ffinder_core_model::SnapshotGeneration;
+use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, ClientIdentity, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest,
-    IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation, RequestId, ServiceHealth, StatusResponse,
-    VolumeFreshness, VolumeStatus,
+    IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation, RebuildRequest, RequestId, ServiceHealth,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
+use ffinder_query_engine::SearchResultRow;
 
 #[test]
 fn envelope_roundtrips_version_request_id_identity_and_status_request() {
@@ -117,6 +118,67 @@ fn status_response_roundtrips_phase05_volume_freshness() {
             )],
             client_sid: "S-1-5-21-test".to_owned(),
         }),
+    );
+
+    let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded.payload(), response.payload());
+}
+
+#[test]
+fn search_response_roundtrips_rows_with_paths() {
+    let response = IpcEnvelope::response(
+        RequestId::new(9),
+        IpcResponse::Search {
+            generation: SnapshotGeneration::new(43),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/src/report, \"draft\".txt"),
+            ],
+            next_offset: Some(25),
+        },
+    );
+
+    let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded.payload(), response.payload());
+}
+
+#[test]
+fn rebuild_request_and_response_roundtrip() {
+    let request = IpcEnvelope::request(
+        RequestId::new(10),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Rebuild(RebuildRequest {
+            target: "C:\\".to_owned(),
+            force: true,
+        }),
+    );
+
+    let decoded_request = IpcEnvelope::decode(&request.encode()).expect("request decodes");
+
+    assert_eq!(decoded_request.payload(), request.payload());
+
+    let response = IpcEnvelope::response(
+        RequestId::new(10),
+        IpcResponse::RebuildAccepted {
+            target: "C:\\".to_owned(),
+        },
+    );
+
+    let decoded_response = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded_response.payload(), response.payload());
+}
+
+#[test]
+fn permission_denied_error_code_roundtrips() {
+    let response = IpcEnvelope::response(
+        RequestId::new(11),
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "not authorized".to_owned(),
+        },
     );
 
     let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");

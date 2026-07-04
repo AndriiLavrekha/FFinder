@@ -29,6 +29,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `15_release_distribution.md` | GitHub Releases, Windows binary, installer, signing, and source-build distribution plan. |
 | `16_unsafe_code_policy.md` | Rules for unsafe Rust and Windows API boundary crates. |
 | `17_clean_room_policy.md` | Clean-room rules for docs, code, assets, protocols, and examples. |
+| `18_cli_reference.md` | Phase 06 CLI commands, output modes, exit codes, examples, and service-unavailable behavior. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 
 ## Core design assumption

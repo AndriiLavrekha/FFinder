@@ -352,3 +352,13 @@ updated: 2026-07-03
   - [x] Refresh service-visible volume status after persisted dirty-state publication.
   - [x] Add high-change-rate live reader stress tests.
   - [x] Add safe `winfs-usn` journal-read to replay-batch adapter.
+- [x] Start Phase 06 CLI and automation.
+  - [x] Re-read `docs/implementation-phases/06-cli-and-automation.md`.
+  - [x] Add failing tests requiring IPC search responses to carry result paths for CLI path/CSV output.
+  - [x] Implement query-engine and IPC search result rows with paths.
+  - [x] Add protocol roundtrip coverage for search rows.
+  - [x] Generate the Phase 06 execution prompt/plan document.
+  - [x] Add failing CLI tests for `status`, `volumes`, `search`, `rebuild`, output modes, exit codes, and daemon-not-running behavior.
+  - [x] Implement Phase 06 CLI behavior.
+  - [x] Add CLI reference and troubleshooting documentation.
+  - [x] Verify focused tests, full Rust verification, and diff whitespace.

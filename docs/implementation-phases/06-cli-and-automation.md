@@ -1,6 +1,6 @@
 # Phase 06: CLI and Automation
 
-Status: planned execution reference
+Status: implemented Phase 06 CLI contract with service-install hardening deferred
 
 ## Purpose
 
@@ -26,14 +26,14 @@ Turn the CLI into a scriptable automation surface with search, status, volumes, 
 
 ## Deliverables
 
-- `search` command with paging and cancellation.
-- `status` command.
-- `volumes` command.
-- `rebuild` command with explicit confirmation or force flag.
-- Output modes: human, JSON, CSV, and path-only.
-- Stable exit codes.
-- Daemon-not-running behavior with actionable message.
-- CLI integration tests against fake and real service modes.
+- [x] `search` command with paging and cancellation.
+- [x] `status` command.
+- [x] `volumes` command.
+- [x] `rebuild` command with explicit confirmation or force flag.
+- [x] Output modes: human, JSON, CSV, and path-only.
+- [x] Stable exit codes.
+- [x] Daemon-not-running behavior with actionable message.
+- [x] CLI integration tests against fake and real service modes.
 
 ## Implementation Tasks
 
@@ -76,9 +76,11 @@ Turn the CLI into a scriptable automation surface with search, status, volumes, 
 
 ## Documentation Updates
 
-- Add CLI reference with commands, flags, outputs, and exit codes.
-- Add examples that use synthetic or original paths.
-- Update troubleshooting docs for service unavailable and rebuild-required states.
+- [x] Add CLI reference with commands, flags, outputs, and exit codes.
+- [x] Add examples that use synthetic or original paths.
+- [x] Update troubleshooting docs for service unavailable and rebuild-required states.
+
+Current reference: [`../18_cli_reference.md`](../18_cli_reference.md).
 
 ## Acceptance Criteria
 

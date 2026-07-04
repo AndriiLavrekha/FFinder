@@ -5,7 +5,7 @@ use ffinder_ipc::{
     PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
     ServiceState, StatusResponse, VolumeStatus,
 };
-use ffinder_query_engine::SearchDocument;
+use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
 #[cfg(windows)]
 use std::io::Write;
@@ -160,7 +160,7 @@ fn named_pipe_transport_roundtrips_search_request() {
         response,
         IpcResponse::Search {
             generation: SnapshotGeneration::new(19),
-            item_ids: vec![ItemId::new(1)],
+            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
             next_offset: None,
         }
     );

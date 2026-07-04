@@ -1,0 +1,67 @@
+# CLI Reference
+
+Status: Phase 06 implemented contract
+
+The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. The Phase 06 commands use the service IPC boundary and are intended for automation, diagnostics, and install smoke tests.
+
+## Commands
+
+```powershell
+ffinder status [--output human|json|csv]
+ffinder volumes [--output human|json|csv]
+ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
+ffinder rebuild <target> --force [--output human|json|csv]
+ffinder scan <drive-root>
+```
+
+## Output Modes
+
+- `human`: key/value lines for terminals and simple scripts.
+- `json`: one JSON object followed by a newline. Field names are stable for Phase 06.
+- `csv`: header row plus RFC-style escaped fields. Values containing commas, quotes, carriage returns, or newlines are quoted and quotes are doubled.
+- `paths`: search-only path output, one result path per line.
+
+## Exit Codes
+
+| Code | Name | Meaning |
+|---:|---|---|
+| 0 | success | Command completed successfully. |
+| 1 | internal_error | Unexpected local or protocol error. |
+| 2 | usage | Invalid command, missing argument, unsupported output mode, or missing `--force` for rebuild. |
+| 3 | service_unavailable | The service IPC endpoint is unavailable or unsupported on the current platform. |
+| 4 | invalid_query | Query syntax, page limit, or request-size error reported by the service. |
+| 5 | no_results | Search completed successfully but returned no rows. |
+| 6 | permission_denied | Service rejected the request as unauthorized or not explicitly confirmed. |
+| 7 | cancelled | Search was cancelled or the cancellation request failed. |
+
+## Examples
+
+```powershell
+ffinder status --output json
+ffinder volumes --output csv
+ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
+ffinder search "name:report" --output json
+ffinder rebuild C:\ --force --output json
+```
+
+## Service Unavailable
+
+When the service is not running, the CLI exits with code `3` and prints an actionable error:
+
+```text
+status=error
+code=service_unavailable
+message=service unavailable: ...; start the FFinder service and retry
+```
+
+This is the expected daemon-not-running behavior for scripts. A script should not parse local Windows pipe errors directly; use the stable exit code and `code=` or JSON `code` field.
+
+## Rebuild Confirmation
+
+`rebuild` requires `--force` before the CLI contacts the service. The command is intended for explicit operator action because rebuilds can be expensive and may discard stale index state. The service still makes the final authorization decision.
+
+## Current Limitations
+
+- Real indexing service installation is not part of Phase 06.
+- `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
+- `--timeout-ms` creates a cancellation-aware request and sends a cancellation request on client timeout; production asynchronous cancellation policy can be hardened in later service-host work.

@@ -668,3 +668,16 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`.
 - GREEN/final verification passed: focused `ffinder-daemon` passed 5 tests; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 - Phase 05 daemon checkpoint is pushed. Optional elevated/manual NTFS smoke remains outside this non-elevated controller shell.
+## 2026-07-04 - Phase 06 CLI and automation kickoff
+
+- Started Phase 06 from `docs/implementation-phases/06-cli-and-automation.md`.
+- Decision: search output modes need service-provided paths, so the first slice extends the Phase 03/04 search result contract from item IDs to result rows carrying `ItemId` plus path.
+- RED evidence from the previous checkpoint: focused `ffinder-query-engine evaluator` and `ffinder-ipc service_core_runs_search_against_phase03_query_engine` failed on missing `SearchResultRow`/`rows`.
+- Current focused GREEN evidence: `ffinder-query-engine evaluator` passed 4 tests and `ffinder-ipc service_core_runs_search_against_phase03_query_engine` passed 1 test after adding result rows.
+- Added IPC protocol roundtrip coverage for search rows, rebuild request/response, and permission-denied error code.
+- Added `docs/superpowers/plans/2026-07-04-phase06-cli-and-automation.md`.
+- Added `crates/ffinder-cli/tests/automation_cli.rs` with fake-service coverage and a Windows named-pipe dev-server smoke test.
+- Implemented CLI `status`, `volumes`, `search`, and `rebuild`; stable exit codes; human/JSON/CSV/path output; service-unavailable mapping; rebuild `--force`; and timeout-triggered cancellation request behavior.
+- Added `docs/18_cli_reference.md` and linked it from `docs/README.md`.
+- Verification: focused `ffinder-ipc` passed; focused `ffinder-cli` passed with 12 automation tests and 7 scan tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
+- Deferred to later phases: production service installation/SCM hosting, installer smoke tests, and hardened asynchronous Ctrl+C cancellation policy.

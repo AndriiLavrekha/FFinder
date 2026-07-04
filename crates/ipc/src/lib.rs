@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, evaluate_query, parse_query,
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow, evaluate_query,
+    parse_query,
 };
 
 pub const CURRENT_PROTOCOL_VERSION: u8 = 1;
@@ -168,6 +169,7 @@ pub enum IpcRequest {
     Status,
     Search(SearchRequest),
     Cancel(CancelRequest),
+    Rebuild(RebuildRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,6 +191,12 @@ pub struct CancelRequest {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RebuildRequest {
+    pub target: String,
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IpcResponse {
     Negotiated {
         version: u8,
@@ -196,8 +204,11 @@ pub enum IpcResponse {
     Status(StatusResponse),
     Search {
         generation: SnapshotGeneration,
-        item_ids: Vec<ItemId>,
+        rows: Vec<SearchResultRow>,
         next_offset: Option<usize>,
+    },
+    RebuildAccepted {
+        target: String,
     },
     Cancelled,
     Error {
@@ -280,6 +291,7 @@ pub enum IpcErrorCode {
     InvalidQuery,
     SearchCancelled,
     CancellationNotFound,
+    PermissionDenied,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -442,6 +454,7 @@ impl ServiceCore {
             }),
             IpcRequest::Search(request) => self.handle_search(request),
             IpcRequest::Cancel(request) => self.handle_cancel(request),
+            IpcRequest::Rebuild(request) => self.handle_rebuild(request),
         }
     }
 
@@ -486,7 +499,7 @@ impl ServiceCore {
         ) {
             Ok(page) => IpcResponse::Search {
                 generation: page.generation(),
-                item_ids: page.item_ids().to_vec(),
+                rows: page.rows().to_vec(),
                 next_offset: page.next_offset(),
             },
             Err(_) => IpcResponse::Error {
@@ -508,6 +521,19 @@ impl ServiceCore {
                 code: IpcErrorCode::CancellationNotFound,
                 message: "cancellation id is not registered".to_owned(),
             }
+        }
+    }
+
+    fn handle_rebuild(&self, request: RebuildRequest) -> IpcResponse {
+        if !request.force {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "rebuild requires explicit force confirmation".to_owned(),
+            };
+        }
+
+        IpcResponse::RebuildAccepted {
+            target: request.target,
         }
     }
 }
@@ -541,6 +567,11 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(4);
             write_string(output, &request.cancellation_id);
         }
+        IpcPayload::Request(IpcRequest::Rebuild(request)) => {
+            output.push(5);
+            write_string(output, &request.target);
+            output.push(u8::from(request.force));
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -555,14 +586,15 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
         }
         IpcPayload::Response(IpcResponse::Search {
             generation,
-            item_ids,
+            rows,
             next_offset,
         }) => {
             output.push(103);
             write_u64(output, generation.get());
-            write_u64(output, item_ids.len() as u64);
-            for item_id in item_ids {
-                write_u64(output, item_id.get());
+            write_u64(output, rows.len() as u64);
+            for row in rows {
+                write_u64(output, row.item_id().get());
+                write_string(output, row.path());
             }
             match next_offset {
                 Some(offset) => {
@@ -577,6 +609,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(105);
             output.push(encode_error_code(*code));
             write_string(output, message);
+        }
+        IpcPayload::Response(IpcResponse::RebuildAccepted { target }) => {
+            output.push(106);
+            write_string(output, target);
         }
     }
 }
@@ -599,6 +635,10 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         4 => Ok(IpcPayload::Request(IpcRequest::Cancel(CancelRequest {
             cancellation_id: cursor.read_string()?,
         }))),
+        5 => Ok(IpcPayload::Request(IpcRequest::Rebuild(RebuildRequest {
+            target: cursor.read_string()?,
+            force: decode_bool(cursor.read_u8()?)?,
+        }))),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -611,10 +651,13 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         }))),
         103 => {
             let generation = SnapshotGeneration::new(cursor.read_u64()?);
-            let item_count = cursor.read_u64()? as usize;
-            let mut item_ids = Vec::with_capacity(item_count);
-            for _ in 0..item_count {
-                item_ids.push(ItemId::new(cursor.read_u64()?));
+            let row_count = cursor.read_u64()? as usize;
+            let mut rows = Vec::with_capacity(row_count);
+            for _ in 0..row_count {
+                rows.push(SearchResultRow::new(
+                    ItemId::new(cursor.read_u64()?),
+                    cursor.read_string()?,
+                ));
             }
             let next_offset = match cursor.read_u8()? {
                 0 => None,
@@ -623,7 +666,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             };
             Ok(IpcPayload::Response(IpcResponse::Search {
                 generation,
-                item_ids,
+                rows,
                 next_offset,
             }))
         }
@@ -632,7 +675,18 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             code: decode_error_code(cursor.read_u8()?)?,
             message: cursor.read_string()?,
         })),
+        106 => Ok(IpcPayload::Response(IpcResponse::RebuildAccepted {
+            target: cursor.read_string()?,
+        })),
         _ => Err(malformed("unknown IPC payload tag")),
+    }
+}
+
+fn decode_bool(value: u8) -> Result<bool, IpcError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(malformed("invalid boolean tag")),
     }
 }
 
@@ -811,6 +865,7 @@ fn encode_error_code(value: IpcErrorCode) -> u8 {
         IpcErrorCode::InvalidQuery => 5,
         IpcErrorCode::SearchCancelled => 6,
         IpcErrorCode::CancellationNotFound => 7,
+        IpcErrorCode::PermissionDenied => 8,
     }
 }
 
@@ -823,6 +878,7 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
         5 => Ok(IpcErrorCode::InvalidQuery),
         6 => Ok(IpcErrorCode::SearchCancelled),
         7 => Ok(IpcErrorCode::CancellationNotFound),
+        8 => Ok(IpcErrorCode::PermissionDenied),
         _ => Err(malformed("unknown IPC error code")),
     }
 }

@@ -1,10 +1,11 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, SearchRequest,
-    ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse, VolumeFreshness,
-    VolumeStatus,
+    CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, RebuildRequest,
+    SearchRequest, ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse,
+    VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
+use ffinder_query_engine::SearchResultRow;
 
 #[test]
 fn service_core_reports_status_with_identity_and_generation() {
@@ -102,7 +103,7 @@ fn service_core_runs_search_against_phase03_query_engine() {
         response,
         IpcResponse::Search {
             generation: SnapshotGeneration::new(5),
-            item_ids: vec![ItemId::new(1)],
+            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
             next_offset: None,
         }
     );
@@ -186,4 +187,47 @@ fn service_core_cancellation_contract_is_explicit() {
         missing.error_code(),
         Some(IpcErrorCode::CancellationNotFound)
     );
+}
+
+#[test]
+fn service_core_accepts_explicit_forced_rebuild_request() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Rebuild(RebuildRequest {
+            target: "C:\\".to_owned(),
+            force: true,
+        }),
+    );
+
+    assert_eq!(
+        response,
+        IpcResponse::RebuildAccepted {
+            target: "C:\\".to_owned()
+        }
+    );
+}
+
+#[test]
+fn service_core_rejects_rebuild_without_force() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Rebuild(RebuildRequest {
+            target: "C:\\".to_owned(),
+            force: false,
+        }),
+    );
+
+    assert_eq!(response.error_code(), Some(IpcErrorCode::PermissionDenied));
 }

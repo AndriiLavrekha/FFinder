@@ -7,6 +7,8 @@ name = "ffinder-cli"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "ffinder-ipc",
+ "ffinder-query-engine",
  "ffinder-winfs-usn",
 ]
 

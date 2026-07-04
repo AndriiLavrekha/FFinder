@@ -538,6 +538,7 @@ fn prefixed_negation_token(token: &LexToken) -> Option<LexToken> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchDocument {
     item_id: ItemId,
+    path: String,
     normalized_path: String,
     normalized_name: String,
     extension: String,
@@ -557,13 +558,15 @@ impl SearchDocument {
         modified_yyyymmdd: u32,
     ) -> Self {
         let normalized_name = normalize_text(name.as_ref());
+        let path = path.as_ref().to_owned();
         let extension = normalized_name
             .rsplit_once('.')
             .map(|(_, ext)| ext.to_owned())
             .unwrap_or_default();
         Self {
             item_id,
-            normalized_path: normalize_path(path.as_ref()),
+            normalized_path: normalize_path(&path),
+            path,
             normalized_name,
             extension,
             kind,
@@ -575,6 +578,11 @@ impl SearchDocument {
     #[must_use]
     pub const fn item_id(&self) -> ItemId {
         self.item_id
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
     }
 }
 
@@ -628,9 +636,35 @@ impl PageRequest {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SearchResultRow {
+    item_id: ItemId,
+    path: String,
+}
+
+impl SearchResultRow {
+    #[must_use]
+    pub fn new(item_id: ItemId, path: impl Into<String>) -> Self {
+        Self {
+            item_id,
+            path: path.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn item_id(&self) -> ItemId {
+        self.item_id
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchResultPage {
     generation: SnapshotGeneration,
-    item_ids: Vec<ItemId>,
+    rows: Vec<SearchResultRow>,
     next_offset: Option<usize>,
 }
 
@@ -638,12 +672,12 @@ impl SearchResultPage {
     #[must_use]
     pub const fn new(
         generation: SnapshotGeneration,
-        item_ids: Vec<ItemId>,
+        rows: Vec<SearchResultRow>,
         next_offset: Option<usize>,
     ) -> Self {
         Self {
             generation,
-            item_ids,
+            rows,
             next_offset,
         }
     }
@@ -654,8 +688,13 @@ impl SearchResultPage {
     }
 
     #[must_use]
-    pub fn item_ids(&self) -> &[ItemId] {
-        &self.item_ids
+    pub fn rows(&self) -> &[SearchResultRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn item_ids(&self) -> Vec<ItemId> {
+        self.rows.iter().map(SearchResultRow::item_id).collect()
     }
 
     #[must_use]
@@ -749,20 +788,19 @@ pub fn evaluate_query(
     ordered = retained;
 
     let end = page.offset.saturating_add(page.limit).min(ordered.len());
-    let item_ids = if page.offset >= ordered.len() {
+    let rows = if page.offset >= ordered.len() {
         Vec::new()
     } else {
         ordered[page.offset..end]
             .iter()
-            .map(|index| engine.documents[*index].item_id())
+            .map(|index| {
+                let document = &engine.documents[*index];
+                SearchResultRow::new(document.item_id(), document.path())
+            })
             .collect()
     };
     let next_offset = (end < ordered.len()).then_some(end);
-    Ok(SearchResultPage::new(
-        engine.generation,
-        item_ids,
-        next_offset,
-    ))
+    Ok(SearchResultPage::new(engine.generation, rows, next_offset))
 }
 
 fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) -> BTreeSet<usize> {
@@ -862,7 +900,7 @@ pub fn benchmark_synthetic_corpus(size: &str) -> Option<QueryBenchmarkReport> {
         corpus: size.to_owned(),
         documents: engine.documents.len(),
         sample_query: "file ext:txt type:file".to_owned(),
-        matched_documents: page.item_ids.len(),
+        matched_documents: page.rows.len(),
     })
 }
 

@@ -1,6 +1,6 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage,
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage, SearchResultRow,
     benchmark_synthetic_corpus, evaluate_query, parse_query,
 };
 
@@ -47,7 +47,11 @@ fn evaluator_matches_literals_fields_negation_and_paging() {
 
     assert_eq!(
         page,
-        SearchResultPage::new(SnapshotGeneration::new(7), vec![ItemId::new(1)], None)
+        SearchResultPage::new(
+            SnapshotGeneration::new(7),
+            vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
+            None
+        )
     );
 }
 
@@ -124,14 +128,29 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
 
     assert_eq!(
         first,
-        SearchResultPage::new(SnapshotGeneration::new(9), vec![ItemId::new(1)], Some(1))
+        SearchResultPage::new(
+            SnapshotGeneration::new(9),
+            vec![SearchResultRow::new(
+                ItemId::new(1),
+                "C:/src/archive/report.txt"
+            )],
+            Some(1)
+        )
     );
     assert_eq!(first.generation(), SnapshotGeneration::new(9));
-    assert_eq!(first.item_ids(), &[ItemId::new(1)]);
+    assert_eq!(first.item_ids(), vec![ItemId::new(1)]);
+    assert_eq!(first.rows()[0].path(), "C:/src/archive/report.txt");
     assert_eq!(first.next_offset(), Some(1));
     assert_eq!(
         second,
-        SearchResultPage::new(SnapshotGeneration::new(9), vec![ItemId::new(2)], None)
+        SearchResultPage::new(
+            SnapshotGeneration::new(9),
+            vec![SearchResultRow::new(
+                ItemId::new(2),
+                "C:/src/archive/notes.txt"
+            )],
+            None
+        )
     );
 }
 

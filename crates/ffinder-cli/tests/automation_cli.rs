@@ -1,0 +1,326 @@
+use ffinder_cli::{
+    CliError, CliIpcClient, CliServiceError, EXIT_CANCELLED, EXIT_INVALID_QUERY, EXIT_NO_RESULTS,
+    EXIT_PERMISSION_DENIED, EXIT_SERVICE_UNAVAILABLE, EXIT_USAGE, RealIpcClient, ScanSnapshot,
+    run_with_ipc,
+};
+use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_ipc::{
+    CancelRequest, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, RebuildRequest, SearchRequest,
+    ServiceCore, ServiceHealth, ServiceState, StatusResponse, VolumeFreshness, VolumeStatus,
+};
+use ffinder_query_engine::SearchResultRow;
+use ffinder_winfs_usn::DriveRoot;
+
+#[derive(Default)]
+struct FakeClient {
+    responses: Vec<Result<IpcResponse, CliServiceError>>,
+    requests: Vec<IpcRequest>,
+}
+
+impl FakeClient {
+    fn new(responses: Vec<Result<IpcResponse, CliServiceError>>) -> Self {
+        Self {
+            responses: responses.into_iter().rev().collect(),
+            requests: Vec::new(),
+        }
+    }
+}
+
+impl CliIpcClient for FakeClient {
+    fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError> {
+        self.requests.push(request);
+        self.responses
+            .pop()
+            .expect("fake response must be provided for request")
+    }
+}
+
+fn unused_scan(_: &DriveRoot) -> Result<ScanSnapshot, CliError> {
+    panic!("scan should not run for IPC command")
+}
+
+#[test]
+fn status_human_output_uses_service_status() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Status(StatusResponse {
+        health: ServiceHealth::Ready,
+        generation: Some(SnapshotGeneration::new(42)),
+        volumes: vec!["C:\\".to_owned()],
+        volume_statuses: vec![VolumeStatus::fresh("C:\\")],
+        client_sid: "S-1-5-21-test".to_owned(),
+    }))]);
+
+    let outcome = run_with_ipc(["ffinder", "status"], unused_scan, &mut client);
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(client.requests, vec![IpcRequest::Status]);
+    assert!(outcome.stderr.is_empty());
+    assert!(outcome.stdout.contains("status=ok\n"));
+    assert!(outcome.stdout.contains("command=status\n"));
+    assert!(outcome.stdout.contains("health=ready\n"));
+    assert!(outcome.stdout.contains("generation=42\n"));
+    assert!(outcome.stdout.contains("volumes=1\n"));
+}
+
+#[test]
+fn status_json_output_is_valid_and_stable() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Status(StatusResponse {
+        health: ServiceHealth::RebuildRequired,
+        generation: None,
+        volumes: vec!["C:\\".to_owned()],
+        volume_statuses: vec![VolumeStatus::dirty(
+            "C:\\",
+            VolumeFreshness::RebuildRequired,
+            "journal-mismatch",
+        )],
+        client_sid: "S-1-5-21-test".to_owned(),
+    }))]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "status", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            "{\"status\":\"ok\",\"command\":\"status\",\"health\":\"rebuild_required\",",
+            "\"generation\":null,\"volumes\":[\"C:\\\\\"],",
+            "\"volume_statuses\":[{\"root\":\"C:\\\\\",\"freshness\":\"rebuild_required\",",
+            "\"dirty_reason\":\"journal-mismatch\"}],\"client_sid\":\"S-1-5-21-test\"}\n"
+        )
+    );
+}
+
+#[test]
+fn volumes_csv_output_escapes_delimiters_quotes_and_newlines() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Status(StatusResponse {
+        health: ServiceHealth::Ready,
+        generation: Some(SnapshotGeneration::new(1)),
+        volumes: vec!["C:\\".to_owned()],
+        volume_statuses: vec![VolumeStatus::dirty(
+            "C:\\",
+            VolumeFreshness::Dirty,
+            "needs \"operator\", review\nsoon",
+        )],
+        client_sid: "S-1-5-21-test".to_owned(),
+    }))]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "volumes", "--output", "csv"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        outcome.stdout,
+        "root,freshness,dirty_reason\nC:\\,dirty,\"needs \"\"operator\"\", review\nsoon\"\n"
+    );
+}
+
+#[test]
+fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Search {
+        generation: SnapshotGeneration::new(5),
+        rows: vec![
+            SearchResultRow::new(ItemId::new(1), "C:/src/main.rs"),
+            SearchResultRow::new(ItemId::new(2), "C:/src/lib.rs"),
+        ],
+        next_offset: Some(20),
+    })]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "search",
+            "src ext:rs",
+            "--limit",
+            "20",
+            "--offset",
+            "10",
+            "--output",
+            "paths",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(outcome.stdout, "C:/src/main.rs\nC:/src/lib.rs\n");
+    assert_eq!(
+        client.requests,
+        vec![IpcRequest::Search(SearchRequest {
+            query: "src ext:rs".to_owned(),
+            page: PageSpec {
+                offset: 10,
+                limit: 20,
+            },
+            cancellation_id: None,
+        })]
+    );
+}
+
+#[test]
+fn search_no_results_uses_stable_exit_code() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Search {
+        generation: SnapshotGeneration::new(5),
+        rows: vec![],
+        next_offset: None,
+    })]);
+
+    let outcome = run_with_ipc(["ffinder", "search", "missing"], unused_scan, &mut client);
+
+    assert_eq!(outcome.exit_code, EXIT_NO_RESULTS);
+    assert!(outcome.stdout.is_empty());
+    assert!(outcome.stderr.contains("status=no_results\n"));
+}
+
+#[test]
+fn invalid_query_maps_to_stable_exit_code_and_json_error() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Error {
+        code: IpcErrorCode::InvalidQuery,
+        message: "invalid query: InvalidNumber".to_owned(),
+    })]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "size:abc", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, EXIT_INVALID_QUERY);
+    assert_eq!(
+        outcome.stderr,
+        "{\"status\":\"error\",\"code\":\"invalid_query\",\"message\":\"invalid query: InvalidNumber\"}\n"
+    );
+}
+
+#[test]
+fn rebuild_requires_force_before_contacting_service() {
+    let mut client = FakeClient::default();
+
+    let outcome = run_with_ipc(["ffinder", "rebuild", "C:\\"], unused_scan, &mut client);
+
+    assert_eq!(outcome.exit_code, EXIT_USAGE);
+    assert!(client.requests.is_empty());
+    assert!(outcome.stderr.contains("rebuild requires --force"));
+}
+
+#[test]
+fn rebuild_force_sends_service_request_and_reports_acceptance() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::RebuildAccepted {
+        target: "C:\\".to_owned(),
+    })]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "rebuild", "C:\\", "--force"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout.contains("status=ok\n"));
+    assert!(outcome.stdout.contains("command=rebuild\n"));
+    assert!(outcome.stdout.contains("target=C:\\\n"));
+    assert_eq!(
+        client.requests,
+        vec![IpcRequest::Rebuild(RebuildRequest {
+            target: "C:\\".to_owned(),
+            force: true,
+        })]
+    );
+}
+
+#[test]
+fn service_unavailable_has_actionable_stable_error() {
+    let mut client = FakeClient::new(vec![Err(CliServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+
+    let outcome = run_with_ipc(["ffinder", "status"], unused_scan, &mut client);
+
+    assert_eq!(outcome.exit_code, EXIT_SERVICE_UNAVAILABLE);
+    assert!(outcome.stdout.is_empty());
+    assert!(outcome.stderr.contains("status=error\n"));
+    assert!(outcome.stderr.contains("service unavailable"));
+    assert!(outcome.stderr.contains("start the FFinder service"));
+}
+
+#[test]
+fn timeout_search_sends_cancel_request_with_cancellation_id() {
+    let mut client = FakeClient::new(vec![
+        Err(CliServiceError::timed_out("cli-search-1")),
+        Ok(IpcResponse::Cancelled),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "src", "--timeout-ms", "1"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, EXIT_CANCELLED);
+    assert_eq!(
+        client.requests,
+        vec![
+            IpcRequest::Search(SearchRequest {
+                query: "src".to_owned(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 50,
+                },
+                cancellation_id: Some("cli-search-1".to_owned()),
+            }),
+            IpcRequest::Cancel(CancelRequest {
+                cancellation_id: "cli-search-1".to_owned(),
+            }),
+        ]
+    );
+}
+
+#[test]
+fn permission_denied_maps_to_stable_exit_code() {
+    let mut client = FakeClient::new(vec![Ok(IpcResponse::Error {
+        code: IpcErrorCode::PermissionDenied,
+        message: "not authorized".to_owned(),
+    })]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "rebuild", "C:\\", "--force"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, EXIT_PERMISSION_DENIED);
+    assert!(outcome.stderr.contains("message=not authorized\n"));
+}
+
+#[cfg(windows)]
+#[test]
+fn status_command_can_use_real_named_pipe_dev_server() {
+    use ffinder_ipc::{NamedPipeDevServer, NamedPipeName};
+
+    let pipe = NamedPipeName::new(format!("ffinder-cli-test-{}", std::process::id()))
+        .expect("pipe name is valid");
+    let server_pipe = pipe.clone();
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(77),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_request_count(&server_pipe, &service, 1)
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let mut client = RealIpcClient::with_pipe_name(pipe);
+    let outcome = run_with_ipc(["ffinder", "status"], unused_scan, &mut client);
+
+    assert_eq!(server.join().expect("server thread joins").unwrap(), 1);
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stdout.contains("generation=77\n"));
+}

@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-04
-last_milestone: Phase 07 GUI MVP pushed
+last_milestone: Phase 08 folder fallback foundation verified locally
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,9 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Phase 07 GUI MVP is implemented, verified, committed, and pushed on branch `phase00-01-foundation-usn-scaffold` as `d9d6c87`. The new `crates/ffinder-gui` crate builds `ffinder-gui` with `egui`/`eframe` 0.32.3 and `egui_extras` 0.32.3, selected because they match the workspace Rust 1.85 floor while current 0.35.0 requires Rust 1.92. The GUI is an unprivileged IPC client over the existing named-pipe contract: it negotiates protocol version, loads status/volumes, runs paged searches with cancellation IDs, maps service unavailable/rebuild required/stale/invalid query/permission denied states, and does not bypass service authorization. The eframe shell includes search input, virtualized result table, local name/path sorting, open/open-folder/copy path actions, settings volume surface, diagnostics/status surface, and an explicit local system-wide metadata warning. Current IPC search rows only carry paths, so GUI size/modified/kind columns display `unknown` until a later richer-result contract. Docs added/updated: `docs/19_gui_mvp.md`, `docs/implementation-phases/07-gui-mvp.md`, `docs/07_security_privacy_legal.md`, and `docs/README.md`. Verification passed with focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Next action is Phase 08 folder indexing fallback when requested.
+Phase 08 folder indexing fallback foundation is implemented and locally verified, pending commit/push. Added `crates/folder-index` with project-owned folder root ids/config, include/exclude rule validation, cancellable recursive scanning, offline/stale/fresh scan reporting, entry limits, and source-tagged `SearchDocument` rows. Search result rows now preserve `SearchResultSource` through `ffinder-query-engine` and the IPC search response codec. IPC now exposes `FolderRoots`, `FolderRootStatus`, and `FolderRootFreshness`; CLI adds `ffinder folders`; GUI settings/diagnostics show folder root state and search results include source identity. Docs added/updated: `docs/20_folder_indexing_fallback.md`, `docs/18_cli_reference.md`, `docs/19_gui_mvp.md`, `docs/implementation-phases/08-folder-indexing-fallback.md`, and `docs/README.md`. Fresh verification passed with focused GUI/folder/IPC/CLI/query tests, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Remaining Phase 08 production work includes watcher hosting, persistent root mutation/config, reconciliation, network-share manual checks, and root rebuild workflows.
+
+Phase 07 GUI MVP is implemented, verified, committed, and pushed on branch `phase00-01-foundation-usn-scaffold` as `d9d6c87`. The new `crates/ffinder-gui` crate builds `ffinder-gui` with `egui`/`eframe` 0.32.3 and `egui_extras` 0.32.3, selected because they match the workspace Rust 1.85 floor while current 0.35.0 requires Rust 1.92. The GUI is an unprivileged IPC client over the existing named-pipe contract: it negotiates protocol version, loads status/volumes, runs paged searches with cancellation IDs, maps service unavailable/rebuild required/stale/invalid query/permission denied states, and does not bypass service authorization. The eframe shell includes search input, virtualized result table, local name/path sorting, open/open-folder/copy path actions, settings volume surface, diagnostics/status surface, and an explicit local system-wide metadata warning. Current IPC search rows only carry paths, so GUI size/modified/kind columns display `unknown` until a later richer-result contract. Docs added/updated: `docs/19_gui_mvp.md`, `docs/implementation-phases/07-gui-mvp.md`, `docs/07_security_privacy_legal.md`, and `docs/README.md`. Verification passed with focused GUI tests, GUI clippy, GUI package tests, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
 
 This session continues Phase 02 after pushed checkpoint `dfc724a` with a narrow filesystem-backed last-known-good pointer boundary in `crates/index-store`. `SnapshotStore` now publishes and reads `snapshots/last-known-good` using the same strict `generation=<n>\n` parser as `snapshots/current`, requires the target `generation-<n>` directory to exist, uses the shared safe pointer replacement helper, and reports distinct LKG read/write/replace/parse categories. It remains narrow: no WAL/checkpoint files, mutable replay, automatic fallback policy, daemon/service, live replay, GUI, extra Windows API coupling, serde, third-party dependencies, LKG segment validation, or fsync/durable flush semantics.
 
@@ -60,9 +62,11 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
-Continuing after pushed Phase 06 checkpoint `fb274c4` and progress checkpoint `7130bb3` with Phase 07 GUI MVP. Source of truth is `docs/implementation-phases/07-gui-mvp.md`. Initial scope is a modest `egui`/`eframe` GUI crate that remains an unprivileged IPC client: testable state/view-model first, fake IPC coverage for status/search/error/rebuild-required/service-unavailable/cancellation behavior, then an eframe shell and named-pipe adapter using existing Phase 06 IPC contracts. Out of scope: content indexing, shell integration, installer behavior, folder fallback, and enterprise ACL-aware mode.
+Continuing after pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `64a8a0e` with Phase 08 folder indexing fallback. Source of truth is `docs/implementation-phases/08-folder-indexing-fallback.md`. Initial bounded scope is an end-to-end foundation slice: folder root config/rule/scanner model, cancellable recursive scan over configured roots, source-aware search rows, IPC status exposure for folder roots, and CLI/GUI state surfaces for listing root state. Defer watcher production integration, network-share manual checks, persistent service installation, shell integration, content indexing, and ACL-aware enterprise behavior unless this slice naturally exposes a smaller testable boundary.
 
 ## Current Session Result
+
+Phase 08 folder fallback foundation is implemented and locally verified. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
 Phase 07 GUI MVP is implemented and locally verified. Added `crates/ffinder-gui` with an `egui`/`eframe` binary and a toolkit-independent GUI state/view-model boundary. The GUI remains an unprivileged IPC client over the existing Phase 06 named-pipe contracts, with fake-IPC tests for status loading, service unavailable, rebuild required, stale/dirty freshness, search rows, invalid query, permission denied, cancellation, sorting, and the system-wide metadata warning. The app shell includes search input, paged/virtualized result table, local name/path sorting, open/open-folder/copy actions, settings volume surface, diagnostics/status surface, and explicit metadata warning. Added `docs/19_gui_mvp.md`, updated Phase 07 docs, docs index, and security guidance. Verification passed: focused GUI red/green tests, `rtk cargo clippy -p ffinder-gui --all-targets -- -D warnings`, `rtk cargo test -p ffinder-gui`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
 
@@ -78,11 +82,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Proceed to Phase 08 folder indexing fallback when requested.
+Commit and push the verified Phase 08 folder fallback foundation checkpoint, then record the commit hash in progress notes.
 
 ## Remaining Work
 
-Phase 07 GUI MVP is implemented and verified. Deferred to later phases: richer search result metadata over IPC, persistent first-run warning/settings storage, production service installation/SCM hosting, installer smoke tests, folder fallback, shell integration, and enterprise ACL-aware mode.
+Phase 08 folder fallback foundation is locally verified. Remaining work for this checkpoint: commit and push, then update the progress checkpoint with the hash. Deferred unless explicitly pulled in: production watcher hosting, persistent folder root add/remove/config storage, root rebuild workflows, scan-to-service reconciliation, network-share manual checks, persistent service installation, shell integration, content indexing, and ACL-aware enterprise mode.
 
 ## Done
 

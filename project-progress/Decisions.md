@@ -52,3 +52,7 @@ Add filesystem writes only at `ffinder-index-store::SnapshotStore`. A publish va
 ## 2026-07-02: Current Snapshot Pointer File Boundary
 
 Store the current snapshot generation pointer at `snapshots/current` as project-owned text with exact format `generation=<n>\n`. Publishing requires the target `generation-<n>` directory to exist and writes a same-directory temp pointer before replacing `current`. Strict parsing rejects missing prefix, empty value, invalid or zero generation values, missing final newline, and trailing content. WAL/checkpoint files, recovery loading beyond reading the pointer value, platform-specific atomic replace APIs, and fsync/durable flush semantics remain deferred.
+
+## 2026-07-04: Phase 08 Folder Fallback Foundation Boundary
+
+Represent search result provenance explicitly with `SearchResultSource` values (`unknown`, `volume`, `folder_root`) and expose configured folder roots through IPC status-style listing before adding persistent root mutation commands. The first folder fallback scanner is a project-owned recursive scan boundary with validated rules, cancellation checks, offline/stale state reporting, and source-tagged documents. Watcher hosting, root add/remove persistence, reconciliation with the live service index, network-share manual checks, and root rebuild workflows remain deferred.

@@ -11,6 +11,7 @@ Before service-backed commands run, the CLI negotiates the IPC protocol version 
 ```powershell
 ffinder status [--output human|json|csv]
 ffinder volumes [--output human|json|csv]
+ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder scan <drive-root>
@@ -41,6 +42,7 @@ ffinder scan <drive-root>
 ```powershell
 ffinder status --output json
 ffinder volumes --output csv
+ffinder folders --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
@@ -69,5 +71,6 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
+- Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

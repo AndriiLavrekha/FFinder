@@ -1,10 +1,10 @@
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, ClientIdentity, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest,
-    IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation, RebuildRequest, RequestId, ServiceHealth,
-    StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, ClientIdentity, FolderRootFreshness, FolderRootStatus, IpcEnvelope,
+    IpcErrorCode, IpcPayload, IpcRequest, IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation,
+    RebuildRequest, RequestId, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::SearchResultRow;
+use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 
 #[test]
 fn envelope_roundtrips_version_request_id_identity_and_status_request() {
@@ -145,6 +145,33 @@ fn search_response_roundtrips_rows_with_paths() {
 }
 
 #[test]
+fn search_response_roundtrips_result_source_identity() {
+    let response = IpcEnvelope::response(
+        RequestId::new(12),
+        IpcResponse::Search {
+            generation: SnapshotGeneration::new(44),
+            rows: vec![
+                SearchResultRow::new_with_source(
+                    ItemId::new(1),
+                    "C:/src/main.rs",
+                    SearchResultSource::volume("C:\\"),
+                ),
+                SearchResultRow::new_with_source(
+                    ItemId::new(2),
+                    "D:/shared/report.txt",
+                    SearchResultSource::folder_root("folder-root-1"),
+                ),
+            ],
+            next_offset: None,
+        },
+    );
+
+    let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded.payload(), response.payload());
+}
+
+#[test]
 fn rebuild_request_and_response_roundtrip() {
     let request = IpcEnvelope::request(
         RequestId::new(10),
@@ -169,6 +196,44 @@ fn rebuild_request_and_response_roundtrip() {
     let decoded_response = IpcEnvelope::decode(&response.encode()).expect("response decodes");
 
     assert_eq!(decoded_response.payload(), response.payload());
+}
+
+#[test]
+fn folder_roots_request_and_response_roundtrip() {
+    let request = IpcEnvelope::request(
+        RequestId::new(13),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRoots,
+    );
+
+    let decoded_request = IpcEnvelope::decode(&request.encode()).expect("request decodes");
+
+    assert_eq!(decoded_request.payload(), request.payload());
+
+    let response = IpcEnvelope::response(
+        RequestId::new(13),
+        IpcResponse::FolderRoots {
+            roots: vec![
+                FolderRootStatus::stale("folder-root-1", "D:/shared", "recursive scan"),
+                FolderRootStatus::offline(
+                    "offline-root",
+                    "Z:/share",
+                    "folder root is not available",
+                ),
+                FolderRootStatus::fresh("local-root", "C:/Users/example/Documents"),
+            ],
+        },
+    );
+
+    let decoded_response = IpcEnvelope::decode(&response.encode()).expect("response decodes");
+
+    assert_eq!(decoded_response.payload(), response.payload());
+    if let IpcPayload::Response(IpcResponse::FolderRoots { roots }) = decoded_response.payload() {
+        assert_eq!(roots[0].freshness, FolderRootFreshness::Stale);
+        assert_eq!(roots[1].freshness, FolderRootFreshness::Offline);
+    } else {
+        panic!("expected folder roots response");
+    }
 }
 
 #[test]

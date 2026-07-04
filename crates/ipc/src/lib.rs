@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow, evaluate_query,
-    parse_query,
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
+    SearchResultSource, evaluate_query, parse_query,
 };
 
 pub const CURRENT_PROTOCOL_VERSION: u8 = 1;
@@ -170,6 +170,7 @@ pub enum IpcRequest {
     Search(SearchRequest),
     Cancel(CancelRequest),
     Rebuild(RebuildRequest),
+    FolderRoots,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,6 +210,9 @@ pub enum IpcResponse {
     },
     RebuildAccepted {
         target: String,
+    },
+    FolderRoots {
+        roots: Vec<FolderRootStatus>,
     },
     Cancelled,
     Error {
@@ -256,6 +260,61 @@ pub struct VolumeStatus {
     pub root: String,
     pub freshness: VolumeFreshness,
     pub dirty_reason: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FolderRootFreshness {
+    Fresh,
+    Stale,
+    Offline,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderRootStatus {
+    pub id: String,
+    pub path: String,
+    pub freshness: FolderRootFreshness,
+    pub detail: Option<String>,
+}
+
+impl FolderRootStatus {
+    #[must_use]
+    pub fn fresh(id: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            path: path.into(),
+            freshness: FolderRootFreshness::Fresh,
+            detail: None,
+        }
+    }
+
+    #[must_use]
+    pub fn stale(
+        id: impl Into<String>,
+        path: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            path: path.into(),
+            freshness: FolderRootFreshness::Stale,
+            detail: Some(detail.into()),
+        }
+    }
+
+    #[must_use]
+    pub fn offline(
+        id: impl Into<String>,
+        path: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            path: path.into(),
+            freshness: FolderRootFreshness::Offline,
+            detail: Some(detail.into()),
+        }
+    }
 }
 
 impl VolumeStatus {
@@ -349,6 +408,7 @@ pub struct ServiceState {
     volumes: Vec<String>,
     volume_statuses: Vec<VolumeStatus>,
     documents: Vec<SearchDocument>,
+    folder_roots: Vec<FolderRootStatus>,
 }
 
 impl ServiceState {
@@ -387,7 +447,14 @@ impl ServiceState {
             volumes,
             volume_statuses,
             documents,
+            folder_roots: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_folder_roots(mut self, folder_roots: Vec<FolderRootStatus>) -> Self {
+        self.folder_roots = folder_roots;
+        self
     }
 }
 
@@ -455,6 +522,9 @@ impl ServiceCore {
             IpcRequest::Search(request) => self.handle_search(request),
             IpcRequest::Cancel(request) => self.handle_cancel(request),
             IpcRequest::Rebuild(request) => self.handle_rebuild(request),
+            IpcRequest::FolderRoots => IpcResponse::FolderRoots {
+                roots: self.state.folder_roots.clone(),
+            },
         }
     }
 
@@ -572,6 +642,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_string(output, &request.target);
             output.push(u8::from(request.force));
         }
+        IpcPayload::Request(IpcRequest::FolderRoots) => output.push(6),
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -595,6 +666,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             for row in rows {
                 write_u64(output, row.item_id().get());
                 write_string(output, row.path());
+                write_search_result_source(output, row.source());
             }
             match next_offset {
                 Some(offset) => {
@@ -613,6 +685,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
         IpcPayload::Response(IpcResponse::RebuildAccepted { target }) => {
             output.push(106);
             write_string(output, target);
+        }
+        IpcPayload::Response(IpcResponse::FolderRoots { roots }) => {
+            output.push(107);
+            write_folder_root_status_vec(output, roots);
         }
     }
 }
@@ -639,6 +715,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             target: cursor.read_string()?,
             force: decode_bool(cursor.read_u8()?)?,
         }))),
+        6 => Ok(IpcPayload::Request(IpcRequest::FolderRoots)),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -654,10 +731,10 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             let row_count = cursor.read_u64()? as usize;
             let mut rows = Vec::with_capacity(row_count);
             for _ in 0..row_count {
-                rows.push(SearchResultRow::new(
-                    ItemId::new(cursor.read_u64()?),
-                    cursor.read_string()?,
-                ));
+                let item_id = ItemId::new(cursor.read_u64()?);
+                let path = cursor.read_string()?;
+                let source = cursor.read_search_result_source()?;
+                rows.push(SearchResultRow::new_with_source(item_id, path, source));
             }
             let next_offset = match cursor.read_u8()? {
                 0 => None,
@@ -677,6 +754,9 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         })),
         106 => Ok(IpcPayload::Response(IpcResponse::RebuildAccepted {
             target: cursor.read_string()?,
+        })),
+        107 => Ok(IpcPayload::Response(IpcResponse::FolderRoots {
+            roots: cursor.read_folder_root_status_vec()?,
         })),
         _ => Err(malformed("unknown IPC payload tag")),
     }
@@ -718,6 +798,30 @@ fn write_volume_status_vec(output: &mut Vec<u8>, values: &[VolumeStatus]) {
         write_string(output, &value.root);
         output.push(encode_volume_freshness(value.freshness));
         write_optional_string(output, value.dirty_reason.as_deref());
+    }
+}
+
+fn write_folder_root_status_vec(output: &mut Vec<u8>, values: &[FolderRootStatus]) {
+    write_u64(output, values.len() as u64);
+    for value in values {
+        write_string(output, &value.id);
+        write_string(output, &value.path);
+        output.push(encode_folder_root_freshness(value.freshness));
+        write_optional_string(output, value.detail.as_deref());
+    }
+}
+
+fn write_search_result_source(output: &mut Vec<u8>, source: &SearchResultSource) {
+    match source {
+        SearchResultSource::Unknown => output.push(0),
+        SearchResultSource::Volume { root } => {
+            output.push(1);
+            write_string(output, root);
+        }
+        SearchResultSource::FolderRoot { id } => {
+            output.push(2);
+            write_string(output, id);
+        }
     }
 }
 
@@ -818,6 +922,29 @@ impl<'a> ByteCursor<'a> {
         }
         Ok(values)
     }
+
+    fn read_folder_root_status_vec(&mut self) -> Result<Vec<FolderRootStatus>, IpcError> {
+        let count = self.read_usize()?;
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(FolderRootStatus {
+                id: self.read_string()?,
+                path: self.read_string()?,
+                freshness: decode_folder_root_freshness(self.read_u8()?)?,
+                detail: self.read_optional_string()?,
+            });
+        }
+        Ok(values)
+    }
+
+    fn read_search_result_source(&mut self) -> Result<SearchResultSource, IpcError> {
+        match self.read_u8()? {
+            0 => Ok(SearchResultSource::Unknown),
+            1 => self.read_string().map(SearchResultSource::volume),
+            2 => self.read_string().map(SearchResultSource::folder_root),
+            _ => Err(malformed("unknown search result source tag")),
+        }
+    }
 }
 
 fn encode_health(value: ServiceHealth) -> u8 {
@@ -853,6 +980,23 @@ fn decode_volume_freshness(value: u8) -> Result<VolumeFreshness, IpcError> {
         3 => Ok(VolumeFreshness::Dirty),
         4 => Ok(VolumeFreshness::RebuildRequired),
         _ => Err(malformed("unknown volume freshness")),
+    }
+}
+
+fn encode_folder_root_freshness(value: FolderRootFreshness) -> u8 {
+    match value {
+        FolderRootFreshness::Fresh => 1,
+        FolderRootFreshness::Stale => 2,
+        FolderRootFreshness::Offline => 3,
+    }
+}
+
+fn decode_folder_root_freshness(value: u8) -> Result<FolderRootFreshness, IpcError> {
+    match value {
+        1 => Ok(FolderRootFreshness::Fresh),
+        2 => Ok(FolderRootFreshness::Stale),
+        3 => Ok(FolderRootFreshness::Offline),
+        _ => Err(malformed("unknown folder root freshness tag")),
     }
 }
 

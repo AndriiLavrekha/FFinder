@@ -5,11 +5,11 @@ use ffinder_cli::{
 };
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, IpcErrorCode, IpcRequest, IpcResponse, PageSpec,
-    RebuildRequest, SearchRequest, ServiceCore, ServiceHealth, ServiceState, StatusResponse,
-    VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, FolderRootStatus, IpcErrorCode, IpcRequest,
+    IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore, ServiceHealth, ServiceState,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::SearchResultRow;
+use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 use ffinder_winfs_usn::DriveRoot;
 
 #[derive(Default)]
@@ -162,6 +162,44 @@ fn volumes_csv_output_escapes_delimiters_quotes_and_newlines() {
 }
 
 #[test]
+fn folders_json_output_lists_stale_and_offline_roots() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![
+                FolderRootStatus::stale("folder-root-1", "D:/shared", "recursive scan"),
+                FolderRootStatus::offline(
+                    "offline-root",
+                    "Z:/share",
+                    "folder root is not available",
+                ),
+            ],
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "folders", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![negotiate_request(), IpcRequest::FolderRoots]
+    );
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            "{\"status\":\"ok\",\"command\":\"folders\",\"roots\":[",
+            "{\"id\":\"folder-root-1\",\"path\":\"D:/shared\",\"freshness\":\"stale\",\"detail\":\"recursive scan\"},",
+            "{\"id\":\"offline-root\",\"path\":\"Z:/share\",\"freshness\":\"offline\",",
+            "\"detail\":\"folder root is not available\"}]}\n"
+        )
+    );
+}
+
+#[test]
 fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),
@@ -206,6 +244,39 @@ fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
                 cancellation_id: None,
             })
         ]
+    );
+}
+
+#[test]
+fn search_json_output_includes_result_source_identity() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(5),
+            rows: vec![SearchResultRow::new_with_source(
+                ItemId::new(1),
+                "D:/shared/report.txt",
+                SearchResultSource::folder_root("folder-root-1"),
+            )],
+            next_offset: None,
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "report", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            "{\"status\":\"ok\",\"command\":\"search\",\"generation\":5,",
+            "\"next_offset\":null,\"results\":[{\"item_id\":1,",
+            "\"path\":\"D:/shared/report.txt\",\"source\":{\"kind\":\"folder_root\",",
+            "\"id\":\"folder-root-1\"}}]}\n"
+        )
     );
 }
 

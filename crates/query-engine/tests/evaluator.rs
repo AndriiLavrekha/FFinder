@@ -1,7 +1,7 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage, SearchResultRow,
-    benchmark_synthetic_corpus, evaluate_query, parse_query,
+    SearchResultSource, benchmark_synthetic_corpus, evaluate_query, parse_query,
 };
 
 #[test]
@@ -151,6 +151,44 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
             )],
             None
         )
+    );
+}
+
+#[test]
+fn evaluator_preserves_folder_root_source_in_result_rows() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(10),
+        vec![SearchDocument::new_with_source(
+            ItemId::new(1),
+            "D:/shared/report.txt",
+            "report.txt",
+            ItemKind::File,
+            10,
+            20260701,
+            SearchResultSource::folder_root("folder-root-1"),
+        )],
+    );
+    let query = parse_query("report").expect("query parses");
+
+    let page = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(0, 10),
+        &CancellationToken::new(),
+    )
+    .expect("query evaluates");
+
+    assert_eq!(
+        page.rows(),
+        &[SearchResultRow::new_with_source(
+            ItemId::new(1),
+            "D:/shared/report.txt",
+            SearchResultSource::folder_root("folder-root-1"),
+        )]
+    );
+    assert_eq!(
+        page.rows()[0].source(),
+        &SearchResultSource::folder_root("folder-root-1")
     );
 }
 

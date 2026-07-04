@@ -5,6 +5,18 @@ updated: 2026-07-02
 
 # Session Log
 
+## 2026-07-04 - Phase 08 Folder Fallback Foundation
+
+- Continued from pushed Phase 07 checkpoint `d9d6c87` and progress checkpoint `64a8a0e`.
+- Added source-aware search row identity in `ffinder-query-engine` and `ffinder-ipc`, preserving existing path-bearing result rows while carrying `unknown`, `volume`, or `folder_root` source tags.
+- Added `crates/folder-index` with folder root ids/config, include/exclude rule validation, recursive scan output, cancellation checks, offline state, stale scan reports, and entry limits.
+- Added IPC `FolderRoots` request/response plus `FolderRootStatus`/`FolderRootFreshness` and `ServiceState::with_folder_roots`.
+- Added CLI `ffinder folders` plus source-tagged search JSON/CSV output, and updated GUI state/shell to display folder roots and result source identity.
+- Added `docs/20_folder_indexing_fallback.md` and updated CLI, GUI, docs index, and Phase 08 docs.
+- TDD evidence: focused tests were added before implementation for query source rows, IPC roundtrips, folder scanner/rules, CLI folder/source output, and GUI folder/source state.
+- Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+- Remaining for this checkpoint: commit and push, then record the commit hash.
+
 ## 2026-07-04 - Phase 07 GUI MVP
 
 - Implemented `crates/ffinder-gui` with a testable state/view-model boundary and `egui`/`eframe` shell.

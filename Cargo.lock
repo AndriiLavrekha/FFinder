@@ -636,6 +636,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffinder-folder-index"
+version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+ "ffinder-query-engine",
+]
+
+[[package]]
 name = "ffinder-gui"
 version = "0.0.0"
 dependencies = [

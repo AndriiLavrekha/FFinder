@@ -545,6 +545,7 @@ pub struct SearchDocument {
     kind: ItemKind,
     size_bytes: u64,
     modified_yyyymmdd: u32,
+    source: SearchResultSource,
 }
 
 impl SearchDocument {
@@ -556,6 +557,27 @@ impl SearchDocument {
         kind: ItemKind,
         size_bytes: u64,
         modified_yyyymmdd: u32,
+    ) -> Self {
+        Self::new_with_source(
+            item_id,
+            path,
+            name,
+            kind,
+            size_bytes,
+            modified_yyyymmdd,
+            SearchResultSource::Unknown,
+        )
+    }
+
+    #[must_use]
+    pub fn new_with_source(
+        item_id: ItemId,
+        path: impl AsRef<str>,
+        name: impl AsRef<str>,
+        kind: ItemKind,
+        size_bytes: u64,
+        modified_yyyymmdd: u32,
+        source: SearchResultSource,
     ) -> Self {
         let normalized_name = normalize_text(name.as_ref());
         let path = path.as_ref().to_owned();
@@ -572,6 +594,7 @@ impl SearchDocument {
             kind,
             size_bytes,
             modified_yyyymmdd,
+            source,
         }
     }
 
@@ -583,6 +606,11 @@ impl SearchDocument {
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &SearchResultSource {
+        &self.source
     }
 }
 
@@ -639,14 +667,25 @@ impl PageRequest {
 pub struct SearchResultRow {
     item_id: ItemId,
     path: String,
+    source: SearchResultSource,
 }
 
 impl SearchResultRow {
     #[must_use]
     pub fn new(item_id: ItemId, path: impl Into<String>) -> Self {
+        Self::new_with_source(item_id, path, SearchResultSource::Unknown)
+    }
+
+    #[must_use]
+    pub fn new_with_source(
+        item_id: ItemId,
+        path: impl Into<String>,
+        source: SearchResultSource,
+    ) -> Self {
         Self {
             item_id,
             path: path.into(),
+            source,
         }
     }
 
@@ -658,6 +697,30 @@ impl SearchResultRow {
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &SearchResultSource {
+        &self.source
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SearchResultSource {
+    Unknown,
+    Volume { root: String },
+    FolderRoot { id: String },
+}
+
+impl SearchResultSource {
+    #[must_use]
+    pub fn volume(root: impl Into<String>) -> Self {
+        Self::Volume { root: root.into() }
+    }
+
+    #[must_use]
+    pub fn folder_root(id: impl Into<String>) -> Self {
+        Self::FolderRoot { id: id.into() }
     }
 }
 
@@ -795,7 +858,11 @@ pub fn evaluate_query(
             .iter()
             .map(|index| {
                 let document = &engine.documents[*index];
-                SearchResultRow::new(document.item_id(), document.path())
+                SearchResultRow::new_with_source(
+                    document.item_id(),
+                    document.path(),
+                    document.source().clone(),
+                )
             })
             .collect()
     };

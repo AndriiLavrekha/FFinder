@@ -383,3 +383,15 @@ updated: 2026-07-03
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 07 as `d9d6c87`.
+- [ ] Start Phase 08 folder indexing fallback.
+  - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, and `docs/implementation-phases/08-folder-indexing-fallback.md`.
+  - [x] Add failing tests for source-aware search rows.
+  - [x] Implement source identity on query/search/IPC rows without breaking existing path consumers.
+  - [x] Add failing tests for folder root config, include/exclude rules, cancellation, offline state, and recursive scan output.
+  - [x] Implement the first folder fallback scanner/model boundary.
+  - [x] Add IPC/CLI/GUI fake-state tests for folder root state exposure.
+  - [x] Update docs for folder fallback behavior, rules, stale/offline limitations, and troubleshooting.
+  - [x] Run focused tests.
+  - [x] Run `rtk git diff --check`.
+  - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
+  - [ ] Commit and push Phase 08 checkpoint.

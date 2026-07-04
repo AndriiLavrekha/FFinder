@@ -25,13 +25,14 @@ The result table shows:
 - name, derived from the returned path;
 - path, returned by IPC search rows;
 - size, modified, and kind columns, currently shown as `unknown` until richer result metadata is added to the service contract;
+- source, which identifies volume or folder-root origin when the service provides it;
 - actions to open the file, open its containing folder, or copy the path.
 
 The table uses paged IPC responses and a virtualized `egui_extras` table. Name and path columns can be sorted locally without refetching.
 
 ## Status And Freshness
 
-The Settings and Diagnostics views show indexed volumes, service health, current generation, client SID, dirty/replaying volumes, rebuild-required state, and service-unavailable state.
+The Settings and Diagnostics views show indexed volumes, folder roots, service health, current generation, client SID, dirty/replaying volumes, stale/offline folder roots, rebuild-required state, and service-unavailable state.
 
 `rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
 

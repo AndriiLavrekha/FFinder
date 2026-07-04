@@ -1,6 +1,6 @@
 # Phase 08: Folder Indexing Fallback
 
-Status: planned execution reference
+Status: foundation checkpoint in progress
 
 ## Purpose
 
@@ -28,14 +28,15 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 
 ## Deliverables
 
-- Folder root configuration model.
-- Recursive folder scanner.
-- Watcher integration for supported locations.
-- Periodic reconciliation.
-- Include and exclude rules.
-- Offline and stale states.
-- CLI commands for adding, listing, removing, and rebuilding folder roots.
-- GUI settings and status for folder roots.
+- [x] Folder root configuration model.
+- [x] Recursive folder scanner.
+- [ ] Watcher integration for supported locations.
+- [ ] Periodic reconciliation.
+- [x] Include and exclude rules.
+- [x] Offline and stale states.
+- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots.
+- [x] GUI settings and status for folder roots.
+- [x] Source-aware search rows for folder-root identity.
 
 ## Implementation Tasks
 
@@ -81,9 +82,9 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 
 ## Documentation Updates
 
-- Document differences between NTFS journal indexing and folder fallback indexing.
-- Add include/exclude rule reference.
-- Add troubleshooting notes for network shares and removable drives.
+- [x] Document differences between NTFS journal indexing and folder fallback indexing.
+- [x] Add include/exclude rule reference.
+- [ ] Add troubleshooting notes for network shares and removable drives after manual checks.
 
 ## Acceptance Criteria
 

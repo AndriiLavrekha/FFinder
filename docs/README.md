@@ -31,6 +31,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `17_clean_room_policy.md` | Clean-room rules for docs, code, assets, protocols, and examples. |
 | `18_cli_reference.md` | Phase 06 CLI commands, output modes, exit codes, examples, and service-unavailable behavior. |
 | `19_gui_mvp.md` | Phase 07 GUI MVP run instructions, search/status surfaces, metadata warning, and current limits. |
+| `20_folder_indexing_fallback.md` | Phase 08 folder fallback root model, rules, stale/offline behavior, and current limits. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 
 ## Core design assumption

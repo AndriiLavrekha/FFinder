@@ -5,11 +5,13 @@ use std::sync::{
 
 use ffinder_core_model::{FileKey, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
-    NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError, PipeTransportErrorCode,
-    RebuildRequest, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
+    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
+    PipeTransportError, PipeTransportErrorCode, RebuildRequest, SearchRequest, ServiceHealth,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchResultRow;
+use ffinder_query_engine::SearchResultSource;
 use ffinder_winfs_usn::{
     BoundedUsnEnumeration, DriveRoot, PathEntry, PathTable, UsnEnumerationError,
     UsnEnumerationLimits, UsnEnumerationOptions, UsnJournalMetadata, VolumeDiscoveryError,
@@ -44,6 +46,9 @@ pub enum CliCommand {
         output: OutputMode,
     },
     Volumes {
+        output: OutputMode,
+    },
+    Folders {
         output: OutputMode,
     },
     Search {
@@ -280,6 +285,10 @@ where
             let output = parse_output_flags(&args[2..], false)?;
             Ok(CliCommand::Volumes { output })
         }
+        Some("folders") => {
+            let output = parse_output_flags(&args[2..], false)?;
+            Ok(CliCommand::Folders { output })
+        }
         Some("search") => parse_search_args(&args[2..]),
         Some("rebuild") => parse_rebuild_args(&args[2..]),
         _ => Err(CliError::usage(scan_usage())),
@@ -485,6 +494,22 @@ fn run_volumes<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcom
     }
 }
 
+fn run_folders<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    match client.send(IpcRequest::FolderRoots) {
+        Ok(IpcResponse::FolderRoots { roots }) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_folders(&roots, output),
+            stderr: String::new(),
+        },
+        Ok(response) => ipc_response_outcome(response, output),
+        Err(error) => service_error_outcome(error, output),
+    }
+}
+
 fn run_search<C: CliIpcClient>(
     client: &mut C,
     query: &str,
@@ -621,6 +646,7 @@ where
         },
         Ok(CliCommand::Status { output }) => run_status(client, output),
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
+        Ok(CliCommand::Folders { output }) => run_folders(client, output),
         Ok(CliCommand::Search {
             query,
             output,
@@ -841,6 +867,53 @@ fn render_volumes(volumes: &[VolumeStatus], output: OutputMode) -> String {
     }
 }
 
+fn render_folders(roots: &[FolderRootStatus], output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            let mut rendered = format!("status=ok\ncommand=folders\nroots={}\n", roots.len());
+            for root in roots {
+                rendered.push_str(&format!(
+                    "root={} path={} freshness={} detail={}\n",
+                    root.id,
+                    root.path,
+                    folder_freshness_text(root.freshness),
+                    root.detail.as_deref().unwrap_or("")
+                ));
+            }
+            rendered
+        }
+        OutputMode::Json => {
+            let roots = roots
+                .iter()
+                .map(json_folder_root_status)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{{\"status\":\"ok\",\"command\":\"folders\",\"roots\":[{roots}]}}\n")
+        }
+        OutputMode::Csv => {
+            let mut rendered = String::from("id,path,freshness,detail\n");
+            for root in roots {
+                rendered.push_str(&format!(
+                    "{},{},{},{}\n",
+                    csv_field(&root.id),
+                    csv_field(&root.path),
+                    folder_freshness_text(root.freshness),
+                    csv_field(root.detail.as_deref().unwrap_or(""))
+                ));
+            }
+            rendered
+        }
+        OutputMode::Paths => {
+            roots
+                .iter()
+                .map(|root| root.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        }
+    }
+}
+
 fn render_search(
     generation: SnapshotGeneration,
     rows: &[SearchResultRow],
@@ -877,9 +950,10 @@ fn render_search(
                 .iter()
                 .map(|row| {
                     format!(
-                        "{{\"item_id\":{},\"path\":{}}}",
+                        "{{\"item_id\":{},\"path\":{},\"source\":{}}}",
                         row.item_id().get(),
-                        json_string(row.path())
+                        json_string(row.path()),
+                        json_search_result_source(row.source())
                     )
                 })
                 .collect::<Vec<_>>()
@@ -895,12 +969,15 @@ fn render_search(
             )
         }
         OutputMode::Csv => {
-            let mut rendered = String::from("item_id,path\n");
+            let mut rendered = String::from("item_id,path,source_kind,source\n");
             for row in rows {
+                let (source_kind, source_value) = search_result_source_fields(row.source());
                 rendered.push_str(&format!(
-                    "{},{}\n",
+                    "{},{},{},{}\n",
                     row.item_id().get(),
-                    csv_field(row.path())
+                    csv_field(row.path()),
+                    source_kind,
+                    csv_field(&source_value)
                 ));
             }
             rendered
@@ -1047,6 +1124,14 @@ fn freshness_text(value: VolumeFreshness) -> &'static str {
     }
 }
 
+fn folder_freshness_text(value: FolderRootFreshness) -> &'static str {
+    match value {
+        FolderRootFreshness::Fresh => "fresh",
+        FolderRootFreshness::Stale => "stale",
+        FolderRootFreshness::Offline => "offline",
+    }
+}
+
 fn optional_generation_text(value: Option<SnapshotGeneration>) -> String {
     value
         .map(|generation| generation.get().to_string())
@@ -1076,6 +1161,39 @@ fn json_volume_status(volume: &VolumeStatus) -> String {
             .map(json_string)
             .unwrap_or_else(|| "null".to_owned())
     )
+}
+
+fn json_folder_root_status(root: &FolderRootStatus) -> String {
+    format!(
+        "{{\"id\":{},\"path\":{},\"freshness\":{},\"detail\":{}}}",
+        json_string(&root.id),
+        json_string(&root.path),
+        json_string(folder_freshness_text(root.freshness)),
+        root.detail
+            .as_deref()
+            .map(json_string)
+            .unwrap_or_else(|| "null".to_owned())
+    )
+}
+
+fn json_search_result_source(source: &SearchResultSource) -> String {
+    match source {
+        SearchResultSource::Unknown => "{\"kind\":\"unknown\"}".to_owned(),
+        SearchResultSource::Volume { root } => {
+            format!("{{\"kind\":\"volume\",\"root\":{}}}", json_string(root))
+        }
+        SearchResultSource::FolderRoot { id } => {
+            format!("{{\"kind\":\"folder_root\",\"id\":{}}}", json_string(id))
+        }
+    }
+}
+
+fn search_result_source_fields(source: &SearchResultSource) -> (&'static str, String) {
+    match source {
+        SearchResultSource::Unknown => ("unknown", String::new()),
+        SearchResultSource::Volume { root } => ("volume", root.clone()),
+        SearchResultSource::FolderRoot { id } => ("folder_root", id.clone()),
+    }
 }
 
 fn json_string(value: &str) -> String {
@@ -1182,7 +1300,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|search|rebuild> [options]"
+    "usage: ffinder <scan|status|volumes|folders|search|rebuild> [options]"
 }
 
 fn search_usage() -> &'static str {

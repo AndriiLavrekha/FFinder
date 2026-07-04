@@ -4,10 +4,11 @@ use ffinder_gui::{
     SYSTEM_WIDE_METADATA_WARNING, SortDirection,
 };
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, IpcErrorCode, IpcRequest, IpcResponse, PageSpec,
-    SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, FolderRootFreshness, FolderRootStatus, IpcErrorCode,
+    IpcRequest, IpcResponse, PageSpec, SearchRequest, ServiceHealth, StatusResponse,
+    VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::SearchResultRow;
+use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 
 #[derive(Default)]
 struct FakeGuiClient {
@@ -154,6 +155,40 @@ fn dirty_volume_status_is_visible_as_stale_index_issue() {
 }
 
 #[test]
+fn loads_folder_roots_for_settings_surface() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![
+                FolderRootStatus::stale("folder-root-1", "D:/shared", "recursive scan"),
+                FolderRootStatus::offline(
+                    "offline-root",
+                    "Z:/share",
+                    "folder root is not available",
+                ),
+            ],
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_folder_roots(&mut client);
+
+    assert_eq!(
+        client.requests,
+        vec![negotiate_request(), IpcRequest::FolderRoots]
+    );
+    assert_eq!(state.folder_roots()[0].id, "folder-root-1");
+    assert_eq!(
+        state.folder_roots()[0].freshness,
+        FolderRootFreshness::Stale
+    );
+    assert_eq!(
+        state.folder_roots()[1].freshness,
+        FolderRootFreshness::Offline
+    );
+}
+
+#[test]
 fn search_maps_path_rows_to_table_ready_results() {
     let mut client = FakeGuiClient::new(vec![
         negotiated_response(),
@@ -192,6 +227,28 @@ fn search_maps_path_rows_to_table_ready_results() {
     assert_eq!(state.search_results()[0].kind_text, "unknown");
     assert_eq!(state.next_offset(), Some(50));
     assert_eq!(state.search_issue(), None);
+}
+
+#[test]
+fn search_maps_folder_source_to_table_ready_result() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![SearchResultRow::new_with_source(
+                ItemId::new(1),
+                "D:/shared/report.txt",
+                SearchResultSource::folder_root("folder-root-1"),
+            )],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("report");
+
+    state.run_search(&mut client);
+
+    assert_eq!(state.search_results()[0].source_text, "folder-root-1");
 }
 
 #[test]

@@ -6,10 +6,12 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
-    NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError, PipeTransportErrorCode,
-    SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootStatus, IpcErrorCode,
+    IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError,
+    PipeTransportErrorCode, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness,
+    VolumeStatus,
 };
+use ffinder_query_engine::SearchResultSource;
 
 pub const DEFAULT_GUI_PIPE_SEGMENT: &str = "ffinder-service";
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
@@ -92,6 +94,7 @@ pub struct GuiSearchResult {
     pub size_text: String,
     pub modified_text: String,
     pub kind_text: String,
+    pub source_text: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -137,6 +140,7 @@ pub struct FFinderGuiState {
     search_text: String,
     status: Option<GuiStatus>,
     volumes: Vec<VolumeStatus>,
+    folder_roots: Vec<FolderRootStatus>,
     service_issue: Option<GuiServiceIssue>,
     search_issue: Option<GuiSearchIssue>,
     search_results: Vec<GuiSearchResult>,
@@ -163,6 +167,7 @@ impl FFinderGuiState {
             search_text: String::new(),
             status: None,
             volumes: Vec::new(),
+            folder_roots: Vec::new(),
             service_issue: None,
             search_issue: None,
             search_results: Vec::new(),
@@ -198,6 +203,33 @@ impl FFinderGuiState {
             Err(error) => {
                 self.service_issue = Some(service_issue_from_service_error(error));
                 self.status = None;
+            }
+        }
+    }
+
+    pub fn refresh_folder_roots<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        self.service_issue = None;
+        if let Err(issue) = negotiate(client).map_err(service_issue_from_error_response) {
+            self.service_issue = Some(issue);
+            self.folder_roots.clear();
+            return;
+        }
+
+        match client.send(IpcRequest::FolderRoots) {
+            Ok(IpcResponse::FolderRoots { roots }) => {
+                self.folder_roots = roots;
+            }
+            Ok(IpcResponse::Error { code, message }) => {
+                self.service_issue = Some(service_issue_from_ipc_error(code, message));
+            }
+            Ok(_) => {
+                self.service_issue = Some(GuiServiceIssue::UnexpectedResponse {
+                    message: "service returned an unexpected folder root response".to_owned(),
+                });
+            }
+            Err(error) => {
+                self.service_issue = Some(service_issue_from_service_error(error));
+                self.folder_roots.clear();
             }
         }
     }
@@ -376,6 +408,11 @@ impl FFinderGuiState {
     }
 
     #[must_use]
+    pub fn folder_roots(&self) -> &[FolderRootStatus] {
+        &self.folder_roots
+    }
+
+    #[must_use]
     pub fn service_issue(&self) -> Option<&GuiServiceIssue> {
         self.service_issue.as_ref()
     }
@@ -539,6 +576,15 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
         size_text: "unknown".to_owned(),
         modified_text: "unknown".to_owned(),
         kind_text: "unknown".to_owned(),
+        source_text: source_text(row.source()),
+    }
+}
+
+fn source_text(source: &SearchResultSource) -> String {
+    match source {
+        SearchResultSource::Unknown => "unknown".to_owned(),
+        SearchResultSource::Volume { root } => root.clone(),
+        SearchResultSource::FolderRoot { id } => id.clone(),
     }
 }
 
@@ -605,6 +651,7 @@ impl eframe::App for FFinderGuiApp {
                 ui.separator();
                 if ui.button("Refresh").clicked() {
                     self.state.refresh_status(self.client.as_mut());
+                    self.state.refresh_folder_roots(self.client.as_mut());
                 }
             });
         });
@@ -687,6 +734,7 @@ impl FFinderGuiApp {
             .column(Column::initial(80.0).at_least(70.0))
             .column(Column::initial(110.0).at_least(90.0))
             .column(Column::initial(80.0).at_least(70.0))
+            .column(Column::initial(120.0).at_least(100.0))
             .column(Column::initial(170.0).at_least(150.0))
             .header(row_height, |mut header| {
                 header.col(|ui| {
@@ -711,6 +759,9 @@ impl FFinderGuiApp {
                     ui.strong("Kind");
                 });
                 header.col(|ui| {
+                    ui.strong("Source");
+                });
+                header.col(|ui| {
                     ui.strong("Actions");
                 });
             })
@@ -732,6 +783,9 @@ impl FFinderGuiApp {
                     });
                     row.col(|ui| {
                         ui.label(&result.kind_text);
+                    });
+                    row.col(|ui| {
+                        ui.label(&result.source_text);
                     });
                     let path = result.path.clone();
                     row.col(|ui| {
@@ -769,7 +823,22 @@ impl FFinderGuiApp {
         }
         ui.separator();
         ui.heading("Folder Roots");
-        ui.label("Unavailable in this MVP.");
+        if ui.button("Refresh Folder Roots").clicked() {
+            self.state.refresh_folder_roots(self.client.as_mut());
+        }
+        if self.state.folder_roots.is_empty() {
+            ui.label("No folder roots reported by the service.");
+        }
+        for root in &self.state.folder_roots {
+            ui.horizontal(|ui| {
+                ui.label(&root.id);
+                ui.label(&root.path);
+                ui.label(format!("{:?}", root.freshness));
+                if let Some(detail) = &root.detail {
+                    ui.label(detail);
+                }
+            });
+        }
     }
 
     fn render_diagnostics(&mut self, ui: &mut egui::Ui) {
@@ -793,6 +862,12 @@ impl FFinderGuiApp {
                 service_issue_text(issue),
             );
         }
+        ui.separator();
+        ui.heading("Folder Roots");
+        ui.label(format!(
+            "Configured roots: {}",
+            self.state.folder_roots.len()
+        ));
     }
 }
 

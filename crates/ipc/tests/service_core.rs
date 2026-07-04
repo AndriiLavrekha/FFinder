@@ -1,8 +1,8 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse, PageSpec, RebuildRequest,
-    SearchRequest, ServiceCore, ServiceHealth, ServiceLimits, ServiceState, StatusResponse,
-    VolumeFreshness, VolumeStatus,
+    CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, IpcErrorCode, IpcRequest,
+    IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore, ServiceHealth,
+    ServiceLimits, ServiceState, StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
 use ffinder_query_engine::SearchResultRow;
@@ -60,6 +60,43 @@ fn service_core_reports_phase05_dirty_volume_freshness_in_status() {
             client_sid: identity.sid().to_owned(),
         })
     );
+}
+
+#[test]
+fn service_core_reports_folder_roots_with_stale_and_offline_state() {
+    let service = ServiceCore::new(
+        ServiceState::ready(SnapshotGeneration::new(13), vec!["C:\\".to_owned()], vec![])
+            .with_folder_roots(vec![
+                FolderRootStatus::stale("folder-root-1", "D:/shared", "recursive scan"),
+                FolderRootStatus::offline(
+                    "offline-root",
+                    "Z:/share",
+                    "folder root is not available",
+                ),
+            ]),
+    );
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRoots,
+    );
+
+    assert_eq!(
+        response,
+        IpcResponse::FolderRoots {
+            roots: vec![
+                FolderRootStatus::stale("folder-root-1", "D:/shared", "recursive scan"),
+                FolderRootStatus::offline(
+                    "offline-root",
+                    "Z:/share",
+                    "folder root is not available"
+                ),
+            ],
+        }
+    );
+    if let IpcResponse::FolderRoots { roots } = response {
+        assert_eq!(roots[0].freshness, FolderRootFreshness::Stale);
+    }
 }
 
 #[test]

@@ -59,7 +59,7 @@ File-list export/import uses a separate project-owned text format:
 .\bin\ffinder.exe file-list import .\files.fflist --output json
 ```
 
-These commands operate on explicit local files only. Automatic GUI profile persistence is not wired yet.
+These commands operate on explicit local files only. The GUI Settings view can also load a caller-provided profile file, save the current search as a filter, and save bookmarks. A default automatic GUI profile location is not defined yet.
 
 ## Checksums
 

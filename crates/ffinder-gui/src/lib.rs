@@ -1,6 +1,6 @@
 //! GUI state and eframe application boundary for FFinder.
 
-use std::process::Command;
+use std::{fs, path::Path, process::Command};
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -12,6 +12,7 @@ use ffinder_ipc::{
     VolumeStatus,
 };
 use ffinder_query_engine::SearchResultSource;
+use ffinder_user_profile::{Bookmark, SavedFilter, UserProfile, UserProfileSettings};
 
 pub const DEFAULT_GUI_PIPE_SEGMENT: &str = "ffinder-service";
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
@@ -98,6 +99,18 @@ pub struct GuiSearchResult {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiSavedFilter {
+    pub name: String,
+    pub query: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiBookmark {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GuiServiceIssue {
     ServiceUnavailable { message: String },
     RebuildRequired { message: String },
@@ -115,6 +128,11 @@ pub enum GuiSearchIssue {
     Cancelled,
     UnexpectedResponse { message: String },
     Transport { message: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiProfileIssue {
+    pub message: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,6 +170,10 @@ pub struct FFinderGuiState {
     panel: GuiPanel,
     sort: Option<(GuiSortColumn, SortDirection)>,
     last_action_issue: Option<String>,
+    profile_path: String,
+    profile_issue: Option<GuiProfileIssue>,
+    saved_filters: Vec<GuiSavedFilter>,
+    bookmarks: Vec<GuiBookmark>,
 }
 
 impl Default for FFinderGuiState {
@@ -179,6 +201,10 @@ impl FFinderGuiState {
             panel: GuiPanel::Search,
             sort: None,
             last_action_issue: None,
+            profile_path: String::new(),
+            profile_issue: None,
+            saved_filters: Vec::new(),
+            bookmarks: Vec::new(),
         }
     }
 
@@ -451,9 +477,124 @@ impl FFinderGuiState {
         self.apply_sort();
     }
 
+    pub fn set_profile_path(&mut self, value: impl Into<String>) {
+        self.profile_path = value.into();
+    }
+
+    #[must_use]
+    pub fn profile_path(&self) -> &str {
+        &self.profile_path
+    }
+
+    pub fn load_profile(&mut self) {
+        self.profile_issue = None;
+        match read_gui_profile(&self.profile_path) {
+            Ok(profile) => self.apply_profile(&profile),
+            Err(issue) => self.profile_issue = Some(issue),
+        }
+    }
+
+    pub fn save_current_search_filter(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        let query = self.search_text.trim().to_owned();
+        if query.is_empty() {
+            self.profile_issue = Some(GuiProfileIssue {
+                message: "enter a search query before saving a filter".to_owned(),
+            });
+            return;
+        }
+
+        let Some(mut profile) = self.profile_for_write() else {
+            return;
+        };
+        profile.add_saved_filter(SavedFilter::new(name, query));
+        self.write_and_apply_profile(&profile);
+    }
+
+    pub fn save_bookmark(&mut self, name: impl Into<String>, path: impl Into<String>) {
+        let Some(mut profile) = self.profile_for_write() else {
+            return;
+        };
+        profile.add_bookmark(Bookmark::new(name, path));
+        self.write_and_apply_profile(&profile);
+    }
+
+    #[must_use]
+    pub fn profile_issue(&self) -> Option<&GuiProfileIssue> {
+        self.profile_issue.as_ref()
+    }
+
+    #[must_use]
+    pub fn saved_filters(&self) -> &[GuiSavedFilter] {
+        &self.saved_filters
+    }
+
+    #[must_use]
+    pub fn bookmarks(&self) -> &[GuiBookmark] {
+        &self.bookmarks
+    }
+
     pub fn mark_search_in_progress_for_test(&mut self, cancellation_id: impl Into<String>) {
         self.active_cancellation_id = Some(cancellation_id.into());
         self.is_searching = true;
+    }
+
+    fn profile_for_write(&mut self) -> Option<UserProfile> {
+        self.profile_issue = None;
+        if self.profile_path.trim().is_empty() {
+            self.profile_issue = Some(GuiProfileIssue {
+                message: "choose a profile file before loading or saving".to_owned(),
+            });
+            return None;
+        }
+
+        match fs::read_to_string(&self.profile_path) {
+            Ok(input) => match UserProfile::from_project_text(&input) {
+                Ok(profile) => Some(profile),
+                Err(error) => {
+                    self.profile_issue = Some(GuiProfileIssue {
+                        message: format!("decode profile failed: {error}"),
+                    });
+                    None
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Some(UserProfile::new(UserProfileSettings::history_disabled()))
+            }
+            Err(error) => {
+                self.profile_issue = Some(GuiProfileIssue {
+                    message: format!("read profile failed: {error}"),
+                });
+                None
+            }
+        }
+    }
+
+    fn write_and_apply_profile(&mut self, profile: &UserProfile) {
+        self.profile_issue = None;
+        match write_gui_profile(&self.profile_path, profile) {
+            Ok(()) => self.apply_profile(profile),
+            Err(issue) => self.profile_issue = Some(issue),
+        }
+    }
+
+    fn apply_profile(&mut self, profile: &UserProfile) {
+        self.saved_filters = profile
+            .saved_filters()
+            .iter()
+            .map(|filter| GuiSavedFilter {
+                name: filter.name().to_owned(),
+                query: filter.query().to_owned(),
+            })
+            .collect();
+        self.bookmarks = profile
+            .bookmarks()
+            .iter()
+            .map(|bookmark| GuiBookmark {
+                name: bookmark.name().to_owned(),
+                path: bookmark.path().to_owned(),
+            })
+            .collect();
     }
 
     fn next_cancellation_id(&mut self) -> String {
@@ -477,6 +618,38 @@ impl FFinderGuiState {
             }
         });
     }
+}
+
+fn read_gui_profile(path: &str) -> Result<UserProfile, GuiProfileIssue> {
+    if path.trim().is_empty() {
+        return Err(GuiProfileIssue {
+            message: "choose a profile file before loading or saving".to_owned(),
+        });
+    }
+    let input = fs::read_to_string(path).map_err(|error| GuiProfileIssue {
+        message: format!("read profile failed: {error}"),
+    })?;
+    UserProfile::from_project_text(&input).map_err(|error| GuiProfileIssue {
+        message: format!("decode profile failed: {error}"),
+    })
+}
+
+fn write_gui_profile(path: &str, profile: &UserProfile) -> Result<(), GuiProfileIssue> {
+    if path.trim().is_empty() {
+        return Err(GuiProfileIssue {
+            message: "choose a profile file before loading or saving".to_owned(),
+        });
+    }
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| GuiProfileIssue {
+                message: format!("create profile directory failed: {error}"),
+            })?;
+        }
+    }
+    fs::write(path, profile.to_project_text()).map_err(|error| GuiProfileIssue {
+        message: format!("write profile failed: {error}"),
+    })
 }
 
 fn negotiate<C: GuiIpcClient + ?Sized>(client: &mut C) -> Result<(), IpcResponseOrServiceError> {
@@ -608,6 +781,9 @@ fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
 pub struct FFinderGuiApp {
     state: FFinderGuiState,
     client: Box<dyn GuiIpcClient>,
+    profile_filter_name: String,
+    profile_bookmark_name: String,
+    profile_bookmark_path: String,
 }
 
 impl FFinderGuiApp {
@@ -616,6 +792,9 @@ impl FFinderGuiApp {
         Self {
             state: FFinderGuiState::new(),
             client,
+            profile_filter_name: String::new(),
+            profile_bookmark_name: String::new(),
+            profile_bookmark_path: String::new(),
         }
     }
 
@@ -837,6 +1016,72 @@ impl FFinderGuiApp {
                 if let Some(detail) = &root.detail {
                     ui.label(detail);
                 }
+            });
+        }
+        ui.separator();
+        self.render_profile_settings(ui);
+    }
+
+    fn render_profile_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Local Profile");
+        ui.horizontal(|ui| {
+            ui.label("File");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.state.profile_path)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Load").clicked() {
+                self.state.load_profile();
+            }
+        });
+        if let Some(issue) = &self.state.profile_issue {
+            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), &issue.message);
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Filter");
+            ui.add(egui::TextEdit::singleline(&mut self.profile_filter_name).desired_width(180.0));
+            if ui.button("Save Current Search").clicked() {
+                self.state
+                    .save_current_search_filter(self.profile_filter_name.clone());
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.label("Bookmark");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.profile_bookmark_name).desired_width(150.0),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.profile_bookmark_path)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Save").clicked() {
+                self.state.save_bookmark(
+                    self.profile_bookmark_name.clone(),
+                    self.profile_bookmark_path.clone(),
+                );
+            }
+        });
+
+        ui.label(format!("Saved filters: {}", self.state.saved_filters.len()));
+        let filters = self.state.saved_filters.clone();
+        for filter in filters {
+            ui.horizontal(|ui| {
+                if ui.button("Use").clicked() {
+                    self.state.set_search_text(filter.query.clone());
+                    self.state.panel = GuiPanel::Search;
+                }
+                ui.label(filter.name);
+                ui.label(filter.query);
+            });
+        }
+
+        ui.label(format!("Bookmarks: {}", self.state.bookmarks.len()));
+        for bookmark in &self.state.bookmarks {
+            ui.horizontal(|ui| {
+                ui.label(&bookmark.name);
+                ui.label(&bookmark.path);
             });
         }
     }

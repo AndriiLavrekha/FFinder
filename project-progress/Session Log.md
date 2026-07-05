@@ -24,6 +24,15 @@ updated: 2026-07-02
 - Verification passed: focused CLI automation tests, focused profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
 - Local profile CLI checkpoint `07ad44f` was pushed to `origin/phase00-01-foundation-usn-scaffold`.
 
+## 2026-07-05 - Phase 10 GUI Profile Controls
+
+- Continued from pushed Phase 10 progress checkpoint `66d87cf`.
+- Scope: explicit GUI profile-file controls over the project-owned `ffinder-user-profile` format.
+- RED evidence: focused `ffinder-gui --test gui_state` failed on missing `set_profile_path`, `load_profile`, `save_current_search_filter`, `save_bookmark`, and profile view getters.
+- Implemented GUI state support for loading saved filters/bookmarks, saving current search text as a named filter, and saving named bookmark paths to caller-provided local profile files.
+- Added a modest Settings view surface for profile path, load, save current search, save bookmark, saved filters, and bookmarks.
+- Verification passed: focused GUI state tests, focused GUI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 
 - Continued from pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4`.

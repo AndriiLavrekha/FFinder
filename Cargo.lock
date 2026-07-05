@@ -653,6 +653,7 @@ dependencies = [
  "ffinder-core-model",
  "ffinder-ipc",
  "ffinder-query-engine",
+ "ffinder-user-profile",
 ]
 
 [[package]]

@@ -9,6 +9,16 @@ use ffinder_ipc::{
     VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
+use ffinder_user_profile::{Bookmark, SavedFilter, UserProfile, UserProfileSettings};
+
+fn temp_gui_path(name: &str) -> std::path::PathBuf {
+    let unique = format!(
+        "ffinder-gui-{}-{}",
+        std::process::id(),
+        name.replace([' ', ':', '\\', '/'], "_")
+    );
+    std::env::temp_dir().join(unique)
+}
 
 #[derive(Default)]
 struct FakeGuiClient {
@@ -344,4 +354,52 @@ fn system_wide_metadata_warning_is_present_until_accepted() {
     state.accept_metadata_warning();
 
     assert!(!state.should_show_metadata_warning());
+}
+
+#[test]
+fn loads_local_profile_filters_and_bookmarks_without_ipc() {
+    let profile_path = temp_gui_path("loads_local_profile_filters_and_bookmarks.profile");
+    let mut profile = UserProfile::new(UserProfileSettings::history_enabled(10));
+    profile.add_saved_filter(SavedFilter::new("Rust sources", "ext:rs path:src"));
+    profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
+    std::fs::write(&profile_path, profile.to_project_text()).expect("profile writes");
+
+    let mut state = FFinderGuiState::new();
+    let client = FakeGuiClient::default();
+    state.set_profile_path(profile_path.to_string_lossy());
+
+    state.load_profile();
+
+    assert!(client.requests.is_empty());
+    assert_eq!(state.profile_issue(), None);
+    assert_eq!(state.saved_filters()[0].name, "Rust sources");
+    assert_eq!(state.saved_filters()[0].query, "ext:rs path:src");
+    assert_eq!(state.bookmarks()[0].name, "Workspace");
+    assert_eq!(state.bookmarks()[0].path, "D:/depot/FFinder");
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn saves_current_search_filter_and_bookmark_to_explicit_profile_file() {
+    let profile_path = temp_gui_path("saves_current_search_filter_and_bookmark.profile");
+    let _ = std::fs::remove_file(&profile_path);
+
+    let mut state = FFinderGuiState::new();
+    state.set_profile_path(profile_path.to_string_lossy());
+    state.set_search_text("ext:rs path:src");
+
+    state.save_current_search_filter("Rust sources");
+    state.save_bookmark("Workspace", "D:/depot/FFinder");
+
+    assert_eq!(state.profile_issue(), None);
+    assert_eq!(state.saved_filters()[0].name, "Rust sources");
+    assert_eq!(state.bookmarks()[0].name, "Workspace");
+
+    let stored = std::fs::read_to_string(&profile_path).expect("profile should be persisted");
+    let decoded = UserProfile::from_project_text(&stored).expect("profile should decode");
+    assert_eq!(decoded.saved_filters()[0].name(), "Rust sources");
+    assert_eq!(decoded.saved_filters()[0].query(), "ext:rs path:src");
+    assert_eq!(decoded.bookmarks()[0].name(), "Workspace");
+    assert_eq!(decoded.bookmarks()[0].path(), "D:/depot/FFinder");
+    let _ = std::fs::remove_file(profile_path);
 }

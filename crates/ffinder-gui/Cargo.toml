@@ -16,4 +16,4 @@ egui_extras = { version = "0.32.3", default-features = false }
 ffinder-core-model = { path = "../core-model" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }
-
+ffinder-user-profile = { path = "../user-profile" }

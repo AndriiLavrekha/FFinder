@@ -36,6 +36,12 @@ The Settings and Diagnostics views show indexed volumes, folder roots, service h
 
 `rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
 
+## Local Profile
+
+The Settings view includes an explicit local profile surface. Users can enter a profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path.
+
+Profile files use the Phase 10 `FFINDER-USER-PROFILE` project-owned text format. These controls operate on caller-provided local files only. They do not contact IPC, do not query the service directly, and do not bypass service authorization.
+
 ## Metadata Warning
 
 On startup the GUI shows the accepted MVP system-wide metadata warning:
@@ -49,6 +55,6 @@ This warning remains visible until accepted for the current process. Persistent 
 ## Current Limits
 
 - Production service installation is not part of Phase 07.
-- Folder indexing fallback is deferred to Phase 08.
+- No automatic default GUI profile location is defined yet.
 - Shell extension and installer integration are deferred.
 - Content/property indexing and ACL-aware enterprise filtering are not MVP claims.

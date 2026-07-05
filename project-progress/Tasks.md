@@ -420,3 +420,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/security/known-limitations docs for local profile commands.
   - [x] Verify focused CLI/profile tests, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 local profile CLI checkpoint as `07ad44f`.
+  - [x] Add failing GUI state tests for explicit local profile loading and saving.
+  - [x] Implement GUI state and Settings view controls for explicit local profile files.
+  - [x] Update GUI/user/security/known-limitations docs for GUI profile controls.
+  - [x] Verify focused GUI tests, focused GUI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [ ] Commit and push Phase 10 GUI profile checkpoint.

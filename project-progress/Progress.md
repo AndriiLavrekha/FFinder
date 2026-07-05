@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-05
-last_milestone: Phase 10 minimal diagnostics bundle pushed as 4047d87
+last_milestone: Phase 10 default profile path policy pushed as 1bc5a73
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -80,6 +80,8 @@ Phase 10 diagnostics collect slice is implemented, verified, committed, and push
 
 Phase 10 minimal diagnostics bundle slice is implemented, verified, committed, and pushed as `4047d87`. Added service-backed `ffinder diagnostics bundle <output-dir>` over existing IPC contracts: negotiate once, request `Status`, request `FolderRoots`, write `FFINDER-DIAGNOSTICS.txt`, and write `service-state.json` using the same JSON snapshot as `diagnostics collect`. The bundle explicitly excludes search results, logs, local profile data, telemetry, repair behavior, and service authorization bypass. TDD red evidence: focused `ffinder-cli --test automation_cli diagnostics_bundle_writes_minimal_support_files_without_private_data` failed with usage exit `2` before the command existed. Green verification passed: focused bundle test passed, full CLI automation passed 19 tests, focused CLI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: CLI reference, user guide, troubleshooting guide, known limitations, and V1 power-feature foundation.
 
+Phase 10 default profile path policy slice is implemented, verified, committed, and pushed as `1bc5a73`. Added `ffinder-user-profile::default_profile_path`, which maps a local app data root to `FFinder\profile.ffprofile` and rejects an empty root. Added local no-IPC `ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]`, which reports `%LOCALAPPDATA%\FFinder\profile.ffprofile` without creating, reading, or writing profile data. TDD red evidence: focused `ffinder-user-profile --test profile_store default_profile_path_uses_local_app_data_project_directory` failed on missing path APIs; focused `ffinder-cli --test automation_cli profile_default_path_reports_local_app_data_policy_without_ipc` failed with usage exit `2` before the CLI command existed. Green verification passed: user-profile profile-store tests passed 4 tests, CLI automation passed 20 tests, focused clippy passed for both touched crates, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: CLI reference, user guide, security model, known limitations, docs index, and V1 power-feature foundation.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -98,11 +100,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding, default profile-location policy, or performance/reliability regression scaffolding before riskier ReFS/regex/shell work.
+Continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding or performance/reliability regression scaffolding before riskier ReFS/regex/shell work.
 
 ## Remaining Work
 
-Phase 10 user-profile foundation, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, and minimal diagnostics bundle are verified and pushed. Remaining Phase 10 work includes defining a default profile file location, ReFS capability hardening, bounded regex mode, log-inclusive diagnostic bundles/repair commands, performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
+Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, and minimal diagnostics bundle are verified and pushed. Remaining Phase 10 work includes ReFS capability hardening, bounded regex mode, log-inclusive diagnostic bundles/repair commands, performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
 
 ## Done
 

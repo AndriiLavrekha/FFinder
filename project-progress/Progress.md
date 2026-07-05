@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-05
-last_milestone: Phase 10 diagnostics collect slice verified
+last_milestone: Phase 10 diagnostics collection pushed as 03e9585
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -76,7 +76,7 @@ Phase 10 local profile CLI slice is implemented, verified, committed, and pushed
 
 Phase 10 GUI profile slice is implemented, verified, committed, and pushed as `5a126c8`. Added `ffinder-gui` dependency on `ffinder-user-profile`, GUI state support for explicit profile paths, loading saved filters/bookmarks from project-owned profile text, saving the current search as a named filter, and saving named bookmark paths. The Settings view now exposes local profile file controls and saved filter/bookmark lists. These controls operate on caller-provided local files and do not send IPC requests. TDD red evidence: focused `ffinder-gui --test gui_state` failed on missing profile state APIs. Green verification passed: focused GUI state tests passed 13 tests, focused GUI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: GUI reference, user guide, security model, known limitations, and V1 power-feature foundation.
 
-Phase 10 diagnostics collect slice is implemented and locally verified. Added service-backed `ffinder diagnostics collect` over existing IPC contracts: negotiate once, request `Status`, request `FolderRoots`, and render combined human/JSON/CSV diagnostics for service health, generation, volume freshness/dirty reasons, folder-root freshness/details, and client SID. TDD red evidence: focused `ffinder-cli --test automation_cli diagnostics_collect_json_combines_status_and_folder_root_state` failed with usage exit `2` before the command existed. Green verification passed: focused diagnostics test passed, full CLI automation passed 18 tests, focused CLI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: CLI reference, user guide, troubleshooting guide, and V1 power-feature foundation.
+Phase 10 diagnostics collect slice is implemented, verified, committed, and pushed as `03e9585`. Added service-backed `ffinder diagnostics collect` over existing IPC contracts: negotiate once, request `Status`, request `FolderRoots`, and render combined human/JSON/CSV diagnostics for service health, generation, volume freshness/dirty reasons, folder-root freshness/details, and client SID. TDD red evidence: focused `ffinder-cli --test automation_cli diagnostics_collect_json_combines_status_and_folder_root_state` failed with usage exit `2` before the command existed. Green verification passed: focused diagnostics test passed, full CLI automation passed 18 tests, focused CLI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: CLI reference, user guide, troubleshooting guide, and V1 power-feature foundation.
 
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
@@ -96,7 +96,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Commit and push the Phase 10 diagnostics collect checkpoint, then continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding, default profile-location policy, or diagnostic bundle structure before riskier ReFS/regex/shell work.
+Continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding, default profile-location policy, or diagnostic bundle structure before riskier ReFS/regex/shell work.
 
 ## Remaining Work
 

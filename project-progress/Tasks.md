@@ -429,4 +429,4 @@ updated: 2026-07-03
   - [x] Implement `ffinder diagnostics collect` over negotiated status and folder-root requests.
   - [x] Update CLI/user/troubleshooting/V1 docs for diagnostics collection.
   - [x] Verify focused CLI diagnostics test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
-  - [ ] Commit and push Phase 10 diagnostics collect checkpoint.
+  - [x] Commit and push Phase 10 diagnostics collect checkpoint as `03e9585`.

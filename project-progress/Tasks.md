@@ -424,4 +424,4 @@ updated: 2026-07-03
   - [x] Implement GUI state and Settings view controls for explicit local profile files.
   - [x] Update GUI/user/security/known-limitations docs for GUI profile controls.
   - [x] Verify focused GUI tests, focused GUI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
-  - [ ] Commit and push Phase 10 GUI profile checkpoint.
+  - [x] Commit and push Phase 10 GUI profile checkpoint as `5a126c8`.

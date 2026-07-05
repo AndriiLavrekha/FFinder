@@ -41,6 +41,16 @@ Folder fallback state can be inspected with:
 
 The current Phase 08 foundation lists service-reported folder roots. Persistent add/remove root commands are not part of the current package.
 
+## Diagnostics
+
+Use the CLI diagnostics command for a combined read-only service-health snapshot:
+
+```powershell
+.\bin\ffinder.exe diagnostics collect --output json
+```
+
+This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID. It does not repair indexes or create a full diagnostic bundle.
+
 ## Local Profile Data
 
 Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. The CLI can read and write explicit local profile files:

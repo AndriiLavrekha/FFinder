@@ -14,7 +14,7 @@ Implemented in `crates/user-profile`:
 - bookmarks;
 - versioned file-list export/import rows.
 
-This is a local data-format and state-model boundary with scriptable CLI file utilities and explicit GUI profile-file controls. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
+This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, and a read-only service diagnostics CLI snapshot. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
 
 ## Privacy Model
 
@@ -43,7 +43,7 @@ Rows are tab-separated and use percent escapes for tabs, newlines, carriage retu
 - No automatic profile file location is defined yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- Regex mode, ReFS hardening, advanced sort fields, and diagnostics expansion remain later Phase 10 work.
+- Regex mode, ReFS hardening, advanced sort fields, diagnostic bundles, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -56,3 +56,4 @@ Focused tests cover:
 - unsupported file-list format rejection.
 - CLI profile and file-list commands operate on local files without sending IPC requests.
 - GUI profile controls load and save explicit local profile files without sending IPC requests.
+- CLI diagnostics collection combines service status and folder-root state over existing IPC requests.

@@ -33,6 +33,14 @@ updated: 2026-07-02
 - Added a modest Settings view surface for profile path, load, save current search, save bookmark, saved filters, and bookmarks.
 - Verification passed: focused GUI state tests, focused GUI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
 
+## 2026-07-05 - Phase 10 Diagnostics Collect
+
+- Continued Phase 10 with a read-only diagnostics CLI slice.
+- RED evidence: focused `ffinder-cli --test automation_cli diagnostics_collect_json_combines_status_and_folder_root_state` failed with usage exit `2` before the command existed.
+- Implemented `ffinder diagnostics collect` over existing IPC contracts: negotiate once, request `Status`, request `FolderRoots`, and render combined human/JSON/CSV diagnostics.
+- Updated CLI reference, user guide, troubleshooting guide, and V1 power-feature docs.
+- Verification passed: focused diagnostics test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+
 ## 2026-07-04 - Phase 09 Packaging Release Ops Kickoff
 
 - Continued from pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4`.

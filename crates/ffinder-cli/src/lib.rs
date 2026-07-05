@@ -56,6 +56,9 @@ pub enum CliCommand {
     Folders {
         output: OutputMode,
     },
+    DiagnosticsCollect {
+        output: OutputMode,
+    },
     Search {
         query: String,
         output: OutputMode,
@@ -328,6 +331,7 @@ where
         }
         Some("search") => parse_search_args(&args[2..]),
         Some("rebuild") => parse_rebuild_args(&args[2..]),
+        Some("diagnostics") => parse_diagnostics_args(&args[2..]),
         Some("profile") => parse_profile_args(&args[2..]),
         Some("file-list") => parse_file_list_args(&args[2..]),
         _ => Err(CliError::usage(scan_usage())),
@@ -455,6 +459,16 @@ fn parse_rebuild_args(args: &[String]) -> Result<CliCommand, CliError> {
         force,
         output,
     })
+}
+
+fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("collect") => {
+            let output = parse_output_flags(&args[1..], false)?;
+            Ok(CliCommand::DiagnosticsCollect { output })
+        }
+        _ => Err(CliError::usage(diagnostics_usage())),
+    }
 }
 
 fn parse_profile_args(args: &[String]) -> Result<CliCommand, CliError> {
@@ -699,6 +713,30 @@ fn run_folders<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcom
     }
 }
 
+fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    let status = match client.send(IpcRequest::Status) {
+        Ok(IpcResponse::Status(status)) => status,
+        Ok(response) => return ipc_response_outcome(response, output),
+        Err(error) => return service_error_outcome(error, output),
+    };
+
+    let folder_roots = match client.send(IpcRequest::FolderRoots) {
+        Ok(IpcResponse::FolderRoots { roots }) => roots,
+        Ok(response) => return ipc_response_outcome(response, output),
+        Err(error) => return service_error_outcome(error, output),
+    };
+
+    CliOutcome {
+        exit_code: EXIT_SUCCESS,
+        stdout: render_diagnostics_collect(&status, &folder_roots, output),
+        stderr: String::new(),
+    }
+}
+
 fn run_search<C: CliIpcClient>(
     client: &mut C,
     query: &str,
@@ -836,6 +874,7 @@ where
         Ok(CliCommand::Status { output }) => run_status(client, output),
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
         Ok(CliCommand::Folders { output }) => run_folders(client, output),
+        Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
         Ok(CliCommand::Search {
             query,
             output,
@@ -1131,6 +1170,89 @@ fn render_folders(roots: &[FolderRootStatus], output: OutputMode) -> String {
                 .join("\n")
                 + "\n"
         }
+    }
+}
+
+fn render_diagnostics_collect(
+    status: &StatusResponse,
+    roots: &[FolderRootStatus],
+    output: OutputMode,
+) -> String {
+    match output {
+        OutputMode::Human => format!(
+            concat!(
+                "status=ok\n",
+                "command=diagnostics collect\n",
+                "health={health}\n",
+                "generation={generation}\n",
+                "volumes={volumes}\n",
+                "folder_roots={folder_roots}\n",
+                "dirty_volumes={dirty_volumes}\n",
+                "stale_folder_roots={stale_folder_roots}\n",
+                "client_sid={client_sid}\n"
+            ),
+            health = health_text(status.health),
+            generation = optional_generation_text(status.generation),
+            volumes = status.volume_statuses.len(),
+            folder_roots = roots.len(),
+            dirty_volumes = status
+                .volume_statuses
+                .iter()
+                .filter(|volume| volume.dirty_reason.is_some())
+                .count(),
+            stale_folder_roots = roots
+                .iter()
+                .filter(|root| root.freshness != FolderRootFreshness::Fresh)
+                .count(),
+            client_sid = status.client_sid,
+        ),
+        OutputMode::Json => {
+            let volumes = status
+                .volume_statuses
+                .iter()
+                .map(json_volume_status)
+                .collect::<Vec<_>>()
+                .join(",");
+            let folder_roots = roots
+                .iter()
+                .map(json_folder_root_status)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                concat!(
+                    "{{\"status\":\"ok\",\"command\":\"diagnostics collect\",",
+                    "\"health\":\"{health}\",\"generation\":{generation},",
+                    "\"volumes\":[{volumes}],\"folder_roots\":[{folder_roots}],",
+                    "\"client_sid\":{client_sid}}}\n"
+                ),
+                health = health_text(status.health),
+                generation = optional_generation_json(status.generation),
+                volumes = volumes,
+                folder_roots = folder_roots,
+                client_sid = json_string(&status.client_sid),
+            )
+        }
+        OutputMode::Csv => {
+            let mut output = "kind,name,freshness,detail\n".to_owned();
+            for volume in &status.volume_statuses {
+                output.push_str(&format!(
+                    "volume,{},{},{}\n",
+                    csv_field(&volume.root),
+                    freshness_text(volume.freshness),
+                    csv_field(volume.dirty_reason.as_deref().unwrap_or(""))
+                ));
+            }
+            for root in roots {
+                output.push_str(&format!(
+                    "folder_root,{},{},{}\n",
+                    csv_field(&root.id),
+                    folder_freshness_text(root.freshness),
+                    csv_field(root.detail.as_deref().unwrap_or(""))
+                ));
+            }
+            output
+        }
+        OutputMode::Paths => String::new(),
     }
 }
 
@@ -1792,7 +1914,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|folders|search|rebuild|profile|file-list> [options]"
+    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|profile|file-list> [options]"
 }
 
 fn search_usage() -> &'static str {
@@ -1801,6 +1923,10 @@ fn search_usage() -> &'static str {
 
 fn rebuild_usage() -> &'static str {
     "usage: ffinder rebuild <target> --force [--output <human|json|csv>]"
+}
+
+fn diagnostics_usage() -> &'static str {
+    "usage: ffinder diagnostics collect [--output <human|json|csv>]"
 }
 
 fn profile_usage() -> &'static str {

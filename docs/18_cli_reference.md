@@ -14,6 +14,7 @@ ffinder volumes [--output human|json|csv]
 ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
+ffinder diagnostics collect [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
 ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
 ffinder profile add-filter <profile-file> <name> <query> [--output human|json|csv]
@@ -52,6 +53,7 @@ ffinder folders --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
+ffinder diagnostics collect --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
 ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
@@ -80,6 +82,12 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `rebuild` requires `--force` before the CLI contacts the service. The command is intended for explicit operator action because rebuilds can be expensive and may discard stale index state. The service still makes the final authorization decision.
 
+## Diagnostics
+
+`diagnostics collect` is a read-only service-backed command. It negotiates the IPC protocol once, requests service status, requests folder-root state, and returns a combined service-health report. It is intended for support scripts that need volume freshness, dirty reasons, stale/offline folder roots, generation, and client SID in one stable output.
+
+The command does not repair indexes, start scans, rebuild roots, or read local profile files.
+
 ## Local Profile And File Lists
 
 `profile` commands read and write project-owned profile text files. `record-search` is an explicit opt-in history write; if the profile does not exist, it creates one with history enabled up to `--history-limit`. `add-filter` and `add-bookmark` update the same local profile file.
@@ -90,6 +98,6 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
-- GUI profile persistence is not wired yet.
+- `diagnostics collect` is a current-state snapshot, not a full diagnostic bundle with logs.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

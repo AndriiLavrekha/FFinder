@@ -344,6 +344,61 @@ fn folders_json_output_lists_stale_and_offline_roots() {
 }
 
 #[test]
+fn diagnostics_collect_json_combines_status_and_folder_root_state() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(31)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::Dirty,
+                "checkpoint-behind",
+            )],
+            client_sid: "S-1-5-21-cli".to_owned(),
+        })),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "folder-root-1",
+                "D:/shared",
+                "manual scan required",
+            )],
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "diagnostics", "collect", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Status,
+            IpcRequest::FolderRoots
+        ]
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"diagnostics collect\"")
+    );
+    assert!(outcome.stdout.contains("\"health\":\"ready\""));
+    assert!(outcome.stdout.contains("\"freshness\":\"dirty\""));
+    assert!(
+        outcome
+            .stdout
+            .contains("\"dirty_reason\":\"checkpoint-behind\"")
+    );
+    assert!(outcome.stdout.contains("\"folder-root-1\""));
+    assert!(outcome.stdout.contains("\"freshness\":\"stale\""));
+}
+
+#[test]
 fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

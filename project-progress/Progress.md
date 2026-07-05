@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-05
-last_milestone: Phase 10 GUI profile controls pushed as 5a126c8
+last_milestone: Phase 10 diagnostics collect slice verified
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -76,6 +76,8 @@ Phase 10 local profile CLI slice is implemented, verified, committed, and pushed
 
 Phase 10 GUI profile slice is implemented, verified, committed, and pushed as `5a126c8`. Added `ffinder-gui` dependency on `ffinder-user-profile`, GUI state support for explicit profile paths, loading saved filters/bookmarks from project-owned profile text, saving the current search as a named filter, and saving named bookmark paths. The Settings view now exposes local profile file controls and saved filter/bookmark lists. These controls operate on caller-provided local files and do not send IPC requests. TDD red evidence: focused `ffinder-gui --test gui_state` failed on missing profile state APIs. Green verification passed: focused GUI state tests passed 13 tests, focused GUI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: GUI reference, user guide, security model, known limitations, and V1 power-feature foundation.
 
+Phase 10 diagnostics collect slice is implemented and locally verified. Added service-backed `ffinder diagnostics collect` over existing IPC contracts: negotiate once, request `Status`, request `FolderRoots`, and render combined human/JSON/CSV diagnostics for service health, generation, volume freshness/dirty reasons, folder-root freshness/details, and client SID. TDD red evidence: focused `ffinder-cli --test automation_cli diagnostics_collect_json_combines_status_and_folder_root_state` failed with usage exit `2` before the command existed. Green verification passed: focused diagnostics test passed, full CLI automation passed 18 tests, focused CLI clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs updated: CLI reference, user guide, troubleshooting guide, and V1 power-feature foundation.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -94,11 +96,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 10 with the next bounded hardening slice: likely diagnostics expansion, alpha issue triage scaffolding, or default profile-location policy before riskier ReFS/regex/shell work.
+Commit and push the Phase 10 diagnostics collect checkpoint, then continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding, default profile-location policy, or diagnostic bundle structure before riskier ReFS/regex/shell work.
 
 ## Remaining Work
 
-Phase 10 user-profile foundation, explicit local CLI profile/file-list commands, and explicit GUI profile-file controls are locally verified. Remaining Phase 10 work includes defining a default profile file location, ReFS capability hardening, bounded regex mode, broader diagnostics, performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
+Phase 10 user-profile foundation, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, and read-only CLI diagnostics collection are locally verified. Remaining Phase 10 work includes defining a default profile file location, ReFS capability hardening, bounded regex mode, diagnostic bundles/repair commands, performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
 
 ## Done
 

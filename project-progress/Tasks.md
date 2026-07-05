@@ -425,3 +425,8 @@ updated: 2026-07-03
   - [x] Update GUI/user/security/known-limitations docs for GUI profile controls.
   - [x] Verify focused GUI tests, focused GUI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 GUI profile checkpoint as `5a126c8`.
+  - [x] Add failing CLI tests for read-only diagnostics collection over existing IPC state.
+  - [x] Implement `ffinder diagnostics collect` over negotiated status and folder-root requests.
+  - [x] Update CLI/user/troubleshooting/V1 docs for diagnostics collection.
+  - [x] Verify focused CLI diagnostics test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [ ] Commit and push Phase 10 diagnostics collect checkpoint.

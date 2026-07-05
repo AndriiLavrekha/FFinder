@@ -2,9 +2,39 @@
 
 use std::error::Error;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 const USER_PROFILE_HEADER: &str = "FFINDER-USER-PROFILE\t1";
 const FILE_LIST_HEADER: &str = "FFINDER-FILE-LIST\t1";
+const DEFAULT_PROFILE_DIRECTORY: &str = "FFinder";
+const DEFAULT_PROFILE_FILE: &str = "profile.ffprofile";
+
+pub fn default_profile_path(
+    local_app_data_root: impl AsRef<Path>,
+) -> Result<PathBuf, ProfilePathError> {
+    let local_app_data_root = local_app_data_root.as_ref();
+    if local_app_data_root.as_os_str().is_empty() {
+        return Err(ProfilePathError::MissingLocalAppDataRoot);
+    }
+    Ok(local_app_data_root
+        .join(DEFAULT_PROFILE_DIRECTORY)
+        .join(DEFAULT_PROFILE_FILE))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProfilePathError {
+    MissingLocalAppDataRoot,
+}
+
+impl fmt::Display for ProfilePathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingLocalAppDataRoot => write!(f, "missing local app data root"),
+        }
+    }
+}
+
+impl Error for ProfilePathError {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserProfileSettings {

@@ -64,11 +64,14 @@ The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. It does 
 Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. The CLI can read and write explicit local profile files:
 
 ```powershell
+.\bin\ffinder.exe profile default-path --output json
 .\bin\ffinder.exe profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 .\bin\ffinder.exe profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
 .\bin\ffinder.exe profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
 .\bin\ffinder.exe profile show .\profile.ffprofile --output json
 ```
+
+The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. Reporting that path does not create the file or enable automatic history capture.
 
 File-list export/import uses a separate project-owned text format:
 
@@ -77,7 +80,7 @@ File-list export/import uses a separate project-owned text format:
 .\bin\ffinder.exe file-list import .\files.fflist --output json
 ```
 
-These commands operate on explicit local files only. The GUI Settings view can also load a caller-provided profile file, save the current search as a filter, and save bookmarks. A default automatic GUI profile location is not defined yet.
+These commands operate on explicit local files only. The GUI Settings view can also load a caller-provided profile file, save the current search as a filter, and save bookmarks. Automatic GUI profile persistence is not enabled yet.
 
 ## Checksums
 

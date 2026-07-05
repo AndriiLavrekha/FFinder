@@ -38,7 +38,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `24_alpha_release_checklist.md` | Manual alpha release checklist for build/package, contents, smoke tests, and review. |
 | `25_security_model.md` | Pre-alpha security model covering metadata visibility, privilege boundary, IPC, distribution, and diagnostics. |
 | `26_known_limitations.md` | Current known limitations for packaging, indexing, security, search, and operations. |
-| `27_v1_power_features.md` | Phase 10 user-profile foundation for history, bookmarks, saved filters, and file-list export/import. |
+| `27_v1_power_features.md` | Phase 10 user-profile foundation for history, bookmarks, saved filters, default profile path policy, diagnostics, and file-list export/import. |
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 

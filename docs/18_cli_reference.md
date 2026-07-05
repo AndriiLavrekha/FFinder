@@ -16,6 +16,7 @@ ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
 ffinder diagnostics bundle <output-dir> [--output human|json|csv]
+ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
 ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
 ffinder profile add-filter <profile-file> <name> <query> [--output human|json|csv]
@@ -56,6 +57,7 @@ ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
 ffinder diagnostics bundle .\ffinder-support-bundle --output json
+ffinder profile default-path --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
 ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
@@ -98,6 +100,8 @@ The diagnostics commands do not repair indexes, start scans, rebuild roots, read
 ## Local Profile And File Lists
 
 `profile` commands read and write project-owned profile text files. `record-search` is an explicit opt-in history write; if the profile does not exist, it creates one with history enabled up to `--history-limit`. `add-filter` and `add-bookmark` update the same local profile file.
+
+`profile default-path` reports the default local profile path policy. On Windows it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile`; tests may pass `--local-app-data <dir>` for deterministic output. The command only reports the path and does not create, read, or write the profile file.
 
 `file-list` commands read and write project-owned file-list text files. Export rows contain a path and caller-supplied source label. These commands do not query the service, do not validate path existence, and do not bypass service authorization for search or rebuild operations.
 

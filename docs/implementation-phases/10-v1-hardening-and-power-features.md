@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, and minimal diagnostics bundle are implemented.
+Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, and minimal diagnostics bundle are implemented.
 
 ## Purpose
 

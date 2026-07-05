@@ -1,5 +1,6 @@
 use ffinder_user_profile::{
-    Bookmark, FileListEntry, FileListExport, SavedFilter, UserProfile, UserProfileSettings,
+    Bookmark, FileListEntry, FileListExport, ProfilePathError, SavedFilter, UserProfile,
+    UserProfileSettings, default_profile_path,
 };
 
 #[test]
@@ -57,4 +58,21 @@ fn file_list_export_import_roundtrips_versioned_rows() {
 
     let unsupported = encoded.replacen("FFINDER-FILE-LIST\t1", "FFINDER-FILE-LIST\t99", 1);
     assert!(FileListExport::from_project_text(&unsupported).is_err());
+}
+
+#[test]
+fn default_profile_path_uses_local_app_data_project_directory() {
+    let path = default_profile_path(r"C:\Users\Ada\AppData\Local")
+        .expect("local app data root should produce a default profile path");
+
+    assert_eq!(
+        path,
+        std::path::PathBuf::from(r"C:\Users\Ada\AppData\Local")
+            .join("FFinder")
+            .join("profile.ffprofile")
+    );
+    assert_eq!(
+        default_profile_path("").unwrap_err(),
+        ProfilePathError::MissingLocalAppDataRoot
+    );
 }

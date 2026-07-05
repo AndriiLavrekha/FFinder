@@ -165,6 +165,39 @@ fn profile_commands_update_local_profile_without_ipc() {
 }
 
 #[test]
+fn profile_default_path_reports_local_app_data_policy_without_ipc() {
+    let local_app_data = r"C:\Users\Ada\AppData\Local";
+    let mut client = FakeClient::default();
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "profile",
+            "default-path",
+            "--local-app-data",
+            local_app_data,
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(client.requests.is_empty());
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"profile default-path\"")
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("C:\\\\Users\\\\Ada\\\\AppData\\\\Local\\\\FFinder\\\\profile.ffprofile")
+    );
+}
+
+#[test]
 fn file_list_commands_export_and_import_project_owned_rows_without_ipc() {
     let list_path = temp_cli_path("file_list_commands_export_and_import.fflist");
     let _ = std::fs::remove_file(&list_path);

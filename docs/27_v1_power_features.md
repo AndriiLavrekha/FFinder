@@ -22,6 +22,8 @@ Search and run history can reveal sensitive filenames, paths, and intent. The pr
 
 Callers must make history behavior clear before wiring this into automatic GUI persistence. The CLI `profile record-search` command is an explicit opt-in local history write to a caller-provided profile file. The GUI profile controls load/save saved filters and bookmarks only through an explicit profile file path.
 
+The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. The CLI `profile default-path` command reports this path but does not create, read, or write the file.
+
 ## Project-Owned Formats
 
 User profile text begins with:
@@ -48,7 +50,7 @@ The current bundle writes only a manifest and `service-state.json`. The manifest
 
 ## Current Limits
 
-- No automatic profile file location is defined yet.
+- Automatic GUI profile persistence is not enabled yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
 - Regex mode, ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, and repair commands remain later Phase 10 work.
@@ -63,6 +65,7 @@ Focused tests cover:
 - file-list export/import roundtrip;
 - unsupported file-list format rejection.
 - CLI profile and file-list commands operate on local files without sending IPC requests.
+- CLI profile default-path reports the local app-data policy without reading or writing profile data.
 - GUI profile controls load and save explicit local profile files without sending IPC requests.
 - CLI diagnostics collection combines service status and folder-root state over existing IPC requests.
 - CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.

@@ -2,7 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::{fs, path::Path};
+use std::{env, fs, path::Path};
 
 use ffinder_core_model::{FileKey, SnapshotGeneration};
 use ffinder_ipc::{
@@ -15,6 +15,7 @@ use ffinder_query_engine::SearchResultRow;
 use ffinder_query_engine::SearchResultSource;
 use ffinder_user_profile::{
     Bookmark, FileListEntry, FileListExport, SavedFilter, UserProfile, UserProfileSettings,
+    default_profile_path,
 };
 use ffinder_winfs_usn::{
     BoundedUsnEnumeration, DriveRoot, PathEntry, PathTable, UsnEnumerationError,
@@ -77,6 +78,10 @@ pub enum CliCommand {
     },
     ProfileShow {
         profile_path: String,
+        output: OutputMode,
+    },
+    ProfileDefaultPath {
+        local_app_data: Option<String>,
         output: OutputMode,
     },
     ProfileRecordSearch {
@@ -485,6 +490,38 @@ fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
 
 fn parse_profile_args(args: &[String]) -> Result<CliCommand, CliError> {
     match args.first().map(String::as_str) {
+        Some("default-path") => {
+            let mut local_app_data = None;
+            let mut output = OutputMode::Human;
+            let mut index = 1_usize;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--local-app-data" => {
+                        let value = args
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(profile_usage()))?;
+                        local_app_data = Some(value.to_owned());
+                        index += 2;
+                    }
+                    "--output" => {
+                        let value = args
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(profile_usage()))?;
+                        output = parse_output_mode(value, false)?;
+                        index += 2;
+                    }
+                    "--json" => {
+                        output = OutputMode::Json;
+                        index += 1;
+                    }
+                    _ => return Err(CliError::usage(profile_usage())),
+                }
+            }
+            Ok(CliCommand::ProfileDefaultPath {
+                local_app_data,
+                output,
+            })
+        }
         Some("show") => {
             let (profile_path, rest) = take_required_arg(&args[1..], profile_usage())?;
             let output = parse_output_flags(rest, false)?;
@@ -950,6 +987,10 @@ where
             profile_path,
             output,
         }) => run_profile_show(&profile_path, output),
+        Ok(CliCommand::ProfileDefaultPath {
+            local_app_data,
+            output,
+        }) => run_profile_default_path(local_app_data.as_deref(), output),
         Ok(CliCommand::ProfileRecordSearch {
             profile_path,
             query,
@@ -1424,6 +1465,31 @@ fn run_profile_show(profile_path: &str, output: OutputMode) -> CliOutcome {
     }
 }
 
+fn run_profile_default_path(local_app_data: Option<&str>, output: OutputMode) -> CliOutcome {
+    let local_app_data = match local_app_data {
+        Some(value) => value.to_owned(),
+        None => match env::var("LOCALAPPDATA") {
+            Ok(value) => value,
+            Err(_) => {
+                return error_outcome(CliError::internal(
+                    "LOCALAPPDATA is not set; use --local-app-data <dir>",
+                ));
+            }
+        },
+    };
+
+    match default_profile_path(local_app_data) {
+        Ok(path) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_profile_default_path(&path.to_string_lossy(), output),
+            stderr: String::new(),
+        },
+        Err(error) => error_outcome(CliError::internal(format!(
+            "default profile path failed: {error}"
+        ))),
+    }
+}
+
 fn run_profile_record_search(
     profile_path: &str,
     query: &str,
@@ -1623,6 +1689,20 @@ fn render_profile_mutation(command: &str, profile: &UserProfile, output: OutputM
             profile.saved_filters().len(),
             profile.bookmarks().len()
         ),
+        OutputMode::Paths => String::new(),
+    }
+}
+
+fn render_profile_default_path(path: &str, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            format!("status=ok\ncommand=profile default-path\npath={path}\n")
+        }
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":\"profile default-path\",\"path\":{}}}\n",
+            json_string(path)
+        ),
+        OutputMode::Csv => format!("path\n{}\n", csv_field(path)),
         OutputMode::Paths => String::new(),
     }
 }
@@ -2032,7 +2112,7 @@ fn diagnostics_usage() -> &'static str {
 }
 
 fn profile_usage() -> &'static str {
-    "usage: ffinder profile <show|record-search|add-filter|add-bookmark> <profile-file> [args] [--output <human|json|csv>]"
+    "usage: ffinder profile <default-path|show|record-search|add-filter|add-bookmark> [args] [--output <human|json|csv>]"
 }
 
 fn file_list_usage() -> &'static str {

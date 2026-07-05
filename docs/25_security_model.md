@@ -57,6 +57,8 @@ Future public alpha requirements:
 
 Phase 10 introduces project-owned local profile formats for optional search/run history, saved filters, bookmarks, and file-list export/import. Search and run history can reveal sensitive paths and search intent, so callers must preserve a clear history-disabled mode when wiring this model into automatic GUI persistence.
 
+The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. Reporting that path does not create the file, read the file, or enable automatic history capture.
+
 The CLI profile commands and GUI profile controls write only to explicit user-provided profile paths. They are local file utilities and do not contact the service.
 
 The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.

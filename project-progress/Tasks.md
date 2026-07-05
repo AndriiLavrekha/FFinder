@@ -430,3 +430,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/troubleshooting/V1 docs for diagnostics collection.
   - [x] Verify focused CLI diagnostics test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 diagnostics collect checkpoint as `03e9585`.
+  - [x] Add failing CLI tests for a minimal diagnostics bundle over existing IPC state.
+  - [x] Implement `ffinder diagnostics bundle <output-dir>` as a manifest plus service-state JSON snapshot.
+  - [x] Update CLI/user/troubleshooting/known-limitations/V1 docs for minimal diagnostic bundles.
+  - [x] Verify focused CLI diagnostics bundle test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 diagnostics bundle checkpoint as `4047d87`.

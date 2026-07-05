@@ -18,6 +18,7 @@ Actions:
 - Confirm a compatible FFinder service or dev server is running.
 - Use `ffinder status --output human` to check whether the CLI can connect.
 - Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
+- Use `ffinder diagnostics bundle <output-dir> --output json` when you need a minimal support artifact containing the manifest and service-state snapshot.
 - Do not expect the portable ZIP to install or start a production service.
 
 ## Rebuild Required
@@ -46,6 +47,7 @@ Actions:
 - Confirm the path is reachable.
 - Reconnect removable or network storage.
 - Use `ffinder diagnostics collect --output json` to view volume freshness and folder-root state together.
+- Use `ffinder diagnostics bundle <output-dir>` to save that state for later review.
 
 ## Invalid Query
 

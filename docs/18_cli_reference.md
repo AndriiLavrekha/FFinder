@@ -15,6 +15,7 @@ ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
+ffinder diagnostics bundle <output-dir> [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
 ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
 ffinder profile add-filter <profile-file> <name> <query> [--output human|json|csv]
@@ -54,6 +55,7 @@ ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
+ffinder diagnostics bundle .\ffinder-support-bundle --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
 ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
@@ -86,7 +88,12 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `diagnostics collect` is a read-only service-backed command. It negotiates the IPC protocol once, requests service status, requests folder-root state, and returns a combined service-health report. It is intended for support scripts that need volume freshness, dirty reasons, stale/offline folder roots, generation, and client SID in one stable output.
 
-The command does not repair indexes, start scans, rebuild roots, or read local profile files.
+`diagnostics bundle <output-dir>` writes a minimal local support bundle with:
+
+- `FFINDER-DIAGNOSTICS.txt`: project-owned manifest identifying the bundle format and privacy boundary.
+- `service-state.json`: the same JSON snapshot produced by `diagnostics collect`.
+
+The diagnostics commands do not repair indexes, start scans, rebuild roots, read local profile files, include search results, include logs, or enable telemetry.
 
 ## Local Profile And File Lists
 
@@ -98,6 +105,6 @@ The command does not repair indexes, start scans, rebuild roots, or read local p
 
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
-- `diagnostics collect` is a current-state snapshot, not a full diagnostic bundle with logs.
+- `diagnostics bundle` is intentionally minimal: manifest plus service-state snapshot, without logs or captured search results.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

@@ -14,7 +14,7 @@ Implemented in `crates/user-profile`:
 - bookmarks;
 - versioned file-list export/import rows.
 
-This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, and a read-only service diagnostics CLI snapshot. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
+This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, a read-only service diagnostics CLI snapshot, and a minimal diagnostics support bundle. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
 
 ## Privacy Model
 
@@ -38,12 +38,20 @@ FFINDER-FILE-LIST	1
 
 Rows are tab-separated and use percent escapes for tabs, newlines, carriage returns, and literal percent characters. Unknown headers or unsupported versions are rejected.
 
+Minimal diagnostics bundles include `FFINDER-DIAGNOSTICS.txt`, which begins with:
+
+```text
+FFINDER-DIAGNOSTICS	1
+```
+
+The current bundle writes only a manifest and `service-state.json`. The manifest records that search results, logs, local profile data, and telemetry are not included.
+
 ## Current Limits
 
 - No automatic profile file location is defined yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- Regex mode, ReFS hardening, advanced sort fields, diagnostic bundles, and repair commands remain later Phase 10 work.
+- Regex mode, ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -57,3 +65,4 @@ Focused tests cover:
 - CLI profile and file-list commands operate on local files without sending IPC requests.
 - GUI profile controls load and save explicit local profile files without sending IPC requests.
 - CLI diagnostics collection combines service status and folder-root state over existing IPC requests.
+- CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.

@@ -49,7 +49,15 @@ Use the CLI diagnostics command for a combined read-only service-health snapshot
 .\bin\ffinder.exe diagnostics collect --output json
 ```
 
-This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID. It does not repair indexes or create a full diagnostic bundle.
+This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID.
+
+To write a minimal support bundle:
+
+```powershell
+.\bin\ffinder.exe diagnostics bundle .\ffinder-support-bundle --output json
+```
+
+The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. It does not repair indexes, include search results, include logs, read local profile files, or enable telemetry.
 
 ## Local Profile Data
 

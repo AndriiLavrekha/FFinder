@@ -399,6 +399,77 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
 }
 
 #[test]
+fn diagnostics_bundle_writes_minimal_support_files_without_private_data() {
+    let bundle_dir = temp_cli_path("diagnostics_bundle_writes_minimal_support_files");
+    let _ = std::fs::remove_dir_all(&bundle_dir);
+    let bundle_arg = bundle_dir.to_string_lossy().to_string();
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(44)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::Dirty,
+                "journal-wrap",
+            )],
+            client_sid: "S-1-5-21-cli".to_owned(),
+        })),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "folder-root-1",
+                "D:/shared",
+                "manual scan required",
+            )],
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "diagnostics",
+            "bundle",
+            &bundle_arg,
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Status,
+            IpcRequest::FolderRoots
+        ]
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"diagnostics bundle\"")
+    );
+    assert!(outcome.stdout.contains("\"files\":2"));
+
+    let manifest = std::fs::read_to_string(bundle_dir.join("FFINDER-DIAGNOSTICS.txt")).unwrap();
+    assert!(manifest.starts_with("FFINDER-DIAGNOSTICS\t1\n"));
+    assert!(manifest.contains("includes_search_results\tfalse\n"));
+    assert!(manifest.contains("includes_logs\tfalse\n"));
+    assert!(manifest.contains("includes_profile\tfalse\n"));
+    assert!(manifest.contains("telemetry\tnone\n"));
+    assert!(manifest.contains("service_state\tservice-state.json\n"));
+
+    let service_state = std::fs::read_to_string(bundle_dir.join("service-state.json")).unwrap();
+    assert!(service_state.contains("\"command\":\"diagnostics collect\""));
+    assert!(service_state.contains("\"generation\":44"));
+    assert!(service_state.contains("\"dirty_reason\":\"journal-wrap\""));
+    assert!(service_state.contains("\"folder-root-1\""));
+}
+
+#[test]
 fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

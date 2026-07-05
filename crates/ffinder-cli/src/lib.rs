@@ -59,6 +59,10 @@ pub enum CliCommand {
     DiagnosticsCollect {
         output: OutputMode,
     },
+    DiagnosticsBundle {
+        output_dir: String,
+        output: OutputMode,
+    },
     Search {
         query: String,
         output: OutputMode,
@@ -467,6 +471,14 @@ fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
             let output = parse_output_flags(&args[1..], false)?;
             Ok(CliCommand::DiagnosticsCollect { output })
         }
+        Some("bundle") => {
+            let (output_dir, rest) = take_required_arg(&args[1..], diagnostics_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::DiagnosticsBundle {
+                output_dir: output_dir.to_owned(),
+                output,
+            })
+        }
         _ => Err(CliError::usage(diagnostics_usage())),
     }
 }
@@ -718,16 +730,9 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
         return outcome;
     }
 
-    let status = match client.send(IpcRequest::Status) {
-        Ok(IpcResponse::Status(status)) => status,
-        Ok(response) => return ipc_response_outcome(response, output),
-        Err(error) => return service_error_outcome(error, output),
-    };
-
-    let folder_roots = match client.send(IpcRequest::FolderRoots) {
-        Ok(IpcResponse::FolderRoots { roots }) => roots,
-        Ok(response) => return ipc_response_outcome(response, output),
-        Err(error) => return service_error_outcome(error, output),
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+        Ok(state) => state,
+        Err(outcome) => return outcome,
     };
 
     CliOutcome {
@@ -735,6 +740,49 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
         stdout: render_diagnostics_collect(&status, &folder_roots, output),
         stderr: String::new(),
     }
+}
+
+fn run_diagnostics_bundle<C: CliIpcClient>(
+    client: &mut C,
+    output_dir: &str,
+    output: OutputMode,
+) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+        Ok(state) => state,
+        Err(outcome) => return outcome,
+    };
+
+    match write_diagnostics_bundle(output_dir, &status, &folder_roots) {
+        Ok(files) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_diagnostics_bundle(output_dir, files, output),
+            stderr: String::new(),
+        },
+        Err(error) => error_outcome(error),
+    }
+}
+
+fn collect_diagnostics_state<C: CliIpcClient>(
+    client: &mut C,
+    output: OutputMode,
+) -> Result<(StatusResponse, Vec<FolderRootStatus>), CliOutcome> {
+    let status = match client.send(IpcRequest::Status) {
+        Ok(IpcResponse::Status(status)) => status,
+        Ok(response) => return Err(ipc_response_outcome(response, output)),
+        Err(error) => return Err(service_error_outcome(error, output)),
+    };
+
+    let folder_roots = match client.send(IpcRequest::FolderRoots) {
+        Ok(IpcResponse::FolderRoots { roots }) => roots,
+        Ok(response) => return Err(ipc_response_outcome(response, output)),
+        Err(error) => return Err(service_error_outcome(error, output)),
+    };
+
+    Ok((status, folder_roots))
 }
 
 fn run_search<C: CliIpcClient>(
@@ -875,6 +923,9 @@ where
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
         Ok(CliCommand::Folders { output }) => run_folders(client, output),
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
+        Ok(CliCommand::DiagnosticsBundle { output_dir, output }) => {
+            run_diagnostics_bundle(client, &output_dir, output)
+        }
         Ok(CliCommand::Search {
             query,
             output,
@@ -1256,6 +1307,20 @@ fn render_diagnostics_collect(
     }
 }
 
+fn render_diagnostics_bundle(output_dir: &str, files: usize, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            format!("status=ok\ncommand=diagnostics bundle\npath={output_dir}\nfiles={files}\n")
+        }
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":\"diagnostics bundle\",\"path\":{},\"files\":{files}}}\n",
+            json_string(output_dir)
+        ),
+        OutputMode::Csv => format!("path,files\n{},{}\n", csv_field(output_dir), files),
+        OutputMode::Paths => String::new(),
+    }
+}
+
 fn render_search(
     generation: SnapshotGeneration,
     rows: &[SearchResultRow],
@@ -1494,6 +1559,43 @@ fn write_text_file(path: &str, contents: &str) -> Result<(), CliError> {
     }
     fs::write(path, contents)
         .map_err(|error| CliError::internal(format!("write file failed: {error}")))
+}
+
+fn write_diagnostics_bundle(
+    output_dir: &str,
+    status: &StatusResponse,
+    roots: &[FolderRootStatus],
+) -> Result<usize, CliError> {
+    let output_dir = Path::new(output_dir);
+    fs::create_dir_all(output_dir).map_err(|error| {
+        CliError::internal(format!("create diagnostics bundle failed: {error}"))
+    })?;
+
+    let manifest_path = output_dir.join("FFINDER-DIAGNOSTICS.txt");
+    let service_state_path = output_dir.join("service-state.json");
+    fs::write(manifest_path, diagnostics_bundle_manifest()).map_err(|error| {
+        CliError::internal(format!("write diagnostics manifest failed: {error}"))
+    })?;
+    fs::write(
+        service_state_path,
+        render_diagnostics_collect(status, roots, OutputMode::Json),
+    )
+    .map_err(|error| {
+        CliError::internal(format!("write diagnostics service state failed: {error}"))
+    })?;
+
+    Ok(2)
+}
+
+fn diagnostics_bundle_manifest() -> &'static str {
+    concat!(
+        "FFINDER-DIAGNOSTICS\t1\n",
+        "includes_search_results\tfalse\n",
+        "includes_logs\tfalse\n",
+        "includes_profile\tfalse\n",
+        "telemetry\tnone\n",
+        "service_state\tservice-state.json\n",
+    )
 }
 
 fn render_profile_mutation(command: &str, profile: &UserProfile, output: OutputMode) -> String {
@@ -1926,7 +2028,7 @@ fn rebuild_usage() -> &'static str {
 }
 
 fn diagnostics_usage() -> &'static str {
-    "usage: ffinder diagnostics collect [--output <human|json|csv>]"
+    "usage: ffinder diagnostics <collect|bundle> [args] [--output <human|json|csv>]"
 }
 
 fn profile_usage() -> &'static str {

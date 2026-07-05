@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress
+Status: in progress; user-profile foundation, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, and minimal diagnostics bundle are implemented.
 
 ## Purpose
 
@@ -35,7 +35,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - Export/import file list.
 - Shell context menu integration if security review accepts it.
 - Regex mode only with limits, cancellation, and benchmarks.
-- Broader diagnostics and repair commands.
+- Broader diagnostics and repair commands. Current implementation includes read-only collection and a minimal manifest/service-state bundle; repair commands remain deferred.
 - Performance and reliability regression suite.
 
 ## Implementation Tasks

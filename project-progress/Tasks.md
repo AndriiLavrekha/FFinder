@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-03
+updated: 2026-07-06
 ---
 
 # Tasks
@@ -484,3 +484,8 @@ updated: 2026-07-03
   - [x] Update Phase 11 docs and progress notes for the foundation boundary and deferred runtime work.
   - [x] Verify focused Phase 11 tests, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 foundation checkpoint as `2dc03dc`.
+  - [x] Add failing extractor worker policy tests for out-of-process isolation, bounded resources, allowlisted file types, unsafe request rejection, and no runtime launch.
+  - [x] Implement the Phase 11 extractor worker policy/request/decision model without starting extractors or enabling content indexing.
+  - [x] Update Phase 11 and security docs for the extractor policy boundary and deferred runtime work.
+  - [x] Verify focused extractor tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 extractor policy checkpoint as `3dc0be2`.

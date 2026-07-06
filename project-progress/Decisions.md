@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-07-02
+updated: 2026-07-06
 ---
 
 # Decisions
@@ -88,3 +88,7 @@ Close the local Phase 10 regression-suite scope with `crates/v1-regression` and 
 ## 2026-07-06: Phase 11 Advanced Capability Gate Foundation
 
 Start Phase 11 with a project-owned capability gate model in `crates/v2-advanced`, not runtime advanced indexing. Every advanced capability is default-disabled, requires explicit opt-in, requires security review, and starts with missing threat-model status. Property, content, and hash namespaces are modeled separately from the V1 filename/path core before any extractor, HTTP API, plugin, duplicate hashing, or ACL-aware runtime work is enabled.
+
+## 2026-07-06: Phase 11 Sandboxed Extractor Worker Policy
+
+Model the extractor worker boundary before any runtime launch. The Phase 11 default policy is out-of-process only, caps files at 16 MiB, uses a 2,000 ms timeout, budgets 128 MiB memory, disallows archive nesting with depth 0, and allows only `txt`, `md`, and `log` extensions. Policy decisions are model-only and never start extractor work.

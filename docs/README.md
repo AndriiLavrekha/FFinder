@@ -44,6 +44,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `30_bounded_regex_mode.md` | Phase 10 bounded regex query syntax, limits, and current scope. |
 | `31_refs_capability_hardening.md` | Phase 10 ReFS/NTFS USN capability classification boundary and current limits. |
 | `32_v2_advanced_foundation.md` | Phase 11 V2 capability gate, threat-model status, opt-in, and advanced namespace foundation. |
+| `33_remaining_work.md` | Current remaining work inventory across release/service lifecycle, folder runtime validation, V1 hardening, and V2 runtime promotion. |
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 

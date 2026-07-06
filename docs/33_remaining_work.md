@@ -1,0 +1,51 @@
+# Remaining Work
+
+Status: active handoff inventory after Phase 08 MVP contract closeout
+
+This document lists work that is still open after the current verified checkpoints. It separates implementable engineering work from manual release validation and explicitly deferred future-phase work.
+
+## Release And Service Lifecycle
+
+- Build a production Windows service executable and wire service startup to the real persisted folder-root config path.
+- Add production Service Control Manager installation, startup, stop, upgrade, and uninstall behavior.
+- Create the MSI installer only after the service executable and installer project exist.
+- Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.
+- Keep MSI install/upgrade/uninstall workflow polish as a deferred TODO until the broader project is complete, per user direction.
+- Run the alpha release checklist on a clean Windows machine or VM, including portable ZIP extraction, checksum verification, CLI status, GUI launch, service-unavailable messaging, and metadata warning checks.
+- Publish only draft/manual-review release artifacts until release notes, checksums, unsigned/MSI status, and known limitations are reviewed.
+
+## Folder Fallback Runtime Validation
+
+- Add production OS watcher hosting for folder roots.
+- Add production periodic reconciliation scheduler hosting.
+- Validate live network-share behavior with the actual service user context.
+- Validate removable-drive behavior, including drive-letter or mount-path changes.
+- Decide whether watcher/scheduler hosting belongs in the service lifecycle phase or a dedicated folder-runtime phase before implementation.
+
+## V1 Hardening
+
+- Run live ReFS smoke verification on suitable ReFS volumes.
+- Define measured latency, startup, and memory baselines on named hardware.
+- Add wall-clock and memory performance gates once representative baselines exist.
+- Convert real alpha correctness/performance issues into focused regression tests.
+- Design mutating repair workflows only after each mutation has a tested service authorization contract.
+- Perform shell integration security review before any shell context menu or shell action runtime work.
+
+## V2 Advanced Runtime Work
+
+- Promote V2 capabilities only through separate implementation plans with reviewed threat models.
+- Implement runtime content/property extraction only after sandbox, authorization, persistence, and release criteria are accepted.
+- Implement runtime duplicate hashing only after IO/CPU budgets and service scheduling are accepted.
+- Implement a local HTTP API server only after authentication, authorization, rate limits, and threat model review are accepted.
+- Implement remote search only after transport, authentication, privacy, and abuse risks are documented and accepted.
+- Implement plugin loading only after SDK versioning, signature, review, sandbox, and capability enforcement are accepted.
+- Implement OS ACL-aware filtering only after Windows ACL collection, identity mapping, cache invalidation, and fail-closed behavior are tested.
+- Execute advanced-index migrations and rebuilt-generation publication only after persistence/migration execution tests exist.
+
+## Manual Checks Not Covered By Automated Verification
+
+- Elevated NTFS/ReFS live filesystem smoke tests where administrator access or suitable volumes are required.
+- Clean-machine release smoke testing.
+- Artifact signing, certificate handling, and publisher identity setup.
+- Public release review for clean-room docs/assets, telemetry absence, and known-limitation accuracy.
+

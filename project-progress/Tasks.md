@@ -426,7 +426,7 @@ updated: 2026-07-06
   - [x] Update IPC/folder fallback/user/troubleshooting/known-limitations docs for watcher/reconciliation contracts and remaining hosting validation.
   - [x] Verify focused watch/reconcile tests, full affected tests, affected clippy, diff check, and full Rust verifier.
   - [x] Commit folder root watcher/reconciliation contracts as `e3c3a64`.
-- [ ] Start Phase 09 packaging, release, and ops.
+- [x] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.
   - [x] Implement portable release packaging script.
@@ -436,6 +436,7 @@ updated: 2026-07-06
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 09 checkpoint as `b7d76ec`.
+  - [x] Leave MSI install/upgrade/uninstall workflow polish as deferred TODO by user direction.
 - [x] Start Phase 10 V1 hardening and power features.
   - [x] Read `docs/implementation-phases/10-v1-hardening-and-power-features.md` and related backlog/testing context.
   - [x] Carry forward MSI install/upgrade/uninstall polish as a deferred TODO per user direction.

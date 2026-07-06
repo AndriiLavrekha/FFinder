@@ -259,6 +259,17 @@ fn folder_root_mutation_requests_and_responses_roundtrip() {
     let decoded_remove = IpcEnvelope::decode(&remove.encode()).expect("remove request decodes");
     assert_eq!(decoded_remove.payload(), remove.payload());
 
+    let rebuild = IpcEnvelope::request(
+        RequestId::new(16),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRootRebuild {
+            id: "docs-root".to_owned(),
+            force: true,
+        },
+    );
+    let decoded_rebuild = IpcEnvelope::decode(&rebuild.encode()).expect("rebuild request decodes");
+    assert_eq!(decoded_rebuild.payload(), rebuild.payload());
+
     let changed = IpcEnvelope::response(
         RequestId::new(14),
         IpcResponse::FolderRootChanged {
@@ -280,6 +291,21 @@ fn folder_root_mutation_requests_and_responses_roundtrip() {
     );
     let decoded_removed = IpcEnvelope::decode(&removed.encode()).expect("remove response decodes");
     assert_eq!(decoded_removed.payload(), removed.payload());
+
+    let rebuilt = IpcEnvelope::response(
+        RequestId::new(16),
+        IpcResponse::FolderRootRebuilt {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "recursive scan completed; stale until reconciliation",
+            ),
+            generation: SnapshotGeneration::new(17),
+            indexed_entries: 3,
+        },
+    );
+    let decoded_rebuilt = IpcEnvelope::decode(&rebuilt.encode()).expect("rebuilt response decodes");
+    assert_eq!(decoded_rebuilt.payload(), rebuilt.payload());
 }
 
 #[test]

@@ -255,6 +255,95 @@ fn service_core_persists_folder_root_mutations_to_config_file_without_scanning()
 }
 
 #[test]
+fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshness() {
+    let root_dir = temp_ipc_path("service_core_rebuilds_folder_root");
+    let config_path = temp_ipc_path("service_core_rebuilds_folder_root.config");
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+    std::fs::create_dir_all(root_dir.join("notes")).unwrap();
+    std::fs::write(root_dir.join("notes").join("alpha-report.txt"), "alpha").unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(20), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+    service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs-root".to_owned(),
+            path: root_dir.to_string_lossy().to_string(),
+        },
+    );
+
+    assert_eq!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootRebuild {
+                id: "docs-root".to_owned(),
+                force: true,
+            },
+        ),
+        IpcResponse::FolderRootRebuilt {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                root_dir.to_string_lossy(),
+                "recursive scan completed; stale until reconciliation",
+            ),
+            generation: SnapshotGeneration::new(21),
+            indexed_entries: 2,
+        }
+    );
+
+    let response = service.handle_request(
+        identity,
+        IpcRequest::Search(SearchRequest {
+            query: "alpha-report".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    );
+
+    let IpcResponse::Search {
+        generation,
+        rows,
+        next_offset,
+    } = response
+    else {
+        panic!("expected search response after folder rebuild");
+    };
+    assert_eq!(generation, SnapshotGeneration::new(21));
+    assert_eq!(next_offset, None);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].path().ends_with("alpha-report.txt"));
+    assert_eq!(
+        rows[0].source(),
+        &ffinder_query_engine::SearchResultSource::folder_root("docs-root")
+    );
+
+    assert_eq!(
+        service
+            .handle_request(
+                ClientIdentity::local_user("S-1-5-21-test"),
+                IpcRequest::FolderRootRebuild {
+                    id: "docs-root".to_owned(),
+                    force: false,
+                },
+            )
+            .error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
 fn service_core_runs_search_against_phase03_query_engine() {
     let service = ServiceCore::new(ServiceState::ready(
         SnapshotGeneration::new(5),

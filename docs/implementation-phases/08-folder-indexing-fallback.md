@@ -1,6 +1,6 @@
 # Phase 08: Folder Indexing Fallback
 
-Status: foundation checkpoint in progress; folder-root config store and persisted IPC mutation contracts added
+Status: foundation checkpoint in progress; folder-root config store, persisted IPC mutation, and explicit rebuild contracts added
 
 ## Purpose
 
@@ -35,7 +35,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - [ ] Periodic reconciliation.
 - [x] Include and exclude rules.
 - [x] Offline and stale states.
-- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots and supports service-backed add/remove IPC mutations with an optional file-backed config path; rebuild/rescan execution remains deferred.
+- [x] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots, supports service-backed add/remove IPC mutations with an optional file-backed config path, and supports explicit `folders rebuild <id> --force` rescan into the service search generation.
 - [x] GUI settings and status for folder roots.
 - [x] Source-aware search rows for folder-root identity.
 
@@ -49,7 +49,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - Add periodic reconciliation for missed events.
 - Detect offline roots and mark state visible to clients.
 - Mark stale roots when watcher guarantees are insufficient.
-- Add CLI controls for root management and rebuild. Current implementation covers list/add/remove over negotiated IPC with file-backed service-core config support, without scan/rebuild execution.
+- Add CLI controls for root management and rebuild. Current implementation covers list/add/remove/rebuild over negotiated IPC with file-backed service-core config support.
 - Add GUI settings for root management and status.
 - Ensure search results can identify their source volume or folder root.
 
@@ -65,8 +65,8 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 
 - Local folder scan tests.
 - Include/exclude rule tests.
-- Watcher event tests where platform support is reliable.
-- Reconciliation tests for missed changes.
+- Watcher event tests where platform support is reliable. Deferred until watcher runtime work.
+- Reconciliation tests for missed changes. Deferred until reconciliation runtime work.
 - Offline path simulation.
 - Network path manual behavior checks.
 - CLI and GUI fake-state tests for stale and offline roots.
@@ -92,7 +92,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - User can add a folder root and find files from that root in search.
 - Offline and stale states are visible through CLI and GUI.
 - Include and exclude rules affect indexing predictably.
-- Reconciliation can recover from missed watcher events.
+- Reconciliation can recover from missed watcher events. Deferred until watcher/reconciliation runtime work.
 
 ## Exit Criteria
 

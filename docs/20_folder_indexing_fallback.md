@@ -17,7 +17,8 @@ Implemented in the first Phase 08 checkpoint:
 - source-aware search result rows through query, IPC, CLI JSON/CSV, and GUI result state;
 - IPC `FolderRoots` request/response for folder root state;
 - IPC `FolderRootAdd`/`FolderRootRemove` request contracts with in-memory and file-backed service-core mutation responses;
-- CLI `ffinder folders` list/add/remove commands over negotiated IPC;
+- IPC `FolderRootRebuild` request contract for explicit recursive rescan into the service search generation;
+- CLI `ffinder folders` list/add/remove/rebuild commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
 ## Rules
@@ -47,9 +48,12 @@ The MVP must not claim real-time freshness for folder fallback roots.
 ffinder folders [--output human|json|csv]
 ffinder folders add <id> <path> [--output human|json|csv]
 ffinder folders remove <id> [--output human|json|csv]
+ffinder folders rebuild <id> --force [--output human|json|csv]
 ```
 
-Add/remove commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; add/remove does not start a recursive scan.
+Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; add/remove does not start a recursive scan.
+
+`folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher/reconciliation work exists.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
@@ -58,7 +62,7 @@ Search JSON and CSV output includes source identity. Path-only output remains on
 - Production watcher hosting.
 - Periodic reconciliation loop.
 - Production service-host lifecycle wiring for the persisted folder-root config path.
-- Root rebuild/rescan command execution.
+- Production service-host invocation of the persisted config path.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

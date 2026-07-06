@@ -546,6 +546,72 @@ fn folders_remove_sends_service_request_and_reports_acceptance() {
 }
 
 #[test]
+fn folders_rebuild_requires_force_before_contacting_service() {
+    let mut client = FakeClient::default();
+
+    let outcome = run_with_ipc(
+        ["ffinder", "folders", "rebuild", "docs-root"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, EXIT_USAGE);
+    assert!(client.requests.is_empty());
+    assert!(outcome.stderr.contains("folders rebuild requires --force"));
+}
+
+#[test]
+fn folders_rebuild_sends_service_request_and_reports_scan_result() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRebuilt {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "recursive scan completed; stale until reconciliation",
+            ),
+            generation: SnapshotGeneration::new(22),
+            indexed_entries: 3,
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "folders",
+            "rebuild",
+            "docs-root",
+            "--force",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootRebuild {
+                id: "docs-root".to_owned(),
+                force: true,
+            }
+        ]
+    );
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            "{\"status\":\"ok\",\"command\":\"folders rebuild\",\"generation\":22,",
+            "\"indexed_entries\":3,\"root\":{\"id\":\"docs-root\",",
+            "\"path\":\"D:/shared/docs\",\"freshness\":\"stale\",",
+            "\"detail\":\"recursive scan completed; stale until reconciliation\"}}\n"
+        )
+    );
+}
+
+#[test]
 fn diagnostics_collect_json_combines_status_and_folder_root_state() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

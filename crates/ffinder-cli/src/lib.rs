@@ -69,6 +69,11 @@ pub enum CliCommand {
         id: String,
         output: OutputMode,
     },
+    FolderRebuild {
+        id: String,
+        force: bool,
+        output: OutputMode,
+    },
     DiagnosticsCollect {
         output: OutputMode,
     },
@@ -465,11 +470,49 @@ fn parse_folders_args(args: &[String]) -> Result<CliCommand, CliError> {
                 output,
             })
         }
+        Some("rebuild") => parse_folder_rebuild_args(&args[1..]),
         _ => {
             let output = parse_output_flags(args, false)?;
             Ok(CliCommand::Folders { output })
         }
     }
+}
+
+fn parse_folder_rebuild_args(args: &[String]) -> Result<CliCommand, CliError> {
+    let (id, rest) = take_required_arg(args, folders_usage())?;
+    let mut force = false;
+    let mut output = OutputMode::Human;
+    let mut index = 0_usize;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--force" => {
+                force = true;
+                index += 1;
+            }
+            "--output" => {
+                let value = rest
+                    .get(index + 1)
+                    .ok_or_else(|| CliError::usage(folders_usage()))?;
+                output = parse_output_mode(value, false)?;
+                index += 2;
+            }
+            "--json" => {
+                output = OutputMode::Json;
+                index += 1;
+            }
+            _ => return Err(CliError::usage(folders_usage())),
+        }
+    }
+    if !force {
+        return Err(CliError::usage(
+            "folders rebuild requires --force; usage: ffinder folders rebuild <id> --force",
+        ));
+    }
+    Ok(CliCommand::FolderRebuild {
+        id: id.to_owned(),
+        force,
+        output,
+    })
 }
 
 fn parse_rebuild_args(args: &[String]) -> Result<CliCommand, CliError> {
@@ -948,6 +991,34 @@ fn run_folder_remove<C: CliIpcClient>(client: &mut C, id: &str, output: OutputMo
     }
 }
 
+fn run_folder_rebuild<C: CliIpcClient>(
+    client: &mut C,
+    id: &str,
+    force: bool,
+    output: OutputMode,
+) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    match client.send(IpcRequest::FolderRootRebuild {
+        id: id.to_owned(),
+        force,
+    }) {
+        Ok(IpcResponse::FolderRootRebuilt {
+            root,
+            generation,
+            indexed_entries,
+        }) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_folder_rebuilt(&root, generation, indexed_entries, output),
+            stderr: String::new(),
+        },
+        Ok(response) => ipc_response_outcome(response, output),
+        Err(error) => service_error_outcome(error, output),
+    }
+}
+
 fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
     if let Err(outcome) = negotiate(client, output) {
         return outcome;
@@ -1168,6 +1239,9 @@ where
             run_folder_add(client, &id, &path, output)
         }
         Ok(CliCommand::FolderRemove { id, output }) => run_folder_remove(client, &id, output),
+        Ok(CliCommand::FolderRebuild { id, force, output }) => {
+            run_folder_rebuild(client, &id, force, output)
+        }
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
         Ok(CliCommand::DiagnosticsRepairPlan { output }) => {
             run_diagnostics_repair_plan(client, output)
@@ -1525,6 +1599,50 @@ fn render_folder_removed(id: &str, output: OutputMode) -> String {
         ),
         OutputMode::Csv => format!("id\n{}\n", csv_field(id)),
         OutputMode::Paths => String::new(),
+    }
+}
+
+fn render_folder_rebuilt(
+    root: &FolderRootStatus,
+    generation: SnapshotGeneration,
+    indexed_entries: usize,
+    output: OutputMode,
+) -> String {
+    match output {
+        OutputMode::Human => format!(
+            concat!(
+                "status=ok\n",
+                "command=folders rebuild\n",
+                "generation={generation}\n",
+                "indexed_entries={indexed_entries}\n",
+                "id={id}\n",
+                "path={path}\n",
+                "freshness={freshness}\n",
+                "detail={detail}\n"
+            ),
+            generation = generation.get(),
+            indexed_entries = indexed_entries,
+            id = root.id,
+            path = root.path,
+            freshness = folder_freshness_text(root.freshness),
+            detail = root.detail.as_deref().unwrap_or(""),
+        ),
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":\"folders rebuild\",\"generation\":{},\"indexed_entries\":{},\"root\":{}}}\n",
+            generation.get(),
+            indexed_entries,
+            json_folder_root_status(root)
+        ),
+        OutputMode::Csv => format!(
+            "generation,indexed_entries,id,path,freshness,detail\n{},{},{},{},{},{}\n",
+            generation.get(),
+            indexed_entries,
+            csv_field(&root.id),
+            csv_field(&root.path),
+            folder_freshness_text(root.freshness),
+            csv_field(root.detail.as_deref().unwrap_or(""))
+        ),
+        OutputMode::Paths => format!("{}\n", root.path),
     }
 }
 
@@ -2691,7 +2809,7 @@ fn general_usage() -> &'static str {
 }
 
 fn folders_usage() -> &'static str {
-    "usage: ffinder folders [add <id> <path>|remove <id>] [--output <human|json|csv>]"
+    "usage: ffinder folders [add <id> <path>|remove <id>|rebuild <id> --force] [--output <human|json|csv>]"
 }
 
 fn search_usage() -> &'static str {

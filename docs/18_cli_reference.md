@@ -14,6 +14,7 @@ ffinder volumes [--output human|json|csv]
 ffinder folders [--output human|json|csv]
 ffinder folders add <id> <path> [--output human|json|csv]
 ffinder folders remove <id> [--output human|json|csv]
+ffinder folders rebuild <id> --force [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
@@ -58,6 +59,7 @@ ffinder status --output json
 ffinder volumes --output csv
 ffinder folders --output json
 ffinder folders add docs-root D:\shared\docs --output json
+ffinder folders rebuild docs-root --force --output json
 ffinder folders remove docs-root --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
@@ -105,9 +107,9 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 ## Folder Roots
 
-`folders` lists folder fallback roots reported by the service. `folders add <id> <path>` and `folders remove <id>` are service-backed IPC commands: the CLI negotiates the protocol version first, then sends the mutation request to the service. The CLI does not edit the folder-root config store directly and does not bypass service-side authorization.
+`folders` lists folder fallback roots reported by the service. `folders add <id> <path>`, `folders remove <id>`, and `folders rebuild <id> --force` are service-backed IPC commands: the CLI negotiates the protocol version first, then sends the request to the service. The CLI does not edit the folder-root config store directly and does not bypass service-side authorization.
 
-The current service-core mutation boundary is intentionally narrow. Added roots are reported as `stale` with detail `configured; scan required`. ServiceCore has a file-backed integration path for the project-owned folder-root config format, but production service-host lifecycle wiring is still later work. These commands do not automatically scan, watch, reconcile, or rebuild roots.
+Add/remove do not scan automatically. `folders rebuild` explicitly runs the configured folder scanner, updates the service search generation with indexed folder rows, and returns the indexed entry count. Rebuilt roots remain `stale` because Phase 08 still lacks watcher/reconciliation guarantees. ServiceCore has a file-backed integration path for the project-owned folder-root config format, but production service-host lifecycle wiring is still later work.
 
 ## Diagnostics
 
@@ -147,7 +149,7 @@ This command is a regression scaffold, not a substitute for full release verific
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
-- Folder root add/remove commands are wired to CLI/service IPC, and ServiceCore has a file-backed config integration path, but production service-host lifecycle wiring is not complete and the commands do not automatically scan, watch, reconcile, or rebuild roots.
+- Folder root add/remove/rebuild commands are wired to CLI/service IPC, and ServiceCore has a file-backed config integration path. Production service-host lifecycle wiring, watcher hosting, and periodic reconciliation are not complete.
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.

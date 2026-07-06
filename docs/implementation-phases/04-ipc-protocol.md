@@ -57,6 +57,7 @@ Current request payloads:
 - `FolderRoots`
 - `FolderRootAdd { id, path }`
 - `FolderRootRemove { id }`
+- `FolderRootRebuild { id, force }`
 
 Search requests use Phase 03 query syntax. Page requests carry `offset` and `limit`; service limits cap the maximum accepted limit.
 
@@ -73,12 +74,13 @@ Current response payloads:
 - `FolderRoots { roots }`
 - `FolderRootChanged { root }`
 - `FolderRootRemoved { id }`
+- `FolderRootRebuilt { root, generation, indexed_entries }`
 - `Cancelled`
 - `Error { code, message }`
 
 `Status.client_sid` echoes the captured local client identity so tests and future authorization hooks can prove identity flow through the boundary.
 
-Search rows carry result paths and source identity. Folder root statuses carry `id`, `path`, `freshness`, and optional `detail`; add mutations currently return stale roots until scan/reconciliation work marks them fresh.
+Search rows carry result paths and source identity. Folder root statuses carry `id`, `path`, `freshness`, and optional `detail`; add mutations return stale roots until an explicit rebuild scans them. Rebuild responses still report stale folder roots because watcher/reconciliation guarantees are not implemented.
 
 ## Error Categories
 

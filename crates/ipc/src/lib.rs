@@ -17,6 +17,8 @@ use std::time::Duration;
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
+    FolderRootState as ScannedFolderRootState, FolderScanCancellation, FolderScanOptions,
+    scan_folder_root,
 };
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
@@ -184,6 +186,10 @@ pub enum IpcRequest {
     FolderRootRemove {
         id: String,
     },
+    FolderRootRebuild {
+        id: String,
+        force: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -232,6 +238,11 @@ pub enum IpcResponse {
     },
     FolderRootRemoved {
         id: String,
+    },
+    FolderRootRebuilt {
+        root: FolderRootStatus,
+        generation: SnapshotGeneration,
+        indexed_entries: usize,
     },
     Cancelled,
     Error {
@@ -499,7 +510,9 @@ impl Default for ServiceLimits {
 pub struct ServiceCore {
     state: ServiceState,
     limits: ServiceLimits,
-    query_engine: Option<QueryEngine>,
+    generation: RefCell<Option<SnapshotGeneration>>,
+    indexed_documents: RefCell<Vec<SearchDocument>>,
+    query_engine: RefCell<Option<QueryEngine>>,
     cancellation_ids: RefCell<BTreeSet<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
@@ -518,14 +531,18 @@ impl ServiceCore {
 
     #[must_use]
     pub fn with_limits(state: ServiceState, limits: ServiceLimits) -> Self {
+        let generation = state.generation;
+        let indexed_documents = state.documents.clone();
         let query_engine = state
             .generation
-            .map(|generation| QueryEngine::build(generation, state.documents.clone()));
+            .map(|generation| QueryEngine::build(generation, indexed_documents.clone()));
         Self {
             folder_roots: RefCell::new(state.folder_roots.clone()),
             state,
             limits,
-            query_engine,
+            generation: RefCell::new(generation),
+            indexed_documents: RefCell::new(indexed_documents),
+            query_engine: RefCell::new(query_engine),
             cancellation_ids: RefCell::new(BTreeSet::new()),
             folder_root_config: None,
         }
@@ -539,13 +556,17 @@ impl ServiceCore {
         let config_path = config_path.into();
         let store = read_folder_root_config_file(&config_path)?;
         let folder_roots = folder_root_statuses_from_config_store(&store);
+        let generation = state.generation;
+        let indexed_documents = state.documents.clone();
         let query_engine = state
             .generation
-            .map(|generation| QueryEngine::build(generation, state.documents.clone()));
+            .map(|generation| QueryEngine::build(generation, indexed_documents.clone()));
         Ok(Self {
             state,
             limits,
-            query_engine,
+            generation: RefCell::new(generation),
+            indexed_documents: RefCell::new(indexed_documents),
+            query_engine: RefCell::new(query_engine),
             cancellation_ids: RefCell::new(BTreeSet::new()),
             folder_roots: RefCell::new(folder_roots),
             folder_root_config: Some(RefCell::new(ServiceFolderRootConfig {
@@ -568,7 +589,7 @@ impl ServiceCore {
             },
             IpcRequest::Status => IpcResponse::Status(StatusResponse {
                 health: self.state.health,
-                generation: self.state.generation,
+                generation: *self.generation.borrow(),
                 volumes: self.state.volumes.clone(),
                 volume_statuses: self.state.volume_statuses.clone(),
                 client_sid: identity.sid().to_owned(),
@@ -581,6 +602,9 @@ impl ServiceCore {
             },
             IpcRequest::FolderRootAdd { id, path } => self.handle_folder_root_add(id, path),
             IpcRequest::FolderRootRemove { id } => self.handle_folder_root_remove(id),
+            IpcRequest::FolderRootRebuild { id, force } => {
+                self.handle_folder_root_rebuild(id, force)
+            }
         }
     }
 
@@ -602,7 +626,8 @@ impl ServiceCore {
                 .borrow_mut()
                 .insert(cancellation_id.clone());
         }
-        let Some(engine) = &self.query_engine else {
+        let query_engine = self.query_engine.borrow();
+        let Some(engine) = query_engine.as_ref() else {
             return IpcResponse::Error {
                 code: IpcErrorCode::InvalidQuery,
                 message: "search is unavailable until an index generation is ready".to_owned(),
@@ -695,6 +720,7 @@ impl ServiceCore {
         };
 
         folder_roots.remove(index);
+        self.remove_folder_root_documents(&id);
         IpcResponse::FolderRootRemoved { id }
     }
 
@@ -771,7 +797,144 @@ impl ServiceCore {
             };
         }
         self.folder_roots.borrow_mut().retain(|root| root.id != id);
+        self.remove_folder_root_documents(&id);
         IpcResponse::FolderRootRemoved { id }
+    }
+
+    fn handle_folder_root_rebuild(&self, id: String, force: bool) -> IpcResponse {
+        if !force {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "folder root rebuild requires explicit force confirmation".to_owned(),
+            };
+        }
+        let Some(config) = self.folder_root_config_for_id(&id) else {
+            return IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "folder root id was not found".to_owned(),
+            };
+        };
+
+        let report = match scan_folder_root(
+            &config,
+            &FolderScanOptions::default(),
+            &FolderScanCancellation::new(),
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::PermissionDenied,
+                    message: format!("folder root scan failed: {error}"),
+                };
+            }
+        };
+        let indexed_entries = report.documents.len();
+        let root = folder_root_status_from_scan_report(&report);
+        self.replace_folder_root_status(root.clone());
+        self.replace_folder_root_documents(&id, report.documents);
+        let generation = self.next_generation();
+        self.rebuild_query_engine(generation);
+        IpcResponse::FolderRootRebuilt {
+            root,
+            generation,
+            indexed_entries,
+        }
+    }
+
+    fn folder_root_config_for_id(&self, id: &str) -> Option<FolderRootConfig> {
+        if let Some(config) = &self.folder_root_config {
+            let config = config.borrow();
+            return config
+                .store
+                .roots()
+                .iter()
+                .find(|root| root.id().as_str() == id)
+                .cloned();
+        }
+
+        self.folder_roots
+            .borrow()
+            .iter()
+            .find(|root| root.id == id)
+            .and_then(|root| {
+                FolderRootId::new(root.id.clone())
+                    .ok()
+                    .map(|root_id| FolderRootConfig::new(root_id, PathBuf::from(root.path.clone())))
+            })
+    }
+
+    fn replace_folder_root_status(&self, root: FolderRootStatus) {
+        let mut roots = self.folder_roots.borrow_mut();
+        if let Some(existing) = roots.iter_mut().find(|existing| existing.id == root.id) {
+            *existing = root;
+        } else {
+            roots.push(root);
+        }
+    }
+
+    fn replace_folder_root_documents(&self, id: &str, documents: Vec<SearchDocument>) {
+        let mut indexed_documents = self.indexed_documents.borrow_mut();
+        indexed_documents.retain(|document| !document_is_from_folder_root(document, id));
+        indexed_documents.extend(documents);
+    }
+
+    fn remove_folder_root_documents(&self, id: &str) {
+        let mut indexed_documents = self.indexed_documents.borrow_mut();
+        let original_len = indexed_documents.len();
+        indexed_documents.retain(|document| !document_is_from_folder_root(document, id));
+        if indexed_documents.len() != original_len {
+            let generation = self.next_generation();
+            drop(indexed_documents);
+            self.rebuild_query_engine(generation);
+        }
+    }
+
+    fn next_generation(&self) -> SnapshotGeneration {
+        let mut generation = self.generation.borrow_mut();
+        let next = generation
+            .map(|generation| generation.get().saturating_add(1))
+            .unwrap_or(1);
+        let next = SnapshotGeneration::new(next);
+        *generation = Some(next);
+        next
+    }
+
+    fn rebuild_query_engine(&self, generation: SnapshotGeneration) {
+        *self.query_engine.borrow_mut() = Some(QueryEngine::build(
+            generation,
+            self.indexed_documents.borrow().clone(),
+        ));
+    }
+}
+
+fn document_is_from_folder_root(document: &SearchDocument, id: &str) -> bool {
+    matches!(
+        document.source(),
+        SearchResultSource::FolderRoot { id: source_id } if source_id == id
+    )
+}
+
+fn folder_root_status_from_scan_report(
+    report: &ffinder_folder_index::FolderScanReport,
+) -> FolderRootStatus {
+    let path = report.root_path.to_string_lossy().to_string();
+    match report.state {
+        ScannedFolderRootState::Offline => FolderRootStatus::offline(
+            report.root_id.as_str(),
+            path,
+            report
+                .offline_reason
+                .as_deref()
+                .unwrap_or("folder root is not available"),
+        ),
+        ScannedFolderRootState::Fresh | ScannedFolderRootState::Stale => {
+            let detail = if report.limit_reached {
+                "recursive scan limit reached; stale until reconciliation"
+            } else {
+                "recursive scan completed; stale until reconciliation"
+            };
+            FolderRootStatus::stale(report.root_id.as_str(), path, detail)
+        }
     }
 }
 
@@ -856,6 +1019,11 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(8);
             write_string(output, id);
         }
+        IpcPayload::Request(IpcRequest::FolderRootRebuild { id, force }) => {
+            output.push(9);
+            write_string(output, id);
+            output.push(u8::from(*force));
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -911,6 +1079,16 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(109);
             write_string(output, id);
         }
+        IpcPayload::Response(IpcResponse::FolderRootRebuilt {
+            root,
+            generation,
+            indexed_entries,
+        }) => {
+            output.push(110);
+            write_folder_root_status(output, root);
+            write_u64(output, generation.get());
+            write_u64(output, *indexed_entries as u64);
+        }
     }
 }
 
@@ -943,6 +1121,10 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         })),
         8 => Ok(IpcPayload::Request(IpcRequest::FolderRootRemove {
             id: cursor.read_string()?,
+        })),
+        9 => Ok(IpcPayload::Request(IpcRequest::FolderRootRebuild {
+            id: cursor.read_string()?,
+            force: decode_bool(cursor.read_u8()?)?,
         })),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
@@ -991,6 +1173,11 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         })),
         109 => Ok(IpcPayload::Response(IpcResponse::FolderRootRemoved {
             id: cursor.read_string()?,
+        })),
+        110 => Ok(IpcPayload::Response(IpcResponse::FolderRootRebuilt {
+            root: cursor.read_folder_root_status()?,
+            generation: SnapshotGeneration::new(cursor.read_u64()?),
+            indexed_entries: cursor.read_usize()?,
         })),
         _ => Err(malformed("unknown IPC payload tag")),
     }

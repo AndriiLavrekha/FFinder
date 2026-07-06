@@ -60,3 +60,7 @@ Represent search result provenance explicitly with `SearchResultSource` values (
 ## 2026-07-04: Phase 09 Portable Release Checkpoint
 
 Implement Phase 09 first as a repeatable portable ZIP packaging path with checksums, release metadata, release workflow scaffolding, release docs, and issue templates. Do not pretend MSI install/upgrade/uninstall behavior exists before a production Windows service executable and installer project exist. The packaging script labels unsigned artifacts and `msi=not-built` explicitly.
+
+## 2026-07-06: Phase 10 Local Alpha Issue Triage
+
+Implement alpha issue triage first as a local crate plus `ffinder alpha-triage summarize`, not as a remote issue-tracker integration. This provides a tested V1 blocker rule without adding external service dependencies, credentials, or automatic regression-test generation.

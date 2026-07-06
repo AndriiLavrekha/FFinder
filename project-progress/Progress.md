@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-06
-last_milestone: Phase 10 query regression gates pushed as 4f6b04c
+last_milestone: Phase 10 alpha issue triage scaffold pushed as 7395fbf
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -84,6 +84,8 @@ Phase 10 default profile path policy slice is implemented, verified, committed, 
 
 Phase 10 deterministic query regression gate slice is implemented, verified, committed, and pushed as `4f6b04c`. Added `evaluate_query_with_metrics`, `QueryEvaluationMetrics`, `benchmark_synthetic_corpus_with_budget`, and `v1_query_benchmark_reports` in `ffinder-query-engine`. The first V1 gate uses stable operation-count budgets for the existing synthetic corpora: small 16/16, medium 256/256, and large 4096/4096 evaluated documents for `file ext:txt type:file`; it intentionally does not claim wall-clock latency or memory budgets yet. TDD red evidence: focused `ffinder-query-engine --test evaluator v1_query_benchmark_reports_enforce_deterministic_operation_budgets` failed on missing `v1_query_benchmark_reports`. Green verification passed: focused query-engine package tests passed, focused query-engine clippy passed, `rtk git diff --check` passed, and full `scripts/verify-rust.ps1` passed. Docs added/updated: `docs/28_v1_performance_regression.md`, Phase 03 benchmark baseline, Phase 10 plan, docs index, and known limitations.
 
+Phase 10 alpha issue triage scaffold is implemented, verified, committed, and pushed as `7395fbf`. Added `crates/alpha-triage` with local `AlphaIssue`, category/severity parsing, `AlphaTriageReport`, category counts, high-priority counts, and a V1 blocker rule for high-priority correctness/performance/packaging issues. Added local no-IPC `ffinder alpha-triage summarize --issue <id> <category> <severity> <title> ... [--output human|json|csv]`. TDD red evidence: focused `ffinder-alpha-triage --test triage` failed on missing alpha triage APIs; focused CLI automation failed with usage exit `2` before the command existed. Green verification passed: focused alpha-triage tests, full CLI automation, focused clippy for `ffinder-alpha-triage` and `ffinder-cli`, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Docs added/updated: `docs/29_alpha_issue_triage.md`, CLI reference, user guide, V1 power-feature foundation, Phase 10 plan, docs index, and known limitations. Remote issue ingestion and automatic regression-test generation remain deferred.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -102,11 +104,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 10 with the next bounded hardening slice: likely alpha issue triage scaffolding before riskier ReFS/regex/shell work.
+Continue Phase 10 with the next bounded hardening slice: likely ReFS capability hardening or bounded regex planning before shell integration and installer polish.
 
 ## Remaining Work
 
-Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, minimal diagnostics bundle, and deterministic query regression gates are verified and pushed. Remaining Phase 10 work includes ReFS capability hardening, bounded regex mode, log-inclusive diagnostic bundles/repair commands, broader performance/reliability regression suites, and alpha issue triage. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
+Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, and local alpha issue triage scaffolding are verified and pushed. Remaining Phase 10 work includes ReFS capability hardening, bounded regex mode, log-inclusive diagnostic bundles/repair commands, and broader performance/reliability regression suites. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
 
 ## Done
 

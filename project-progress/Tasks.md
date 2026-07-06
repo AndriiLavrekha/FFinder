@@ -445,3 +445,9 @@ updated: 2026-07-03
   - [x] Update benchmark/V1/known-limitations docs for deterministic performance gates.
   - [x] Verify focused query-engine tests, focused query-engine clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 query regression gate checkpoint as `4f6b04c`.
+  - [x] Add failing alpha-triage crate tests for Phase 10 category counts and V1 blocker decisions.
+  - [x] Add failing CLI automation test for local no-IPC alpha triage summaries.
+  - [x] Implement `crates/alpha-triage` and `ffinder alpha-triage summarize`.
+  - [x] Update CLI/user/V1/known-limitations docs for local alpha issue triage.
+  - [x] Verify focused alpha-triage and CLI tests, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 alpha issue triage checkpoint as `7395fbf`.

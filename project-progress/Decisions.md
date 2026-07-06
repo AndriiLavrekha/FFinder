@@ -112,3 +112,7 @@ Model plugin SDK acceptance before adding any loader/runtime. Plugins are disabl
 ## 2026-07-06: Phase 11 ACL Prototype Policy Model
 
 Model ACL-aware filtering as fail-closed authorization over caller-supplied snapshots only. Explicit allow permits, explicit deny rejects, unknown identities reject, and missing ACL state rejects. This boundary does not query Windows ACLs and does not claim ACL-aware correctness.
+
+## 2026-07-06: Phase 11 Advanced Index Migration Planning Model
+
+Model optional advanced-index migration and rebuild decisions before any runtime migration execution. Matching schema versions reuse the existing advanced index, known contiguous steps produce a migration plan, and missing steps, opt-in changes, downgrades, or invalid steps require rebuild-only decisions. The planner does not read/write indexes, execute migrations, or publish rebuilt generations.

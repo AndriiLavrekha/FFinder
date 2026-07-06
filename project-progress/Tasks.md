@@ -514,3 +514,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the ACL prototype boundary and deferred runtime work.
   - [x] Verify focused ACL policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 ACL prototype policy checkpoint as `1c7311f`.
+  - [x] Add failing advanced-index migration planner tests for same-version reuse, known contiguous steps, rebuild-required missing steps, and opt-in changes.
+  - [x] Implement the model-only advanced-index migration/rebuild planner without executing migrations or publishing rebuilt generations.
+  - [x] Update Phase 11 and security docs for the migration planning boundary and deferred runtime work.
+  - [x] Verify focused migration tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 advanced-index migration planning checkpoint as `83602fb`.

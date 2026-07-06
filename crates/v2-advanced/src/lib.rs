@@ -215,3 +215,172 @@ impl AdvancedIndexSchema {
         self.core_filename_path_namespace
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IsolationMode {
+    OutOfProcess,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractorWorkerPolicy {
+    isolation_mode: IsolationMode,
+    max_file_bytes: u64,
+    timeout_ms: u64,
+    memory_limit_bytes: u64,
+    archive_depth_limit: u32,
+    allowed_extensions: &'static [&'static str],
+}
+
+impl ExtractorWorkerPolicy {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self {
+            isolation_mode: IsolationMode::OutOfProcess,
+            max_file_bytes: 16 * 1024 * 1024,
+            timeout_ms: 2_000,
+            memory_limit_bytes: 128 * 1024 * 1024,
+            archive_depth_limit: 0,
+            allowed_extensions: &["txt", "md", "log"],
+        }
+    }
+
+    #[must_use]
+    pub const fn isolation_mode(&self) -> IsolationMode {
+        self.isolation_mode
+    }
+
+    #[must_use]
+    pub const fn max_file_bytes(&self) -> u64 {
+        self.max_file_bytes
+    }
+
+    #[must_use]
+    pub const fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    #[must_use]
+    pub const fn memory_limit_bytes(&self) -> u64 {
+        self.memory_limit_bytes
+    }
+
+    #[must_use]
+    pub const fn archive_depth_limit(&self) -> u32 {
+        self.archive_depth_limit
+    }
+
+    #[must_use]
+    pub fn allows_extension(&self, extension: &str) -> bool {
+        let extension = normalize_extension(extension);
+        self.allowed_extensions.contains(&extension.as_str())
+    }
+
+    #[must_use]
+    pub fn evaluate_request(&self, request: &ExtractorRequest) -> ExtractorRequestDecision {
+        let mut reasons = Vec::new();
+        if !self.allows_extension(request.extension()) {
+            reasons.push("extension_not_allowed");
+        }
+        if request.file_bytes() > self.max_file_bytes {
+            reasons.push("file_too_large");
+        }
+        if request.archive_depth() > self.archive_depth_limit {
+            reasons.push("archive_depth_exceeded");
+        }
+
+        if reasons.is_empty() {
+            ExtractorRequestDecision::allowed()
+        } else {
+            ExtractorRequestDecision::rejected(reasons)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractorRequest {
+    extension: String,
+    file_bytes: u64,
+    archive_depth: u32,
+}
+
+impl ExtractorRequest {
+    #[must_use]
+    pub fn new(extension: impl AsRef<str>, file_bytes: u64, archive_depth: u32) -> Self {
+        Self {
+            extension: normalize_extension(extension.as_ref()),
+            file_bytes,
+            archive_depth,
+        }
+    }
+
+    #[must_use]
+    pub fn extension(&self) -> &str {
+        &self.extension
+    }
+
+    #[must_use]
+    pub const fn file_bytes(&self) -> u64 {
+        self.file_bytes
+    }
+
+    #[must_use]
+    pub const fn archive_depth(&self) -> u32 {
+        self.archive_depth
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractorRequestDecision {
+    state: ExtractorRequestDecisionState,
+    runtime_started: bool,
+    reasons: Vec<&'static str>,
+}
+
+impl ExtractorRequestDecision {
+    fn allowed() -> Self {
+        Self {
+            state: ExtractorRequestDecisionState::Allowed,
+            runtime_started: false,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn rejected(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: ExtractorRequestDecisionState::Rejected,
+            runtime_started: false,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self.state, ExtractorRequestDecisionState::Allowed)
+    }
+
+    #[must_use]
+    pub const fn is_rejected(&self) -> bool {
+        matches!(self.state, ExtractorRequestDecisionState::Rejected)
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExtractorRequestDecisionState {
+    Allowed,
+    Rejected,
+}
+
+fn normalize_extension(extension: &str) -> String {
+    extension.trim_start_matches('.').to_ascii_lowercase()
+}

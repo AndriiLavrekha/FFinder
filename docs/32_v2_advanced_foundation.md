@@ -13,6 +13,7 @@ Implemented in `crates/v2-advanced`:
 - `CapabilityGate`: default-disabled capability gates that require explicit opt-in and security review.
 - `CapabilityGateDecision`: blocked or prototype-allowed decisions with stable blocker reasons.
 - `AdvancedIndexSchema`: draft namespaces for property, content, and hash indexes that remain separate from the V1 filename/path namespace.
+- `ExtractorWorkerPolicy`: draft sandboxed extractor policy requiring out-of-process isolation and bounded resources before any content extraction runtime exists.
 
 ## Current Gate Policy
 
@@ -31,6 +32,25 @@ Stable blocker reasons currently include:
 - `security_review_missing`;
 - `explicit_opt_in_missing`.
 
+## Extractor Worker Policy
+
+The Phase 11 draft extractor policy is intentionally conservative:
+
+- isolation mode: out-of-process only;
+- maximum file size: 16 MiB;
+- timeout: 2,000 ms per request;
+- memory limit: 128 MiB;
+- archive depth: 0;
+- allowed extensions: `txt`, `md`, and `log`.
+
+The policy can evaluate a proposed extraction request and reject it with stable reasons:
+
+- `extension_not_allowed`;
+- `file_too_large`;
+- `archive_depth_exceeded`.
+
+Allowed policy decisions still do not start a runtime. They only prove that a later worker-launch boundary has a valid request shape.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -48,3 +68,4 @@ Focused tests cover:
 - remote search is blocked without threat model review and explicit opt-in;
 - reviewed plus explicitly opted-in content indexing is prototype-allowed but not runtime-enabled by default;
 - property, content, and hash namespaces are separate from the V1 filename/path core.
+- extractor worker policy is out-of-process, bounded by file size/time/memory/archive depth, allowlists text extensions, and rejects unsafe requests without starting runtime work.

@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: in progress; V2 capability/threat-model/opt-in foundation is implemented.
+Status: in progress; V2 capability/threat-model/opt-in foundation and sandboxed extractor worker policy model are implemented.
 
 ## Purpose
 
@@ -38,13 +38,13 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - ACL-aware query mode design and prototype.
 - Migration and opt-in strategy for advanced indexes.
 
-Current implementation: `crates/v2-advanced` provides a tested capability gate and draft advanced-index namespace model. It does not enable runtime content extraction, remote APIs, plugins, duplicate hashing, or ACL-aware filtering.
+Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, and conservative extractor worker policy model. It does not enable runtime content extraction, remote APIs, plugins, duplicate hashing, or ACL-aware filtering.
 
 ## Implementation Tasks
 
 - Write threat models for content extraction, HTTP API, remote access, plugins, and ACL-aware mode. Current implementation tracks missing/draft/reviewed threat-model status per capability.
 - Define property and content schemas separate from filename/path core indexes. Current implementation defines draft advanced property/content/hash namespaces separate from the core filename/path namespace.
-- Design sandboxed worker process boundaries for extractors.
+- Design sandboxed worker process boundaries for extractors. Current implementation models an out-of-process-only extractor policy with file-size, timeout, memory, archive-depth, and extension allowlist limits before any worker launch boundary exists.
 - Add extraction queue with backpressure, cancellation, and failure isolation.
 - Prototype duplicate detection using bounded hashing work.
 - Design local HTTP API authentication, authorization, and request limits.

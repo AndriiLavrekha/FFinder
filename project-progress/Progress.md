@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-06
-last_milestone: Phase 11 local API policy model pushed as be4e218
+last_milestone: Phase 11 plugin policy model pushed as d1d54e3
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -108,6 +108,8 @@ Phase 11 duplicate hashing queue model is implemented, verified, committed, and 
 
 Phase 11 local API policy model is implemented, verified, committed, and pushed as `be4e218`. Added `LocalApiPolicy`, `LocalApiRequest`, and `LocalApiRequestDecision` in `crates/v2-advanced`. The model requires loopback-only binding, rejects remote binds, requires authentication, enforces a 1 MiB request-size limit, enforces a 60 requests/minute limit, and never starts an HTTP server. TDD red evidence: focused `ffinder-v2-advanced --test local_api_policy` failed on missing local API policy APIs. Green verification passed: focused local API policy tests passed 3 tests; full `ffinder-v2-advanced` package tests passed 17 tests; focused clippy passed; `rtk git diff --check` passed; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
 
+Phase 11 plugin SDK policy model is implemented, verified, committed, and pushed as `d1d54e3`. Added `PluginPolicy`, `PluginManifest`, `PluginCapability`, and `PluginPolicyDecision` in `crates/v2-advanced`. The model keeps plugins disabled by default, supports SDK version 1 only for prototypes, requires signatures and manifest review, allows only read-only search-result/diagnostics capabilities, rejects mutating or remote-network capabilities, and never loads plugin code. TDD red evidence: focused `ffinder-v2-advanced --test plugin_policy` failed on missing plugin policy APIs. Green verification passed: focused plugin policy tests passed 3 tests; full `ffinder-v2-advanced` package tests passed 20 tests; focused clippy passed; `rtk git diff --check` passed; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -126,13 +128,13 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 11 with the next bounded advanced/enterprise slice. Candidate next step: plugin SDK policy model or ACL-aware authorization prototype design with TDD, still without plugin loading, remote exposure, or ACL-aware correctness claims.
+Continue Phase 11 with the next bounded advanced/enterprise slice. Candidate next step: ACL-aware authorization prototype design or optional advanced-index migration/rebuild model with TDD, still without ACL-aware correctness claims or runtime execution.
 
 ## Remaining Work
 
 Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, read-only repair-plan output, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Phase 10 is implemented with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI install/upgrade/uninstall polish.
 
-Phase 11 has verified model foundations for advanced capability gates, sandboxed extractor worker policy, extraction queue/backpressure/cancellation/failure isolation, duplicate hashing queue budgets/throttling/grouping, and local API loopback/auth/request/rate-limit policy. Remaining Phase 11 work includes plugin SDK policy, ACL-aware authorization design, admin policy surfaces, and all runtime execution boundaries.
+Phase 11 has verified model foundations for advanced capability gates, sandboxed extractor worker policy, extraction queue/backpressure/cancellation/failure isolation, duplicate hashing queue budgets/throttling/grouping, local API loopback/auth/request/rate-limit policy, and plugin SDK manifest policy. Remaining Phase 11 work includes ACL-aware authorization design, admin policy surfaces, optional advanced-index migration/rebuild behavior, and all runtime execution boundaries.
 
 ## Done
 

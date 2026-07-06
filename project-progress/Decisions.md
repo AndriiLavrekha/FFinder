@@ -104,3 +104,7 @@ Model duplicate hashing as pure queue and digest-group state before adding runti
 ## 2026-07-06: Phase 11 Local API Policy Model
 
 Model local HTTP API security gates before adding a server runtime. The default policy is loopback-only, rejects remote bind hosts, requires authentication, caps requests at 1 MiB, rate-limits at 60 requests/minute, and never starts a server from policy evaluation.
+
+## 2026-07-06: Phase 11 Plugin SDK Policy Model
+
+Model plugin SDK acceptance before adding any loader/runtime. Plugins are disabled by default; prototype allowance requires SDK version 1, a signed manifest, reviewed manifest status, and read-only capabilities only. Mutating index and remote-network capabilities are rejected, and policy decisions never load plugin code.

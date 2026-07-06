@@ -504,3 +504,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the local API policy boundary and deferred runtime work.
   - [x] Verify focused local API policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 local API policy checkpoint as `be4e218`.
+  - [x] Add failing plugin SDK policy tests for disabled-by-default behavior, signature/review/version/capability checks, and no plugin code loading.
+  - [x] Implement the model-only plugin SDK policy without loading plugin code.
+  - [x] Update Phase 11 and security docs for the plugin policy boundary and deferred runtime work.
+  - [x] Verify focused plugin policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 plugin policy checkpoint as `d1d54e3`.

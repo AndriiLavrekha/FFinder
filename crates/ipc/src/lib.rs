@@ -190,6 +190,15 @@ pub enum IpcRequest {
         id: String,
         force: bool,
     },
+    FolderRootWatchEvent {
+        id: String,
+        kind: FolderRootWatchEventKind,
+        path: String,
+    },
+    FolderRootReconcile {
+        id: String,
+        force: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -240,6 +249,11 @@ pub enum IpcResponse {
         id: String,
     },
     FolderRootRebuilt {
+        root: FolderRootStatus,
+        generation: SnapshotGeneration,
+        indexed_entries: usize,
+    },
+    FolderRootReconciled {
         root: FolderRootStatus,
         generation: SnapshotGeneration,
         indexed_entries: usize,
@@ -297,6 +311,17 @@ pub enum FolderRootFreshness {
     Fresh,
     Stale,
     Offline,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FolderRootWatchEventKind {
+    Created,
+    Modified,
+    Removed,
+    Renamed,
+    Overflow,
+    Offline,
+    Online,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -605,6 +630,12 @@ impl ServiceCore {
             IpcRequest::FolderRootRebuild { id, force } => {
                 self.handle_folder_root_rebuild(id, force)
             }
+            IpcRequest::FolderRootWatchEvent { id, kind, path } => {
+                self.handle_folder_root_watch_event(id, kind, path)
+            }
+            IpcRequest::FolderRootReconcile { id, force } => {
+                self.handle_folder_root_reconcile(id, force)
+            }
         }
     }
 
@@ -808,13 +839,90 @@ impl ServiceCore {
                 message: "folder root rebuild requires explicit force confirmation".to_owned(),
             };
         }
+        match self.scan_folder_root_into_index(
+            &id,
+            "recursive scan completed; stale until reconciliation",
+            "recursive scan limit reached; stale until reconciliation",
+        ) {
+            Ok((root, generation, indexed_entries)) => IpcResponse::FolderRootRebuilt {
+                root,
+                generation,
+                indexed_entries,
+            },
+            Err(response) => response,
+        }
+    }
+
+    fn handle_folder_root_watch_event(
+        &self,
+        id: String,
+        kind: FolderRootWatchEventKind,
+        _path: String,
+    ) -> IpcResponse {
         let Some(config) = self.folder_root_config_for_id(&id) else {
             return IpcResponse::Error {
                 code: IpcErrorCode::NotFound,
                 message: "folder root id was not found".to_owned(),
             };
         };
+        let path = config.root_path().to_string_lossy().to_string();
+        let root = match kind {
+            FolderRootWatchEventKind::Offline => {
+                FolderRootStatus::offline(id, path, "watcher reported folder root unavailable")
+            }
+            FolderRootWatchEventKind::Overflow => {
+                FolderRootStatus::stale(id, path, "watcher overflow; reconciliation required")
+            }
+            FolderRootWatchEventKind::Online => FolderRootStatus::stale(
+                id,
+                path,
+                "watcher reported root online; reconciliation required",
+            ),
+            FolderRootWatchEventKind::Created
+            | FolderRootWatchEventKind::Modified
+            | FolderRootWatchEventKind::Removed
+            | FolderRootWatchEventKind::Renamed => {
+                FolderRootStatus::stale(id, path, "watch event observed; reconciliation required")
+            }
+        };
+        self.replace_folder_root_status(root.clone());
+        IpcResponse::FolderRootChanged { root }
+    }
 
+    fn handle_folder_root_reconcile(&self, id: String, force: bool) -> IpcResponse {
+        if !force {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "folder root reconciliation requires explicit force confirmation"
+                    .to_owned(),
+            };
+        }
+        match self.scan_folder_root_into_index(
+            &id,
+            "reconciliation completed; stale until watcher baseline is active",
+            "reconciliation limit reached; stale until watcher baseline is active",
+        ) {
+            Ok((root, generation, indexed_entries)) => IpcResponse::FolderRootReconciled {
+                root,
+                generation,
+                indexed_entries,
+            },
+            Err(response) => response,
+        }
+    }
+
+    fn scan_folder_root_into_index(
+        &self,
+        id: &str,
+        completed_detail: &'static str,
+        limit_detail: &'static str,
+    ) -> Result<(FolderRootStatus, SnapshotGeneration, usize), IpcResponse> {
+        let Some(config) = self.folder_root_config_for_id(id) else {
+            return Err(IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "folder root id was not found".to_owned(),
+            });
+        };
         let report = match scan_folder_root(
             &config,
             &FolderScanOptions::default(),
@@ -822,23 +930,19 @@ impl ServiceCore {
         ) {
             Ok(report) => report,
             Err(error) => {
-                return IpcResponse::Error {
+                return Err(IpcResponse::Error {
                     code: IpcErrorCode::PermissionDenied,
                     message: format!("folder root scan failed: {error}"),
-                };
+                });
             }
         };
         let indexed_entries = report.documents.len();
-        let root = folder_root_status_from_scan_report(&report);
+        let root = folder_root_status_from_scan_report(&report, completed_detail, limit_detail);
         self.replace_folder_root_status(root.clone());
-        self.replace_folder_root_documents(&id, report.documents);
+        self.replace_folder_root_documents(id, report.documents);
         let generation = self.next_generation();
         self.rebuild_query_engine(generation);
-        IpcResponse::FolderRootRebuilt {
-            root,
-            generation,
-            indexed_entries,
-        }
+        Ok((root, generation, indexed_entries))
     }
 
     fn folder_root_config_for_id(&self, id: &str) -> Option<FolderRootConfig> {
@@ -916,6 +1020,8 @@ fn document_is_from_folder_root(document: &SearchDocument, id: &str) -> bool {
 
 fn folder_root_status_from_scan_report(
     report: &ffinder_folder_index::FolderScanReport,
+    completed_detail: &'static str,
+    limit_detail: &'static str,
 ) -> FolderRootStatus {
     let path = report.root_path.to_string_lossy().to_string();
     match report.state {
@@ -929,9 +1035,9 @@ fn folder_root_status_from_scan_report(
         ),
         ScannedFolderRootState::Fresh | ScannedFolderRootState::Stale => {
             let detail = if report.limit_reached {
-                "recursive scan limit reached; stale until reconciliation"
+                limit_detail
             } else {
-                "recursive scan completed; stale until reconciliation"
+                completed_detail
             };
             FolderRootStatus::stale(report.root_id.as_str(), path, detail)
         }
@@ -1024,6 +1130,17 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_string(output, id);
             output.push(u8::from(*force));
         }
+        IpcPayload::Request(IpcRequest::FolderRootWatchEvent { id, kind, path }) => {
+            output.push(10);
+            write_string(output, id);
+            output.push(encode_folder_root_watch_event_kind(*kind));
+            write_string(output, path);
+        }
+        IpcPayload::Request(IpcRequest::FolderRootReconcile { id, force }) => {
+            output.push(11);
+            write_string(output, id);
+            output.push(u8::from(*force));
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -1089,6 +1206,16 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_u64(output, generation.get());
             write_u64(output, *indexed_entries as u64);
         }
+        IpcPayload::Response(IpcResponse::FolderRootReconciled {
+            root,
+            generation,
+            indexed_entries,
+        }) => {
+            output.push(111);
+            write_folder_root_status(output, root);
+            write_u64(output, generation.get());
+            write_u64(output, *indexed_entries as u64);
+        }
     }
 }
 
@@ -1123,6 +1250,15 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             id: cursor.read_string()?,
         })),
         9 => Ok(IpcPayload::Request(IpcRequest::FolderRootRebuild {
+            id: cursor.read_string()?,
+            force: decode_bool(cursor.read_u8()?)?,
+        })),
+        10 => Ok(IpcPayload::Request(IpcRequest::FolderRootWatchEvent {
+            id: cursor.read_string()?,
+            kind: decode_folder_root_watch_event_kind(cursor.read_u8()?)?,
+            path: cursor.read_string()?,
+        })),
+        11 => Ok(IpcPayload::Request(IpcRequest::FolderRootReconcile {
             id: cursor.read_string()?,
             force: decode_bool(cursor.read_u8()?)?,
         })),
@@ -1175,6 +1311,11 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             id: cursor.read_string()?,
         })),
         110 => Ok(IpcPayload::Response(IpcResponse::FolderRootRebuilt {
+            root: cursor.read_folder_root_status()?,
+            generation: SnapshotGeneration::new(cursor.read_u64()?),
+            indexed_entries: cursor.read_usize()?,
+        })),
+        111 => Ok(IpcPayload::Response(IpcResponse::FolderRootReconciled {
             root: cursor.read_folder_root_status()?,
             generation: SnapshotGeneration::new(cursor.read_u64()?),
             indexed_entries: cursor.read_usize()?,
@@ -1426,6 +1567,31 @@ fn decode_folder_root_freshness(value: u8) -> Result<FolderRootFreshness, IpcErr
         2 => Ok(FolderRootFreshness::Stale),
         3 => Ok(FolderRootFreshness::Offline),
         _ => Err(malformed("unknown folder root freshness tag")),
+    }
+}
+
+fn encode_folder_root_watch_event_kind(value: FolderRootWatchEventKind) -> u8 {
+    match value {
+        FolderRootWatchEventKind::Created => 1,
+        FolderRootWatchEventKind::Modified => 2,
+        FolderRootWatchEventKind::Removed => 3,
+        FolderRootWatchEventKind::Renamed => 4,
+        FolderRootWatchEventKind::Overflow => 5,
+        FolderRootWatchEventKind::Offline => 6,
+        FolderRootWatchEventKind::Online => 7,
+    }
+}
+
+fn decode_folder_root_watch_event_kind(value: u8) -> Result<FolderRootWatchEventKind, IpcError> {
+    match value {
+        1 => Ok(FolderRootWatchEventKind::Created),
+        2 => Ok(FolderRootWatchEventKind::Modified),
+        3 => Ok(FolderRootWatchEventKind::Removed),
+        4 => Ok(FolderRootWatchEventKind::Renamed),
+        5 => Ok(FolderRootWatchEventKind::Overflow),
+        6 => Ok(FolderRootWatchEventKind::Offline),
+        7 => Ok(FolderRootWatchEventKind::Online),
+        _ => Err(malformed("unknown folder root watch event kind")),
     }
 }
 

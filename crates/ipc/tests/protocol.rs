@@ -1,8 +1,9 @@
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, ClientIdentity, FolderRootFreshness, FolderRootStatus, IpcEnvelope,
-    IpcErrorCode, IpcPayload, IpcRequest, IpcResponse, MAX_REQUEST_BYTES, ProtocolNegotiation,
-    RebuildRequest, RequestId, ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, ClientIdentity, FolderRootFreshness, FolderRootStatus,
+    FolderRootWatchEventKind, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest, IpcResponse,
+    MAX_REQUEST_BYTES, ProtocolNegotiation, RebuildRequest, RequestId, ServiceHealth,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 
@@ -306,6 +307,49 @@ fn folder_root_mutation_requests_and_responses_roundtrip() {
     );
     let decoded_rebuilt = IpcEnvelope::decode(&rebuilt.encode()).expect("rebuilt response decodes");
     assert_eq!(decoded_rebuilt.payload(), rebuilt.payload());
+}
+
+#[test]
+fn folder_root_watch_and_reconcile_requests_roundtrip() {
+    let watched = IpcEnvelope::request(
+        RequestId::new(17),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRootWatchEvent {
+            id: "docs-root".to_owned(),
+            kind: FolderRootWatchEventKind::Modified,
+            path: "D:/shared/docs/report.txt".to_owned(),
+        },
+    );
+    let decoded_watched = IpcEnvelope::decode(&watched.encode()).expect("watch request decodes");
+    assert_eq!(decoded_watched.payload(), watched.payload());
+
+    let reconcile = IpcEnvelope::request(
+        RequestId::new(18),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRootReconcile {
+            id: "docs-root".to_owned(),
+            force: true,
+        },
+    );
+    let decoded_reconcile =
+        IpcEnvelope::decode(&reconcile.encode()).expect("reconcile request decodes");
+    assert_eq!(decoded_reconcile.payload(), reconcile.payload());
+
+    let reconciled = IpcEnvelope::response(
+        RequestId::new(18),
+        IpcResponse::FolderRootReconciled {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "reconciliation completed; stale until watcher baseline is active",
+            ),
+            generation: SnapshotGeneration::new(19),
+            indexed_entries: 4,
+        },
+    );
+    let decoded_reconciled =
+        IpcEnvelope::decode(&reconciled.encode()).expect("reconciled response decodes");
+    assert_eq!(decoded_reconciled.payload(), reconciled.payload());
 }
 
 #[test]

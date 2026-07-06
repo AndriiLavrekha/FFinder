@@ -47,7 +47,7 @@ Folder fallback state can be inspected with:
 .\bin\ffinder.exe folders --output human
 ```
 
-The current Phase 08 foundation lists service-reported folder roots. Persistent add/remove root commands are not part of the current package.
+The current Phase 08 foundation lists service-reported folder roots and supports service-backed add/remove/rebuild contracts. Folder roots can still report `stale` because production watcher hosting and scheduler wiring are not packaged yet.
 
 ## Diagnostics
 

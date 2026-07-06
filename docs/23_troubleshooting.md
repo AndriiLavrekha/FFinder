@@ -49,8 +49,12 @@ Actions:
 
 - Confirm the path is reachable.
 - Reconnect removable or network storage.
+- For removable drives, verify the drive letter or mount path is the same path that was configured as the folder root.
+- For network shares, confirm the same Windows user context that runs the service can access the share; mapped drive letters may not exist for a service account.
+- Run `ffinder folders rebuild <id> --force --output human` after reconnecting a root when you want an explicit rescan.
 - Use `ffinder diagnostics collect --output json` to view volume freshness and folder-root state together.
 - Use `ffinder diagnostics bundle <output-dir>` to save that state for later review. Add `--include-log <log-file>` only when a specific log file is needed.
+- Treat `stale` as an honest limitation for folder fallback roots. Watcher events and reconciliation can recover indexed rows, but pre-alpha builds do not claim journal-like freshness for network or removable locations.
 
 ## Invalid Query
 

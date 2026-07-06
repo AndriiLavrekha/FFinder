@@ -1,9 +1,9 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::FolderRootConfigStore;
 use ffinder_ipc::{
-    CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, IpcErrorCode, IpcRequest,
-    IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore, ServiceHealth,
-    ServiceLimits, ServiceState, StatusResponse, VolumeFreshness, VolumeStatus,
+    CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind,
+    IpcErrorCode, IpcRequest, IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore,
+    ServiceHealth, ServiceLimits, ServiceState, StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
 use ffinder_query_engine::SearchResultRow;
@@ -331,6 +331,139 @@ fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshnes
             .handle_request(
                 ClientIdentity::local_user("S-1-5-21-test"),
                 IpcRequest::FolderRootRebuild {
+                    id: "docs-root".to_owned(),
+                    force: false,
+                },
+            )
+            .error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconciliation() {
+    let root_dir = temp_ipc_path("service_core_reconciles_folder_root");
+    let config_path = temp_ipc_path("service_core_reconciles_folder_root.config");
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+    std::fs::create_dir_all(&root_dir).unwrap();
+    std::fs::write(root_dir.join("old-report.txt"), "old").unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(30), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+    service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs-root".to_owned(),
+            path: root_dir.to_string_lossy().to_string(),
+        },
+    );
+    service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootRebuild {
+            id: "docs-root".to_owned(),
+            force: true,
+        },
+    );
+
+    std::fs::write(root_dir.join("new-report.txt"), "new").unwrap();
+    assert_eq!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootWatchEvent {
+                id: "docs-root".to_owned(),
+                kind: FolderRootWatchEventKind::Created,
+                path: root_dir
+                    .join("new-report.txt")
+                    .to_string_lossy()
+                    .to_string(),
+            },
+        ),
+        IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                root_dir.to_string_lossy(),
+                "watch event observed; reconciliation required",
+            ),
+        }
+    );
+
+    let pre_reconcile = service.handle_request(
+        identity.clone(),
+        IpcRequest::Search(SearchRequest {
+            query: "new-report".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    );
+    assert_eq!(
+        pre_reconcile,
+        IpcResponse::Search {
+            generation: SnapshotGeneration::new(31),
+            rows: vec![],
+            next_offset: None,
+        }
+    );
+
+    assert_eq!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootReconcile {
+                id: "docs-root".to_owned(),
+                force: true,
+            },
+        ),
+        IpcResponse::FolderRootReconciled {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                root_dir.to_string_lossy(),
+                "reconciliation completed; stale until watcher baseline is active",
+            ),
+            generation: SnapshotGeneration::new(32),
+            indexed_entries: 2,
+        }
+    );
+
+    let post_reconcile = service.handle_request(
+        identity.clone(),
+        IpcRequest::Search(SearchRequest {
+            query: "new-report".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    );
+    let IpcResponse::Search {
+        generation,
+        rows,
+        next_offset,
+    } = post_reconcile
+    else {
+        panic!("expected search response after reconciliation");
+    };
+    assert_eq!(generation, SnapshotGeneration::new(32));
+    assert_eq!(next_offset, None);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].path().ends_with("new-report.txt"));
+
+    assert_eq!(
+        service
+            .handle_request(
+                identity,
+                IpcRequest::FolderRootReconcile {
                     id: "docs-root".to_owned(),
                     force: false,
                 },

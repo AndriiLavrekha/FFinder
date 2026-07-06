@@ -35,4 +35,5 @@ This document must be reviewed before publishing any release artifact.
 
 - Clean install, upgrade, uninstall, and reboot-start service tests are not executable until a production installer exists.
 - Diagnostic bundle export is minimal: it writes a manifest and service-state JSON snapshot only. Logs, search results, profile data, and repair data are not captured.
+- Performance regression gates currently use deterministic query-engine operation counts only. Wall-clock latency, memory budgets, and real-hardware benchmark baselines are not published yet.
 - Public release artifacts must remain draft/manual-review artifacts until the release checklist is complete.

@@ -14,6 +14,7 @@ Harness API:
 - `ffinder_query_engine::synthetic_corpus("medium")`
 - `ffinder_query_engine::synthetic_corpus("large")`
 - `ffinder_query_engine::benchmark_synthetic_corpus(...)`
+- `ffinder_query_engine::v1_query_benchmark_reports()`
 
 Sample query:
 
@@ -43,5 +44,9 @@ The current harness records:
 - document count;
 - sample query text;
 - matched document count.
+- evaluated document count;
+- maximum evaluated document budget for V1 gates.
 
 Timing and memory measurements are deferred until the query engine has stable benchmark commands or Criterion-style benches. The current baseline is sufficient for Phase 03 acceptance because it provides repeatable synthetic corpus data and a tested benchmark-report API without introducing new dependencies.
+
+Phase 10 adds deterministic operation-count gates in [`../28_v1_performance_regression.md`](../28_v1_performance_regression.md).

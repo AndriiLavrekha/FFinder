@@ -819,6 +819,16 @@ pub fn evaluate_query(
     page: PageRequest,
     cancellation: &CancellationToken,
 ) -> Result<SearchResultPage, QueryEvaluationError> {
+    evaluate_query_with_metrics(engine, query, page, cancellation).map(|(page, _)| page)
+}
+
+pub fn evaluate_query_with_metrics(
+    engine: &QueryEngine,
+    query: &ParsedQuery,
+    page: PageRequest,
+    cancellation: &CancellationToken,
+) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
+    let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
     let mut candidate_indexes = None;
     for predicate in query.predicates() {
@@ -840,6 +850,7 @@ pub fn evaluate_query(
     let mut retained = Vec::new();
     for index in ordered.drain(..) {
         cancellation.check()?;
+        metrics.evaluated_documents += 1;
         if query
             .predicates()
             .iter()
@@ -867,7 +878,15 @@ pub fn evaluate_query(
             .collect()
     };
     let next_offset = (end < ordered.len()).then_some(end);
-    Ok(SearchResultPage::new(engine.generation, rows, next_offset))
+    Ok((
+        SearchResultPage::new(engine.generation, rows, next_offset),
+        metrics,
+    ))
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QueryEvaluationMetrics {
+    pub evaluated_documents: usize,
 }
 
 fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) -> BTreeSet<usize> {
@@ -947,6 +966,15 @@ pub struct QueryBenchmarkReport {
     pub documents: usize,
     pub sample_query: String,
     pub matched_documents: usize,
+    pub evaluated_documents: usize,
+    pub max_evaluated_documents: usize,
+}
+
+impl QueryBenchmarkReport {
+    #[must_use]
+    pub const fn within_budget(&self) -> bool {
+        self.evaluated_documents <= self.max_evaluated_documents
+    }
 }
 
 pub fn benchmark_synthetic_corpus(size: &str) -> Option<QueryBenchmarkReport> {
@@ -954,9 +982,21 @@ pub fn benchmark_synthetic_corpus(size: &str) -> Option<QueryBenchmarkReport> {
     if documents.is_empty() {
         return None;
     }
+    let max_evaluated_documents = documents.len();
+    benchmark_synthetic_corpus_with_budget(size, max_evaluated_documents)
+}
+
+pub fn benchmark_synthetic_corpus_with_budget(
+    size: &str,
+    max_evaluated_documents: usize,
+) -> Option<QueryBenchmarkReport> {
+    let documents = synthetic_corpus(size);
+    if documents.is_empty() {
+        return None;
+    }
     let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
     let query = parse_query("file ext:txt type:file").ok()?;
-    let page = evaluate_query(
+    let (page, metrics) = evaluate_query_with_metrics(
         &engine,
         &query,
         PageRequest::new(0, usize::MAX),
@@ -968,7 +1008,17 @@ pub fn benchmark_synthetic_corpus(size: &str) -> Option<QueryBenchmarkReport> {
         documents: engine.documents.len(),
         sample_query: "file ext:txt type:file".to_owned(),
         matched_documents: page.rows.len(),
+        evaluated_documents: metrics.evaluated_documents,
+        max_evaluated_documents,
     })
+}
+
+#[must_use]
+pub fn v1_query_benchmark_reports() -> Vec<QueryBenchmarkReport> {
+    [("small", 16), ("medium", 256), ("large", 4096)]
+        .into_iter()
+        .filter_map(|(size, budget)| benchmark_synthetic_corpus_with_budget(size, budget))
+        .collect()
 }
 
 #[must_use]

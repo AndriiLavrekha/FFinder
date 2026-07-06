@@ -2,6 +2,7 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage, SearchResultRow,
     SearchResultSource, benchmark_synthetic_corpus, evaluate_query, parse_query,
+    v1_query_benchmark_reports,
 };
 
 #[test]
@@ -217,4 +218,21 @@ fn synthetic_corpus_provides_stable_small_medium_and_large_sets() {
             .documents,
         16
     );
+}
+
+#[test]
+fn v1_query_benchmark_reports_enforce_deterministic_operation_budgets() {
+    let reports = v1_query_benchmark_reports();
+
+    assert_eq!(reports.len(), 3);
+    assert!(reports.iter().all(|report| report.within_budget()));
+
+    let large = reports
+        .iter()
+        .find(|report| report.corpus == "large")
+        .expect("large report should exist");
+    assert_eq!(large.documents, 4096);
+    assert_eq!(large.matched_documents, 4096);
+    assert_eq!(large.evaluated_documents, 4096);
+    assert_eq!(large.max_evaluated_documents, 4096);
 }

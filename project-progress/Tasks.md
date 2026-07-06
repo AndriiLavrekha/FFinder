@@ -466,3 +466,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/troubleshooting/V1 docs for explicit log inclusion.
   - [x] Verify focused bundle tests, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 explicit diagnostics log bundle checkpoint as `dfba5ed`.
+  - [x] Add failing CLI diagnostics repair-plan test over existing status/folder-root IPC state.
+  - [x] Implement read-only `ffinder diagnostics repair-plan` without rebuild/scan/mutation IPC requests.
+  - [x] Update CLI/user/troubleshooting/known-limitations/V1 docs for read-only repair planning.
+  - [x] Verify focused repair-plan test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 read-only diagnostics repair-plan checkpoint as `5d61200`.

@@ -76,3 +76,7 @@ Implement ReFS hardening first as filesystem/USN capability classification, not 
 ## 2026-07-06: Phase 10 Explicit Diagnostics Log Inclusion
 
 Extend diagnostics bundles with explicit `--include-log <file>` inputs only, capped at 1 MiB per file and copied under sanitized names. Do not discover logs automatically, include search results/profile data, enable telemetry, or perform repair behavior in this slice.
+
+## 2026-07-06: Phase 10 Read-Only Diagnostics Repair Plan
+
+Implement repair support first as `ffinder diagnostics repair-plan`, a read-only recommendation command over existing `Status` and `FolderRoots` IPC contracts. Do not send rebuild, scan, repair, or mutation requests from this slice; mutating repair workflows remain deferred until each action has a separately authorized and tested service contract.

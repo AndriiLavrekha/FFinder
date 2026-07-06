@@ -461,3 +461,8 @@ updated: 2026-07-03
   - [x] Update ReFS capability docs and Phase 10 limitations.
   - [x] Verify focused winfs tests, focused winfs clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 ReFS capability checkpoint as `b50173d`.
+  - [x] Add failing CLI diagnostics bundle test for explicit `--include-log` files.
+  - [x] Implement bounded explicit log inclusion in diagnostics bundles.
+  - [x] Update CLI/user/troubleshooting/V1 docs for explicit log inclusion.
+  - [x] Verify focused bundle tests, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 explicit diagnostics log bundle checkpoint as `dfba5ed`.

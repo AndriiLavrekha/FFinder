@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-06
-last_milestone: Phase 10 ReFS USN capability classifier pushed as b50173d
+last_milestone: Phase 10 explicit diagnostics log bundle pushed as dfba5ed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -90,6 +90,8 @@ Phase 10 bounded regex query mode is implemented, verified, committed, and pushe
 
 Phase 10 ReFS capability classifier is implemented, verified, committed, and pushed as `b50173d`. Added `FilesystemKind`, `UsnFileIdentityKind`, and `UsnVolumeCandidate` in `ffinder-winfs-usn` to classify fixed NTFS volumes with `FILE_SUPPORTS_USN_JOURNAL` as `Ntfs64`, fixed ReFS volumes with the same documented flag as `Refs128`, and reject ReFS without USN support before journal work. TDD red evidence: focused `ffinder-winfs-usn --test drive_discovery fixed_ntfs_and_refs_roots_report_usn_identity_capabilities` failed on missing capability types/APIs. Green verification passed: focused winfs drive discovery tests, focused winfs clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Docs added/updated: `docs/31_refs_capability_hardening.md`, Phase 01 Windows API sequence, Phase 10 plan, known limitations, V1 power-feature foundation, and docs index. Live ReFS enumeration and manual ReFS smoke verification remain deferred.
 
+Phase 10 explicit diagnostics log bundle slice is implemented, verified, committed, and pushed as `dfba5ed`. Added `ffinder diagnostics bundle <output-dir> --include-log <log-file>` for caller-provided local log files only. Included logs are copied under `logs/`, sanitized by basename, capped at 1 MiB per file, and recorded as `log_file` rows in `FFINDER-DIAGNOSTICS.txt`; bundles still include no search results, profile data, automatic log discovery, telemetry, or repair behavior. TDD red evidence: focused CLI automation failed with usage exit `2` before `--include-log` existed. Green verification passed: diagnostics bundle focused tests, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Docs updated: CLI reference, user guide, troubleshooting guide, known limitations, V1 power features, and Phase 10 plan.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -108,11 +110,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 10 with the next bounded hardening slice: likely broader diagnostics/repair scaffolding or regression-suite expansion before shell integration and installer polish.
+Continue Phase 10 with the next bounded hardening slice: likely repair scaffolding or broader regression-suite expansion before shell integration and installer polish.
 
 ## Remaining Work
 
-Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Remaining Phase 10 work includes log-inclusive diagnostic bundles/repair commands and broader performance/reliability regression suites. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
+Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, diagnostics bundle with explicit log inclusion, deterministic query regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Remaining Phase 10 work includes repair-command scaffolding and broader performance/reliability regression suites. Full MSI install/upgrade/uninstall polish is a deferred TODO by user decision until the broader project is complete.
 
 ## Done
 

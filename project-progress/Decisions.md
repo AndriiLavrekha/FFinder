@@ -72,3 +72,7 @@ Implement regex mode first as an explicit `regex:<pattern>` query-engine predica
 ## 2026-07-06: Phase 10 ReFS Capability Classification
 
 Implement ReFS hardening first as filesystem/USN capability classification, not live ReFS enumeration. Fixed NTFS volumes with `FILE_SUPPORTS_USN_JOURNAL` map to `Ntfs64`; fixed ReFS volumes with the same documented flag map to `Refs128`; ReFS without USN support is rejected before journal work.
+
+## 2026-07-06: Phase 10 Explicit Diagnostics Log Inclusion
+
+Extend diagnostics bundles with explicit `--include-log <file>` inputs only, capped at 1 MiB per file and copied under sanitized names. Do not discover logs automatically, include search results/profile data, enable telemetry, or perform repair behavior in this slice.

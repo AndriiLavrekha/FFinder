@@ -68,3 +68,7 @@ Implement alpha issue triage first as a local crate plus `ffinder alpha-triage s
 ## 2026-07-06: Phase 10 Bounded Regex Query Mode
 
 Implement regex mode first as an explicit `regex:<pattern>` query-engine predicate over normalized filename/path metadata. Cap patterns at 128 bytes, validate syntax during parsing, reuse existing cancellation checks, cache compiled regexes per evaluation, and gate it with deterministic operation-count tests before considering richer field-specific regex or content search.
+
+## 2026-07-06: Phase 10 ReFS Capability Classification
+
+Implement ReFS hardening first as filesystem/USN capability classification, not live ReFS enumeration. Fixed NTFS volumes with `FILE_SUPPORTS_USN_JOURNAL` map to `Ntfs64`; fixed ReFS volumes with the same documented flag map to `Refs128`; ReFS without USN support is rejected before journal work.

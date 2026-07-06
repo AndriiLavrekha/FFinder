@@ -456,3 +456,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/V1/performance/known-limitations docs for bounded regex mode.
   - [x] Verify focused query-engine tests, focused query-engine clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 bounded regex checkpoint as `3cbc534`.
+  - [x] Add failing winfs tests for NTFS/ReFS USN file identity capability classification.
+  - [x] Implement `UsnVolumeCandidate`, `FilesystemKind`, and `UsnFileIdentityKind`.
+  - [x] Update ReFS capability docs and Phase 10 limitations.
+  - [x] Verify focused winfs tests, focused winfs clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 ReFS capability checkpoint as `b50173d`.

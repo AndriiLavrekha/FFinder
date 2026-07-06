@@ -128,3 +128,7 @@ Close Phase 11 as an isolated prototype/model foundation. No V2 capability is pr
 ## 2026-07-06: Phase 08 Folder Root Config Store Model
 
 Model persistent folder-root configuration before wiring service or CLI mutation commands. Use a project-owned dependency-free `ffinder-folder-roots-v1` text format with duplicate-id rejection, explicit remove/list semantics, and malformed-record errors. Watcher hosting, reconciliation, IPC mutation, and rebuild workflows remain separate tested boundaries.
+
+## 2026-07-06: Phase 08 Folder Root Mutation IPC Contracts
+
+Wire folder-root add/remove through the service IPC boundary before durable service-host config integration. The CLI must negotiate IPC and send `FolderRootAdd`/`FolderRootRemove`; it must not edit the config store directly. The current service-core behavior is in-memory and marks added roots stale with `configured; scan required`; scanning, persistence, watcher hosting, reconciliation, and rebuild/rescan execution remain separate tested boundaries.

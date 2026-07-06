@@ -400,6 +400,12 @@ updated: 2026-07-06
   - [x] Update folder fallback and CLI docs for the config store boundary and deferred mutation commands.
   - [x] Verify focused config-store tests, full `ffinder-folder-index`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the folder root config store checkpoint as `62f3698`.
+  - [x] Add failing IPC protocol and service-core tests for folder root add/remove requests, responses, duplicate-id rejection, and missing-id rejection.
+  - [x] Add failing CLI fake-service tests for negotiated `ffinder folders add` and `ffinder folders remove`.
+  - [x] Implement folder root add/remove IPC codec variants, service-core in-memory mutation state, stable `AlreadyExists`/`NotFound` errors, and CLI add/remove commands.
+  - [x] Update CLI, folder fallback, Phase 04 IPC, and Phase 08 docs for the mutation contract and remaining scan/persistence deferrals.
+  - [x] Verify focused mutation tests, full `ffinder-ipc`, full CLI automation, affected clippy, GUI package tests, diff check, and full Rust verifier.
+  - [x] Commit and push folder root mutation IPC contracts as `0cf31de`.
 - [ ] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.

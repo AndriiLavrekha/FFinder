@@ -62,6 +62,9 @@ pub enum CliCommand {
     DiagnosticsCollect {
         output: OutputMode,
     },
+    DiagnosticsRepairPlan {
+        output: OutputMode,
+    },
     DiagnosticsBundle {
         output_dir: String,
         include_logs: Vec<String>,
@@ -484,6 +487,10 @@ fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
             let output = parse_output_flags(&args[1..], false)?;
             Ok(CliCommand::DiagnosticsCollect { output })
         }
+        Some("repair-plan") => {
+            let output = parse_output_flags(&args[1..], false)?;
+            Ok(CliCommand::DiagnosticsRepairPlan { output })
+        }
         Some("bundle") => {
             let (output_dir, rest) = take_required_arg(&args[1..], diagnostics_usage())?;
             let mut include_logs = Vec::new();
@@ -870,6 +877,24 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
     }
 }
 
+fn run_diagnostics_repair_plan<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+        Ok(state) => state,
+        Err(outcome) => return outcome,
+    };
+
+    let actions = repair_actions_for_state(&status, &folder_roots);
+    CliOutcome {
+        exit_code: EXIT_SUCCESS,
+        stdout: render_diagnostics_repair_plan(&actions, output),
+        stderr: String::new(),
+    }
+}
+
 fn run_diagnostics_bundle<C: CliIpcClient>(
     client: &mut C,
     output_dir: &str,
@@ -1052,6 +1077,9 @@ where
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
         Ok(CliCommand::Folders { output }) => run_folders(client, output),
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
+        Ok(CliCommand::DiagnosticsRepairPlan { output }) => {
+            run_diagnostics_repair_plan(client, output)
+        }
         Ok(CliCommand::DiagnosticsBundle {
             output_dir,
             include_logs,
@@ -1835,6 +1863,113 @@ fn diagnostics_bundle_manifest(log_files: &[String]) -> String {
     manifest
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RepairAction {
+    kind: &'static str,
+    target: String,
+    reason: String,
+}
+
+fn repair_actions_for_state(
+    status: &StatusResponse,
+    roots: &[FolderRootStatus],
+) -> Vec<RepairAction> {
+    let mut actions = Vec::new();
+    for volume in &status.volume_statuses {
+        match volume.freshness {
+            VolumeFreshness::RebuildRequired => actions.push(RepairAction {
+                kind: "rebuild_volume",
+                target: volume.root.clone(),
+                reason: volume
+                    .dirty_reason
+                    .clone()
+                    .unwrap_or_else(|| "rebuild required".to_owned()),
+            }),
+            VolumeFreshness::Dirty => actions.push(RepairAction {
+                kind: "inspect_volume",
+                target: volume.root.clone(),
+                reason: volume
+                    .dirty_reason
+                    .clone()
+                    .unwrap_or_else(|| "dirty volume state".to_owned()),
+            }),
+            VolumeFreshness::Fresh | VolumeFreshness::Replaying => {}
+        }
+    }
+    for root in roots {
+        match root.freshness {
+            FolderRootFreshness::Stale => actions.push(RepairAction {
+                kind: "rescan_folder",
+                target: root.id.clone(),
+                reason: root
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "folder root is stale".to_owned()),
+            }),
+            FolderRootFreshness::Offline => actions.push(RepairAction {
+                kind: "check_folder",
+                target: root.id.clone(),
+                reason: root
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| "folder root is offline".to_owned()),
+            }),
+            FolderRootFreshness::Fresh => {}
+        }
+    }
+    actions
+}
+
+fn render_diagnostics_repair_plan(actions: &[RepairAction], output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            let mut rendered = format!(
+                "status=ok\ncommand=diagnostics repair-plan\nactions={}\n",
+                actions.len()
+            );
+            for action in actions {
+                rendered.push_str(&format!(
+                    "action={} target={} reason={}\n",
+                    action.kind, action.target, action.reason
+                ));
+            }
+            rendered
+        }
+        OutputMode::Json => {
+            let actions_json = actions
+                .iter()
+                .map(|action| {
+                    format!(
+                        "{{\"kind\":{},\"target\":{},\"reason\":{}}}",
+                        json_string(action.kind),
+                        json_string(&action.target),
+                        json_string(&action.reason)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"status\":\"ok\",\"command\":\"diagnostics repair-plan\",\"actions\":{},\"items\":[{}]}}\n",
+                actions.len(),
+                actions_json
+            )
+        }
+        OutputMode::Csv => {
+            let mut rendered = String::from("kind,target,reason\n");
+            for action in actions {
+                rendered.push_str(&format!(
+                    "{},{},{}\n",
+                    action.kind,
+                    csv_field(&action.target),
+                    csv_field(&action.reason)
+                ));
+            }
+            rendered
+        }
+        OutputMode::Paths => String::new(),
+    }
+}
+
 fn render_profile_mutation(command: &str, profile: &UserProfile, output: OutputMode) -> String {
     match output {
         OutputMode::Human => format!(
@@ -2354,7 +2489,7 @@ fn rebuild_usage() -> &'static str {
 }
 
 fn diagnostics_usage() -> &'static str {
-    "usage: ffinder diagnostics <collect|bundle> [args] [--output <human|json|csv>]"
+    "usage: ffinder diagnostics <collect|repair-plan|bundle> [args] [--output <human|json|csv>]"
 }
 
 fn alpha_triage_usage() -> &'static str {

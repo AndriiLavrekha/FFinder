@@ -59,6 +59,14 @@ Use the CLI diagnostics command for a combined read-only service-health snapshot
 
 This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID.
 
+To print a read-only repair plan:
+
+```powershell
+.\bin\ffinder.exe diagnostics repair-plan --output json
+```
+
+The plan recommends operator actions from service status, such as rebuilding a volume or rescanning a stale folder root. It does not execute the action.
+
 To write a minimal support bundle:
 
 ```powershell

@@ -35,7 +35,8 @@ This document must be reviewed before publishing any release artifact.
 ## Operations
 
 - Clean install, upgrade, uninstall, and reboot-start service tests are not executable until a production installer exists.
-- Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results, profile data, and repair data are not captured.
+- Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
+- `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.
 - Performance regression gates currently use deterministic query-engine operation counts only. Wall-clock latency, memory budgets, and real-hardware benchmark baselines are not published yet.
 - Alpha issue triage is currently a local CLI scaffold. It does not integrate with GitHub or any external tracker and does not automatically generate regression tests.
 - Public release artifacts must remain draft/manual-review artifacts until the release checklist is complete.

@@ -481,6 +481,59 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
 }
 
 #[test]
+fn diagnostics_repair_plan_recommends_actions_without_mutating_service() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: None,
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::RebuildRequired,
+                "journal-wrap",
+            )],
+            client_sid: "S-1-5-21-cli".to_owned(),
+        })),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "folder-root-1",
+                "D:/shared",
+                "manual scan required",
+            )],
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "diagnostics", "repair-plan", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Status,
+            IpcRequest::FolderRoots
+        ]
+    );
+    assert!(outcome.stderr.is_empty());
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"diagnostics repair-plan\"")
+    );
+    assert!(outcome.stdout.contains("\"actions\":2"));
+    assert!(outcome.stdout.contains("\"kind\":\"rebuild_volume\""));
+    assert!(outcome.stdout.contains("\"target\":\"C:\\\\\""));
+    assert!(outcome.stdout.contains("\"reason\":\"journal-wrap\""));
+    assert!(outcome.stdout.contains("\"kind\":\"rescan_folder\""));
+    assert!(outcome.stdout.contains("\"target\":\"folder-root-1\""));
+}
+
+#[test]
 fn diagnostics_bundle_writes_minimal_support_files_without_private_data() {
     let bundle_dir = temp_cli_path("diagnostics_bundle_writes_minimal_support_files");
     let _ = std::fs::remove_dir_all(&bundle_dir);

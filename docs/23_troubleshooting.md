@@ -18,6 +18,7 @@ Actions:
 - Confirm a compatible FFinder service or dev server is running.
 - Use `ffinder status --output human` to check whether the CLI can connect.
 - Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
+- Use `ffinder diagnostics repair-plan --output json` to convert dirty/stale state into recommended operator actions. This command is read-only and does not execute repairs.
 - Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest and service-state snapshot.
 - Add `--include-log <log-file>` only for explicit local logs you choose to share. Included logs are copied under `logs/` and each log file is capped at 1 MiB.
 - Do not expect the portable ZIP to install or start a production service.
@@ -31,6 +32,7 @@ Meaning: the service detected a journal mismatch, truncated range, corrupt snaps
 Actions:
 
 - Inspect `ffinder status --output json`.
+- Run `ffinder diagnostics repair-plan --output human` to see the recommended explicit operator action.
 - Run `ffinder rebuild <target> --force` only when intentionally requesting rebuild work.
 - Treat rebuild as an explicit operator action; the service still makes the authorization decision.
 

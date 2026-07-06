@@ -15,6 +15,7 @@ ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
+ffinder diagnostics repair-plan [--output human|json|csv]
 ffinder diagnostics bundle <output-dir> [--include-log <log-file>]... [--output human|json|csv]
 ffinder alpha-triage summarize --issue <id> <category> <severity> <title> [--issue ...] [--output human|json|csv]
 ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]
@@ -58,6 +59,7 @@ ffinder search "name:report" --output json
 ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
+ffinder diagnostics repair-plan --output json
 ffinder diagnostics bundle .\ffinder-support-bundle --include-log .\ffinder-service.log --output json
 ffinder alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --output json
 ffinder profile default-path --output json
@@ -99,6 +101,8 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `diagnostics collect` is a read-only service-backed command. It negotiates the IPC protocol once, requests service status, requests folder-root state, and returns a combined service-health report. It is intended for support scripts that need volume freshness, dirty reasons, stale/offline folder roots, generation, and client SID in one stable output.
 
+`diagnostics repair-plan` is also read-only. It uses the same status and folder-root state to print recommended operator actions such as `rebuild_volume`, `inspect_volume`, `rescan_folder`, or `check_folder`. It does not send rebuild, scan, repair, or mutation IPC requests.
+
 `diagnostics bundle <output-dir>` writes a local support bundle with:
 
 - `FFINDER-DIAGNOSTICS.txt`: project-owned manifest identifying the bundle format and privacy boundary.
@@ -127,6 +131,7 @@ The summary reports category counts, high-priority issue count, and `blocks_v1_c
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
+- `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.
 - `regex:` applies to filename/path metadata only and currently has deterministic operation-count gates, not wall-clock latency or memory budgets.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.

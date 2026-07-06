@@ -64,3 +64,7 @@ Implement Phase 09 first as a repeatable portable ZIP packaging path with checks
 ## 2026-07-06: Phase 10 Local Alpha Issue Triage
 
 Implement alpha issue triage first as a local crate plus `ffinder alpha-triage summarize`, not as a remote issue-tracker integration. This provides a tested V1 blocker rule without adding external service dependencies, credentials, or automatic regression-test generation.
+
+## 2026-07-06: Phase 10 Bounded Regex Query Mode
+
+Implement regex mode first as an explicit `regex:<pattern>` query-engine predicate over normalized filename/path metadata. Cap patterns at 128 bytes, validate syntax during parsing, reuse existing cancellation checks, cache compiled regexes per evaluation, and gate it with deterministic operation-count tests before considering richer field-specific regex or content search.

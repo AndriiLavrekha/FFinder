@@ -451,3 +451,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/V1/known-limitations docs for local alpha issue triage.
   - [x] Verify focused alpha-triage and CLI tests, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 alpha issue triage checkpoint as `7395fbf`.
+  - [x] Add failing query-engine tests for bounded `regex:` parsing, invalid regex rejection, metadata matching, cancellation, and regex operation-count gates.
+  - [x] Implement bounded filename/path regex query mode with a 128-byte pattern cap and per-evaluation regex cache.
+  - [x] Update CLI/user/V1/performance/known-limitations docs for bounded regex mode.
+  - [x] Verify focused query-engine tests, focused query-engine clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 bounded regex checkpoint as `3cbc534`.

@@ -124,3 +124,7 @@ Model admin-facing summaries over existing advanced capability gates before any 
 ## 2026-07-06: Phase 11 Prototype/Foundation Closeout
 
 Close Phase 11 as an isolated prototype/model foundation. No V2 capability is promoted to release runtime behavior in this phase; future work must use dedicated plans with threat models, service authorization, persistence/migration execution tests where needed, and release-specific acceptance criteria.
+
+## 2026-07-06: Phase 08 Folder Root Config Store Model
+
+Model persistent folder-root configuration before wiring service or CLI mutation commands. Use a project-owned dependency-free `ffinder-folder-roots-v1` text format with duplicate-id rejection, explicit remove/list semantics, and malformed-record errors. Watcher hosting, reconciliation, IPC mutation, and rebuild workflows remain separate tested boundaries.

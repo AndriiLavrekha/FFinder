@@ -395,6 +395,11 @@ updated: 2026-07-06
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 08 checkpoint as `7360c22`.
+  - [x] Add failing folder root config-store tests for project-owned text roundtrip, duplicate-id rejection, remove/list semantics, and malformed records.
+  - [x] Implement dependency-free `FolderRootConfigStore` and `FolderConfigStoreError`.
+  - [x] Update folder fallback and CLI docs for the config store boundary and deferred mutation commands.
+  - [x] Verify focused config-store tests, full `ffinder-folder-index`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the folder root config store checkpoint as `62f3698`.
 - [ ] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.

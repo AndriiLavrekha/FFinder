@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-06
-last_milestone: Phase 11 prototype/model foundation completed through 4f6d100
+last_milestone: Folder root config store model pushed as 62f3698
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -118,6 +118,8 @@ Phase 11 admin policy surface model is implemented, verified, committed, and pus
 
 Phase 11 is complete as a prototype/model foundation. The implemented boundaries cover capability gates, admin policy summaries, advanced index namespaces, extractor worker policy, extraction queue state, duplicate hashing queue state, local API policy, plugin SDK policy, ACL prototype authorization, and advanced-index migration planning. Runtime content extraction, HTTP/remote API exposure, plugin loading, runtime hashing, OS ACL evaluation, migration execution, rebuilt-generation publication, and ACL-aware correctness claims remain explicit future-phase deferrals.
 
+Phase 08 folder root config store model is implemented, verified, committed, and pushed as `62f3698`. Added `FolderRootConfigStore` and `FolderConfigStoreError` in `crates/folder-index` with dependency-free `ffinder-folder-roots-v1` text roundtrip, duplicate root-id rejection without mutation, remove/list semantics, and malformed-record rejection. This is a persistence model for future root mutation surfaces; it does not wire CLI/service IPC add/remove commands, watcher hosting, reconciliation, or rebuild workflows. TDD red evidence: focused `ffinder-folder-index --test config_store` failed on missing config-store APIs. Green verification passed: focused config-store tests passed 4 tests; full `ffinder-folder-index` package tests passed 9 tests; focused clippy passed; `rtk git diff --check` passed; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -136,13 +138,15 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Phase 11 is complete as the final documented implementation phase in this repository. Next action: choose a new roadmap item or create a future-phase plan for one deferred runtime capability with its own threat model and acceptance criteria.
+Continue from the Phase 08 deferred production work. Candidate next step: add service/CLI mutation contracts over the new folder root config store, still without watcher/reconciliation runtime behavior.
 
 ## Remaining Work
 
 Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, read-only repair-plan output, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Phase 10 is implemented with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI install/upgrade/uninstall polish.
 
 Phase 11 is complete as a verified model/prototype foundation. Future V2 work remains intentionally deferred: runtime content extraction, HTTP/remote APIs, plugin loading, runtime duplicate hashing, real OS ACL evaluation, migration execution, rebuilt-generation publication, and release claims for ACL-aware correctness.
+
+Phase 08 now has a verified folder root config store model. Remaining Phase 08 work includes service/CLI add/remove/rebuild mutation contracts, watcher hosting, periodic reconciliation, network-share manual checks, and root rebuild workflows.
 
 ## Done
 

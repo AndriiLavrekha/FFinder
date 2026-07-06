@@ -440,3 +440,8 @@ updated: 2026-07-03
   - [x] Update CLI/user/security/known-limitations/V1 docs for the default profile path policy.
   - [x] Verify focused user-profile/CLI tests, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 default profile path checkpoint as `1bc5a73`.
+  - [x] Add failing query-engine tests for deterministic V1 performance regression gates.
+  - [x] Implement query evaluation metrics and V1 synthetic corpus operation-count budgets.
+  - [x] Update benchmark/V1/known-limitations docs for deterministic performance gates.
+  - [x] Verify focused query-engine tests, focused query-engine clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 query regression gate checkpoint as `4f6b04c`.

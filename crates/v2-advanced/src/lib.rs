@@ -1064,3 +1064,183 @@ struct FailedHashTask {
     id: HashTaskId,
     reasons: Vec<&'static str>,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalApiPolicy {
+    loopback_only: bool,
+    requires_authentication: bool,
+    remote_bind_allowed: bool,
+    max_request_bytes: u64,
+    max_requests_per_minute: u32,
+    runtime_started: bool,
+}
+
+impl LocalApiPolicy {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self {
+            loopback_only: true,
+            requires_authentication: true,
+            remote_bind_allowed: false,
+            max_request_bytes: 1024 * 1024,
+            max_requests_per_minute: 60,
+            runtime_started: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn loopback_only(&self) -> bool {
+        self.loopback_only
+    }
+
+    #[must_use]
+    pub const fn requires_authentication(&self) -> bool {
+        self.requires_authentication
+    }
+
+    #[must_use]
+    pub const fn remote_bind_allowed(&self) -> bool {
+        self.remote_bind_allowed
+    }
+
+    #[must_use]
+    pub const fn max_request_bytes(&self) -> u64 {
+        self.max_request_bytes
+    }
+
+    #[must_use]
+    pub const fn max_requests_per_minute(&self) -> u32 {
+        self.max_requests_per_minute
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn evaluate_request(&self, request: &LocalApiRequest) -> LocalApiRequestDecision {
+        let mut reasons = Vec::new();
+        if self.loopback_only && !self.remote_bind_allowed && !is_loopback_host(request.bind_host())
+        {
+            reasons.push("remote_bind_rejected");
+        }
+        if self.requires_authentication && !request.authenticated() {
+            reasons.push("authentication_missing");
+        }
+        if request.request_bytes() > self.max_request_bytes {
+            reasons.push("request_too_large");
+        }
+        if request.requests_in_current_minute() > self.max_requests_per_minute {
+            reasons.push("rate_limit_exceeded");
+        }
+
+        if reasons.is_empty() {
+            LocalApiRequestDecision::allowed()
+        } else {
+            LocalApiRequestDecision::rejected(reasons)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalApiRequest {
+    bind_host: String,
+    authenticated: bool,
+    request_bytes: u64,
+    requests_in_current_minute: u32,
+}
+
+impl LocalApiRequest {
+    #[must_use]
+    pub fn new(
+        bind_host: impl Into<String>,
+        authenticated: bool,
+        request_bytes: u64,
+        requests_in_current_minute: u32,
+    ) -> Self {
+        Self {
+            bind_host: bind_host.into(),
+            authenticated,
+            request_bytes,
+            requests_in_current_minute,
+        }
+    }
+
+    #[must_use]
+    pub fn bind_host(&self) -> &str {
+        &self.bind_host
+    }
+
+    #[must_use]
+    pub const fn authenticated(&self) -> bool {
+        self.authenticated
+    }
+
+    #[must_use]
+    pub const fn request_bytes(&self) -> u64 {
+        self.request_bytes
+    }
+
+    #[must_use]
+    pub const fn requests_in_current_minute(&self) -> u32 {
+        self.requests_in_current_minute
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalApiRequestDecision {
+    state: LocalApiRequestDecisionState,
+    runtime_started: bool,
+    reasons: Vec<&'static str>,
+}
+
+impl LocalApiRequestDecision {
+    fn allowed() -> Self {
+        Self {
+            state: LocalApiRequestDecisionState::Allowed,
+            runtime_started: false,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn rejected(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: LocalApiRequestDecisionState::Rejected,
+            runtime_started: false,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self.state, LocalApiRequestDecisionState::Allowed)
+    }
+
+    #[must_use]
+    pub const fn is_rejected(&self) -> bool {
+        matches!(self.state, LocalApiRequestDecisionState::Rejected)
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LocalApiRequestDecisionState {
+    Allowed,
+    Rejected,
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    matches!(host, "127.0.0.1" | "::1" | "localhost")
+}

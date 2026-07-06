@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: in progress; V2 capability/threat-model/opt-in foundation, sandboxed extractor worker policy model, extraction queue model, and duplicate hashing queue model are implemented.
+Status: in progress; V2 capability/threat-model/opt-in foundation, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, and local API policy model are implemented.
 
 ## Purpose
 
@@ -38,7 +38,7 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - ACL-aware query mode design and prototype.
 - Migration and opt-in strategy for advanced indexes.
 
-Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, and model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping. It does not enable runtime content extraction, remote APIs, plugins, runtime duplicate hashing, or ACL-aware filtering.
+Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, and model-only local API policy for loopback/auth/request/rate limits. It does not enable runtime content extraction, remote APIs, plugins, runtime duplicate hashing, HTTP servers, or ACL-aware filtering.
 
 ## Implementation Tasks
 
@@ -47,7 +47,7 @@ Current implementation: `crates/v2-advanced` provides a tested capability gate, 
 - Design sandboxed worker process boundaries for extractors. Current implementation models an out-of-process-only extractor policy with file-size, timeout, memory, archive-depth, and extension allowlist limits before any worker launch boundary exists.
 - Add extraction queue with backpressure, cancellation, and failure isolation. Current implementation models queue capacity, in-flight worker limits, queued/running cancellation, and isolated task failures without spawning worker processes.
 - Prototype duplicate detection using bounded hashing work. Current implementation models hash candidate queueing, file-size and queued-byte budgets, dispatch throttling, cancellation, isolated failures, and duplicate grouping from supplied digests without opening files or hashing content.
-- Design local HTTP API authentication, authorization, and request limits.
+- Design local HTTP API authentication, authorization, and request limits. Current implementation models loopback-only binding, required authentication, request-size limits, and per-minute rate limits without starting a server.
 - Prototype remote search only after authentication and transport risks are documented.
 - Draft plugin SDK capabilities, versioning, and review rules.
 - Prototype ACL-aware filtering with tests that represent multiple local identities.

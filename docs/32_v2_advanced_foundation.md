@@ -16,6 +16,7 @@ Implemented in `crates/v2-advanced`:
 - `ExtractorWorkerPolicy`: draft sandboxed extractor policy requiring out-of-process isolation and bounded resources before any content extraction runtime exists.
 - `ExtractionQueue`: draft model for queued extractor work with backpressure, bounded in-flight dispatch, cancellation state, and failure isolation before any worker runtime exists.
 - `HashQueue`: draft duplicate-detection hashing queue model with file-size limits, queued-byte budget, dispatch throttling, cancellation state, failure isolation, and duplicate grouping from completed digests before any hashing runtime exists.
+- `LocalApiPolicy`: draft local HTTP API policy model requiring loopback-only binding, authentication, request-size limits, and rate limits before any server runtime exists.
 
 ## Current Gate Policy
 
@@ -85,6 +86,20 @@ The Phase 11 draft hashing queue is bounded and model-only:
 
 The hash queue does not open files, read bytes, compute digests, or schedule background work. Completed digests are supplied by a caller so the model can prove duplicate grouping semantics without runtime hashing.
 
+## Local API Policy Model
+
+The Phase 11 draft local API policy is disabled-runtime and local-only:
+
+- loopback-only binding required;
+- remote bind rejected with `remote_bind_rejected`;
+- authentication required, with unauthenticated requests rejected as `authentication_missing`;
+- maximum request size: 1 MiB;
+- oversized requests rejected as `request_too_large`;
+- maximum request rate: 60 requests per minute;
+- over-limit requests rejected as `rate_limit_exceeded`.
+
+Allowed policy decisions do not start a server. They only prove that a later local API runtime would receive a request shape that passed the model's first security gate.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -105,3 +120,4 @@ Focused tests cover:
 - extractor worker policy is out-of-process, bounded by file size/time/memory/archive depth, allowlists text extensions, and rejects unsafe requests without starting runtime work.
 - extraction queue behavior applies backpressure, bounded dispatch, cancellation, and failure isolation without starting runtime work.
 - duplicate hashing queue behavior applies file/queue byte budgets, dispatch throttling, cancellation, failure isolation, and duplicate grouping without reading files or hashing content.
+- local API policy behavior requires loopback-only binding, authentication, request-size limits, and rate limits without starting a server.

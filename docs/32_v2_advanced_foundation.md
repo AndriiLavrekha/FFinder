@@ -15,6 +15,7 @@ Implemented in `crates/v2-advanced`:
 - `AdvancedIndexSchema`: draft namespaces for property, content, and hash indexes that remain separate from the V1 filename/path namespace.
 - `ExtractorWorkerPolicy`: draft sandboxed extractor policy requiring out-of-process isolation and bounded resources before any content extraction runtime exists.
 - `ExtractionQueue`: draft model for queued extractor work with backpressure, bounded in-flight dispatch, cancellation state, and failure isolation before any worker runtime exists.
+- `HashQueue`: draft duplicate-detection hashing queue model with file-size limits, queued-byte budget, dispatch throttling, cancellation state, failure isolation, and duplicate grouping from completed digests before any hashing runtime exists.
 
 ## Current Gate Policy
 
@@ -66,11 +67,29 @@ The Phase 11 draft extraction queue is also model-only:
 
 The queue does not spawn workers, read files, hash content, or schedule OS work. It only models the state transitions needed before a later runtime implementation can be reviewed.
 
+## Duplicate Hashing Queue Model
+
+The Phase 11 draft hashing queue is bounded and model-only:
+
+- default queued candidate capacity: 1,024;
+- default in-flight hashing limit: 2;
+- maximum file size: 1 GiB per candidate;
+- default queued-byte budget: 8 GiB;
+- queue-full requests are rejected with `queue_full`;
+- oversized files are rejected with `file_too_large`;
+- queued-byte budget overflows are rejected with `queue_byte_budget_exceeded`;
+- dispatch requires both an in-flight slot and an explicit byte budget;
+- queued and in-flight cancellation are modeled separately;
+- failed tasks record stable failure reasons and release in-flight capacity;
+- completed digests can be grouped into duplicate candidate groups.
+
+The hash queue does not open files, read bytes, compute digests, or schedule background work. Completed digests are supplied by a caller so the model can prove duplicate grouping semantics without runtime hashing.
+
 ## Current Limits
 
 - No extractor process is started.
 - No file content or properties are read.
-- No hashing queue is scheduled.
+- No hashing queue runtime is scheduled.
 - No local HTTP server or remote API is exposed.
 - No plugin code is loaded.
 - No ACL-aware filtering correctness is claimed.
@@ -85,3 +104,4 @@ Focused tests cover:
 - property, content, and hash namespaces are separate from the V1 filename/path core.
 - extractor worker policy is out-of-process, bounded by file size/time/memory/archive depth, allowlists text extensions, and rejects unsafe requests without starting runtime work.
 - extraction queue behavior applies backpressure, bounded dispatch, cancellation, and failure isolation without starting runtime work.
+- duplicate hashing queue behavior applies file/queue byte budgets, dispatch throttling, cancellation, failure isolation, and duplicate grouping without reading files or hashing content.

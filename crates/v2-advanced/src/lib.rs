@@ -669,3 +669,398 @@ struct ExtractionFailedTask {
     id: ExtractionTaskId,
     reasons: Vec<&'static str>,
 }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct HashTaskId(u64);
+
+impl HashTaskId {
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HashCandidate {
+    logical_path: String,
+    file_bytes: u64,
+}
+
+impl HashCandidate {
+    #[must_use]
+    pub fn new(logical_path: impl Into<String>, file_bytes: u64) -> Self {
+        Self {
+            logical_path: logical_path.into(),
+            file_bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn logical_path(&self) -> &str {
+        &self.logical_path
+    }
+
+    #[must_use]
+    pub const fn file_bytes(&self) -> u64 {
+        self.file_bytes
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HashDigest {
+    value: String,
+}
+
+impl HashDigest {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HashQueueConfig {
+    max_queued: usize,
+    max_in_flight: usize,
+    max_file_bytes: u64,
+    max_queued_bytes: u64,
+}
+
+impl HashQueueConfig {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self {
+            max_queued: 1024,
+            max_in_flight: 2,
+            max_file_bytes: 1024 * 1024 * 1024,
+            max_queued_bytes: 8 * 1024 * 1024 * 1024,
+        }
+    }
+
+    #[must_use]
+    pub const fn new(
+        max_queued: usize,
+        max_in_flight: usize,
+        max_file_bytes: u64,
+        max_queued_bytes: u64,
+    ) -> Self {
+        Self {
+            max_queued,
+            max_in_flight,
+            max_file_bytes,
+            max_queued_bytes,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_queued(&self) -> usize {
+        self.max_queued
+    }
+
+    #[must_use]
+    pub const fn max_in_flight(&self) -> usize {
+        self.max_in_flight
+    }
+
+    #[must_use]
+    pub const fn max_file_bytes(&self) -> u64 {
+        self.max_file_bytes
+    }
+
+    #[must_use]
+    pub const fn max_queued_bytes(&self) -> u64 {
+        self.max_queued_bytes
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HashQueueDecision {
+    state: HashQueueDecisionState,
+    runtime_started: bool,
+    reasons: Vec<&'static str>,
+}
+
+impl HashQueueDecision {
+    #[must_use]
+    pub fn queued() -> Self {
+        Self {
+            state: HashQueueDecisionState::Queued,
+            runtime_started: false,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn rejected(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: HashQueueDecisionState::Rejected,
+            runtime_started: false,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_queued(&self) -> bool {
+        matches!(self.state, HashQueueDecisionState::Queued)
+    }
+
+    #[must_use]
+    pub const fn is_rejected(&self) -> bool {
+        matches!(self.state, HashQueueDecisionState::Rejected)
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HashQueueDecisionState {
+    Queued,
+    Rejected,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HashCancellationDecision {
+    state: HashCancellationDecisionState,
+}
+
+impl HashCancellationDecision {
+    fn queued() -> Self {
+        Self {
+            state: HashCancellationDecisionState::Queued,
+        }
+    }
+
+    fn running() -> Self {
+        Self {
+            state: HashCancellationDecisionState::Running,
+        }
+    }
+
+    fn not_found() -> Self {
+        Self {
+            state: HashCancellationDecisionState::NotFound,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_queued_cancellation(&self) -> bool {
+        matches!(self.state, HashCancellationDecisionState::Queued)
+    }
+
+    #[must_use]
+    pub const fn is_running_cancellation(&self) -> bool {
+        matches!(self.state, HashCancellationDecisionState::Running)
+    }
+
+    #[must_use]
+    pub const fn is_not_found(&self) -> bool {
+        matches!(self.state, HashCancellationDecisionState::NotFound)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HashCancellationDecisionState {
+    Queued,
+    Running,
+    NotFound,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HashQueue {
+    config: HashQueueConfig,
+    queued: VecDeque<HashTask>,
+    queued_bytes: u64,
+    in_flight: Vec<HashTask>,
+    completed: Vec<CompletedHashTask>,
+    failed: Vec<FailedHashTask>,
+    runtime_started: bool,
+}
+
+impl HashQueue {
+    #[must_use]
+    pub fn new(config: HashQueueConfig) -> Self {
+        Self {
+            config,
+            queued: VecDeque::new(),
+            queued_bytes: 0,
+            in_flight: Vec::new(),
+            completed: Vec::new(),
+            failed: Vec::new(),
+            runtime_started: false,
+        }
+    }
+
+    #[must_use]
+    pub fn enqueue(&mut self, id: HashTaskId, candidate: HashCandidate) -> HashQueueDecision {
+        if candidate.file_bytes() > self.config.max_file_bytes {
+            return HashQueueDecision::rejected(vec!["file_too_large"]);
+        }
+        if self.queued.len() >= self.config.max_queued {
+            return HashQueueDecision::rejected(vec!["queue_full"]);
+        }
+        if self.queued_bytes.saturating_add(candidate.file_bytes()) > self.config.max_queued_bytes {
+            return HashQueueDecision::rejected(vec!["queue_byte_budget_exceeded"]);
+        }
+
+        self.queued_bytes += candidate.file_bytes();
+        self.queued.push_back(HashTask {
+            id,
+            candidate,
+            cancellation_requested: false,
+        });
+        HashQueueDecision::queued()
+    }
+
+    #[must_use]
+    pub fn dispatch_next_with_budget(&mut self, byte_budget: u64) -> Option<HashTaskId> {
+        if self.in_flight.len() >= self.config.max_in_flight {
+            return None;
+        }
+        let task = self.queued.front()?;
+        if task.candidate.file_bytes() > byte_budget {
+            return None;
+        }
+
+        let task = self.queued.pop_front()?;
+        self.queued_bytes -= task.candidate.file_bytes();
+        let id = task.id;
+        self.in_flight.push(task);
+        Some(id)
+    }
+
+    pub fn complete(&mut self, id: HashTaskId, digest: HashDigest) {
+        if self.remove_in_flight(id).is_some() {
+            self.completed.push(CompletedHashTask { id, digest });
+        }
+    }
+
+    pub fn fail(&mut self, id: HashTaskId, reason: &'static str) {
+        if self.remove_in_flight(id).is_some() {
+            self.failed.push(FailedHashTask {
+                id,
+                reasons: vec![reason],
+            });
+        }
+    }
+
+    #[must_use]
+    pub fn cancel(&mut self, id: HashTaskId) -> HashCancellationDecision {
+        if let Some(index) = self.queued.iter().position(|task| task.id == id) {
+            if let Some(task) = self.queued.remove(index) {
+                self.queued_bytes -= task.candidate.file_bytes();
+            }
+            return HashCancellationDecision::queued();
+        }
+
+        if let Some(task) = self.in_flight.iter_mut().find(|task| task.id == id) {
+            task.cancellation_requested = true;
+            return HashCancellationDecision::running();
+        }
+
+        HashCancellationDecision::not_found()
+    }
+
+    #[must_use]
+    pub fn contains(&self, id: HashTaskId) -> bool {
+        self.queued.iter().any(|task| task.id == id)
+            || self.in_flight.iter().any(|task| task.id == id)
+    }
+
+    #[must_use]
+    pub fn is_cancellation_requested(&self, id: HashTaskId) -> bool {
+        self.in_flight
+            .iter()
+            .any(|task| task.id == id && task.cancellation_requested)
+    }
+
+    #[must_use]
+    pub fn failed_reasons(&self, id: HashTaskId) -> Option<&[&'static str]> {
+        self.failed
+            .iter()
+            .find(|task| task.id == id)
+            .map(|task| task.reasons.as_slice())
+    }
+
+    #[must_use]
+    pub fn duplicate_groups(&self) -> Vec<Vec<HashTaskId>> {
+        let mut groups = Vec::new();
+        for completed in &self.completed {
+            if groups
+                .iter()
+                .any(|group: &Vec<HashTaskId>| group.contains(&completed.id))
+            {
+                continue;
+            }
+
+            let group: Vec<_> = self
+                .completed
+                .iter()
+                .filter(|candidate| candidate.digest == completed.digest)
+                .map(|candidate| candidate.id)
+                .collect();
+            if group.len() > 1 {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
+    #[must_use]
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
+    }
+
+    #[must_use]
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    fn remove_in_flight(&mut self, id: HashTaskId) -> Option<HashTask> {
+        let index = self.in_flight.iter().position(|task| task.id == id)?;
+        Some(self.in_flight.remove(index))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct HashTask {
+    id: HashTaskId,
+    candidate: HashCandidate,
+    cancellation_requested: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CompletedHashTask {
+    id: HashTaskId,
+    digest: HashDigest,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FailedHashTask {
+    id: HashTaskId,
+    reasons: Vec<&'static str>,
+}

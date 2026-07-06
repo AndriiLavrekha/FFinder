@@ -108,3 +108,7 @@ Model local HTTP API security gates before adding a server runtime. The default 
 ## 2026-07-06: Phase 11 Plugin SDK Policy Model
 
 Model plugin SDK acceptance before adding any loader/runtime. Plugins are disabled by default; prototype allowance requires SDK version 1, a signed manifest, reviewed manifest status, and read-only capabilities only. Mutating index and remote-network capabilities are rejected, and policy decisions never load plugin code.
+
+## 2026-07-06: Phase 11 ACL Prototype Policy Model
+
+Model ACL-aware filtering as fail-closed authorization over caller-supplied snapshots only. Explicit allow permits, explicit deny rejects, unknown identities reject, and missing ACL state rejects. This boundary does not query Windows ACLs and does not claim ACL-aware correctness.

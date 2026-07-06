@@ -509,3 +509,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the plugin policy boundary and deferred runtime work.
   - [x] Verify focused plugin policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 plugin policy checkpoint as `d1d54e3`.
+  - [x] Add failing ACL prototype policy tests for fail-closed behavior, explicit allow/deny, unknown identity, missing ACL state, and no OS ACL correctness claim.
+  - [x] Implement the model-only ACL prototype policy without reading OS ACLs.
+  - [x] Update Phase 11 and security docs for the ACL prototype boundary and deferred runtime work.
+  - [x] Verify focused ACL policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 ACL prototype policy checkpoint as `1c7311f`.

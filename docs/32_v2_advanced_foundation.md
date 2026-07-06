@@ -12,6 +12,7 @@ Implemented in `crates/v2-advanced`:
 - `ThreatModelStatus`: `missing`, `draft`, and `reviewed`.
 - `CapabilityGate`: default-disabled capability gates that require explicit opt-in and security review.
 - `CapabilityGateDecision`: blocked or prototype-allowed decisions with stable blocker reasons.
+- `AdvancedAdminPolicySurface`: admin-facing summary model for blocked and prototype-allowed advanced capabilities from per-capability opt-in state.
 - `AdvancedIndexSchema`: draft namespaces for property, content, and hash indexes that remain separate from the V1 filename/path namespace.
 - `ExtractorWorkerPolicy`: draft sandboxed extractor policy requiring out-of-process isolation and bounded resources before any content extraction runtime exists.
 - `ExtractionQueue`: draft model for queued extractor work with backpressure, bounded in-flight dispatch, cancellation state, and failure isolation before any worker runtime exists.
@@ -37,6 +38,17 @@ Stable blocker reasons currently include:
 - `threat_model_missing`;
 - `security_review_missing`;
 - `explicit_opt_in_missing`.
+
+## Admin Policy Surface Model
+
+The Phase 11 draft admin policy surface is read-only and model-only:
+
+- it evaluates existing capability gates with per-capability opt-in state;
+- it reports blocked capabilities and stable blocker reasons;
+- it reports reviewed, opted-in capabilities as prototype-allowed;
+- it records whether any runtime was enabled.
+
+The current implementation never enables runtime behavior from this surface. It is intended for future diagnostics/settings/admin UX without granting advanced capability access by itself.
 
 ## Extractor Worker Policy
 
@@ -149,6 +161,7 @@ The planner does not read indexes, write indexes, execute migrations, or publish
 - No hashing queue runtime is scheduled.
 - No local HTTP server or remote API is exposed.
 - No plugin code is loaded.
+- No admin policy surface enables runtime behavior.
 - No ACL-aware filtering correctness is claimed.
 - No OS ACLs are read or evaluated.
 - No advanced-index migration or rebuild runtime is executed.
@@ -160,6 +173,7 @@ Focused tests cover:
 - all V2 capabilities are represented by default-disabled gates;
 - remote search is blocked without threat model review and explicit opt-in;
 - reviewed plus explicitly opted-in content indexing is prototype-allowed but not runtime-enabled by default;
+- admin policy summaries report blocked and prototype-allowed capability gates without enabling runtime behavior;
 - property, content, and hash namespaces are separate from the V1 filename/path core.
 - extractor worker policy is out-of-process, bounded by file size/time/memory/archive depth, allowlists text extensions, and rejects unsafe requests without starting runtime work.
 - extraction queue behavior applies backpressure, bounded dispatch, cancellation, and failure isolation without starting runtime work.

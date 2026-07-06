@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: in progress; V2 capability/threat-model/opt-in foundation, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, plugin SDK policy model, ACL-aware prototype policy model, and advanced-index migration planner are implemented.
+Status: in progress; V2 capability/threat-model/opt-in foundation, admin policy surface model, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, plugin SDK policy model, ACL-aware prototype policy model, and advanced-index migration planner are implemented.
 
 ## Purpose
 
@@ -38,11 +38,12 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - ACL-aware query mode design and prototype.
 - Migration and opt-in strategy for advanced indexes.
 
-Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, model-only local API policy for loopback/auth/request/rate limits, model-only plugin SDK policy for signed/reviewed/read-only manifests, fail-closed ACL prototype policy over caller-supplied snapshots, and advanced-index migration/rebuild planning. It does not enable runtime content extraction, remote APIs, plugin loading, runtime duplicate hashing, HTTP servers, OS ACL evaluation, migration execution, or ACL-aware filtering correctness claims.
+Current implementation: `crates/v2-advanced` provides a tested capability gate, admin policy surface model, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, model-only local API policy for loopback/auth/request/rate limits, model-only plugin SDK policy for signed/reviewed/read-only manifests, fail-closed ACL prototype policy over caller-supplied snapshots, and advanced-index migration/rebuild planning. It does not enable runtime content extraction, remote APIs, plugin loading, runtime duplicate hashing, HTTP servers, OS ACL evaluation, migration execution, or ACL-aware filtering correctness claims.
 
 ## Implementation Tasks
 
 - Write threat models for content extraction, HTTP API, remote access, plugins, and ACL-aware mode. Current implementation tracks missing/draft/reviewed threat-model status per capability.
+- Provide an admin-visible policy summary for advanced capability gates. Current implementation summarizes blocked and prototype-allowed capabilities from per-capability opt-in state without enabling any runtime.
 - Define property and content schemas separate from filename/path core indexes. Current implementation defines draft advanced property/content/hash namespaces separate from the core filename/path namespace.
 - Design sandboxed worker process boundaries for extractors. Current implementation models an out-of-process-only extractor policy with file-size, timeout, memory, archive-depth, and extension allowlist limits before any worker launch boundary exists.
 - Add extraction queue with backpressure, cancellation, and failure isolation. Current implementation models queue capacity, in-flight worker limits, queued/running cancellation, and isolated task failures without spawning worker processes.

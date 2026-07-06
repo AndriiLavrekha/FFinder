@@ -178,6 +178,127 @@ pub fn v2_capability_gates() -> Vec<CapabilityGate> {
     .collect()
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AdminPolicyInput {
+    opted_in_capabilities: Vec<AdvancedCapability>,
+}
+
+impl AdminPolicyInput {
+    #[must_use]
+    pub fn with_opt_in(mut self, capability: AdvancedCapability) -> Self {
+        if !self.opted_in_capabilities.contains(&capability) {
+            self.opted_in_capabilities.push(capability);
+        }
+        self
+    }
+
+    fn is_opted_in(&self, capability: AdvancedCapability) -> bool {
+        self.opted_in_capabilities.contains(&capability)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdvancedAdminPolicySurface {
+    entries: Vec<AdminPolicyEntry>,
+    blocked_capabilities: Vec<AdvancedCapability>,
+    prototype_allowed_capabilities: Vec<AdvancedCapability>,
+}
+
+impl AdvancedAdminPolicySurface {
+    #[must_use]
+    pub fn from_gates(
+        gates: impl IntoIterator<Item = CapabilityGate>,
+        input: AdminPolicyInput,
+    ) -> Self {
+        let mut entries = Vec::new();
+        let mut blocked_capabilities = Vec::new();
+        let mut prototype_allowed_capabilities = Vec::new();
+
+        for gate in gates {
+            let capability = gate.capability();
+            let decision = gate.evaluate(CapabilityGateInput {
+                explicit_opt_in: input.is_opted_in(capability),
+            });
+            if decision.is_blocked() {
+                blocked_capabilities.push(capability);
+            }
+            if decision.is_prototype_allowed() {
+                prototype_allowed_capabilities.push(capability);
+            }
+            entries.push(AdminPolicyEntry {
+                capability,
+                decision,
+            });
+        }
+
+        Self {
+            entries,
+            blocked_capabilities,
+            prototype_allowed_capabilities,
+        }
+    }
+
+    #[must_use]
+    pub fn entries(&self) -> &[AdminPolicyEntry] {
+        &self.entries
+    }
+
+    #[must_use]
+    pub fn entry_for(&self, capability: AdvancedCapability) -> Option<&AdminPolicyEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.capability == capability)
+    }
+
+    #[must_use]
+    pub fn blocked_capabilities(&self) -> &[AdvancedCapability] {
+        &self.blocked_capabilities
+    }
+
+    #[must_use]
+    pub fn prototype_allowed_capabilities(&self) -> &[AdvancedCapability] {
+        &self.prototype_allowed_capabilities
+    }
+
+    #[must_use]
+    pub fn any_runtime_enabled(&self) -> bool {
+        self.entries.iter().any(AdminPolicyEntry::runtime_enabled)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminPolicyEntry {
+    capability: AdvancedCapability,
+    decision: CapabilityGateDecision,
+}
+
+impl AdminPolicyEntry {
+    #[must_use]
+    pub const fn capability(&self) -> AdvancedCapability {
+        self.capability
+    }
+
+    #[must_use]
+    pub const fn is_blocked(&self) -> bool {
+        self.decision.is_blocked()
+    }
+
+    #[must_use]
+    pub const fn is_prototype_allowed(&self) -> bool {
+        self.decision.is_prototype_allowed()
+    }
+
+    #[must_use]
+    pub const fn runtime_enabled(&self) -> bool {
+        self.decision.runtime_enabled()
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        self.decision.reasons()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdvancedIndexSchema {
     property_namespace: &'static str,

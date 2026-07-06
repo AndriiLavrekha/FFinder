@@ -405,7 +405,7 @@ updated: 2026-07-03
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 09 checkpoint as `b7d76ec`.
-- [ ] Start Phase 10 V1 hardening and power features.
+- [x] Start Phase 10 V1 hardening and power features.
   - [x] Read `docs/implementation-phases/10-v1-hardening-and-power-features.md` and related backlog/testing context.
   - [x] Carry forward MSI install/upgrade/uninstall polish as a deferred TODO per user direction.
   - [x] Add failing tests for optional search/run history, saved filters/bookmarks, and file-list export/import schema behavior.
@@ -471,3 +471,9 @@ updated: 2026-07-03
   - [x] Update CLI/user/troubleshooting/known-limitations/V1 docs for read-only repair planning.
   - [x] Verify focused repair-plan test, full CLI automation, focused CLI clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 read-only diagnostics repair-plan checkpoint as `5d61200`.
+  - [x] Add failing deterministic V1 regression-suite tests for combined local gates.
+  - [x] Implement `crates/v1-regression` and local no-IPC `ffinder v1-regression check`.
+  - [x] Update CLI/user/V1/performance/known-limitations docs for deterministic local regression gates.
+  - [x] Verify focused V1 regression tests, full CLI automation, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push Phase 10 deterministic V1 regression gate checkpoint as `762894f`.
+  - [x] Close Phase 10 with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI polish.

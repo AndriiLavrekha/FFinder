@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, read-only repair-plan scaffolding, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex query-engine support, and ReFS capability classification are implemented.
+Status: implemented with documented deferrals; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, read-only repair-plan scaffolding, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex query-engine support, and ReFS capability classification are implemented.
 
 ## Purpose
 
@@ -96,7 +96,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Exit Criteria
 
-- V1 release candidate can be packaged with clear upgrade behavior and stable user-facing features.
+- V1 release candidate can be packaged with clear portable-package behavior and stable user-facing local features. MSI upgrade behavior remains deferred by user decision until a production service executable and installer project exist.
 - V2 research can begin without destabilizing the V1 maintenance path.
 
 ## Risks and Mitigations

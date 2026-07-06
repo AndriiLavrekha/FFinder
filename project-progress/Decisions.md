@@ -80,3 +80,7 @@ Extend diagnostics bundles with explicit `--include-log <file>` inputs only, cap
 ## 2026-07-06: Phase 10 Read-Only Diagnostics Repair Plan
 
 Implement repair support first as `ffinder diagnostics repair-plan`, a read-only recommendation command over existing `Status` and `FolderRoots` IPC contracts. Do not send rebuild, scan, repair, or mutation requests from this slice; mutating repair workflows remain deferred until each action has a separately authorized and tested service contract.
+
+## 2026-07-06: Phase 10 Deterministic V1 Regression Gate
+
+Close the local Phase 10 regression-suite scope with `crates/v1-regression` and `ffinder v1-regression check`. The gate combines deterministic query and regex operation-count budgets with profile/file-list format roundtrips. Wall-clock latency, memory baselines, live filesystem/ReFS smoke, shell integration, mutating repair workflows, and MSI install/upgrade/uninstall polish remain explicit deferrals rather than hidden acceptance claims.

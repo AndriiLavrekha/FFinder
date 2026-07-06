@@ -1,8 +1,10 @@
 # V2 Advanced Foundation
 
-Status: Phase 11 foundation slice
+Status: Phase 11 foundation slice complete
 
 This document records the first V2 advanced/enterprise boundary. It is a project-owned planning and gate model only; it does not enable content indexing, remote search, plugin loading, or ACL-aware runtime behavior.
+
+Phase 11 is complete as a prototype/model foundation. Runtime execution for content extraction, hashing, local/remote APIs, plugin loading, ACL-aware filtering, and advanced-index migration remains deferred until a future phase accepts dedicated security, authorization, persistence, and release criteria.
 
 ## Implemented Boundary
 

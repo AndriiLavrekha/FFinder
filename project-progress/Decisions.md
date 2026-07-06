@@ -116,3 +116,11 @@ Model ACL-aware filtering as fail-closed authorization over caller-supplied snap
 ## 2026-07-06: Phase 11 Advanced Index Migration Planning Model
 
 Model optional advanced-index migration and rebuild decisions before any runtime migration execution. Matching schema versions reuse the existing advanced index, known contiguous steps produce a migration plan, and missing steps, opt-in changes, downgrades, or invalid steps require rebuild-only decisions. The planner does not read/write indexes, execute migrations, or publish rebuilt generations.
+
+## 2026-07-06: Phase 11 Admin Policy Surface Model
+
+Model admin-facing summaries over existing advanced capability gates before any settings UI or service mutation exists. The surface evaluates per-capability opt-in state, reports blocked/prototype-allowed capabilities and stable reasons, and never enables runtime behavior.
+
+## 2026-07-06: Phase 11 Prototype/Foundation Closeout
+
+Close Phase 11 as an isolated prototype/model foundation. No V2 capability is promoted to release runtime behavior in this phase; future work must use dedicated plans with threat models, service authorization, persistence/migration execution tests where needed, and release-specific acceptance criteria.

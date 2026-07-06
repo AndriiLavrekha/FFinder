@@ -477,7 +477,7 @@ updated: 2026-07-06
   - [x] Verify focused V1 regression tests, full CLI automation, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 deterministic V1 regression gate checkpoint as `762894f`.
   - [x] Close Phase 10 with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI polish.
-- [ ] Start Phase 11 V2 advanced and enterprise.
+- [x] Start Phase 11 V2 advanced and enterprise.
   - [x] Read `docs/implementation-phases/11-v2-advanced-and-enterprise.md`, security guidance, testing strategy, backlog, and current progress state.
   - [x] Add failing tests for V2 capability gates, threat-model status, and explicit opt-in policy.
   - [x] Implement a project-owned Phase 11 model boundary without enabling content indexing, remote API, plugins, or ACL-aware runtime behavior.
@@ -519,3 +519,9 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the migration planning boundary and deferred runtime work.
   - [x] Verify focused migration tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 advanced-index migration planning checkpoint as `83602fb`.
+  - [x] Add failing admin policy surface tests for default blocked gates and reviewed per-capability opt-in summaries.
+  - [x] Implement the model-only admin policy summary surface without enabling runtime behavior.
+  - [x] Update Phase 11 and security docs for the admin policy surface and closeout deferrals.
+  - [x] Verify focused admin policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 admin policy surface checkpoint as `4f6d100`.
+  - [x] Close Phase 11 as a prototype/model foundation with explicit runtime deferrals.

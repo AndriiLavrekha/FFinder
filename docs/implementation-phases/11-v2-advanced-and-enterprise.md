@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: in progress; V2 capability/threat-model/opt-in foundation, admin policy surface model, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, plugin SDK policy model, ACL-aware prototype policy model, and advanced-index migration planner are implemented.
+Status: complete as a Phase 11 prototype/model foundation; V2 capability/threat-model/opt-in foundation, admin policy surface model, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, plugin SDK policy model, ACL-aware prototype policy model, and advanced-index migration planner are implemented. Runtime V2 execution remains deferred future-phase work.
 
 ## Purpose
 
@@ -39,6 +39,8 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - Migration and opt-in strategy for advanced indexes.
 
 Current implementation: `crates/v2-advanced` provides a tested capability gate, admin policy surface model, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, model-only local API policy for loopback/auth/request/rate limits, model-only plugin SDK policy for signed/reviewed/read-only manifests, fail-closed ACL prototype policy over caller-supplied snapshots, and advanced-index migration/rebuild planning. It does not enable runtime content extraction, remote APIs, plugin loading, runtime duplicate hashing, HTTP servers, OS ACL evaluation, migration execution, or ACL-aware filtering correctness claims.
+
+Phase 11 closeout: the advanced deliverables are kept as isolated model/prototype boundaries with explicit security and runtime deferrals. Future promotion of any V2 capability requires a dedicated implementation plan, reviewed threat model, service authorization design, persistence/migration execution tests where applicable, and release-specific acceptance criteria.
 
 ## Implementation Tasks
 
@@ -103,6 +105,8 @@ Current implementation: `crates/v2-advanced` provides a tested capability gate, 
 
 - V2 features are either promoted into planned release phases with security sign-off or kept as prototypes.
 - The project can maintain V1 while developing advanced capabilities in isolated modules.
+
+Current exit status: V2 capabilities remain prototypes/models. None are promoted to release runtime behavior in Phase 11.
 
 ## Risks and Mitigations
 

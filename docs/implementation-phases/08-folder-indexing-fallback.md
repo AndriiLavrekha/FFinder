@@ -1,6 +1,6 @@
 # Phase 08: Folder Indexing Fallback
 
-Status: foundation checkpoint in progress
+Status: foundation checkpoint in progress; folder-root config store model added
 
 ## Purpose
 
@@ -29,18 +29,19 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 ## Deliverables
 
 - [x] Folder root configuration model.
+- [x] Folder root configuration persistence text model.
 - [x] Recursive folder scanner.
 - [ ] Watcher integration for supported locations.
 - [ ] Periodic reconciliation.
 - [x] Include and exclude rules.
 - [x] Offline and stale states.
-- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots.
+- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots; the folder-index crate now has a project-owned config store model for future mutation commands.
 - [x] GUI settings and status for folder roots.
 - [x] Source-aware search rows for folder-root identity.
 
 ## Implementation Tasks
 
-- Define folder root identity and persistence fields.
+- Define folder root identity and persistence fields. Current implementation includes a dependency-free `ffinder-folder-roots-v1` text store with duplicate-id rejection and remove/list semantics.
 - Implement recursive scanning with bounded memory and cancellation.
 - Add include/exclude rule parsing and validation.
 - Convert scanned entries into the same core model shape used by search.

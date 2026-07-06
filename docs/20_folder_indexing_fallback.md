@@ -9,6 +9,7 @@ Folder indexing fallback supports configured non-journal roots through an explic
 Implemented in the first Phase 08 checkpoint:
 
 - folder root identity and configuration model;
+- project-owned `ffinder-folder-roots-v1` text config store model with add/remove/list and duplicate-id rejection;
 - simple include/exclude rules;
 - bounded recursive scan with cancellation checks;
 - offline root reporting without treating offline as a fatal scan error;
@@ -51,7 +52,7 @@ Search JSON and CSV output includes source identity. Path-only output remains on
 
 - Production watcher hosting.
 - Periodic reconciliation loop.
-- Persistent root add/remove commands.
+- Service/CLI root add/remove commands over the config store.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

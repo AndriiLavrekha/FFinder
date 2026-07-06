@@ -73,6 +73,16 @@ impl FolderRootConfig {
     pub fn root_path(&self) -> &Path {
         &self.root_path
     }
+
+    #[must_use]
+    pub fn include_rules(&self) -> &[FolderRule] {
+        &self.include_rules
+    }
+
+    #[must_use]
+    pub fn exclude_rules(&self) -> &[FolderRule] {
+        &self.exclude_rules
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,7 +131,177 @@ impl FolderRule {
             Self::Name(value) => name == value,
         }
     }
+
+    fn as_parts(&self) -> (&'static str, &str) {
+        match self {
+            Self::Prefix(value) => ("prefix", value),
+            Self::Suffix(value) => ("suffix", value),
+            Self::Contains(value) => ("contains", value),
+            Self::Name(value) => ("name", value),
+        }
+    }
+
+    fn from_parts(kind: &str, value: &str) -> Result<Self, FolderConfigStoreError> {
+        match kind {
+            "prefix" => Self::prefix(value).map_err(FolderConfigStoreError::Config),
+            "suffix" => Self::suffix(value).map_err(FolderConfigStoreError::Config),
+            "contains" => Self::contains(value).map_err(FolderConfigStoreError::Config),
+            "name" => Self::name(value).map_err(FolderConfigStoreError::Config),
+            _ => Err(FolderConfigStoreError::InvalidRecord),
+        }
+    }
 }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FolderRootConfigStore {
+    roots: Vec<FolderRootConfig>,
+}
+
+impl FolderRootConfigStore {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { roots: Vec::new() }
+    }
+
+    pub fn add(&mut self, root: FolderRootConfig) -> Result<(), FolderConfigStoreError> {
+        if self.roots.iter().any(|existing| existing.id == root.id) {
+            return Err(FolderConfigStoreError::DuplicateRootId);
+        }
+        self.roots.push(root);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn remove(&mut self, id: &FolderRootId) -> bool {
+        let Some(index) = self.roots.iter().position(|root| &root.id == id) else {
+            return false;
+        };
+        self.roots.remove(index);
+        true
+    }
+
+    #[must_use]
+    pub fn roots(&self) -> &[FolderRootConfig] {
+        &self.roots
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let mut text = String::from("ffinder-folder-roots-v1\n");
+        for root in &self.roots {
+            text.push_str("root\t");
+            text.push_str(root.id.as_str());
+            text.push('\t');
+            text.push_str(&escape_field(&root.root_path.to_string_lossy()));
+            text.push('\n');
+            for rule in root.include_rules() {
+                let (kind, value) = rule.as_parts();
+                text.push_str("include\t");
+                text.push_str(kind);
+                text.push('\t');
+                text.push_str(&escape_field(value));
+                text.push('\n');
+            }
+            for rule in root.exclude_rules() {
+                let (kind, value) = rule.as_parts();
+                text.push_str("exclude\t");
+                text.push_str(kind);
+                text.push('\t');
+                text.push_str(&escape_field(value));
+                text.push('\n');
+            }
+            text.push_str("end\n");
+        }
+        text
+    }
+
+    pub fn from_text(text: &str) -> Result<Self, FolderConfigStoreError> {
+        let mut lines = text.lines();
+        if lines.next() != Some("ffinder-folder-roots-v1") {
+            return Err(FolderConfigStoreError::UnknownFormat);
+        }
+
+        let mut store = Self::new();
+        let mut current: Option<PendingFolderRootConfig> = None;
+        for line in lines {
+            let fields: Vec<_> = line.split('\t').collect();
+            match fields.as_slice() {
+                ["root", id, path] => {
+                    if current.is_some() {
+                        return Err(FolderConfigStoreError::InvalidRecord);
+                    }
+                    current = Some(PendingFolderRootConfig {
+                        id: FolderRootId::new(*id).map_err(FolderConfigStoreError::Config)?,
+                        root_path: PathBuf::from(unescape_field(path)?),
+                        include_rules: Vec::new(),
+                        exclude_rules: Vec::new(),
+                    });
+                }
+                ["include", kind, value] => {
+                    let Some(root) = current.as_mut() else {
+                        return Err(FolderConfigStoreError::InvalidRecord);
+                    };
+                    root.include_rules
+                        .push(FolderRule::from_parts(kind, &unescape_field(value)?)?);
+                }
+                ["exclude", kind, value] => {
+                    let Some(root) = current.as_mut() else {
+                        return Err(FolderConfigStoreError::InvalidRecord);
+                    };
+                    root.exclude_rules
+                        .push(FolderRule::from_parts(kind, &unescape_field(value)?)?);
+                }
+                ["end"] => {
+                    let Some(root) = current.take() else {
+                        return Err(FolderConfigStoreError::InvalidRecord);
+                    };
+                    store.add(root.into_config())?;
+                }
+                _ => return Err(FolderConfigStoreError::InvalidRecord),
+            }
+        }
+        if current.is_some() {
+            return Err(FolderConfigStoreError::InvalidRecord);
+        }
+        Ok(store)
+    }
+}
+
+struct PendingFolderRootConfig {
+    id: FolderRootId,
+    root_path: PathBuf,
+    include_rules: Vec<FolderRule>,
+    exclude_rules: Vec<FolderRule>,
+}
+
+impl PendingFolderRootConfig {
+    fn into_config(self) -> FolderRootConfig {
+        FolderRootConfig::new(self.id, self.root_path)
+            .with_include_rules(self.include_rules)
+            .with_exclude_rules(self.exclude_rules)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FolderConfigStoreError {
+    UnknownFormat,
+    InvalidRecord,
+    DuplicateRootId,
+    Config(FolderConfigError),
+}
+
+impl fmt::Display for FolderConfigStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownFormat => f.write_str("unknown folder root config format"),
+            Self::InvalidRecord => f.write_str("invalid folder root config record"),
+            Self::DuplicateRootId => f.write_str("duplicate folder root id"),
+            Self::Config(source) => write!(f, "{source}"),
+        }
+    }
+}
+
+impl Error for FolderConfigStoreError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FolderRootState {
@@ -370,6 +550,39 @@ fn normalize_rule_path(value: String) -> Result<String, FolderConfigError> {
         return Err(FolderConfigError::InvalidRule);
     }
     Ok(format!("{value}/"))
+}
+
+fn escape_field(value: &str) -> String {
+    value
+        .replace('%', "%25")
+        .replace('\t', "%09")
+        .replace('\n', "%0A")
+        .replace('\r', "%0D")
+}
+
+fn unescape_field(value: &str) -> Result<String, FolderConfigStoreError> {
+    let mut output = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            output.push(ch);
+            continue;
+        }
+        let Some(first) = chars.next() else {
+            return Err(FolderConfigStoreError::InvalidRecord);
+        };
+        let Some(second) = chars.next() else {
+            return Err(FolderConfigStoreError::InvalidRecord);
+        };
+        match (first, second) {
+            ('2', '5') => output.push('%'),
+            ('0', '9') => output.push('\t'),
+            ('0', 'A') => output.push('\n'),
+            ('0', 'D') => output.push('\r'),
+            _ => return Err(FolderConfigStoreError::InvalidRecord),
+        }
+    }
+    Ok(output)
 }
 
 fn relative_slash_path(root: &Path, path: &Path) -> String {

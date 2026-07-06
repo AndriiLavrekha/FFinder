@@ -137,7 +137,7 @@ This command is a regression scaffold, not a substitute for full release verific
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
-- Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
+- Folder root mutation commands are not wired to CLI/service IPC yet; `folders` lists service-reported roots. The folder-index crate has a project-owned root config text model for a future mutation surface.
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.

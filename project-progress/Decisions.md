@@ -100,3 +100,7 @@ Model extractor queue behavior as pure state before adding a runtime. The queue 
 ## 2026-07-06: Phase 11 Duplicate Hashing Queue Model
 
 Model duplicate hashing as pure queue and digest-group state before adding runtime hashing. The queue rejects oversized candidates, enforces queued-byte budgets, throttles dispatch by explicit byte budget and in-flight limits, supports queued/running cancellation, isolates failures, and groups duplicate candidates only from caller-supplied completed digests. It does not open files, read bytes, compute digests, or schedule background work.
+
+## 2026-07-06: Phase 11 Local API Policy Model
+
+Model local HTTP API security gates before adding a server runtime. The default policy is loopback-only, rejects remote bind hosts, requires authentication, caps requests at 1 MiB, rate-limits at 60 requests/minute, and never starts a server from policy evaluation.

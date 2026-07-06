@@ -499,3 +499,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the hashing queue boundary and deferred runtime work.
   - [x] Verify focused hashing queue tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 duplicate hashing queue checkpoint as `76d467d`.
+  - [x] Add failing local API policy tests for loopback-only binding, authentication, request-size limits, rate limits, and no server start.
+  - [x] Implement the model-only local API policy without starting an HTTP server or exposing remote APIs.
+  - [x] Update Phase 11 and security docs for the local API policy boundary and deferred runtime work.
+  - [x] Verify focused local API policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 local API policy checkpoint as `be4e218`.

@@ -419,6 +419,13 @@ updated: 2026-07-06
   - [x] Update CLI/folder fallback/IPC/Phase 08 docs for explicit rebuild behavior and remaining watcher/reconciliation deferrals.
   - [x] Verify focused rebuild tests, full affected tests, affected clippy, diff check, and full Rust verifier.
   - [x] Commit folder root rebuild IPC path as `576b342`.
+  - [x] Add failing IPC protocol and service-core tests for watcher event intake and reconciliation recovery.
+  - [x] Implement `FolderRootWatchEvent`, `FolderRootWatchEventKind`, `FolderRootReconcile`, and `FolderRootReconciled` IPC contracts.
+  - [x] Mark roots stale/offline on watcher events without mutating indexed rows.
+  - [x] Reconcile one configured root by rescanning, replacing rows, and bumping generation while keeping freshness stale.
+  - [x] Update IPC/folder fallback/user/troubleshooting/known-limitations docs for watcher/reconciliation contracts and remaining hosting validation.
+  - [x] Verify focused watch/reconcile tests, full affected tests, affected clippy, diff check, and full Rust verifier.
+  - [x] Commit folder root watcher/reconciliation contracts as `e3c3a64`.
 - [ ] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.

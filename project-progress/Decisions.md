@@ -140,3 +140,7 @@ Use the existing project-owned folder-root config text model as the service-core
 ## 2026-07-06: Phase 08 Folder Root Rebuild IPC Path
 
 Make folder-root rescan an explicit forced service IPC action rather than implicit work during add/remove. `ffinder folders rebuild <id> --force` sends `FolderRootRebuild`; `ServiceCore` scans that configured root into the service search generation and returns generation/indexed-entry counts. Rebuilt roots remain stale until watcher hosting and reconciliation can prove freshness.
+
+## 2026-07-06: Phase 08 Watcher/Reconciliation Contracts
+
+Implement watcher integration as service-side IPC contracts before production OS watcher hosting. `FolderRootWatchEvent` marks roots stale/offline without changing indexed rows; `FolderRootReconcile` is the forced reconciliation action a scheduler can call to rescan one configured root and replace that root's rows. Production watcher process hosting, scheduler hosting, and live network/removable validation remain separate release-validation work.

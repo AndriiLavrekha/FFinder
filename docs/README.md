@@ -43,6 +43,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `29_alpha_issue_triage.md` | Phase 10 local alpha issue triage scaffold and V1 blocker rule. |
 | `30_bounded_regex_mode.md` | Phase 10 bounded regex query syntax, limits, and current scope. |
 | `31_refs_capability_hardening.md` | Phase 10 ReFS/NTFS USN capability classification boundary and current limits. |
+| `32_v2_advanced_foundation.md` | Phase 11 V2 capability gate, threat-model status, opt-in, and advanced namespace foundation. |
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 
@@ -68,7 +69,7 @@ Before Rust implementation begins, treat `12_phase_0_review.md`, `13_decision_lo
 
 The root workspace contains:
 
-- `Cargo.toml` with Rust workspace crates for the core model, USN boundary, persistence, query engine, IPC, daemon, CLI, GUI, and V1 regression gates;
+- `Cargo.toml` with Rust workspace crates for the core model, USN boundary, persistence, query engine, IPC, daemon, CLI, GUI, V1 regression gates, and V2 advanced capability gates;
 - `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `NOTICE`, and license files;
 - `.github/workflows/ci.yml` for format, clippy, and tests on Windows;
 - `docs/adr/0000-template.md` for future architecture decisions;

@@ -32,6 +32,7 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - `crates/folder-index/` - folder fallback scanner/model foundation.
 - `crates/user-profile/` - local user-profile data boundary for optional history, bookmarks, saved filters, and file-list export/import.
 - `crates/v1-regression/` - deterministic local V1 regression gate scaffold.
+- `crates/v2-advanced/` - Phase 11 capability/threat-model/opt-in gate foundation.
 - `.github/workflows/` - CI baseline.
 - `scripts/package-release.ps1` - portable ZIP release packaging script.
 - `LICENSE*`, `NOTICE` - licensing and attribution.

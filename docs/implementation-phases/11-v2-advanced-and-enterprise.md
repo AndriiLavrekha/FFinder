@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: planned execution reference
+Status: in progress; V2 capability/threat-model/opt-in foundation is implemented.
 
 ## Purpose
 
@@ -38,10 +38,12 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - ACL-aware query mode design and prototype.
 - Migration and opt-in strategy for advanced indexes.
 
+Current implementation: `crates/v2-advanced` provides a tested capability gate and draft advanced-index namespace model. It does not enable runtime content extraction, remote APIs, plugins, duplicate hashing, or ACL-aware filtering.
+
 ## Implementation Tasks
 
-- Write threat models for content extraction, HTTP API, remote access, plugins, and ACL-aware mode.
-- Define property and content schemas separate from filename/path core indexes.
+- Write threat models for content extraction, HTTP API, remote access, plugins, and ACL-aware mode. Current implementation tracks missing/draft/reviewed threat-model status per capability.
+- Define property and content schemas separate from filename/path core indexes. Current implementation defines draft advanced property/content/hash namespaces separate from the core filename/path namespace.
 - Design sandboxed worker process boundaries for extractors.
 - Add extraction queue with backpressure, cancellation, and failure isolation.
 - Prototype duplicate detection using bounded hashing work.
@@ -87,6 +89,7 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - Document opt-in behavior and data storage impact.
 - Document API schemas only after versioning policy is accepted.
 - Update contributor rules for plugins and extractors.
+- Current foundation document: [`../32_v2_advanced_foundation.md`](../32_v2_advanced_foundation.md).
 
 ## Acceptance Criteria
 

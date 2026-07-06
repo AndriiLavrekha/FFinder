@@ -137,6 +137,8 @@ Rules:
 - Crashes do not affect service.
 - Extracted content stored separately from filename index.
 
+Phase 11 foundation state: advanced capabilities are represented by default-disabled gates in `crates/v2-advanced`. Each capability requires explicit opt-in and reviewed threat-model status before prototype work is considered. The current crate is a model boundary only and does not execute extractors, expose APIs, load plugins, or claim ACL-aware filtering.
+
 ## Remote API security
 
 Default:

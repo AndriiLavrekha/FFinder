@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-06
-last_milestone: Phase 11 sandboxed extractor worker policy pushed as 3dc0be2
+last_milestone: Phase 11 extraction queue model pushed as 4e2265d
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -102,6 +102,8 @@ Phase 11 advanced capability gate foundation is implemented, verified, committed
 
 Phase 11 sandboxed extractor worker policy model is implemented, verified, committed, and pushed as `3dc0be2`. Added default `ExtractorWorkerPolicy` and `ExtractorRequest`/`ExtractorRequestDecision` modeling in `crates/v2-advanced` for out-of-process-only extraction, a 16 MiB file cap, 2,000 ms timeout, 128 MiB memory limit, archive depth 0, and an allowlist for `txt`, `md`, and `log`. TDD red evidence: focused `ffinder-v2-advanced --test extractor_policy` failed on missing extractor policy/request/decision APIs. Green verification passed: focused extractor policy tests passed 3 tests; full `ffinder-v2-advanced` package tests passed 6 tests; focused clippy passed; `rtk git diff --check` passed; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This remains a model-only policy: no extractor runtime is launched, no content indexing is enabled, and no service authorization path is bypassed.
 
+Phase 11 extraction queue model is implemented, verified, committed, and pushed as `4e2265d`. Added `ExtractionQueue`, `ExtractionQueueConfig`, `ExtractionTaskId`, queue decisions, and cancellation decisions in `crates/v2-advanced`. The model covers bounded queued capacity, bounded in-flight dispatch, `queue_full` backpressure, queued cancellation, running cancellation requests, failure isolation, and capacity release after completion/failure without spawning any worker process. TDD red evidence: focused `ffinder-v2-advanced --test extraction_queue` failed on missing extraction queue APIs. Green verification passed: focused queue tests passed 4 tests; full `ffinder-v2-advanced` package tests passed 10 tests; focused clippy passed; `rtk git diff --check` passed; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
+
 Phase 09 portable release packaging is implemented, verified, committed, and pushed as `b7d76ec`. Added `scripts/test-release-packaging.ps1` with TDD red evidence against the missing package script, then added `scripts/package-release.ps1` to build/copy CLI and GUI release binaries into `FFinder-<version>-windows-x64.zip`, include license/notice/security/docs, write `RELEASE-METADATA.txt`, and generate `SHA256SUMS.txt`. Added GitHub release workflow scaffolding, CI packaging test coverage, issue templates for bugs and release smoke, release notes template, user/admin/troubleshooting/security/known-limitations docs, alpha checklist, and README/contribution/release-distribution updates. Verification passed: packaging test, real local package build `scripts/package-release.ps1 -Version 0.4.0-preview -NoMsi`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Full MSI install/upgrade/uninstall acceptance remains blocked until a production Windows service executable and installer project exist.
 
 Phase 08 folder fallback foundation is implemented, verified, and pushed as `7360c22`. TDD coverage added source-aware search rows in `ffinder-query-engine` and `ffinder-ipc`; folder root id/config/rule/scanner behavior in new crate `crates/folder-index`; IPC folder root listing; CLI `folders` output and source-tagged search JSON/CSV; and GUI fake-IPC state for folder roots plus source display. Docs now describe folder fallback behavior, rule limits, stale/offline states, CLI listing, GUI surfaces, and deferred watcher/persistent mutation work. Verification passed: focused `ffinder-query-engine --test evaluator`, `ffinder-ipc --test protocol`, `ffinder-ipc --test service_core`, `ffinder-folder-index`, `ffinder-cli --test automation_cli`, `ffinder-gui --test gui_state`; `rtk git diff --check`; and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
@@ -120,13 +122,13 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Continue Phase 11 with the next bounded advanced/enterprise slice. Candidate next step: extraction queue/backpressure/cancellation planning or duplicate hashing queue model with TDD, still without in-process extractors or runtime content indexing.
+Continue Phase 11 with the next bounded advanced/enterprise slice. Candidate next step: duplicate hashing queue model or local HTTP API auth/rate-limit design with TDD, still without runtime content indexing, remote exposure, or plugin loading.
 
 ## Remaining Work
 
 Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, read-only repair-plan output, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Phase 10 is implemented with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI install/upgrade/uninstall polish.
 
-Phase 11 has verified model foundations for advanced capability gates and sandboxed extractor worker policy. Remaining Phase 11 work includes extraction queue/backpressure/cancellation behavior, duplicate hashing prototypes, local HTTP API auth/rate limits, plugin SDK policy, ACL-aware authorization design, admin policy surfaces, and all runtime execution boundaries.
+Phase 11 has verified model foundations for advanced capability gates, sandboxed extractor worker policy, and extraction queue/backpressure/cancellation/failure isolation. Remaining Phase 11 work includes duplicate hashing prototypes, local HTTP API auth/rate limits, plugin SDK policy, ACL-aware authorization design, admin policy surfaces, and all runtime execution boundaries.
 
 ## Done
 

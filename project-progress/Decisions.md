@@ -92,3 +92,7 @@ Start Phase 11 with a project-owned capability gate model in `crates/v2-advanced
 ## 2026-07-06: Phase 11 Sandboxed Extractor Worker Policy
 
 Model the extractor worker boundary before any runtime launch. The Phase 11 default policy is out-of-process only, caps files at 16 MiB, uses a 2,000 ms timeout, budgets 128 MiB memory, disallows archive nesting with depth 0, and allows only `txt`, `md`, and `log` extensions. Policy decisions are model-only and never start extractor work.
+
+## 2026-07-06: Phase 11 Extraction Queue Model
+
+Model extractor queue behavior as pure state before adding a runtime. The queue supports bounded queued capacity, bounded in-flight dispatch, `queue_full` backpressure, queued cancellation, running cancellation requests, isolated failure recording, and capacity release after completion/failure. It does not spawn workers, read content, hash files, or schedule OS work.

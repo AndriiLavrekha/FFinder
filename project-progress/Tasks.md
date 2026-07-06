@@ -489,3 +489,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the extractor policy boundary and deferred runtime work.
   - [x] Verify focused extractor tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 extractor policy checkpoint as `3dc0be2`.
+  - [x] Add failing extraction queue tests for backpressure, bounded dispatch, queued/running cancellation, and failure isolation.
+  - [x] Implement the model-only extraction queue without spawning workers or enabling content indexing.
+  - [x] Update Phase 11 and security docs for the queue boundary and deferred runtime work.
+  - [x] Verify focused queue tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 extraction queue checkpoint as `4e2265d`.

@@ -16,7 +16,8 @@ Implemented in the first Phase 08 checkpoint:
 - scanned entries converted into `SearchDocument` rows tagged with a folder-root source;
 - source-aware search result rows through query, IPC, CLI JSON/CSV, and GUI result state;
 - IPC `FolderRoots` request/response for folder root state;
-- CLI `ffinder folders` list command;
+- IPC `FolderRootAdd`/`FolderRootRemove` request contracts with in-memory service-core mutation responses;
+- CLI `ffinder folders` list/add/remove commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
 ## Rules
@@ -44,7 +45,11 @@ The MVP must not claim real-time freshness for folder fallback roots.
 
 ```powershell
 ffinder folders [--output human|json|csv]
+ffinder folders add <id> <path> [--output human|json|csv]
+ffinder folders remove <id> [--output human|json|csv]
 ```
+
+Add/remove commands go through the service IPC boundary and do not edit the config store directly. The current service-core implementation records mutations in memory and reports newly added roots as `stale` with `configured; scan required`; it does not start a recursive scan or persist roots across service-host restarts.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
@@ -52,7 +57,8 @@ Search JSON and CSV output includes source identity. Path-only output remains on
 
 - Production watcher hosting.
 - Periodic reconciliation loop.
-- Service/CLI root add/remove commands over the config store.
+- Durable service-host config-store integration for root add/remove.
+- Root rebuild/rescan command execution.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

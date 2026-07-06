@@ -237,6 +237,52 @@ fn folder_roots_request_and_response_roundtrip() {
 }
 
 #[test]
+fn folder_root_mutation_requests_and_responses_roundtrip() {
+    let add = IpcEnvelope::request(
+        RequestId::new(14),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRootAdd {
+            id: "docs-root".to_owned(),
+            path: "D:/shared/docs".to_owned(),
+        },
+    );
+    let decoded_add = IpcEnvelope::decode(&add.encode()).expect("add request decodes");
+    assert_eq!(decoded_add.payload(), add.payload());
+
+    let remove = IpcEnvelope::request(
+        RequestId::new(15),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::FolderRootRemove {
+            id: "docs-root".to_owned(),
+        },
+    );
+    let decoded_remove = IpcEnvelope::decode(&remove.encode()).expect("remove request decodes");
+    assert_eq!(decoded_remove.payload(), remove.payload());
+
+    let changed = IpcEnvelope::response(
+        RequestId::new(14),
+        IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required",
+            ),
+        },
+    );
+    let decoded_changed = IpcEnvelope::decode(&changed.encode()).expect("change response decodes");
+    assert_eq!(decoded_changed.payload(), changed.payload());
+
+    let removed = IpcEnvelope::response(
+        RequestId::new(15),
+        IpcResponse::FolderRootRemoved {
+            id: "docs-root".to_owned(),
+        },
+    );
+    let decoded_removed = IpcEnvelope::decode(&removed.encode()).expect("remove response decodes");
+    assert_eq!(decoded_removed.payload(), removed.payload());
+}
+
+#[test]
 fn permission_denied_error_code_roundtrips() {
     let response = IpcEnvelope::response(
         RequestId::new(11),

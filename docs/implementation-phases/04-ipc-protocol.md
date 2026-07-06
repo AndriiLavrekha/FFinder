@@ -4,7 +4,7 @@ Status: Phase 04 implementation contract
 
 Date: 2026-07-03
 
-This document records FFinder's original local IPC contract for the Phase 04 service boundary. It is a project-owned protocol and is not derived from any private tool behavior.
+This document records FFinder's original local IPC contract for the Phase 04 service boundary plus later compatible Phase 05-08 payload extensions. It is a project-owned protocol and is not derived from any private tool behavior.
 
 ## Scope
 
@@ -53,20 +53,32 @@ Current request payloads:
 - `Status`
 - `Search { query, page, cancellation_id }`
 - `Cancel { cancellation_id }`
+- `Rebuild { target, force }`
+- `FolderRoots`
+- `FolderRootAdd { id, path }`
+- `FolderRootRemove { id }`
 
 Search requests use Phase 03 query syntax. Page requests carry `offset` and `limit`; service limits cap the maximum accepted limit.
+
+Folder-root mutation requests are service-boundary commands. Clients must not edit service configuration storage directly to bypass service authorization.
 
 ## Responses
 
 Current response payloads:
 
 - `Negotiated { version }`
-- `Status { health, generation, volumes, client_sid }`
-- `Search { generation, item_ids, next_offset }`
+- `Status { health, generation, volumes, volume_statuses, client_sid }`
+- `Search { generation, rows, next_offset }`
+- `RebuildAccepted { target }`
+- `FolderRoots { roots }`
+- `FolderRootChanged { root }`
+- `FolderRootRemoved { id }`
 - `Cancelled`
 - `Error { code, message }`
 
 `Status.client_sid` echoes the captured local client identity so tests and future authorization hooks can prove identity flow through the boundary.
+
+Search rows carry result paths and source identity. Folder root statuses carry `id`, `path`, `freshness`, and optional `detail`; add mutations currently return stale roots until scan/reconciliation work marks them fresh.
 
 ## Error Categories
 
@@ -79,6 +91,9 @@ Current stable error categories:
 - `InvalidQuery`
 - `SearchCancelled`
 - `CancellationNotFound`
+- `PermissionDenied`
+- `AlreadyExists`
+- `NotFound`
 
 Error messages are owned by FFinder and are not compatibility promises. Clients should branch on error categories.
 

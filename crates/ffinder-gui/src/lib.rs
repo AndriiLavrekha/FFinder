@@ -729,6 +729,9 @@ fn search_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiSearch
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => {
             GuiSearchIssue::Transport { message }
         }
+        IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => {
+            GuiSearchIssue::UnexpectedResponse { message }
+        }
     }
 }
 

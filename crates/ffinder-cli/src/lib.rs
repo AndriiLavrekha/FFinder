@@ -60,6 +60,15 @@ pub enum CliCommand {
     Folders {
         output: OutputMode,
     },
+    FolderAdd {
+        id: String,
+        path: String,
+        output: OutputMode,
+    },
+    FolderRemove {
+        id: String,
+        output: OutputMode,
+    },
     DiagnosticsCollect {
         output: OutputMode,
     },
@@ -348,10 +357,7 @@ where
             let output = parse_output_flags(&args[2..], false)?;
             Ok(CliCommand::Volumes { output })
         }
-        Some("folders") => {
-            let output = parse_output_flags(&args[2..], false)?;
-            Ok(CliCommand::Folders { output })
-        }
+        Some("folders") => parse_folders_args(&args[2..]),
         Some("search") => parse_search_args(&args[2..]),
         Some("rebuild") => parse_rebuild_args(&args[2..]),
         Some("diagnostics") => parse_diagnostics_args(&args[2..]),
@@ -437,6 +443,33 @@ fn parse_search_args(args: &[String]) -> Result<CliCommand, CliError> {
         offset,
         timeout_ms,
     })
+}
+
+fn parse_folders_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("add") => {
+            let (id, rest) = take_required_arg(&args[1..], folders_usage())?;
+            let (path, rest) = take_required_arg(rest, folders_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::FolderAdd {
+                id: id.to_owned(),
+                path: path.to_owned(),
+                output,
+            })
+        }
+        Some("remove") => {
+            let (id, rest) = take_required_arg(&args[1..], folders_usage())?;
+            let output = parse_output_flags(rest, false)?;
+            Ok(CliCommand::FolderRemove {
+                id: id.to_owned(),
+                output,
+            })
+        }
+        _ => {
+            let output = parse_output_flags(args, false)?;
+            Ok(CliCommand::Folders { output })
+        }
+    }
 }
 
 fn parse_rebuild_args(args: &[String]) -> Result<CliCommand, CliError> {
@@ -875,6 +908,46 @@ fn run_folders<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcom
     }
 }
 
+fn run_folder_add<C: CliIpcClient>(
+    client: &mut C,
+    id: &str,
+    path: &str,
+    output: OutputMode,
+) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    match client.send(IpcRequest::FolderRootAdd {
+        id: id.to_owned(),
+        path: path.to_owned(),
+    }) {
+        Ok(IpcResponse::FolderRootChanged { root }) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_folder_changed("folders add", &root, output),
+            stderr: String::new(),
+        },
+        Ok(response) => ipc_response_outcome(response, output),
+        Err(error) => service_error_outcome(error, output),
+    }
+}
+
+fn run_folder_remove<C: CliIpcClient>(client: &mut C, id: &str, output: OutputMode) -> CliOutcome {
+    if let Err(outcome) = negotiate(client, output) {
+        return outcome;
+    }
+
+    match client.send(IpcRequest::FolderRootRemove { id: id.to_owned() }) {
+        Ok(IpcResponse::FolderRootRemoved { id }) => CliOutcome {
+            exit_code: EXIT_SUCCESS,
+            stdout: render_folder_removed(&id, output),
+            stderr: String::new(),
+        },
+        Ok(response) => ipc_response_outcome(response, output),
+        Err(error) => service_error_outcome(error, output),
+    }
+}
+
 fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) -> CliOutcome {
     if let Err(outcome) = negotiate(client, output) {
         return outcome;
@@ -1091,6 +1164,10 @@ where
         Ok(CliCommand::Status { output }) => run_status(client, output),
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
         Ok(CliCommand::Folders { output }) => run_folders(client, output),
+        Ok(CliCommand::FolderAdd { id, path, output }) => {
+            run_folder_add(client, &id, &path, output)
+        }
+        Ok(CliCommand::FolderRemove { id, output }) => run_folder_remove(client, &id, output),
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
         Ok(CliCommand::DiagnosticsRepairPlan { output }) => {
             run_diagnostics_repair_plan(client, output)
@@ -1403,6 +1480,51 @@ fn render_folders(roots: &[FolderRootStatus], output: OutputMode) -> String {
                 .join("\n")
                 + "\n"
         }
+    }
+}
+
+fn render_folder_changed(command: &str, root: &FolderRootStatus, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => format!(
+            concat!(
+                "status=ok\n",
+                "command={command}\n",
+                "id={id}\n",
+                "path={path}\n",
+                "freshness={freshness}\n",
+                "detail={detail}\n"
+            ),
+            command = command,
+            id = root.id,
+            path = root.path,
+            freshness = folder_freshness_text(root.freshness),
+            detail = root.detail.as_deref().unwrap_or(""),
+        ),
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":{},\"root\":{}}}\n",
+            json_string(command),
+            json_folder_root_status(root)
+        ),
+        OutputMode::Csv => format!(
+            "id,path,freshness,detail\n{},{},{},{}\n",
+            csv_field(&root.id),
+            csv_field(&root.path),
+            folder_freshness_text(root.freshness),
+            csv_field(root.detail.as_deref().unwrap_or(""))
+        ),
+        OutputMode::Paths => format!("{}\n", root.path),
+    }
+}
+
+fn render_folder_removed(id: &str, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => format!("status=ok\ncommand=folders remove\nid={id}\n"),
+        OutputMode::Json => format!(
+            "{{\"status\":\"ok\",\"command\":\"folders remove\",\"id\":{}}}\n",
+            json_string(id)
+        ),
+        OutputMode::Csv => format!("id\n{}\n", csv_field(id)),
+        OutputMode::Paths => String::new(),
     }
 }
 
@@ -2319,6 +2441,7 @@ fn exit_code_for_ipc_error(code: IpcErrorCode) -> i32 {
         | IpcErrorCode::RequestTooLarge => EXIT_INVALID_QUERY,
         IpcErrorCode::PermissionDenied => EXIT_PERMISSION_DENIED,
         IpcErrorCode::SearchCancelled | IpcErrorCode::CancellationNotFound => EXIT_CANCELLED,
+        IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => EXIT_USAGE,
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => EXIT_INTERNAL_ERROR,
     }
 }
@@ -2333,6 +2456,8 @@ fn ipc_error_text(code: IpcErrorCode) -> &'static str {
         IpcErrorCode::SearchCancelled => "cancelled",
         IpcErrorCode::CancellationNotFound => "cancel_not_found",
         IpcErrorCode::PermissionDenied => "permission_denied",
+        IpcErrorCode::AlreadyExists => "already_exists",
+        IpcErrorCode::NotFound => "not_found",
     }
 }
 
@@ -2563,6 +2688,10 @@ fn scan_usage() -> &'static str {
 
 fn general_usage() -> &'static str {
     "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|v1-regression|profile|file-list> [options]"
+}
+
+fn folders_usage() -> &'static str {
+    "usage: ffinder folders [add <id> <path>|remove <id>] [--output <human|json|csv>]"
 }
 
 fn search_usage() -> &'static str {

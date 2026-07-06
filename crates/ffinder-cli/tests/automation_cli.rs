@@ -460,6 +460,92 @@ fn folders_json_output_lists_stale_and_offline_roots() {
 }
 
 #[test]
+fn folders_add_sends_service_request_and_reports_acceptance() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required",
+            ),
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "folders",
+            "add",
+            "docs-root",
+            "D:/shared/docs",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootAdd {
+                id: "docs-root".to_owned(),
+                path: "D:/shared/docs".to_owned(),
+            }
+        ]
+    );
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            "{\"status\":\"ok\",\"command\":\"folders add\",\"root\":",
+            "{\"id\":\"docs-root\",\"path\":\"D:/shared/docs\",",
+            "\"freshness\":\"stale\",\"detail\":\"configured; scan required\"}}\n"
+        )
+    );
+}
+
+#[test]
+fn folders_remove_sends_service_request_and_reports_acceptance() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRemoved {
+            id: "docs-root".to_owned(),
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "folders",
+            "remove",
+            "docs-root",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootRemove {
+                id: "docs-root".to_owned(),
+            }
+        ]
+    );
+    assert_eq!(
+        outcome.stdout,
+        "{\"status\":\"ok\",\"command\":\"folders remove\",\"id\":\"docs-root\"}\n"
+    );
+}
+
+#[test]
 fn diagnostics_collect_json_combines_status_and_folder_root_state() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

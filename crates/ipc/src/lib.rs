@@ -171,6 +171,13 @@ pub enum IpcRequest {
     Cancel(CancelRequest),
     Rebuild(RebuildRequest),
     FolderRoots,
+    FolderRootAdd {
+        id: String,
+        path: String,
+    },
+    FolderRootRemove {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -213,6 +220,12 @@ pub enum IpcResponse {
     },
     FolderRoots {
         roots: Vec<FolderRootStatus>,
+    },
+    FolderRootChanged {
+        root: FolderRootStatus,
+    },
+    FolderRootRemoved {
+        id: String,
     },
     Cancelled,
     Error {
@@ -351,6 +364,8 @@ pub enum IpcErrorCode {
     SearchCancelled,
     CancellationNotFound,
     PermissionDenied,
+    AlreadyExists,
+    NotFound,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -480,6 +495,7 @@ pub struct ServiceCore {
     limits: ServiceLimits,
     query_engine: Option<QueryEngine>,
     cancellation_ids: RefCell<BTreeSet<String>>,
+    folder_roots: RefCell<Vec<FolderRootStatus>>,
 }
 
 impl ServiceCore {
@@ -494,6 +510,7 @@ impl ServiceCore {
             .generation
             .map(|generation| QueryEngine::build(generation, state.documents.clone()));
         Self {
+            folder_roots: RefCell::new(state.folder_roots.clone()),
             state,
             limits,
             query_engine,
@@ -523,8 +540,10 @@ impl ServiceCore {
             IpcRequest::Cancel(request) => self.handle_cancel(request),
             IpcRequest::Rebuild(request) => self.handle_rebuild(request),
             IpcRequest::FolderRoots => IpcResponse::FolderRoots {
-                roots: self.state.folder_roots.clone(),
+                roots: self.folder_roots.borrow().clone(),
             },
+            IpcRequest::FolderRootAdd { id, path } => self.handle_folder_root_add(id, path),
+            IpcRequest::FolderRootRemove { id } => self.handle_folder_root_remove(id),
         }
     }
 
@@ -606,6 +625,33 @@ impl ServiceCore {
             target: request.target,
         }
     }
+
+    fn handle_folder_root_add(&self, id: String, path: String) -> IpcResponse {
+        let mut folder_roots = self.folder_roots.borrow_mut();
+        if folder_roots.iter().any(|root| root.id == id) {
+            return IpcResponse::Error {
+                code: IpcErrorCode::AlreadyExists,
+                message: "folder root id already exists".to_owned(),
+            };
+        }
+
+        let root = FolderRootStatus::stale(id, path, "configured; scan required");
+        folder_roots.push(root.clone());
+        IpcResponse::FolderRootChanged { root }
+    }
+
+    fn handle_folder_root_remove(&self, id: String) -> IpcResponse {
+        let mut folder_roots = self.folder_roots.borrow_mut();
+        let Some(index) = folder_roots.iter().position(|root| root.id == id) else {
+            return IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "folder root id was not found".to_owned(),
+            };
+        };
+
+        folder_roots.remove(index);
+        IpcResponse::FolderRootRemoved { id }
+    }
 }
 
 fn error_response(error: IpcError) -> IpcResponse {
@@ -643,6 +689,15 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(u8::from(request.force));
         }
         IpcPayload::Request(IpcRequest::FolderRoots) => output.push(6),
+        IpcPayload::Request(IpcRequest::FolderRootAdd { id, path }) => {
+            output.push(7);
+            write_string(output, id);
+            write_string(output, path);
+        }
+        IpcPayload::Request(IpcRequest::FolderRootRemove { id }) => {
+            output.push(8);
+            write_string(output, id);
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -690,6 +745,14 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(107);
             write_folder_root_status_vec(output, roots);
         }
+        IpcPayload::Response(IpcResponse::FolderRootChanged { root }) => {
+            output.push(108);
+            write_folder_root_status(output, root);
+        }
+        IpcPayload::Response(IpcResponse::FolderRootRemoved { id }) => {
+            output.push(109);
+            write_string(output, id);
+        }
     }
 }
 
@@ -716,6 +779,13 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             force: decode_bool(cursor.read_u8()?)?,
         }))),
         6 => Ok(IpcPayload::Request(IpcRequest::FolderRoots)),
+        7 => Ok(IpcPayload::Request(IpcRequest::FolderRootAdd {
+            id: cursor.read_string()?,
+            path: cursor.read_string()?,
+        })),
+        8 => Ok(IpcPayload::Request(IpcRequest::FolderRootRemove {
+            id: cursor.read_string()?,
+        })),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -757,6 +827,12 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         })),
         107 => Ok(IpcPayload::Response(IpcResponse::FolderRoots {
             roots: cursor.read_folder_root_status_vec()?,
+        })),
+        108 => Ok(IpcPayload::Response(IpcResponse::FolderRootChanged {
+            root: cursor.read_folder_root_status()?,
+        })),
+        109 => Ok(IpcPayload::Response(IpcResponse::FolderRootRemoved {
+            id: cursor.read_string()?,
         })),
         _ => Err(malformed("unknown IPC payload tag")),
     }
@@ -804,11 +880,15 @@ fn write_volume_status_vec(output: &mut Vec<u8>, values: &[VolumeStatus]) {
 fn write_folder_root_status_vec(output: &mut Vec<u8>, values: &[FolderRootStatus]) {
     write_u64(output, values.len() as u64);
     for value in values {
-        write_string(output, &value.id);
-        write_string(output, &value.path);
-        output.push(encode_folder_root_freshness(value.freshness));
-        write_optional_string(output, value.detail.as_deref());
+        write_folder_root_status(output, value);
     }
+}
+
+fn write_folder_root_status(output: &mut Vec<u8>, value: &FolderRootStatus) {
+    write_string(output, &value.id);
+    write_string(output, &value.path);
+    output.push(encode_folder_root_freshness(value.freshness));
+    write_optional_string(output, value.detail.as_deref());
 }
 
 fn write_search_result_source(output: &mut Vec<u8>, source: &SearchResultSource) {
@@ -927,14 +1007,18 @@ impl<'a> ByteCursor<'a> {
         let count = self.read_usize()?;
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
-            values.push(FolderRootStatus {
-                id: self.read_string()?,
-                path: self.read_string()?,
-                freshness: decode_folder_root_freshness(self.read_u8()?)?,
-                detail: self.read_optional_string()?,
-            });
+            values.push(self.read_folder_root_status()?);
         }
         Ok(values)
+    }
+
+    fn read_folder_root_status(&mut self) -> Result<FolderRootStatus, IpcError> {
+        Ok(FolderRootStatus {
+            id: self.read_string()?,
+            path: self.read_string()?,
+            freshness: decode_folder_root_freshness(self.read_u8()?)?,
+            detail: self.read_optional_string()?,
+        })
     }
 
     fn read_search_result_source(&mut self) -> Result<SearchResultSource, IpcError> {
@@ -1010,6 +1094,8 @@ fn encode_error_code(value: IpcErrorCode) -> u8 {
         IpcErrorCode::SearchCancelled => 6,
         IpcErrorCode::CancellationNotFound => 7,
         IpcErrorCode::PermissionDenied => 8,
+        IpcErrorCode::AlreadyExists => 9,
+        IpcErrorCode::NotFound => 10,
     }
 }
 
@@ -1023,6 +1109,8 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
         6 => Ok(IpcErrorCode::SearchCancelled),
         7 => Ok(IpcErrorCode::CancellationNotFound),
         8 => Ok(IpcErrorCode::PermissionDenied),
+        9 => Ok(IpcErrorCode::AlreadyExists),
+        10 => Ok(IpcErrorCode::NotFound),
         _ => Err(malformed("unknown IPC error code")),
     }
 }

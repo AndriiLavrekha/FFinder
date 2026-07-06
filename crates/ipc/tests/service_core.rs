@@ -100,6 +100,79 @@ fn service_core_reports_folder_roots_with_stale_and_offline_state() {
 }
 
 #[test]
+fn service_core_adds_and_removes_folder_roots_in_memory_without_scanning() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(14),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+
+    let added = service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs-root".to_owned(),
+            path: "D:/shared/docs".to_owned(),
+        },
+    );
+
+    assert_eq!(
+        added,
+        IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required"
+            ),
+        }
+    );
+
+    assert_eq!(
+        service.handle_request(identity.clone(), IpcRequest::FolderRoots),
+        IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required"
+            )],
+        }
+    );
+
+    let duplicate = service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs-root".to_owned(),
+            path: "D:/other".to_owned(),
+        },
+    );
+    assert_eq!(duplicate.error_code(), Some(IpcErrorCode::AlreadyExists));
+
+    assert_eq!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootRemove {
+                id: "docs-root".to_owned(),
+            },
+        ),
+        IpcResponse::FolderRootRemoved {
+            id: "docs-root".to_owned(),
+        }
+    );
+    assert_eq!(
+        service.handle_request(identity.clone(), IpcRequest::FolderRoots),
+        IpcResponse::FolderRoots { roots: vec![] }
+    );
+
+    let missing = service.handle_request(
+        identity,
+        IpcRequest::FolderRootRemove {
+            id: "docs-root".to_owned(),
+        },
+    );
+    assert_eq!(missing.error_code(), Some(IpcErrorCode::NotFound));
+}
+
+#[test]
 fn service_core_runs_search_against_phase03_query_engine() {
     let service = ServiceCore::new(ServiceState::ready(
         SnapshotGeneration::new(5),

@@ -12,6 +12,8 @@ Before service-backed commands run, the CLI negotiates the IPC protocol version 
 ffinder status [--output human|json|csv]
 ffinder volumes [--output human|json|csv]
 ffinder folders [--output human|json|csv]
+ffinder folders add <id> <path> [--output human|json|csv]
+ffinder folders remove <id> [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
@@ -55,6 +57,8 @@ ffinder scan <drive-root>
 ffinder status --output json
 ffinder volumes --output csv
 ffinder folders --output json
+ffinder folders add docs-root D:\shared\docs --output json
+ffinder folders remove docs-root --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
 ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
@@ -99,6 +103,12 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `rebuild` requires `--force` before the CLI contacts the service. The command is intended for explicit operator action because rebuilds can be expensive and may discard stale index state. The service still makes the final authorization decision.
 
+## Folder Roots
+
+`folders` lists folder fallback roots reported by the service. `folders add <id> <path>` and `folders remove <id>` are service-backed IPC commands: the CLI negotiates the protocol version first, then sends the mutation request to the service. The CLI does not edit the folder-root config store directly and does not bypass service-side authorization.
+
+The current service-core mutation boundary is intentionally narrow. Added roots are recorded in memory, reported as `stale` with detail `configured; scan required`, and are not scanned automatically by this command. Durable service-host config integration, watcher hosting, reconciliation, and root rebuild workflows remain later work.
+
 ## Diagnostics
 
 `diagnostics collect` is a read-only service-backed command. It negotiates the IPC protocol once, requests service status, requests folder-root state, and returns a combined service-health report. It is intended for support scripts that need volume freshness, dirty reasons, stale/offline folder roots, generation, and client SID in one stable output.
@@ -137,7 +147,7 @@ This command is a regression scaffold, not a substitute for full release verific
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
-- Folder root mutation commands are not wired to CLI/service IPC yet; `folders` lists service-reported roots. The folder-index crate has a project-owned root config text model for a future mutation surface.
+- Folder root add/remove commands are wired to CLI/service IPC, but the current service-core boundary is in-memory and does not automatically scan, persist, watch, reconcile, or rebuild roots.
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.

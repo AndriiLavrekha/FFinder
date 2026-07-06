@@ -412,6 +412,13 @@ updated: 2026-07-06
   - [x] Update CLI/folder fallback/Phase 08 docs for file-backed service-core config support and remaining runtime deferrals.
   - [x] Verify focused persistence test, full `ffinder-ipc`, full `ffinder-folder-index`, focused IPC clippy, diff check, and full Rust verifier.
   - [x] Commit and push folder root service config persistence as `4fa7425`.
+  - [x] Add failing IPC protocol, service-core, and CLI fake-service tests for explicit folder-root rebuild/rescan execution.
+  - [x] Implement `FolderRootRebuild`/`FolderRootRebuilt` IPC contracts and codec support.
+  - [x] Implement `ffinder folders rebuild <id> --force` over negotiated service IPC.
+  - [x] Scan one configured folder root into the service search generation while keeping the root stale until reconciliation exists.
+  - [x] Update CLI/folder fallback/IPC/Phase 08 docs for explicit rebuild behavior and remaining watcher/reconciliation deferrals.
+  - [x] Verify focused rebuild tests, full affected tests, affected clippy, diff check, and full Rust verifier.
+  - [x] Commit folder root rebuild IPC path as `576b342`.
 - [ ] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.

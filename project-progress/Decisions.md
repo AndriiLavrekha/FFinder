@@ -136,3 +136,7 @@ Wire folder-root add/remove through the service IPC boundary before durable serv
 ## 2026-07-06: Phase 08 Folder Root Service Config Persistence
 
 Use the existing project-owned folder-root config text model as the service-core persistence source for add/remove IPC mutations. `ServiceCore::with_folder_root_config_file` owns loading and writing the config file; clients continue to mutate only through IPC. Persisted roots still load as stale, and scan/rebuild execution, watcher hosting, reconciliation, and production service-host lifecycle wiring remain separate work.
+
+## 2026-07-06: Phase 08 Folder Root Rebuild IPC Path
+
+Make folder-root rescan an explicit forced service IPC action rather than implicit work during add/remove. `ffinder folders rebuild <id> --force` sends `FolderRootRebuild`; `ServiceCore` scans that configured root into the service search generation and returns generation/indexed-entry counts. Rebuilt roots remain stale until watcher hosting and reconciliation can prove freshness.

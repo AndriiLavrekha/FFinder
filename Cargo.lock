@@ -632,6 +632,7 @@ dependencies = [
  "ffinder-ipc",
  "ffinder-query-engine",
  "ffinder-user-profile",
+ "ffinder-v1-regression",
  "ffinder-winfs-usn",
 ]
 
@@ -696,6 +697,14 @@ dependencies = [
 [[package]]
 name = "ffinder-user-profile"
 version = "0.0.0"
+
+[[package]]
+name = "ffinder-v1-regression"
+version = "0.1.0"
+dependencies = [
+ "ffinder-query-engine",
+ "ffinder-user-profile",
+]
 
 [[package]]
 name = "ffinder-winfs-usn"

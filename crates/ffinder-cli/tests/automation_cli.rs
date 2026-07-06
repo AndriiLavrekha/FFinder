@@ -295,6 +295,40 @@ fn alpha_triage_summarizes_local_issue_inputs_without_ipc() {
 }
 
 #[test]
+fn v1_regression_check_reports_local_gates_without_ipc() {
+    let mut client = FakeClient::default();
+
+    let outcome = run_with_ipc(
+        ["ffinder", "v1-regression", "check", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(client.requests.is_empty());
+    assert!(outcome.stderr.is_empty());
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"v1-regression check\"")
+    );
+    assert!(outcome.stdout.contains("\"status\":\"ok\""));
+    assert!(outcome.stdout.contains("\"all_passed\":true"));
+    assert!(outcome.stdout.contains("\"gate\":\"query-budget\""));
+    assert!(outcome.stdout.contains("\"gate\":\"regex-budget\""));
+    assert!(
+        outcome
+            .stdout
+            .contains("\"gate\":\"profile-format-roundtrip\"")
+    );
+    assert!(
+        outcome
+            .stdout
+            .contains("\"gate\":\"file-list-format-roundtrip\"")
+    );
+}
+
+#[test]
 fn status_human_output_uses_service_status() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

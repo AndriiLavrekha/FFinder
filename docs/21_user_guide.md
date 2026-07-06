@@ -114,6 +114,16 @@ Phase 10 includes a local alpha feedback triage helper:
 
 Use this to summarize issue counts by `correctness`, `performance`, `ux`, `packaging`, and `feature`. The command reports whether high-priority correctness, performance, or packaging issues block a V1 candidate. It does not fetch remote issues or write local issue state.
 
+## V1 Regression Check
+
+Phase 10 includes a local deterministic regression check:
+
+```powershell
+.\bin\ffinder.exe v1-regression check --output json
+```
+
+This checks query/regex operation-count budgets and project-owned profile/file-list format roundtrips. It does not contact the service, run live filesystem tests, execute repairs, or replace full release verification.
+
 ## Checksums
 
 Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:

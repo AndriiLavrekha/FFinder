@@ -2,7 +2,7 @@
 
 Status: Phase 10 implemented contract
 
-The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile, file-list, and alpha-triage commands are local utilities and do not contact the service.
+The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile, file-list, alpha-triage, and V1 regression commands are local utilities and do not contact the service.
 
 Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
 
@@ -18,6 +18,7 @@ ffinder diagnostics collect [--output human|json|csv]
 ffinder diagnostics repair-plan [--output human|json|csv]
 ffinder diagnostics bundle <output-dir> [--include-log <log-file>]... [--output human|json|csv]
 ffinder alpha-triage summarize --issue <id> <category> <severity> <title> [--issue ...] [--output human|json|csv]
+ffinder v1-regression check [--output human|json|csv]
 ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
 ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
@@ -62,6 +63,7 @@ ffinder diagnostics collect --output json
 ffinder diagnostics repair-plan --output json
 ffinder diagnostics bundle .\ffinder-support-bundle --include-log .\ffinder-service.log --output json
 ffinder alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --output json
+ffinder v1-regression check --output json
 ffinder profile default-path --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
@@ -126,6 +128,12 @@ The diagnostics commands do not repair indexes, start scans, rebuild roots, read
 
 The summary reports category counts, high-priority issue count, and `blocks_v1_candidate`. High-priority correctness, performance, and packaging issues block a V1 candidate; UX and feature issues are counted but do not automatically block that gate. The command does not contact IPC, fetch remote issue trackers, persist issue data, or create regression tests automatically.
 
+## V1 Regression Gate
+
+`v1-regression check` is a local Phase 10 utility that runs deterministic V1 readiness gates without contacting IPC. The current gates cover query-engine operation budgets, bounded regex operation budgets, user-profile format roundtrip behavior, and file-list format roundtrip behavior.
+
+This command is a regression scaffold, not a substitute for full release verification. It does not run live filesystem smoke tests, installer tests, ReFS manual validation, wall-clock latency benchmarks, memory baselines, or service repair workflows.
+
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
@@ -133,6 +141,7 @@ The summary reports category counts, high-priority issue count, and `blocks_v1_c
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.
+- `v1-regression check` runs deterministic local gates only; it does not replace full release verification or measured hardware benchmarks.
 - `regex:` applies to filename/path metadata only and currently has deterministic operation-count gates, not wall-clock latency or memory budgets.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

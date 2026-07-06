@@ -38,8 +38,8 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `24_alpha_release_checklist.md` | Manual alpha release checklist for build/package, contents, smoke tests, and review. |
 | `25_security_model.md` | Pre-alpha security model covering metadata visibility, privilege boundary, IPC, distribution, and diagnostics. |
 | `26_known_limitations.md` | Current known limitations for packaging, indexing, security, search, and operations. |
-| `27_v1_power_features.md` | Phase 10 user-profile foundation for history, bookmarks, saved filters, default profile path policy, diagnostics, and file-list export/import. |
-| `28_v1_performance_regression.md` | Phase 10 deterministic query performance regression gates. |
+| `27_v1_power_features.md` | Phase 10 user-profile foundation for history, bookmarks, saved filters, default profile path policy, diagnostics, V1 regression gates, and file-list export/import. |
+| `28_v1_performance_regression.md` | Phase 10 deterministic query, regex, and local format regression gates. |
 | `29_alpha_issue_triage.md` | Phase 10 local alpha issue triage scaffold and V1 blocker rule. |
 | `30_bounded_regex_mode.md` | Phase 10 bounded regex query syntax, limits, and current scope. |
 | `31_refs_capability_hardening.md` | Phase 10 ReFS/NTFS USN capability classification boundary and current limits. |
@@ -68,7 +68,7 @@ Before Rust implementation begins, treat `12_phase_0_review.md`, `13_decision_lo
 
 The root workspace contains:
 
-- `Cargo.toml` with Rust workspace crates for the core model, USN boundary, persistence, query engine, IPC, daemon, CLI, and GUI;
+- `Cargo.toml` with Rust workspace crates for the core model, USN boundary, persistence, query engine, IPC, daemon, CLI, GUI, and V1 regression gates;
 - `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `NOTICE`, and license files;
 - `.github/workflows/ci.yml` for format, clippy, and tests on Windows;
 - `docs/adr/0000-template.md` for future architecture decisions;

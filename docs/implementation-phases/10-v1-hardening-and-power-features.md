@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, read-only repair-plan scaffolding, diagnostics bundle with explicit log inclusion, deterministic query regression gates, local alpha issue triage scaffolding, bounded regex query-engine support, and ReFS capability classification are implemented.
+Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, read-only repair-plan scaffolding, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex query-engine support, and ReFS capability classification are implemented.
 
 ## Purpose
 
@@ -36,13 +36,13 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - Shell context menu integration if security review accepts it.
 - Regex mode only with limits, cancellation, and benchmarks. Current implementation supports bounded filename/path regex predicates in the query engine.
 - Broader diagnostics and repair commands. Current implementation includes read-only collection, read-only repair-plan output, and a manifest/service-state bundle with explicit caller-provided log inclusion; mutating repair commands remain deferred.
-- Performance and reliability regression suite. Current implementation includes deterministic query-engine operation-count gates; latency and memory baselines remain deferred.
+- Performance and reliability regression suite. Current implementation includes a local deterministic V1 regression suite over query operation-count gates, regex operation-count gates, and profile/file-list format roundtrips; latency and memory baselines remain deferred.
 
 ## Implementation Tasks
 
 - Add project-owned local user-profile format and tests for history, saved filters, bookmarks, and file-list export/import.
 - Triage alpha issues into correctness, performance, UX, packaging, and feature categories. Current implementation provides a local CLI/library scaffold; real issue ingestion and alpha regression-test follow-up remain manual.
-- Define V1 performance budgets from measured MVP data.
+- Define V1 performance budgets from measured MVP data. Current deterministic operation-count budgets are implemented; measured hardware latency and memory budgets remain deferred until representative alpha data exists.
 - Add ReFS support behind filesystem capability checks. Current implementation classifies NTFS/ReFS USN identity capabilities and rejects ReFS without the documented USN support flag before journal work.
 - Add history storage with privacy controls.
 - Add bookmarks or saved filters using project-owned formats.
@@ -50,7 +50,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - Add export/import file list support with schema versioning.
 - Add regex mode with query limits, timeout, cancellation, and benchmark gates. Current query-engine slice caps patterns at 128 bytes, validates syntax during parsing, uses existing cancellation checks, and adds deterministic operation-count gates.
 - Expand diagnostics for index corruption, stale roots, service health, and IPC errors. Current repair-plan output is read-only and bundles can include explicit local log files, capped at 1 MiB each, but do not discover logs automatically.
-- Add regression tests for alpha-reported failures.
+- Add regression tests for alpha-reported failures. Current implementation provides the deterministic suite scaffold; issue-specific regression tests remain manual until real alpha issues are selected.
 
 ## Security and Clean-Room Requirements
 
@@ -74,7 +74,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Performance or Reliability Gates
 
-- V1 must meet documented query latency and startup budgets on benchmark corpora.
+- V1 must meet documented query latency and startup budgets on benchmark corpora. Current gates enforce deterministic operation-count budgets; measured latency/startup gates remain deferred until a named hardware baseline exists.
 - Regex mode must fail safely when limits are exceeded.
 - Diagnostics must identify the failing subsystem in common support cases.
 - Upgrade from alpha data must preserve or rebuild indexes predictably.

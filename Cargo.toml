@@ -10,6 +10,7 @@ members = [
     "crates/ipc",
     "crates/query-engine",
     "crates/user-profile",
+    "crates/v1-regression",
     "crates/winfs-usn",
 ]
 resolver = "3"

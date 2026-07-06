@@ -2,7 +2,7 @@
 
 Status: Phase 10 foundation slice
 
-This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; local alpha issue triage; bounded regex filename/path matching; and ReFS capability classification.
+This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic V1 regression gates; local alpha issue triage; bounded regex filename/path matching; and ReFS capability classification.
 
 ## Scope
 
@@ -54,6 +54,8 @@ Bounded regex mode adds `regex:<pattern>` to the query engine. Patterns are capp
 
 ReFS capability hardening classifies NTFS and ReFS USN-capable volumes separately. NTFS maps to 64-bit file identities, while ReFS maps to 128-bit file identities when `FILE_SUPPORTS_USN_JOURNAL` is present.
 
+The local V1 regression gate is exposed as `ffinder v1-regression check`. It combines deterministic query/regex operation-count budgets with user-profile and file-list schema roundtrip checks. It does not contact IPC, run live filesystem smoke tests, execute repairs, or replace full release verification.
+
 ## Current Limits
 
 - Automatic GUI profile persistence is not enabled yet.
@@ -79,3 +81,4 @@ Focused tests cover:
 - Alpha triage classifies local issue rows into Phase 10 categories, counts high-priority issues, and reports V1 blocker status without sending IPC requests.
 - Query-engine parser/evaluator tests cover bounded regex parsing, invalid pattern rejection, metadata matching, cancellation, and deterministic operation-count budgets.
 - WinFS tests cover NTFS/ReFS USN file identity classification and reject ReFS volumes that do not report USN journal support.
+- V1 regression-suite tests cover the combined local gate over query budgets, regex budgets, user-profile format roundtrip, and file-list format roundtrip.

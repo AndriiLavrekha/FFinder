@@ -18,6 +18,7 @@ use ffinder_user_profile::{
     Bookmark, FileListEntry, FileListExport, SavedFilter, UserProfile, UserProfileSettings,
     default_profile_path,
 };
+use ffinder_v1_regression::{V1RegressionSuiteReport, run_v1_regression_suite};
 use ffinder_winfs_usn::{
     BoundedUsnEnumeration, DriveRoot, PathEntry, PathTable, UsnEnumerationError,
     UsnEnumerationLimits, UsnEnumerationOptions, UsnJournalMetadata, VolumeDiscoveryError,
@@ -72,6 +73,9 @@ pub enum CliCommand {
     },
     AlphaTriageSummarize {
         issues: Vec<AlphaIssue>,
+        output: OutputMode,
+    },
+    V1RegressionCheck {
         output: OutputMode,
     },
     Search {
@@ -352,6 +356,7 @@ where
         Some("rebuild") => parse_rebuild_args(&args[2..]),
         Some("diagnostics") => parse_diagnostics_args(&args[2..]),
         Some("alpha-triage") => parse_alpha_triage_args(&args[2..]),
+        Some("v1-regression") => parse_v1_regression_args(&args[2..]),
         Some("profile") => parse_profile_args(&args[2..]),
         Some("file-list") => parse_file_list_args(&args[2..]),
         _ => Err(CliError::usage(scan_usage())),
@@ -583,6 +588,16 @@ fn parse_alpha_triage_args(args: &[String]) -> Result<CliCommand, CliError> {
             Ok(CliCommand::AlphaTriageSummarize { issues, output })
         }
         _ => Err(CliError::usage(alpha_triage_usage())),
+    }
+}
+
+fn parse_v1_regression_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("check") => {
+            let output = parse_output_flags(&args[1..], false)?;
+            Ok(CliCommand::V1RegressionCheck { output })
+        }
+        _ => Err(CliError::usage(v1_regression_usage())),
     }
 }
 
@@ -1088,6 +1103,7 @@ where
         Ok(CliCommand::AlphaTriageSummarize { issues, output }) => {
             run_alpha_triage_summarize(issues, output)
         }
+        Ok(CliCommand::V1RegressionCheck { output }) => run_v1_regression_check(output),
         Ok(CliCommand::Search {
             query,
             output,
@@ -2150,6 +2166,75 @@ fn render_alpha_triage_summary(report: &AlphaTriageReport, output: OutputMode) -
     }
 }
 
+fn run_v1_regression_check(output: OutputMode) -> CliOutcome {
+    let report = run_v1_regression_suite();
+    CliOutcome {
+        exit_code: if report.all_passed() {
+            EXIT_SUCCESS
+        } else {
+            EXIT_INTERNAL_ERROR
+        },
+        stdout: render_v1_regression_check(&report, output),
+        stderr: String::new(),
+    }
+}
+
+fn render_v1_regression_check(report: &V1RegressionSuiteReport, output: OutputMode) -> String {
+    match output {
+        OutputMode::Human => {
+            let mut rendered = format!(
+                "status={}\ncommand=v1-regression check\nall_passed={}\ngates={}\n",
+                if report.all_passed() { "ok" } else { "failed" },
+                report.all_passed(),
+                report.gates().len()
+            );
+            for gate in report.gates() {
+                rendered.push_str(&format!(
+                    "gate={} passed={} detail={}\n",
+                    gate.name(),
+                    gate.passed(),
+                    gate.detail()
+                ));
+            }
+            rendered
+        }
+        OutputMode::Json => {
+            let gates = report
+                .gates()
+                .iter()
+                .map(|gate| {
+                    format!(
+                        "{{\"gate\":{},\"passed\":{},\"detail\":{}}}",
+                        json_string(gate.name()),
+                        gate.passed(),
+                        json_string(gate.detail())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"status\":{},\"command\":\"v1-regression check\",\"all_passed\":{},\"gates\":[{}]}}\n",
+                json_string(if report.all_passed() { "ok" } else { "failed" }),
+                report.all_passed(),
+                gates
+            )
+        }
+        OutputMode::Csv => {
+            let mut rendered = String::from("gate,passed,detail\n");
+            for gate in report.gates() {
+                rendered.push_str(&format!(
+                    "{},{},{}\n",
+                    gate.name(),
+                    gate.passed(),
+                    csv_field(gate.detail())
+                ));
+            }
+            rendered
+        }
+        OutputMode::Paths => String::new(),
+    }
+}
+
 fn ipc_response_outcome(response: IpcResponse, output: OutputMode) -> CliOutcome {
     match response {
         IpcResponse::Error { code, message } => CliOutcome {
@@ -2477,7 +2562,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|profile|file-list> [options]"
+    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|v1-regression|profile|file-list> [options]"
 }
 
 fn search_usage() -> &'static str {
@@ -2494,6 +2579,10 @@ fn diagnostics_usage() -> &'static str {
 
 fn alpha_triage_usage() -> &'static str {
     "usage: ffinder alpha-triage summarize --issue <id> <correctness|performance|ux|packaging|feature> <critical|high|medium|low> <title> [--issue ...] [--output <human|json|csv>]"
+}
+
+fn v1_regression_usage() -> &'static str {
+    "usage: ffinder v1-regression check [--output <human|json|csv>]"
 }
 
 fn profile_usage() -> &'static str {

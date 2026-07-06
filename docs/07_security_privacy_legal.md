@@ -137,7 +137,7 @@ Rules:
 - Crashes do not affect service.
 - Extracted content stored separately from filename index.
 
-Phase 11 foundation state: advanced capabilities are represented by default-disabled gates in `crates/v2-advanced`. Each capability requires explicit opt-in and reviewed threat-model status before prototype work is considered. The current crate also models a conservative out-of-process extractor worker policy with file-size, timeout, memory, archive-depth, and extension allowlist limits, a model-only extraction queue for backpressure/cancellation/failure isolation, a model-only duplicate hashing queue for file-size and byte-budget throttling, and a model-only local API policy for loopback/auth/request/rate limits. It does not execute extractors, read or hash file content, expose APIs, start HTTP servers, load plugins, or claim ACL-aware filtering.
+Phase 11 foundation state: advanced capabilities are represented by default-disabled gates in `crates/v2-advanced`. Each capability requires explicit opt-in and reviewed threat-model status before prototype work is considered. The current crate also models a conservative out-of-process extractor worker policy with file-size, timeout, memory, archive-depth, and extension allowlist limits, a model-only extraction queue for backpressure/cancellation/failure isolation, a model-only duplicate hashing queue for file-size and byte-budget throttling, a model-only local API policy for loopback/auth/request/rate limits, and a model-only plugin SDK policy for signed/reviewed/read-only manifests. It does not execute extractors, read or hash file content, expose APIs, start HTTP servers, load plugins, or claim ACL-aware filtering.
 
 ## Remote API security
 

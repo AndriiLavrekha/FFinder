@@ -17,6 +17,7 @@ Implemented in `crates/v2-advanced`:
 - `ExtractionQueue`: draft model for queued extractor work with backpressure, bounded in-flight dispatch, cancellation state, and failure isolation before any worker runtime exists.
 - `HashQueue`: draft duplicate-detection hashing queue model with file-size limits, queued-byte budget, dispatch throttling, cancellation state, failure isolation, and duplicate grouping from completed digests before any hashing runtime exists.
 - `LocalApiPolicy`: draft local HTTP API policy model requiring loopback-only binding, authentication, request-size limits, and rate limits before any server runtime exists.
+- `PluginPolicy`: draft plugin SDK policy model that keeps plugins disabled by default and requires signed, reviewed, compatible, read-only manifests before prototype allowance.
 
 ## Current Gate Policy
 
@@ -100,6 +101,20 @@ The Phase 11 draft local API policy is disabled-runtime and local-only:
 
 Allowed policy decisions do not start a server. They only prove that a later local API runtime would receive a request shape that passed the model's first security gate.
 
+## Plugin SDK Policy Model
+
+The Phase 11 draft plugin policy is also disabled-runtime:
+
+- plugins are disabled by default;
+- prototype policy supports SDK version 1 only;
+- manifests must be signed;
+- manifests must be reviewed;
+- allowed prototype capabilities are `ReadSearchResults` and `ReadDiagnostics`;
+- mutating index access and remote network access are not allowlisted;
+- rejection reasons include `plugins_disabled`, `signature_missing`, `manifest_review_missing`, `unsupported_sdk_version`, and `capability_not_allowed`.
+
+Allowed plugin policy decisions do not load plugin code. They only show that a manifest would pass the first policy gate for a later loader design.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -121,3 +136,4 @@ Focused tests cover:
 - extraction queue behavior applies backpressure, bounded dispatch, cancellation, and failure isolation without starting runtime work.
 - duplicate hashing queue behavior applies file/queue byte budgets, dispatch throttling, cancellation, failure isolation, and duplicate grouping without reading files or hashing content.
 - local API policy behavior requires loopback-only binding, authentication, request-size limits, and rate limits without starting a server.
+- plugin policy behavior rejects disabled, unsigned, unreviewed, unsupported-version, or disallowed-capability manifests without loading code.

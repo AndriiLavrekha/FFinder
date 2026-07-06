@@ -1244,3 +1244,197 @@ fn is_loopback_host(host: &str) -> bool {
     let host = host.trim().trim_start_matches('[').trim_end_matches(']');
     matches!(host, "127.0.0.1" | "::1" | "localhost")
 }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PluginCapability {
+    ReadSearchResults,
+    ReadDiagnostics,
+    MutateIndex,
+    RemoteNetwork,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginManifest {
+    plugin_id: String,
+    sdk_version: u32,
+    signed: bool,
+    reviewed: bool,
+    requested_capabilities: Vec<PluginCapability>,
+}
+
+impl PluginManifest {
+    #[must_use]
+    pub fn new(
+        plugin_id: impl Into<String>,
+        sdk_version: u32,
+        signed: bool,
+        reviewed: bool,
+        requested_capabilities: Vec<PluginCapability>,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            sdk_version,
+            signed,
+            reviewed,
+            requested_capabilities,
+        }
+    }
+
+    #[must_use]
+    pub fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    #[must_use]
+    pub const fn sdk_version(&self) -> u32 {
+        self.sdk_version
+    }
+
+    #[must_use]
+    pub const fn signed(&self) -> bool {
+        self.signed
+    }
+
+    #[must_use]
+    pub const fn reviewed(&self) -> bool {
+        self.reviewed
+    }
+
+    #[must_use]
+    pub fn requested_capabilities(&self) -> &[PluginCapability] {
+        &self.requested_capabilities
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginPolicy {
+    plugins_enabled: bool,
+    supported_sdk_version: u32,
+    allowed_capabilities: Vec<PluginCapability>,
+    runtime_loaded: bool,
+}
+
+impl PluginPolicy {
+    #[must_use]
+    pub fn phase11_default() -> Self {
+        Self {
+            plugins_enabled: false,
+            supported_sdk_version: 1,
+            allowed_capabilities: vec![
+                PluginCapability::ReadSearchResults,
+                PluginCapability::ReadDiagnostics,
+            ],
+            runtime_loaded: false,
+        }
+    }
+
+    #[must_use]
+    pub fn phase11_prototype_enabled() -> Self {
+        Self {
+            plugins_enabled: true,
+            ..Self::phase11_default()
+        }
+    }
+
+    #[must_use]
+    pub const fn plugins_enabled(&self) -> bool {
+        self.plugins_enabled
+    }
+
+    #[must_use]
+    pub const fn supported_sdk_version(&self) -> u32 {
+        self.supported_sdk_version
+    }
+
+    #[must_use]
+    pub fn allowed_capabilities(&self) -> &[PluginCapability] {
+        &self.allowed_capabilities
+    }
+
+    #[must_use]
+    pub const fn runtime_loaded(&self) -> bool {
+        self.runtime_loaded
+    }
+
+    #[must_use]
+    pub fn evaluate_manifest(&self, manifest: &PluginManifest) -> PluginPolicyDecision {
+        let mut reasons = Vec::new();
+        if !self.plugins_enabled {
+            reasons.push("plugins_disabled");
+        }
+        if !manifest.signed() {
+            reasons.push("signature_missing");
+        }
+        if !manifest.reviewed() {
+            reasons.push("manifest_review_missing");
+        }
+        if manifest.sdk_version() != self.supported_sdk_version {
+            reasons.push("unsupported_sdk_version");
+        }
+        if manifest
+            .requested_capabilities()
+            .iter()
+            .any(|capability| !self.allowed_capabilities.contains(capability))
+        {
+            reasons.push("capability_not_allowed");
+        }
+
+        if reasons.is_empty() {
+            PluginPolicyDecision::allowed()
+        } else {
+            PluginPolicyDecision::rejected(reasons)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PluginPolicyDecision {
+    state: PluginPolicyDecisionState,
+    runtime_loaded: bool,
+    reasons: Vec<&'static str>,
+}
+
+impl PluginPolicyDecision {
+    fn allowed() -> Self {
+        Self {
+            state: PluginPolicyDecisionState::Allowed,
+            runtime_loaded: false,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn rejected(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: PluginPolicyDecisionState::Rejected,
+            runtime_loaded: false,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self.state, PluginPolicyDecisionState::Allowed)
+    }
+
+    #[must_use]
+    pub const fn is_rejected(&self) -> bool {
+        matches!(self.state, PluginPolicyDecisionState::Rejected)
+    }
+
+    #[must_use]
+    pub const fn runtime_loaded(&self) -> bool {
+        self.runtime_loaded
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PluginPolicyDecisionState {
+    Allowed,
+    Rejected,
+}

@@ -149,9 +149,44 @@ impl FilesystemMetadata {
     }
 
     #[must_use]
+    pub fn kind(&self) -> FilesystemKind {
+        match self.name.as_str() {
+            "NTFS" => FilesystemKind::Ntfs,
+            "REFS" => FilesystemKind::Refs,
+            value => FilesystemKind::Other(value.to_owned()),
+        }
+    }
+
+    #[must_use]
     pub const fn supports_usn_journal(&self) -> bool {
         self.filesystem_flags & FILE_SUPPORTS_USN_JOURNAL_FLAG != 0
     }
+
+    #[must_use]
+    pub fn usn_file_identity_kind(&self) -> Option<UsnFileIdentityKind> {
+        if !self.supports_usn_journal() {
+            return None;
+        }
+
+        match self.kind() {
+            FilesystemKind::Ntfs => Some(UsnFileIdentityKind::Ntfs64),
+            FilesystemKind::Refs => Some(UsnFileIdentityKind::Refs128),
+            FilesystemKind::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FilesystemKind {
+    Ntfs,
+    Refs,
+    Other(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsnFileIdentityKind {
+    Ntfs64,
+    Refs128,
 }
 
 /// Safe candidate for the later Phase 01 volume-handle/USN slice.
@@ -186,11 +221,53 @@ impl NtfsCandidate {
     }
 }
 
+/// Safe candidate for USN-backed indexing on documented filesystem shapes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsnVolumeCandidate {
+    pub root: DriveRoot,
+    pub drive_type: DriveType,
+    pub filesystem: FilesystemMetadata,
+    pub file_identity_kind: UsnFileIdentityKind,
+}
+
+impl UsnVolumeCandidate {
+    pub fn from_parts(
+        root: DriveRoot,
+        drive_type: DriveType,
+        filesystem: FilesystemMetadata,
+    ) -> Result<Self, VolumeCandidateRejection> {
+        if !drive_type.is_phase01_default_candidate() {
+            return Err(VolumeCandidateRejection::SkippedDriveType(drive_type));
+        }
+
+        let filesystem_name = filesystem.name().to_string();
+        let file_identity_kind =
+            filesystem
+                .usn_file_identity_kind()
+                .ok_or_else(|| match filesystem.kind() {
+                    FilesystemKind::Ntfs | FilesystemKind::Refs => {
+                        VolumeCandidateRejection::MissingUsnJournalSupport(filesystem_name)
+                    }
+                    FilesystemKind::Other(name) => {
+                        VolumeCandidateRejection::UnsupportedFilesystem(name)
+                    }
+                })?;
+
+        Ok(Self {
+            root,
+            drive_type,
+            filesystem,
+            file_identity_kind,
+        })
+    }
+}
+
 /// Reason a discovered root is not a Phase 01 NTFS candidate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VolumeCandidateRejection {
     SkippedDriveType(DriveType),
     UnsupportedFilesystem(String),
+    MissingUsnJournalSupport(String),
 }
 
 /// Windows API operation used for stable error diagnostics.

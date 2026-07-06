@@ -214,7 +214,7 @@ Map Windows failures to stable project categories:
 - The next implementation slice should add CLI/path reconstruction integration on top of the bounded `FSCTL_ENUM_USN_DATA` batch boundary.
 - Full volume GUID enumeration with `FindFirstVolumeW`, `FindNextVolumeW`, and `GetVolumePathNamesForVolumeNameW`.
 - Mounted-folder identity and duplicate mount-point handling.
-- ReFS indexing behavior and 128-bit file identity policy.
+- ReFS live indexing behavior and manual smoke verification. Phase 10 now classifies ReFS USN-capable volumes as 128-bit identity candidates before journal work.
 - `FSCTL_READ_USN_JOURNAL` replay and catch-up after the initial snapshot.
 - Production service privilege model and IPC hardening.
 - Asynchronous or overlapped enumeration.

@@ -1,6 +1,7 @@
 use ffinder_winfs_usn::{
-    DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate,
-    VolumeCandidateRejection, VolumeDiscoveryError, Win32Operation,
+    DriveRoot, DriveRootError, DriveType, FilesystemKind, FilesystemMetadata, NtfsCandidate,
+    UsnFileIdentityKind, UsnVolumeCandidate, VolumeCandidateRejection, VolumeDiscoveryError,
+    Win32Operation,
 };
 
 #[cfg(windows)]
@@ -54,6 +55,48 @@ fn only_fixed_ntfs_roots_become_phase01_candidates() {
     assert_eq!(candidate.drive_type, DriveType::Fixed);
     assert_eq!(candidate.filesystem.name(), "NTFS");
     assert!(candidate.filesystem.supports_usn_journal());
+}
+
+#[test]
+fn fixed_ntfs_and_refs_roots_report_usn_identity_capabilities() {
+    let root = DriveRoot::new(r"C:\").unwrap();
+    let ntfs = FilesystemMetadata::new(42, 255, 0x0200_0000, "ntfs");
+    let refs = FilesystemMetadata::new(43, 255, 0x0200_0000, "ReFS");
+
+    assert_eq!(ntfs.kind(), FilesystemKind::Ntfs);
+    assert_eq!(refs.kind(), FilesystemKind::Refs);
+    assert_eq!(
+        ntfs.usn_file_identity_kind(),
+        Some(UsnFileIdentityKind::Ntfs64)
+    );
+    assert_eq!(
+        refs.usn_file_identity_kind(),
+        Some(UsnFileIdentityKind::Refs128)
+    );
+
+    let ntfs_candidate =
+        UsnVolumeCandidate::from_parts(root.clone(), DriveType::Fixed, ntfs).unwrap();
+    let refs_candidate = UsnVolumeCandidate::from_parts(root, DriveType::Fixed, refs).unwrap();
+
+    assert_eq!(
+        ntfs_candidate.file_identity_kind,
+        UsnFileIdentityKind::Ntfs64
+    );
+    assert_eq!(
+        refs_candidate.file_identity_kind,
+        UsnFileIdentityKind::Refs128
+    );
+}
+
+#[test]
+fn refs_without_usn_support_is_rejected_before_journal_work() {
+    let root = DriveRoot::new(r"R:\").unwrap();
+    let refs_without_usn = FilesystemMetadata::new(43, 255, 0, "ReFS");
+
+    assert_eq!(
+        UsnVolumeCandidate::from_parts(root, DriveType::Fixed, refs_without_usn).unwrap_err(),
+        VolumeCandidateRejection::MissingUsnJournalSupport("REFS".to_string())
+    );
 }
 
 #[test]

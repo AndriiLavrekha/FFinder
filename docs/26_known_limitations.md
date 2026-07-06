@@ -14,6 +14,7 @@ This document must be reviewed before publishing any release artifact.
 ## Indexing And Freshness
 
 - NTFS enumeration and replay boundaries exist, but production service lifecycle is not complete.
+- ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
 - Folder fallback has a scanner/model and visible root state, but persistent root mutation, watcher hosting, reconciliation, and root rebuild workflows are deferred.
 - Offline/stale states are surfaced, but a packaged service is not yet responsible for automatic recovery.
 

@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, local alpha issue triage scaffolding, and bounded regex query-engine support are implemented.
+Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, local alpha issue triage scaffolding, bounded regex query-engine support, and ReFS capability classification are implemented.
 
 ## Purpose
 
@@ -28,7 +28,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 ## Deliverables
 
 - Local user-profile data boundary for optional history, saved filters, bookmarks, and file-list export/import.
-- ReFS support where documented APIs and identity model support it.
+- ReFS support where documented APIs and identity model support it. Current implementation classifies ReFS USN-capable volumes as 128-bit identity candidates; live ReFS enumeration remains deferred.
 - Search and run history.
 - Bookmarks or saved filters.
 - More sort fields.
@@ -43,7 +43,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - Add project-owned local user-profile format and tests for history, saved filters, bookmarks, and file-list export/import.
 - Triage alpha issues into correctness, performance, UX, packaging, and feature categories. Current implementation provides a local CLI/library scaffold; real issue ingestion and alpha regression-test follow-up remain manual.
 - Define V1 performance budgets from measured MVP data.
-- Add ReFS support behind filesystem capability checks.
+- Add ReFS support behind filesystem capability checks. Current implementation classifies NTFS/ReFS USN identity capabilities and rejects ReFS without the documented USN support flag before journal work.
 - Add history storage with privacy controls.
 - Add bookmarks or saved filters using project-owned formats.
 - Add shell actions with explicit user consent and service authorization.

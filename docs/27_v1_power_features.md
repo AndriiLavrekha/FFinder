@@ -2,7 +2,7 @@
 
 Status: Phase 10 foundation slice
 
-This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; local alpha issue triage; and bounded regex filename/path matching.
+This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; local alpha issue triage; bounded regex filename/path matching; and ReFS capability classification.
 
 ## Scope
 
@@ -52,12 +52,14 @@ Alpha issue triage is a local summary boundary only. The CLI accepts explicit is
 
 Bounded regex mode adds `regex:<pattern>` to the query engine. Patterns are capped at 128 bytes, validated at parse time, matched case-insensitively against normalized name/path metadata, and remain subject to the existing cancellation checks.
 
+ReFS capability hardening classifies NTFS and ReFS USN-capable volumes separately. NTFS maps to 64-bit file identities, while ReFS maps to 128-bit file identities when `FILE_SUPPORTS_USN_JOURNAL` is present.
+
 ## Current Limits
 
 - Automatic GUI profile persistence is not enabled yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
+- Live ReFS enumeration/smoke verification, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -75,3 +77,4 @@ Focused tests cover:
 - CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.
 - Alpha triage classifies local issue rows into Phase 10 categories, counts high-priority issues, and reports V1 blocker status without sending IPC requests.
 - Query-engine parser/evaluator tests cover bounded regex parsing, invalid pattern rejection, metadata matching, cancellation, and deterministic operation-count budgets.
+- WinFS tests cover NTFS/ReFS USN file identity classification and reject ReFS volumes that do not report USN journal support.

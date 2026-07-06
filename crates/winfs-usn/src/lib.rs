@@ -11,10 +11,11 @@ use ffinder_core_model::FileKey;
 mod volume;
 
 pub use volume::{
-    DriveRoot, DriveRootError, DriveType, FilesystemMetadata, NtfsCandidate, UsnJournalMetadata,
-    VolumeCandidateRejection, VolumeDiscoveryError, VolumeHandle, VolumeHandlePath, Win32Operation,
-    classify_drive_root, discover_drive_roots, discover_ntfs_candidates, enumerate_usn_data_batch,
-    open_volume_handle, query_usn_journal, query_volume_filesystem, read_usn_journal_batch,
+    DriveRoot, DriveRootError, DriveType, FilesystemKind, FilesystemMetadata, NtfsCandidate,
+    UsnFileIdentityKind, UsnJournalMetadata, UsnVolumeCandidate, VolumeCandidateRejection,
+    VolumeDiscoveryError, VolumeHandle, VolumeHandlePath, Win32Operation, classify_drive_root,
+    discover_drive_roots, discover_ntfs_candidates, enumerate_usn_data_batch, open_volume_handle,
+    query_usn_journal, query_volume_filesystem, read_usn_journal_batch,
 };
 
 const COMMON_HEADER_LEN: usize = 8;

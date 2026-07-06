@@ -132,3 +132,7 @@ Model persistent folder-root configuration before wiring service or CLI mutation
 ## 2026-07-06: Phase 08 Folder Root Mutation IPC Contracts
 
 Wire folder-root add/remove through the service IPC boundary before durable service-host config integration. The CLI must negotiate IPC and send `FolderRootAdd`/`FolderRootRemove`; it must not edit the config store directly. The current service-core behavior is in-memory and marks added roots stale with `configured; scan required`; scanning, persistence, watcher hosting, reconciliation, and rebuild/rescan execution remain separate tested boundaries.
+
+## 2026-07-06: Phase 08 Folder Root Service Config Persistence
+
+Use the existing project-owned folder-root config text model as the service-core persistence source for add/remove IPC mutations. `ServiceCore::with_folder_root_config_file` owns loading and writing the config file; clients continue to mutate only through IPC. Persisted roots still load as stale, and scan/rebuild execution, watcher hosting, reconciliation, and production service-host lifecycle wiring remain separate work.

@@ -406,6 +406,12 @@ updated: 2026-07-06
   - [x] Update CLI, folder fallback, Phase 04 IPC, and Phase 08 docs for the mutation contract and remaining scan/persistence deferrals.
   - [x] Verify focused mutation tests, full `ffinder-ipc`, full CLI automation, affected clippy, GUI package tests, diff check, and full Rust verifier.
   - [x] Commit and push folder root mutation IPC contracts as `0cf31de`.
+  - [x] Add failing service-core test for persisted folder-root add/remove config-file mutation and reload behavior.
+  - [x] Implement `ServiceCore::with_folder_root_config_file` over the project-owned folder-root config store text model.
+  - [x] Persist add/remove mutations to the config file while keeping roots stale and avoiding scan/watch/reconcile work.
+  - [x] Update CLI/folder fallback/Phase 08 docs for file-backed service-core config support and remaining runtime deferrals.
+  - [x] Verify focused persistence test, full `ffinder-ipc`, full `ffinder-folder-index`, focused IPC clippy, diff check, and full Rust verifier.
+  - [x] Commit and push folder root service config persistence as `4fa7425`.
 - [ ] Start Phase 09 packaging, release, and ops.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, `docs/implementation-phases/09-packaging-release-and-ops.md`, and release/security docs.
   - [x] Add failing release packaging tests for portable ZIP contents, checksums, and unsigned/MSI preflight metadata.

@@ -4,6 +4,8 @@ Status: active handoff inventory after Phase 08 MVP contract closeout
 
 This document lists work that is still open after the current verified checkpoints. It separates implementable engineering work from manual release validation and explicitly deferred future-phase work.
 
+Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.md`](superpowers/plans/2026-07-06-remaining-work-remediation.md).
+
 ## Release And Service Lifecycle
 
 - Build a production Windows service executable and wire service startup to the real persisted folder-root config path.
@@ -48,4 +50,3 @@ This document lists work that is still open after the current verified checkpoin
 - Clean-machine release smoke testing.
 - Artifact signing, certificate handling, and publisher identity setup.
 - Public release review for clean-room docs/assets, telemetry absence, and known-limitation accuracy.
-

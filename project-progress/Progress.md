@@ -154,11 +154,11 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Use `docs/33_remaining_work.md` as the active remaining-work inventory. The next implementable engineering step should be chosen from release/service lifecycle work, with a production service executable and service-host lifecycle wiring as the first prerequisite before MSI workflow polish.
+Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. The next implementable engineering step is Track 1, Task 1.1: add the production service-host crate and config model before MSI workflow polish.
 
 ## Remaining Work
 
-Remaining work is tracked in `docs/33_remaining_work.md`. Major buckets are release/service lifecycle, folder fallback runtime validation, V1 hardening, V2 runtime promotion, and manual checks not covered by automated verification.
+Remaining work is tracked in `docs/33_remaining_work.md`, with the execution sequence in `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md`. Major buckets are release/service lifecycle, folder fallback runtime validation, V1 hardening, V2 runtime promotion, and manual checks not covered by automated verification.
 
 Phase 10 user-profile foundation, default profile path policy, explicit local CLI profile/file-list commands, explicit GUI profile-file controls, read-only CLI diagnostics collection, read-only repair-plan output, diagnostics bundle with explicit log inclusion, deterministic V1 regression gates, local alpha issue triage scaffolding, bounded regex filename/path query mode, and ReFS USN capability classification are verified and pushed. Phase 10 is implemented with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI install/upgrade/uninstall polish.
 

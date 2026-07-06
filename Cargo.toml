@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/alpha-triage",
     "crates/core-model",
     "crates/daemon",
     "crates/ffinder-cli",

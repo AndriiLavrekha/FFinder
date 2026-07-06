@@ -82,6 +82,16 @@ File-list export/import uses a separate project-owned text format:
 
 These commands operate on explicit local files only. The GUI Settings view can also load a caller-provided profile file, save the current search as a filter, and save bookmarks. Automatic GUI profile persistence is not enabled yet.
 
+## Alpha Issue Triage
+
+Phase 10 includes a local alpha feedback triage helper:
+
+```powershell
+.\bin\ffinder.exe alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --issue A-2 ux medium "diagnostics label is unclear" --output json
+```
+
+Use this to summarize issue counts by `correctness`, `performance`, `ux`, `packaging`, and `feature`. The command reports whether high-priority correctness, performance, or packaging issues block a V1 candidate. It does not fetch remote issues or write local issue state.
+
 ## Checksums
 
 Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:

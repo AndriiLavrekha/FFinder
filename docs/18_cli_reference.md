@@ -2,7 +2,7 @@
 
 Status: Phase 10 implemented contract
 
-The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile and file-list commands are local file-format utilities and do not contact the service.
+The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile, file-list, and alpha-triage commands are local utilities and do not contact the service.
 
 Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
 
@@ -16,6 +16,7 @@ ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
 ffinder diagnostics bundle <output-dir> [--output human|json|csv]
+ffinder alpha-triage summarize --issue <id> <category> <severity> <title> [--issue ...] [--output human|json|csv]
 ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
 ffinder profile record-search <profile-file> <query> [--history-limit <n>] [--output human|json|csv]
@@ -57,6 +58,7 @@ ffinder search "name:report" --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
 ffinder diagnostics bundle .\ffinder-support-bundle --output json
+ffinder alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --output json
 ffinder profile default-path --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
@@ -105,10 +107,17 @@ The diagnostics commands do not repair indexes, start scans, rebuild roots, read
 
 `file-list` commands read and write project-owned file-list text files. Export rows contain a path and caller-supplied source label. These commands do not query the service, do not validate path existence, and do not bypass service authorization for search or rebuild operations.
 
+## Alpha Issue Triage
+
+`alpha-triage summarize` is a local Phase 10 utility for summarizing alpha feedback into V1 planning categories. Each `--issue` row contains an id, category, severity, and title. Supported categories are `correctness`, `performance`, `ux`, `packaging`, and `feature`. Supported severities are `critical`, `high`, `medium`, and `low`.
+
+The summary reports category counts, high-priority issue count, and `blocks_v1_candidate`. High-priority correctness, performance, and packaging issues block a V1 candidate; UX and feature issues are counted but do not automatically block that gate. The command does not contact IPC, fetch remote issue trackers, persist issue data, or create regression tests automatically.
+
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
 - `diagnostics bundle` is intentionally minimal: manifest plus service-state snapshot, without logs or captured search results.
+- `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

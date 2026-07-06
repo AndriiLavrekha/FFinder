@@ -11,6 +11,7 @@ name = "ffinder"
 path = "src/main.rs"
 
 [dependencies]
+ffinder-alpha-triage = { path = "../alpha-triage" }
 ffinder-core-model = { path = "../core-model" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }

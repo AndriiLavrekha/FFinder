@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, and deterministic query regression gates are implemented.
+Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, and local alpha issue triage scaffolding are implemented.
 
 ## Purpose
 
@@ -41,7 +41,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 ## Implementation Tasks
 
 - Add project-owned local user-profile format and tests for history, saved filters, bookmarks, and file-list export/import.
-- Triage alpha issues into correctness, performance, UX, packaging, and feature categories.
+- Triage alpha issues into correctness, performance, UX, packaging, and feature categories. Current implementation provides a local CLI/library scaffold; real issue ingestion and alpha regression-test follow-up remain manual.
 - Define V1 performance budgets from measured MVP data.
 - Add ReFS support behind filesystem capability checks.
 - Add history storage with privacy controls.
@@ -62,7 +62,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 
 ## Testing and Verification
 
-- Regression tests for alpha-reported bugs.
+- Regression tests for alpha-reported bugs. Current alpha triage scaffolding classifies and counts issues; each real bug still needs a focused regression test before it is considered resolved.
 - ReFS tests or documented manual verification on suitable volumes.
 - History and bookmark persistence tests.
 - Shell action permission tests where included.

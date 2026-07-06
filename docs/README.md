@@ -40,6 +40,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `26_known_limitations.md` | Current known limitations for packaging, indexing, security, search, and operations. |
 | `27_v1_power_features.md` | Phase 10 user-profile foundation for history, bookmarks, saved filters, default profile path policy, diagnostics, and file-list export/import. |
 | `28_v1_performance_regression.md` | Phase 10 deterministic query performance regression gates. |
+| `29_alpha_issue_triage.md` | Phase 10 local alpha issue triage scaffold and V1 blocker rule. |
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 

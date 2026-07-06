@@ -4,6 +4,7 @@ use std::sync::{
 };
 use std::{env, fs, path::Path};
 
+use ffinder_alpha_triage::{AlphaIssue, AlphaIssueCategory, AlphaIssueSeverity, AlphaTriageReport};
 use ffinder_core_model::{FileKey, SnapshotGeneration};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
@@ -62,6 +63,10 @@ pub enum CliCommand {
     },
     DiagnosticsBundle {
         output_dir: String,
+        output: OutputMode,
+    },
+    AlphaTriageSummarize {
+        issues: Vec<AlphaIssue>,
         output: OutputMode,
     },
     Search {
@@ -341,6 +346,7 @@ where
         Some("search") => parse_search_args(&args[2..]),
         Some("rebuild") => parse_rebuild_args(&args[2..]),
         Some("diagnostics") => parse_diagnostics_args(&args[2..]),
+        Some("alpha-triage") => parse_alpha_triage_args(&args[2..]),
         Some("profile") => parse_profile_args(&args[2..]),
         Some("file-list") => parse_file_list_args(&args[2..]),
         _ => Err(CliError::usage(scan_usage())),
@@ -485,6 +491,63 @@ fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
             })
         }
         _ => Err(CliError::usage(diagnostics_usage())),
+    }
+}
+
+fn parse_alpha_triage_args(args: &[String]) -> Result<CliCommand, CliError> {
+    match args.first().map(String::as_str) {
+        Some("summarize") => {
+            let mut issues = Vec::new();
+            let mut output = OutputMode::Human;
+            let mut index = 1_usize;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--issue" => {
+                        let id = args
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(alpha_triage_usage()))?;
+                        let category = args
+                            .get(index + 2)
+                            .ok_or_else(|| CliError::usage(alpha_triage_usage()))
+                            .and_then(|value| {
+                                AlphaIssueCategory::parse(value).map_err(CliError::usage)
+                            })?;
+                        let severity = args
+                            .get(index + 3)
+                            .ok_or_else(|| CliError::usage(alpha_triage_usage()))
+                            .and_then(|value| {
+                                AlphaIssueSeverity::parse(value).map_err(CliError::usage)
+                            })?;
+                        let title = args
+                            .get(index + 4)
+                            .ok_or_else(|| CliError::usage(alpha_triage_usage()))?;
+                        let issue = AlphaIssue::new(id, category, severity, title)
+                            .map_err(CliError::usage)?;
+                        issues.push(issue);
+                        index += 5;
+                    }
+                    "--output" => {
+                        let value = args
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(alpha_triage_usage()))?;
+                        output = parse_output_mode(value, false)?;
+                        index += 2;
+                    }
+                    "--json" => {
+                        output = OutputMode::Json;
+                        index += 1;
+                    }
+                    _ => return Err(CliError::usage(alpha_triage_usage())),
+                }
+            }
+
+            if issues.is_empty() {
+                return Err(CliError::usage(alpha_triage_usage()));
+            }
+
+            Ok(CliCommand::AlphaTriageSummarize { issues, output })
+        }
+        _ => Err(CliError::usage(alpha_triage_usage())),
     }
 }
 
@@ -962,6 +1025,9 @@ where
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
         Ok(CliCommand::DiagnosticsBundle { output_dir, output }) => {
             run_diagnostics_bundle(client, &output_dir, output)
+        }
+        Ok(CliCommand::AlphaTriageSummarize { issues, output }) => {
+            run_alpha_triage_summarize(issues, output)
         }
         Ok(CliCommand::Search {
             query,
@@ -1769,6 +1835,81 @@ fn render_file_list_summary(command: &str, entries: usize, output: OutputMode) -
     }
 }
 
+fn run_alpha_triage_summarize(issues: Vec<AlphaIssue>, output: OutputMode) -> CliOutcome {
+    let report = AlphaTriageReport::from_issues(issues);
+    CliOutcome {
+        exit_code: EXIT_SUCCESS,
+        stdout: render_alpha_triage_summary(&report, output),
+        stderr: String::new(),
+    }
+}
+
+fn render_alpha_triage_summary(report: &AlphaTriageReport, output: OutputMode) -> String {
+    let correctness = report.count_for(AlphaIssueCategory::Correctness);
+    let performance = report.count_for(AlphaIssueCategory::Performance);
+    let ux = report.count_for(AlphaIssueCategory::Ux);
+    let packaging = report.count_for(AlphaIssueCategory::Packaging);
+    let feature = report.count_for(AlphaIssueCategory::Feature);
+
+    match output {
+        OutputMode::Human => format!(
+            concat!(
+                "status=ok\n",
+                "command=alpha-triage summarize\n",
+                "issues={issues}\n",
+                "correctness={correctness}\n",
+                "performance={performance}\n",
+                "ux={ux}\n",
+                "packaging={packaging}\n",
+                "feature={feature}\n",
+                "high_priority={high_priority}\n",
+                "blocks_v1_candidate={blocks_v1_candidate}\n"
+            ),
+            issues = report.total_issues(),
+            correctness = correctness,
+            performance = performance,
+            ux = ux,
+            packaging = packaging,
+            feature = feature,
+            high_priority = report.high_priority_count(),
+            blocks_v1_candidate = report.blocks_v1_candidate(),
+        ),
+        OutputMode::Json => format!(
+            concat!(
+                "{{\"status\":\"ok\",\"command\":\"alpha-triage summarize\",",
+                "\"issues\":{issues},\"correctness\":{correctness},",
+                "\"performance\":{performance},\"ux\":{ux},",
+                "\"packaging\":{packaging},\"feature\":{feature},",
+                "\"high_priority\":{high_priority},",
+                "\"blocks_v1_candidate\":{blocks_v1_candidate}}}\n"
+            ),
+            issues = report.total_issues(),
+            correctness = correctness,
+            performance = performance,
+            ux = ux,
+            packaging = packaging,
+            feature = feature,
+            high_priority = report.high_priority_count(),
+            blocks_v1_candidate = report.blocks_v1_candidate(),
+        ),
+        OutputMode::Csv => format!(
+            concat!(
+                "issues,correctness,performance,ux,packaging,feature,high_priority,blocks_v1_candidate\n",
+                "{issues},{correctness},{performance},{ux},{packaging},{feature},{high_priority},{blocks_v1_candidate}\n"
+            ),
+            issues = report.total_issues(),
+            correctness = correctness,
+            performance = performance,
+            ux = ux,
+            packaging = packaging,
+            feature = feature,
+            high_priority = report.high_priority_count(),
+            blocks_v1_candidate = report.blocks_v1_candidate(),
+        ),
+        OutputMode::Paths => String::new(),
+    }
+}
+
 fn ipc_response_outcome(response: IpcResponse, output: OutputMode) -> CliOutcome {
     match response {
         IpcResponse::Error { code, message } => CliOutcome {
@@ -2096,7 +2237,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|profile|file-list> [options]"
+    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|profile|file-list> [options]"
 }
 
 fn search_usage() -> &'static str {
@@ -2109,6 +2250,10 @@ fn rebuild_usage() -> &'static str {
 
 fn diagnostics_usage() -> &'static str {
     "usage: ffinder diagnostics <collect|bundle> [args] [--output <human|json|csv>]"
+}
+
+fn alpha_triage_usage() -> &'static str {
+    "usage: ffinder alpha-triage summarize --issue <id> <correctness|performance|ux|packaging|feature> <critical|high|medium|low> <title> [--issue ...] [--output <human|json|csv>]"
 }
 
 fn profile_usage() -> &'static str {

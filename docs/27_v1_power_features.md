@@ -2,7 +2,7 @@
 
 Status: Phase 10 foundation slice
 
-This document describes the first V1 hardening/power-feature boundary: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import.
+This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; and local alpha issue triage.
 
 ## Scope
 
@@ -14,7 +14,7 @@ Implemented in `crates/user-profile`:
 - bookmarks;
 - versioned file-list export/import rows.
 
-This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, a read-only service diagnostics CLI snapshot, and a minimal diagnostics support bundle. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
+This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, a read-only service diagnostics CLI snapshot, a minimal diagnostics support bundle, and a local alpha triage classifier. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
 
 ## Privacy Model
 
@@ -48,12 +48,14 @@ FFINDER-DIAGNOSTICS	1
 
 The current bundle writes only a manifest and `service-state.json`. The manifest records that search results, logs, local profile data, and telemetry are not included.
 
+Alpha issue triage is a local summary boundary only. The CLI accepts explicit issue rows and reports category counts plus a V1 blocker decision. It does not fetch remote issue trackers, persist issue data, or create regression tests automatically.
+
 ## Current Limits
 
 - Automatic GUI profile persistence is not enabled yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- Regex mode, ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, and repair commands remain later Phase 10 work.
+- Regex mode, ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -69,3 +71,4 @@ Focused tests cover:
 - GUI profile controls load and save explicit local profile files without sending IPC requests.
 - CLI diagnostics collection combines service status and folder-root state over existing IPC requests.
 - CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.
+- Alpha triage classifies local issue rows into Phase 10 categories, counts high-priority issues, and reports V1 blocker status without sending IPC requests.

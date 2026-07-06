@@ -246,6 +246,55 @@ fn file_list_commands_export_and_import_project_owned_rows_without_ipc() {
 }
 
 #[test]
+fn alpha_triage_summarizes_local_issue_inputs_without_ipc() {
+    let mut client = FakeClient::default();
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "alpha-triage",
+            "summarize",
+            "--issue",
+            "A-1",
+            "correctness",
+            "critical",
+            "query returns stale deleted rows",
+            "--issue",
+            "A-2",
+            "ux",
+            "medium",
+            "diagnostics label is unclear",
+            "--issue",
+            "A-3",
+            "feature",
+            "low",
+            "add optional dark mode",
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(client.requests.is_empty());
+    assert!(outcome.stderr.is_empty());
+    assert!(
+        outcome
+            .stdout
+            .contains("\"command\":\"alpha-triage summarize\"")
+    );
+    assert!(outcome.stdout.contains("\"issues\":3"));
+    assert!(outcome.stdout.contains("\"correctness\":1"));
+    assert!(outcome.stdout.contains("\"performance\":0"));
+    assert!(outcome.stdout.contains("\"ux\":1"));
+    assert!(outcome.stdout.contains("\"packaging\":0"));
+    assert!(outcome.stdout.contains("\"feature\":1"));
+    assert!(outcome.stdout.contains("\"high_priority\":1"));
+    assert!(outcome.stdout.contains("\"blocks_v1_candidate\":true"));
+}
+
+#[test]
 fn status_human_output_uses_service_status() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

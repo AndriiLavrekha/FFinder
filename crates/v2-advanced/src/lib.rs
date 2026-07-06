@@ -1,5 +1,7 @@
 //! Phase 11 advanced and enterprise model boundaries for FFinder.
 
+use std::collections::VecDeque;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdvancedCapability {
     PropertyIndexing,
@@ -383,4 +385,287 @@ enum ExtractorRequestDecisionState {
 
 fn normalize_extension(extension: &str) -> String {
     extension.trim_start_matches('.').to_ascii_lowercase()
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ExtractionTaskId(u64);
+
+impl ExtractionTaskId {
+    #[must_use]
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExtractionQueueConfig {
+    max_queued: usize,
+    max_in_flight: usize,
+}
+
+impl ExtractionQueueConfig {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self {
+            max_queued: 128,
+            max_in_flight: 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn new(max_queued: usize, max_in_flight: usize) -> Self {
+        Self {
+            max_queued,
+            max_in_flight,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_queued(&self) -> usize {
+        self.max_queued
+    }
+
+    #[must_use]
+    pub const fn max_in_flight(&self) -> usize {
+        self.max_in_flight
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractionQueueDecision {
+    state: ExtractionQueueDecisionState,
+    runtime_started: bool,
+    reasons: Vec<&'static str>,
+}
+
+impl ExtractionQueueDecision {
+    #[must_use]
+    pub fn queued() -> Self {
+        Self {
+            state: ExtractionQueueDecisionState::Queued,
+            runtime_started: false,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn rejected(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: ExtractionQueueDecisionState::Rejected,
+            runtime_started: false,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_queued(&self) -> bool {
+        matches!(self.state, ExtractionQueueDecisionState::Queued)
+    }
+
+    #[must_use]
+    pub const fn is_rejected(&self) -> bool {
+        matches!(self.state, ExtractionQueueDecisionState::Rejected)
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExtractionQueueDecisionState {
+    Queued,
+    Rejected,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractionCancellationDecision {
+    state: ExtractionCancellationDecisionState,
+}
+
+impl ExtractionCancellationDecision {
+    fn queued() -> Self {
+        Self {
+            state: ExtractionCancellationDecisionState::Queued,
+        }
+    }
+
+    fn running() -> Self {
+        Self {
+            state: ExtractionCancellationDecisionState::Running,
+        }
+    }
+
+    fn not_found() -> Self {
+        Self {
+            state: ExtractionCancellationDecisionState::NotFound,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_queued_cancellation(&self) -> bool {
+        matches!(self.state, ExtractionCancellationDecisionState::Queued)
+    }
+
+    #[must_use]
+    pub const fn is_running_cancellation(&self) -> bool {
+        matches!(self.state, ExtractionCancellationDecisionState::Running)
+    }
+
+    #[must_use]
+    pub const fn is_not_found(&self) -> bool {
+        matches!(self.state, ExtractionCancellationDecisionState::NotFound)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ExtractionCancellationDecisionState {
+    Queued,
+    Running,
+    NotFound,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtractionQueue {
+    config: ExtractionQueueConfig,
+    queued: VecDeque<ExtractionTask>,
+    in_flight: Vec<ExtractionTask>,
+    failed: Vec<ExtractionFailedTask>,
+    runtime_started: bool,
+}
+
+impl ExtractionQueue {
+    #[must_use]
+    pub fn new(config: ExtractionQueueConfig) -> Self {
+        Self {
+            config,
+            queued: VecDeque::new(),
+            in_flight: Vec::new(),
+            failed: Vec::new(),
+            runtime_started: false,
+        }
+    }
+
+    #[must_use]
+    pub fn enqueue(
+        &mut self,
+        id: ExtractionTaskId,
+        request: ExtractorRequest,
+    ) -> ExtractionQueueDecision {
+        if self.queued.len() >= self.config.max_queued {
+            return ExtractionQueueDecision::rejected(vec!["queue_full"]);
+        }
+
+        self.queued.push_back(ExtractionTask {
+            id,
+            request,
+            cancellation_requested: false,
+        });
+        ExtractionQueueDecision::queued()
+    }
+
+    #[must_use]
+    pub fn dispatch_next(&mut self) -> Option<ExtractionTaskId> {
+        if self.in_flight.len() >= self.config.max_in_flight {
+            return None;
+        }
+
+        let task = self.queued.pop_front()?;
+        let id = task.id;
+        self.in_flight.push(task);
+        Some(id)
+    }
+
+    pub fn complete(&mut self, id: ExtractionTaskId) {
+        self.remove_in_flight(id);
+    }
+
+    pub fn fail(&mut self, id: ExtractionTaskId, reason: &'static str) {
+        if self.remove_in_flight(id).is_some() {
+            self.failed.push(ExtractionFailedTask {
+                id,
+                reasons: vec![reason],
+            });
+        }
+    }
+
+    #[must_use]
+    pub fn cancel(&mut self, id: ExtractionTaskId) -> ExtractionCancellationDecision {
+        if let Some(index) = self.queued.iter().position(|task| task.id == id) {
+            self.queued.remove(index);
+            return ExtractionCancellationDecision::queued();
+        }
+
+        if let Some(task) = self.in_flight.iter_mut().find(|task| task.id == id) {
+            task.cancellation_requested = true;
+            return ExtractionCancellationDecision::running();
+        }
+
+        ExtractionCancellationDecision::not_found()
+    }
+
+    #[must_use]
+    pub fn contains(&self, id: ExtractionTaskId) -> bool {
+        self.queued.iter().any(|task| task.id == id)
+            || self.in_flight.iter().any(|task| task.id == id)
+    }
+
+    #[must_use]
+    pub fn is_cancellation_requested(&self, id: ExtractionTaskId) -> bool {
+        self.in_flight
+            .iter()
+            .any(|task| task.id == id && task.cancellation_requested)
+    }
+
+    #[must_use]
+    pub fn failed_reasons(&self, id: ExtractionTaskId) -> Option<&[&'static str]> {
+        self.failed
+            .iter()
+            .find(|task| task.id == id)
+            .map(|task| task.reasons.as_slice())
+    }
+
+    #[must_use]
+    pub fn queued_len(&self) -> usize {
+        self.queued.len()
+    }
+
+    #[must_use]
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    fn remove_in_flight(&mut self, id: ExtractionTaskId) -> Option<ExtractionTask> {
+        let index = self.in_flight.iter().position(|task| task.id == id)?;
+        Some(self.in_flight.remove(index))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ExtractionTask {
+    id: ExtractionTaskId,
+    request: ExtractorRequest,
+    cancellation_requested: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ExtractionFailedTask {
+    id: ExtractionTaskId,
+    reasons: Vec<&'static str>,
 }

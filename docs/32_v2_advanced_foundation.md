@@ -14,6 +14,7 @@ Implemented in `crates/v2-advanced`:
 - `CapabilityGateDecision`: blocked or prototype-allowed decisions with stable blocker reasons.
 - `AdvancedIndexSchema`: draft namespaces for property, content, and hash indexes that remain separate from the V1 filename/path namespace.
 - `ExtractorWorkerPolicy`: draft sandboxed extractor policy requiring out-of-process isolation and bounded resources before any content extraction runtime exists.
+- `ExtractionQueue`: draft model for queued extractor work with backpressure, bounded in-flight dispatch, cancellation state, and failure isolation before any worker runtime exists.
 
 ## Current Gate Policy
 
@@ -51,6 +52,20 @@ The policy can evaluate a proposed extraction request and reject it with stable 
 
 Allowed policy decisions still do not start a runtime. They only prove that a later worker-launch boundary has a valid request shape.
 
+## Extraction Queue Model
+
+The Phase 11 draft extraction queue is also model-only:
+
+- default queue capacity: 128 queued requests;
+- default in-flight worker limit: 2;
+- queue-full requests are rejected with `queue_full`;
+- dispatch only moves work from queued to in-flight when capacity is available;
+- queued tasks can be cancelled before dispatch;
+- running tasks can be marked cancellation-requested without affecting other tasks;
+- failed tasks record stable failure reasons and release in-flight capacity.
+
+The queue does not spawn workers, read files, hash content, or schedule OS work. It only models the state transitions needed before a later runtime implementation can be reviewed.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -69,3 +84,4 @@ Focused tests cover:
 - reviewed plus explicitly opted-in content indexing is prototype-allowed but not runtime-enabled by default;
 - property, content, and hash namespaces are separate from the V1 filename/path core.
 - extractor worker policy is out-of-process, bounded by file size/time/memory/archive depth, allowlists text extensions, and rejects unsafe requests without starting runtime work.
+- extraction queue behavior applies backpressure, bounded dispatch, cancellation, and failure isolation without starting runtime work.

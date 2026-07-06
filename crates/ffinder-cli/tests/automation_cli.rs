@@ -552,6 +552,66 @@ fn diagnostics_bundle_writes_minimal_support_files_without_private_data() {
 }
 
 #[test]
+fn diagnostics_bundle_includes_explicit_log_file_with_manifest_entry() {
+    let bundle_dir = temp_cli_path("diagnostics_bundle_includes_explicit_log_file");
+    let log_dir = temp_cli_path("diagnostics_bundle_log_source");
+    let log_path = log_dir.join("diagnostics-service.log");
+    let _ = std::fs::remove_dir_all(&bundle_dir);
+    let _ = std::fs::remove_dir_all(&log_dir);
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(&log_path, "service started\nfolder root stale\n").unwrap();
+    let bundle_arg = bundle_dir.to_string_lossy().to_string();
+    let log_arg = log_path.to_string_lossy().to_string();
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(45)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::fresh("C:\\")],
+            client_sid: "S-1-5-21-cli".to_owned(),
+        })),
+        Ok(IpcResponse::FolderRoots { roots: vec![] }),
+    ]);
+
+    let outcome = run_with_ipc(
+        [
+            "ffinder",
+            "diagnostics",
+            "bundle",
+            &bundle_arg,
+            "--include-log",
+            &log_arg,
+            "--output",
+            "json",
+        ],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Status,
+            IpcRequest::FolderRoots
+        ]
+    );
+    assert!(outcome.stdout.contains("\"files\":3"));
+
+    let manifest = std::fs::read_to_string(bundle_dir.join("FFINDER-DIAGNOSTICS.txt")).unwrap();
+    assert!(manifest.contains("includes_logs\ttrue\n"));
+    assert!(manifest.contains("log_file\tlogs/diagnostics-service.log\n"));
+
+    let copied_log =
+        std::fs::read_to_string(bundle_dir.join("logs").join("diagnostics-service.log")).unwrap();
+    assert_eq!(copied_log, "service started\nfolder root stale\n");
+
+    let _ = std::fs::remove_dir_all(log_dir);
+}
+
+#[test]
 fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),

@@ -34,6 +34,7 @@ const DEFAULT_SEARCH_LIMIT: usize = 50;
 const DEFAULT_PROFILE_HISTORY_LIMIT: usize = 50;
 const DEFAULT_SERVICE_PIPE_SEGMENT: &str = "ffinder-service";
 const DEFAULT_CLI_CANCELLATION_ID: &str = "cli-search-1";
+const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 1024 * 1024;
 
 pub const EXIT_SUCCESS: i32 = 0;
 pub const EXIT_INTERNAL_ERROR: i32 = 1;
@@ -63,6 +64,7 @@ pub enum CliCommand {
     },
     DiagnosticsBundle {
         output_dir: String,
+        include_logs: Vec<String>,
         output: OutputMode,
     },
     AlphaTriageSummarize {
@@ -484,9 +486,35 @@ fn parse_diagnostics_args(args: &[String]) -> Result<CliCommand, CliError> {
         }
         Some("bundle") => {
             let (output_dir, rest) = take_required_arg(&args[1..], diagnostics_usage())?;
-            let output = parse_output_flags(rest, false)?;
+            let mut include_logs = Vec::new();
+            let mut output = OutputMode::Human;
+            let mut index = 0_usize;
+            while index < rest.len() {
+                match rest[index].as_str() {
+                    "--include-log" => {
+                        let value = rest
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(diagnostics_usage()))?;
+                        include_logs.push(value.to_owned());
+                        index += 2;
+                    }
+                    "--output" => {
+                        let value = rest
+                            .get(index + 1)
+                            .ok_or_else(|| CliError::usage(diagnostics_usage()))?;
+                        output = parse_output_mode(value, false)?;
+                        index += 2;
+                    }
+                    "--json" => {
+                        output = OutputMode::Json;
+                        index += 1;
+                    }
+                    _ => return Err(CliError::usage(diagnostics_usage())),
+                }
+            }
             Ok(CliCommand::DiagnosticsBundle {
                 output_dir: output_dir.to_owned(),
+                include_logs,
                 output,
             })
         }
@@ -845,6 +873,7 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
 fn run_diagnostics_bundle<C: CliIpcClient>(
     client: &mut C,
     output_dir: &str,
+    include_logs: &[String],
     output: OutputMode,
 ) -> CliOutcome {
     if let Err(outcome) = negotiate(client, output) {
@@ -856,7 +885,7 @@ fn run_diagnostics_bundle<C: CliIpcClient>(
         Err(outcome) => return outcome,
     };
 
-    match write_diagnostics_bundle(output_dir, &status, &folder_roots) {
+    match write_diagnostics_bundle(output_dir, &status, &folder_roots, include_logs) {
         Ok(files) => CliOutcome {
             exit_code: EXIT_SUCCESS,
             stdout: render_diagnostics_bundle(output_dir, files, output),
@@ -1023,9 +1052,11 @@ where
         Ok(CliCommand::Volumes { output }) => run_volumes(client, output),
         Ok(CliCommand::Folders { output }) => run_folders(client, output),
         Ok(CliCommand::DiagnosticsCollect { output }) => run_diagnostics_collect(client, output),
-        Ok(CliCommand::DiagnosticsBundle { output_dir, output }) => {
-            run_diagnostics_bundle(client, &output_dir, output)
-        }
+        Ok(CliCommand::DiagnosticsBundle {
+            output_dir,
+            include_logs,
+            output,
+        }) => run_diagnostics_bundle(client, &output_dir, &include_logs, output),
         Ok(CliCommand::AlphaTriageSummarize { issues, output }) => {
             run_alpha_triage_summarize(issues, output)
         }
@@ -1697,6 +1728,7 @@ fn write_diagnostics_bundle(
     output_dir: &str,
     status: &StatusResponse,
     roots: &[FolderRootStatus],
+    include_logs: &[String],
 ) -> Result<usize, CliError> {
     let output_dir = Path::new(output_dir);
     fs::create_dir_all(output_dir).map_err(|error| {
@@ -1705,9 +1737,6 @@ fn write_diagnostics_bundle(
 
     let manifest_path = output_dir.join("FFINDER-DIAGNOSTICS.txt");
     let service_state_path = output_dir.join("service-state.json");
-    fs::write(manifest_path, diagnostics_bundle_manifest()).map_err(|error| {
-        CliError::internal(format!("write diagnostics manifest failed: {error}"))
-    })?;
     fs::write(
         service_state_path,
         render_diagnostics_collect(status, roots, OutputMode::Json),
@@ -1716,18 +1745,94 @@ fn write_diagnostics_bundle(
         CliError::internal(format!("write diagnostics service state failed: {error}"))
     })?;
 
-    Ok(2)
+    let copied_logs = copy_diagnostic_logs(output_dir, include_logs)?;
+    fs::write(manifest_path, diagnostics_bundle_manifest(&copied_logs)).map_err(|error| {
+        CliError::internal(format!("write diagnostics manifest failed: {error}"))
+    })?;
+
+    Ok(2 + copied_logs.len())
 }
 
-fn diagnostics_bundle_manifest() -> &'static str {
-    concat!(
+fn copy_diagnostic_logs(
+    output_dir: &Path,
+    include_logs: &[String],
+) -> Result<Vec<String>, CliError> {
+    if include_logs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let logs_dir = output_dir.join("logs");
+    fs::create_dir_all(&logs_dir).map_err(|error| {
+        CliError::internal(format!("create diagnostics logs dir failed: {error}"))
+    })?;
+
+    let mut copied = Vec::new();
+    for log_path in include_logs {
+        let source = Path::new(log_path);
+        let metadata = fs::metadata(source).map_err(|error| {
+            CliError::internal(format!("read diagnostics log metadata failed: {error}"))
+        })?;
+        if !metadata.is_file() {
+            return Err(CliError::internal("diagnostics log path is not a file"));
+        }
+        if metadata.len() > MAX_DIAGNOSTIC_LOG_BYTES {
+            return Err(CliError::internal(format!(
+                "diagnostics log exceeds {MAX_DIAGNOSTIC_LOG_BYTES} byte limit"
+            )));
+        }
+
+        let file_name = diagnostic_log_file_name(source, copied.len());
+        let destination = logs_dir.join(&file_name);
+        fs::copy(source, &destination)
+            .map_err(|error| CliError::internal(format!("copy diagnostics log failed: {error}")))?;
+        copied.push(format!("logs/{file_name}"));
+    }
+
+    Ok(copied)
+}
+
+fn diagnostic_log_file_name(source: &Path, index: usize) -> String {
+    let raw_name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| format!("log-{index}.txt"));
+    let sanitized = raw_name
+        .chars()
+        .map(|ch| match ch {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '.' | '_' | '-' => ch,
+            _ => '_',
+        })
+        .collect::<String>();
+    if sanitized.is_empty() {
+        format!("log-{index}.txt")
+    } else {
+        sanitized
+    }
+}
+
+fn diagnostics_bundle_manifest(log_files: &[String]) -> String {
+    let mut manifest = concat!(
         "FFINDER-DIAGNOSTICS\t1\n",
         "includes_search_results\tfalse\n",
-        "includes_logs\tfalse\n",
+    )
+    .to_owned();
+    manifest.push_str(&format!(
+        "includes_logs\t{}\n",
+        if log_files.is_empty() {
+            "false"
+        } else {
+            "true"
+        }
+    ));
+    manifest.push_str(concat!(
         "includes_profile\tfalse\n",
         "telemetry\tnone\n",
         "service_state\tservice-state.json\n",
-    )
+    ));
+    for log_file in log_files {
+        manifest.push_str(&format!("log_file\t{log_file}\n"));
+    }
+    manifest
 }
 
 fn render_profile_mutation(command: &str, profile: &UserProfile, output: OutputMode) -> String {

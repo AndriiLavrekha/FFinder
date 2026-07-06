@@ -14,7 +14,7 @@ Implemented in `crates/user-profile`:
 - bookmarks;
 - versioned file-list export/import rows.
 
-This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, a read-only service diagnostics CLI snapshot, a minimal diagnostics support bundle, and a local alpha triage classifier. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
+This is a local data-format and state-model boundary with scriptable CLI file utilities, explicit GUI profile-file controls, a read-only service diagnostics CLI snapshot, an explicit diagnostics support bundle, and a local alpha triage classifier. It does not bypass the service, query the index directly, install shell hooks, or add content indexing.
 
 ## Privacy Model
 
@@ -46,7 +46,7 @@ Minimal diagnostics bundles include `FFINDER-DIAGNOSTICS.txt`, which begins with
 FFINDER-DIAGNOSTICS	1
 ```
 
-The current bundle writes only a manifest and `service-state.json`. The manifest records that search results, logs, local profile data, and telemetry are not included.
+The current bundle writes a manifest and `service-state.json`; optional logs are included only through explicit `--include-log <file>` arguments, capped at 1 MiB per log. The manifest records that search results, local profile data, and telemetry are not included.
 
 Alpha issue triage is a local summary boundary only. The CLI accepts explicit issue rows and reports category counts plus a V1 blocker decision. It does not fetch remote issue trackers, persist issue data, or create regression tests automatically.
 
@@ -59,7 +59,7 @@ ReFS capability hardening classifies NTFS and ReFS USN-capable volumes separatel
 - Automatic GUI profile persistence is not enabled yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- Live ReFS enumeration/smoke verification, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
+- Live ReFS enumeration/smoke verification, advanced sort fields, automatic log discovery, remote issue ingestion, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -74,7 +74,7 @@ Focused tests cover:
 - CLI profile default-path reports the local app-data policy without reading or writing profile data.
 - GUI profile controls load and save explicit local profile files without sending IPC requests.
 - CLI diagnostics collection combines service status and folder-root state over existing IPC requests.
-- CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.
+- CLI diagnostics bundle writes a manifest plus service-state snapshot, with optional explicit log copies, without search results, profile data, or telemetry.
 - Alpha triage classifies local issue rows into Phase 10 categories, counts high-priority issues, and reports V1 blocker status without sending IPC requests.
 - Query-engine parser/evaluator tests cover bounded regex parsing, invalid pattern rejection, metadata matching, cancellation, and deterministic operation-count budgets.
 - WinFS tests cover NTFS/ReFS USN file identity classification and reject ReFS volumes that do not report USN journal support.

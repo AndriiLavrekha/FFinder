@@ -65,7 +65,13 @@ To write a minimal support bundle:
 .\bin\ffinder.exe diagnostics bundle .\ffinder-support-bundle --output json
 ```
 
-The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. It does not repair indexes, include search results, include logs, read local profile files, or enable telemetry.
+The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. Add explicit logs only when you choose the file:
+
+```powershell
+.\bin\ffinder.exe diagnostics bundle .\ffinder-support-bundle --include-log .\ffinder-service.log --output json
+```
+
+Each included log must be a regular file no larger than 1 MiB. The command does not repair indexes, include search results, discover logs automatically, read local profile files, or enable telemetry.
 
 ## Local Profile Data
 

@@ -15,7 +15,7 @@ ffinder folders [--output human|json|csv]
 ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
-ffinder diagnostics bundle <output-dir> [--output human|json|csv]
+ffinder diagnostics bundle <output-dir> [--include-log <log-file>]... [--output human|json|csv]
 ffinder alpha-triage summarize --issue <id> <category> <severity> <title> [--issue ...] [--output human|json|csv]
 ffinder profile default-path [--local-app-data <dir>] [--output human|json|csv]
 ffinder profile show <profile-file> [--output human|json|csv]
@@ -58,7 +58,7 @@ ffinder search "name:report" --output json
 ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
-ffinder diagnostics bundle .\ffinder-support-bundle --output json
+ffinder diagnostics bundle .\ffinder-support-bundle --include-log .\ffinder-service.log --output json
 ffinder alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --output json
 ffinder profile default-path --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
@@ -99,12 +99,14 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `diagnostics collect` is a read-only service-backed command. It negotiates the IPC protocol once, requests service status, requests folder-root state, and returns a combined service-health report. It is intended for support scripts that need volume freshness, dirty reasons, stale/offline folder roots, generation, and client SID in one stable output.
 
-`diagnostics bundle <output-dir>` writes a minimal local support bundle with:
+`diagnostics bundle <output-dir>` writes a local support bundle with:
 
 - `FFINDER-DIAGNOSTICS.txt`: project-owned manifest identifying the bundle format and privacy boundary.
 - `service-state.json`: the same JSON snapshot produced by `diagnostics collect`.
 
-The diagnostics commands do not repair indexes, start scans, rebuild roots, read local profile files, include search results, include logs, or enable telemetry.
+Use `--include-log <log-file>` to include explicit caller-provided logs under `logs/`. Each included log must be a regular file no larger than 1 MiB. Log file names are sanitized before copying into the bundle.
+
+The diagnostics commands do not repair indexes, start scans, rebuild roots, read local profile files, include search results, discover logs automatically, or enable telemetry.
 
 ## Local Profile And File Lists
 
@@ -124,7 +126,7 @@ The summary reports category counts, high-priority issue count, and `blocks_v1_c
 
 - Real indexing service installation is not part of Phase 06.
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
-- `diagnostics bundle` is intentionally minimal: manifest plus service-state snapshot, without logs or captured search results.
+- `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.
 - `regex:` applies to filename/path metadata only and currently has deterministic operation-count gates, not wall-clock latency or memory budgets.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.

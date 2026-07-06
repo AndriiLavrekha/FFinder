@@ -18,6 +18,7 @@ Implemented in `crates/v2-advanced`:
 - `HashQueue`: draft duplicate-detection hashing queue model with file-size limits, queued-byte budget, dispatch throttling, cancellation state, failure isolation, and duplicate grouping from completed digests before any hashing runtime exists.
 - `LocalApiPolicy`: draft local HTTP API policy model requiring loopback-only binding, authentication, request-size limits, and rate limits before any server runtime exists.
 - `PluginPolicy`: draft plugin SDK policy model that keeps plugins disabled by default and requires signed, reviewed, compatible, read-only manifests before prototype allowance.
+- `AclPolicy`: draft ACL-aware authorization model over caller-supplied ACL snapshots, with fail-closed behavior and no OS ACL lookup.
 
 ## Current Gate Policy
 
@@ -115,6 +116,19 @@ The Phase 11 draft plugin policy is also disabled-runtime:
 
 Allowed plugin policy decisions do not load plugin code. They only show that a manifest would pass the first policy gate for a later loader design.
 
+## ACL-Aware Prototype Policy
+
+The Phase 11 draft ACL model is a prototype policy only:
+
+- it does not claim ACL correctness;
+- it does not query OS ACLs;
+- it fails closed when ACL state is missing;
+- it denies explicitly denied identities with `identity_explicitly_denied`;
+- it denies unknown identities with `identity_not_allowed`;
+- it allows an identity only when the caller-supplied snapshot explicitly allows that identity.
+
+The model exists to define fail-closed behavior and test shape. A later ACL-aware runtime must still provide real Windows identity/permission data, security review, and multi-identity integration tests before any user-facing correctness claim.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -123,6 +137,7 @@ Allowed plugin policy decisions do not load plugin code. They only show that a m
 - No local HTTP server or remote API is exposed.
 - No plugin code is loaded.
 - No ACL-aware filtering correctness is claimed.
+- No OS ACLs are read or evaluated.
 
 ## Verification
 
@@ -137,3 +152,4 @@ Focused tests cover:
 - duplicate hashing queue behavior applies file/queue byte budgets, dispatch throttling, cancellation, failure isolation, and duplicate grouping without reading files or hashing content.
 - local API policy behavior requires loopback-only binding, authentication, request-size limits, and rate limits without starting a server.
 - plugin policy behavior rejects disabled, unsigned, unreviewed, unsupported-version, or disallowed-capability manifests without loading code.
+- ACL prototype policy allows only explicitly allowed identities, denies explicit denials, and fails closed for missing ACL state or unknown identities without reading OS ACLs.

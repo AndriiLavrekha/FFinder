@@ -1438,3 +1438,187 @@ enum PluginPolicyDecisionState {
     Allowed,
     Rejected,
 }
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AclIdentity {
+    stable_id: String,
+}
+
+impl AclIdentity {
+    #[must_use]
+    pub fn new(stable_id: impl Into<String>) -> Self {
+        Self {
+            stable_id: stable_id.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn stable_id(&self) -> &str {
+        &self.stable_id
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AclSnapshot {
+    logical_path: String,
+    state: AclSnapshotState,
+    allowed: Vec<AclIdentity>,
+    denied: Vec<AclIdentity>,
+}
+
+impl AclSnapshot {
+    #[must_use]
+    pub fn new(logical_path: impl Into<String>) -> Self {
+        Self {
+            logical_path: logical_path.into(),
+            state: AclSnapshotState::Present,
+            allowed: Vec::new(),
+            denied: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn missing(logical_path: impl Into<String>) -> Self {
+        Self {
+            logical_path: logical_path.into(),
+            state: AclSnapshotState::Missing,
+            allowed: Vec::new(),
+            denied: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn allow(mut self, identity: AclIdentity) -> Self {
+        self.allowed.push(identity);
+        self
+    }
+
+    #[must_use]
+    pub fn deny(mut self, identity: AclIdentity) -> Self {
+        self.denied.push(identity);
+        self
+    }
+
+    #[must_use]
+    pub fn logical_path(&self) -> &str {
+        &self.logical_path
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AclSnapshotState {
+    Present,
+    Missing,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AclAuthorizationRequest {
+    identity: AclIdentity,
+    snapshot: AclSnapshot,
+}
+
+impl AclAuthorizationRequest {
+    #[must_use]
+    pub const fn new(identity: AclIdentity, snapshot: AclSnapshot) -> Self {
+        Self { identity, snapshot }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AclPolicy {
+    prototype_only: bool,
+    fail_closed: bool,
+    claims_acl_correctness: bool,
+    runtime_checked_os_acl: bool,
+}
+
+impl AclPolicy {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self {
+            prototype_only: true,
+            fail_closed: true,
+            claims_acl_correctness: false,
+            runtime_checked_os_acl: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn prototype_only(&self) -> bool {
+        self.prototype_only
+    }
+
+    #[must_use]
+    pub const fn fail_closed(&self) -> bool {
+        self.fail_closed
+    }
+
+    #[must_use]
+    pub const fn claims_acl_correctness(&self) -> bool {
+        self.claims_acl_correctness
+    }
+
+    #[must_use]
+    pub const fn runtime_checked_os_acl(&self) -> bool {
+        self.runtime_checked_os_acl
+    }
+
+    #[must_use]
+    pub fn evaluate(&self, request: &AclAuthorizationRequest) -> AclAuthorizationDecision {
+        if matches!(request.snapshot.state, AclSnapshotState::Missing) {
+            return AclAuthorizationDecision::denied(vec!["acl_state_missing"]);
+        }
+        if request.snapshot.denied.contains(&request.identity) {
+            return AclAuthorizationDecision::denied(vec!["identity_explicitly_denied"]);
+        }
+        if request.snapshot.allowed.contains(&request.identity) {
+            return AclAuthorizationDecision::allowed();
+        }
+        AclAuthorizationDecision::denied(vec!["identity_not_allowed"])
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AclAuthorizationDecision {
+    state: AclAuthorizationDecisionState,
+    reasons: Vec<&'static str>,
+}
+
+impl AclAuthorizationDecision {
+    #[must_use]
+    pub fn allowed() -> Self {
+        Self {
+            state: AclAuthorizationDecisionState::Allowed,
+            reasons: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn denied(reasons: Vec<&'static str>) -> Self {
+        Self {
+            state: AclAuthorizationDecisionState::Denied,
+            reasons,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_allowed(&self) -> bool {
+        matches!(self.state, AclAuthorizationDecisionState::Allowed)
+    }
+
+    #[must_use]
+    pub const fn is_denied(&self) -> bool {
+        matches!(self.state, AclAuthorizationDecisionState::Denied)
+    }
+
+    #[must_use]
+    pub fn reasons(&self) -> &[&'static str] {
+        &self.reasons
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AclAuthorizationDecisionState {
+    Allowed,
+    Denied,
+}

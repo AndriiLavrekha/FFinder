@@ -1,6 +1,6 @@
 # Phase 11: V2 Advanced and Enterprise
 
-Status: in progress; V2 capability/threat-model/opt-in foundation, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, and plugin SDK policy model are implemented.
+Status: in progress; V2 capability/threat-model/opt-in foundation, sandboxed extractor worker policy model, extraction queue model, duplicate hashing queue model, local API policy model, plugin SDK policy model, and ACL-aware prototype policy model are implemented.
 
 ## Purpose
 
@@ -38,7 +38,7 @@ Design and prototype property indexing, content indexing, sandboxed workers, dup
 - ACL-aware query mode design and prototype.
 - Migration and opt-in strategy for advanced indexes.
 
-Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, model-only local API policy for loopback/auth/request/rate limits, and model-only plugin SDK policy for signed/reviewed/read-only manifests. It does not enable runtime content extraction, remote APIs, plugin loading, runtime duplicate hashing, HTTP servers, or ACL-aware filtering.
+Current implementation: `crates/v2-advanced` provides a tested capability gate, draft advanced-index namespace model, conservative extractor worker policy model, model-only extraction queue with backpressure/cancellation/failure isolation, model-only duplicate hashing queue with byte budgets/throttling/duplicate grouping, model-only local API policy for loopback/auth/request/rate limits, model-only plugin SDK policy for signed/reviewed/read-only manifests, and fail-closed ACL prototype policy over caller-supplied snapshots. It does not enable runtime content extraction, remote APIs, plugin loading, runtime duplicate hashing, HTTP servers, OS ACL evaluation, or ACL-aware filtering correctness claims.
 
 ## Implementation Tasks
 
@@ -50,7 +50,7 @@ Current implementation: `crates/v2-advanced` provides a tested capability gate, 
 - Design local HTTP API authentication, authorization, and request limits. Current implementation models loopback-only binding, required authentication, request-size limits, and per-minute rate limits without starting a server.
 - Prototype remote search only after authentication and transport risks are documented.
 - Draft plugin SDK capabilities, versioning, and review rules. Current implementation models disabled-by-default plugins, SDK version compatibility, signature/review requirements, and a read-only capability allowlist without loading plugin code.
-- Prototype ACL-aware filtering with tests that represent multiple local identities.
+- Prototype ACL-aware filtering with tests that represent multiple local identities. Current implementation models fail-closed authorization over caller-supplied ACL snapshots only; it does not query Windows ACLs or claim correctness.
 - Define migration and rebuild behavior for optional advanced indexes.
 
 ## Security and Clean-Room Requirements

@@ -1622,3 +1622,156 @@ enum AclAuthorizationDecisionState {
     Allowed,
     Denied,
 }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AdvancedIndexSchemaVersion(u32);
+
+impl AdvancedIndexSchemaVersion {
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdvancedIndexMigrationPlanner {
+    steps: Vec<AdvancedIndexMigrationStep>,
+}
+
+impl AdvancedIndexMigrationPlanner {
+    #[must_use]
+    pub const fn phase11_default() -> Self {
+        Self { steps: Vec::new() }
+    }
+
+    #[must_use]
+    pub fn with_step(
+        mut self,
+        from: AdvancedIndexSchemaVersion,
+        to: AdvancedIndexSchemaVersion,
+    ) -> Self {
+        self.steps.push(AdvancedIndexMigrationStep { from, to });
+        self
+    }
+
+    #[must_use]
+    pub fn plan(
+        &self,
+        current: AdvancedIndexSchemaVersion,
+        target: AdvancedIndexSchemaVersion,
+        advanced_opt_in_changed: bool,
+    ) -> AdvancedIndexMigrationPlan {
+        if advanced_opt_in_changed {
+            return AdvancedIndexMigrationPlan::rebuild_required("advanced_opt_in_changed");
+        }
+        if current == target {
+            return AdvancedIndexMigrationPlan::use_existing();
+        }
+        if current > target {
+            return AdvancedIndexMigrationPlan::rebuild_required("downgrade_not_supported");
+        }
+
+        let mut next = current;
+        let mut planned = Vec::new();
+        while next < target {
+            let Some(step) = self.steps.iter().find(|step| step.from == next) else {
+                return AdvancedIndexMigrationPlan::rebuild_required("migration_step_missing");
+            };
+            if step.to <= step.from || step.to > target {
+                return AdvancedIndexMigrationPlan::rebuild_required("migration_step_invalid");
+            }
+            next = step.to;
+            planned.push(next);
+        }
+
+        AdvancedIndexMigrationPlan::migrate(planned)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AdvancedIndexMigrationStep {
+    from: AdvancedIndexSchemaVersion,
+    to: AdvancedIndexSchemaVersion,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdvancedIndexMigrationPlan {
+    state: AdvancedIndexMigrationPlanState,
+    runtime_started: bool,
+    target_versions: Vec<AdvancedIndexSchemaVersion>,
+    reason: Option<&'static str>,
+}
+
+impl AdvancedIndexMigrationPlan {
+    #[must_use]
+    pub fn use_existing() -> Self {
+        Self {
+            state: AdvancedIndexMigrationPlanState::UseExisting,
+            runtime_started: false,
+            target_versions: Vec::new(),
+            reason: None,
+        }
+    }
+
+    #[must_use]
+    pub fn migrate(target_versions: Vec<AdvancedIndexSchemaVersion>) -> Self {
+        Self {
+            state: AdvancedIndexMigrationPlanState::Migrate,
+            runtime_started: false,
+            target_versions,
+            reason: None,
+        }
+    }
+
+    #[must_use]
+    pub fn rebuild_required(reason: &'static str) -> Self {
+        Self {
+            state: AdvancedIndexMigrationPlanState::RebuildRequired,
+            runtime_started: false,
+            target_versions: Vec::new(),
+            reason: Some(reason),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_use_existing(&self) -> bool {
+        matches!(self.state, AdvancedIndexMigrationPlanState::UseExisting)
+    }
+
+    #[must_use]
+    pub const fn is_migrate(&self) -> bool {
+        matches!(self.state, AdvancedIndexMigrationPlanState::Migrate)
+    }
+
+    #[must_use]
+    pub const fn is_rebuild_required(&self) -> bool {
+        matches!(self.state, AdvancedIndexMigrationPlanState::RebuildRequired)
+    }
+
+    #[must_use]
+    pub const fn runtime_started(&self) -> bool {
+        self.runtime_started
+    }
+
+    #[must_use]
+    pub fn target_versions(&self) -> &[AdvancedIndexSchemaVersion] {
+        &self.target_versions
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> Option<&'static str> {
+        self.reason
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdvancedIndexMigrationPlanState {
+    UseExisting,
+    Migrate,
+    RebuildRequired,
+}

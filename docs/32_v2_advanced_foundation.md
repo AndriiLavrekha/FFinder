@@ -19,6 +19,7 @@ Implemented in `crates/v2-advanced`:
 - `LocalApiPolicy`: draft local HTTP API policy model requiring loopback-only binding, authentication, request-size limits, and rate limits before any server runtime exists.
 - `PluginPolicy`: draft plugin SDK policy model that keeps plugins disabled by default and requires signed, reviewed, compatible, read-only manifests before prototype allowance.
 - `AclPolicy`: draft ACL-aware authorization model over caller-supplied ACL snapshots, with fail-closed behavior and no OS ACL lookup.
+- `AdvancedIndexMigrationPlanner`: draft optional advanced-index schema migration/rebuild planner that chooses existing, known contiguous migration steps, or fail-safe rebuild without running migrations.
 
 ## Current Gate Policy
 
@@ -129,6 +130,18 @@ The Phase 11 draft ACL model is a prototype policy only:
 
 The model exists to define fail-closed behavior and test shape. A later ACL-aware runtime must still provide real Windows identity/permission data, security review, and multi-identity integration tests before any user-facing correctness claim.
 
+## Advanced Index Migration Planning
+
+The Phase 11 draft migration planner is a decision model only:
+
+- matching current/target schema versions use the existing advanced index;
+- known contiguous migration steps produce a migration plan;
+- missing migration steps require rebuild with `migration_step_missing`;
+- advanced opt-in changes require rebuild with `advanced_opt_in_changed`;
+- downgrades and invalid steps fail to rebuild-only decisions.
+
+The planner does not read indexes, write indexes, execute migrations, or publish rebuilt generations.
+
 ## Current Limits
 
 - No extractor process is started.
@@ -138,6 +151,7 @@ The model exists to define fail-closed behavior and test shape. A later ACL-awar
 - No plugin code is loaded.
 - No ACL-aware filtering correctness is claimed.
 - No OS ACLs are read or evaluated.
+- No advanced-index migration or rebuild runtime is executed.
 
 ## Verification
 
@@ -153,3 +167,4 @@ Focused tests cover:
 - local API policy behavior requires loopback-only binding, authentication, request-size limits, and rate limits without starting a server.
 - plugin policy behavior rejects disabled, unsigned, unreviewed, unsupported-version, or disallowed-capability manifests without loading code.
 - ACL prototype policy allows only explicitly allowed identities, denies explicit denials, and fails closed for missing ACL state or unknown identities without reading OS ACLs.
+- advanced-index migration planning chooses existing, migrate, or rebuild decisions without executing migration/rebuild work.

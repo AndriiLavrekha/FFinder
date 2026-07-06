@@ -96,3 +96,7 @@ Model the extractor worker boundary before any runtime launch. The Phase 11 defa
 ## 2026-07-06: Phase 11 Extraction Queue Model
 
 Model extractor queue behavior as pure state before adding a runtime. The queue supports bounded queued capacity, bounded in-flight dispatch, `queue_full` backpressure, queued cancellation, running cancellation requests, isolated failure recording, and capacity release after completion/failure. It does not spawn workers, read content, hash files, or schedule OS work.
+
+## 2026-07-06: Phase 11 Duplicate Hashing Queue Model
+
+Model duplicate hashing as pure queue and digest-group state before adding runtime hashing. The queue rejects oversized candidates, enforces queued-byte budgets, throttles dispatch by explicit byte budget and in-flight limits, supports queued/running cancellation, isolates failures, and groups duplicate candidates only from caller-supplied completed digests. It does not open files, read bytes, compute digests, or schedule background work.

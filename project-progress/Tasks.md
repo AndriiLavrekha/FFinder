@@ -494,3 +494,8 @@ updated: 2026-07-06
   - [x] Update Phase 11 and security docs for the queue boundary and deferred runtime work.
   - [x] Verify focused queue tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 extraction queue checkpoint as `4e2265d`.
+  - [x] Add failing duplicate hashing queue tests for file-size limits, queued-byte budgets, dispatch throttling, cancellation, failure isolation, and duplicate grouping.
+  - [x] Implement the model-only duplicate hashing queue without reading files, hashing content, or scheduling runtime work.
+  - [x] Update Phase 11 and security docs for the hashing queue boundary and deferred runtime work.
+  - [x] Verify focused hashing queue tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 duplicate hashing queue checkpoint as `76d467d`.

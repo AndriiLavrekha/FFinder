@@ -84,3 +84,7 @@ Implement repair support first as `ffinder diagnostics repair-plan`, a read-only
 ## 2026-07-06: Phase 10 Deterministic V1 Regression Gate
 
 Close the local Phase 10 regression-suite scope with `crates/v1-regression` and `ffinder v1-regression check`. The gate combines deterministic query and regex operation-count budgets with profile/file-list format roundtrips. Wall-clock latency, memory baselines, live filesystem/ReFS smoke, shell integration, mutating repair workflows, and MSI install/upgrade/uninstall polish remain explicit deferrals rather than hidden acceptance claims.
+
+## 2026-07-06: Phase 11 Advanced Capability Gate Foundation
+
+Start Phase 11 with a project-owned capability gate model in `crates/v2-advanced`, not runtime advanced indexing. Every advanced capability is default-disabled, requires explicit opt-in, requires security review, and starts with missing threat-model status. Property, content, and hash namespaces are modeled separately from the V1 filename/path core before any extractor, HTTP API, plugin, duplicate hashing, or ACL-aware runtime work is enabled.

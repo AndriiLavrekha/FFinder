@@ -477,3 +477,10 @@ updated: 2026-07-03
   - [x] Verify focused V1 regression tests, full CLI automation, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push Phase 10 deterministic V1 regression gate checkpoint as `762894f`.
   - [x] Close Phase 10 with documented deferrals for live ReFS smoke, shell integration/security review, measured hardware latency/memory baselines, real alpha issue-specific regression follow-up, mutating repair workflows, and MSI polish.
+- [ ] Start Phase 11 V2 advanced and enterprise.
+  - [x] Read `docs/implementation-phases/11-v2-advanced-and-enterprise.md`, security guidance, testing strategy, backlog, and current progress state.
+  - [x] Add failing tests for V2 capability gates, threat-model status, and explicit opt-in policy.
+  - [x] Implement a project-owned Phase 11 model boundary without enabling content indexing, remote API, plugins, or ACL-aware runtime behavior.
+  - [x] Update Phase 11 docs and progress notes for the foundation boundary and deferred runtime work.
+  - [x] Verify focused Phase 11 tests, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
+  - [x] Commit and push the Phase 11 foundation checkpoint as `2dc03dc`.

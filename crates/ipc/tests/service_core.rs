@@ -1,4 +1,5 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_folder_index::FolderRootConfigStore;
 use ffinder_ipc::{
     CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, IpcErrorCode, IpcRequest,
     IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore, ServiceHealth,
@@ -6,6 +7,15 @@ use ffinder_ipc::{
 };
 use ffinder_query_engine::SearchDocument;
 use ffinder_query_engine::SearchResultRow;
+
+fn temp_ipc_path(name: &str) -> std::path::PathBuf {
+    let unique = format!(
+        "ffinder-ipc-{}-{}",
+        std::process::id(),
+        name.replace([' ', ':', '\\', '/'], "_")
+    );
+    std::env::temp_dir().join(unique)
+}
 
 #[test]
 fn service_core_reports_status_with_identity_and_generation() {
@@ -170,6 +180,78 @@ fn service_core_adds_and_removes_folder_roots_in_memory_without_scanning() {
         },
     );
     assert_eq!(missing.error_code(), Some(IpcErrorCode::NotFound));
+}
+
+#[test]
+fn service_core_persists_folder_root_mutations_to_config_file_without_scanning() {
+    let config_path = temp_ipc_path("service_core_persists_folder_root_mutations.config");
+    let _ = std::fs::remove_file(&config_path);
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(15), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::local_user("S-1-5-21-test");
+
+    assert_eq!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootAdd {
+                id: "docs-root".to_owned(),
+                path: "D:/shared/docs".to_owned(),
+            },
+        ),
+        IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required",
+            ),
+        }
+    );
+
+    let stored = FolderRootConfigStore::from_text(&std::fs::read_to_string(&config_path).unwrap())
+        .expect("persisted config decodes");
+    assert_eq!(stored.roots().len(), 1);
+    assert_eq!(stored.roots()[0].id().as_str(), "docs-root");
+    assert_eq!(
+        stored.roots()[0].root_path(),
+        std::path::PathBuf::from("D:/shared/docs")
+    );
+
+    let reloaded = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(16), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config reloads");
+    assert_eq!(
+        reloaded.handle_request(identity.clone(), IpcRequest::FolderRoots),
+        IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "docs-root",
+                "D:/shared/docs",
+                "configured; scan required",
+            )],
+        }
+    );
+
+    assert_eq!(
+        reloaded.handle_request(
+            identity,
+            IpcRequest::FolderRootRemove {
+                id: "docs-root".to_owned(),
+            },
+        ),
+        IpcResponse::FolderRootRemoved {
+            id: "docs-root".to_owned(),
+        }
+    );
+    let stored = FolderRootConfigStore::from_text(&std::fs::read_to_string(&config_path).unwrap())
+        .expect("persisted config decodes");
+    assert!(stored.roots().is_empty());
+    let _ = std::fs::remove_file(config_path);
 }
 
 #[test]

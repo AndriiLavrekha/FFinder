@@ -1,6 +1,6 @@
 # Phase 08: Folder Indexing Fallback
 
-Status: foundation checkpoint in progress; folder-root config store and IPC mutation contracts added
+Status: foundation checkpoint in progress; folder-root config store and persisted IPC mutation contracts added
 
 ## Purpose
 
@@ -35,7 +35,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - [ ] Periodic reconciliation.
 - [x] Include and exclude rules.
 - [x] Offline and stale states.
-- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots and supports service-backed add/remove IPC mutations in memory; durable config-store integration and rebuild/rescan execution remain deferred.
+- [ ] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots and supports service-backed add/remove IPC mutations with an optional file-backed config path; rebuild/rescan execution remains deferred.
 - [x] GUI settings and status for folder roots.
 - [x] Source-aware search rows for folder-root identity.
 
@@ -49,7 +49,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - Add periodic reconciliation for missed events.
 - Detect offline roots and mark state visible to clients.
 - Mark stale roots when watcher guarantees are insufficient.
-- Add CLI controls for root management and rebuild. Current implementation covers list/add/remove over negotiated IPC without scanning or persistence.
+- Add CLI controls for root management and rebuild. Current implementation covers list/add/remove over negotiated IPC with file-backed service-core config support, without scan/rebuild execution.
 - Add GUI settings for root management and status.
 - Ensure search results can identify their source volume or folder root.
 

@@ -683,6 +683,7 @@ name = "ffinder-ipc"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "ffinder-folder-index",
  "ffinder-query-engine",
 ]
 

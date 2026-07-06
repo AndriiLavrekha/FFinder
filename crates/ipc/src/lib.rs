@@ -4,6 +4,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 #[cfg(windows)]
 use std::ffi::c_void;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::null_mut;
 #[cfg(windows)]
@@ -12,6 +15,9 @@ use std::thread;
 use std::time::Duration;
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_folder_index::{
+    FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
+};
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
     SearchResultSource, evaluate_query, parse_query,
@@ -496,6 +502,12 @@ pub struct ServiceCore {
     query_engine: Option<QueryEngine>,
     cancellation_ids: RefCell<BTreeSet<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
+    folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
+}
+
+struct ServiceFolderRootConfig {
+    path: PathBuf,
+    store: FolderRootConfigStore,
 }
 
 impl ServiceCore {
@@ -515,7 +527,32 @@ impl ServiceCore {
             limits,
             query_engine,
             cancellation_ids: RefCell::new(BTreeSet::new()),
+            folder_root_config: None,
         }
+    }
+
+    pub fn with_folder_root_config_file(
+        state: ServiceState,
+        limits: ServiceLimits,
+        config_path: impl Into<PathBuf>,
+    ) -> Result<Self, IpcError> {
+        let config_path = config_path.into();
+        let store = read_folder_root_config_file(&config_path)?;
+        let folder_roots = folder_root_statuses_from_config_store(&store);
+        let query_engine = state
+            .generation
+            .map(|generation| QueryEngine::build(generation, state.documents.clone()));
+        Ok(Self {
+            state,
+            limits,
+            query_engine,
+            cancellation_ids: RefCell::new(BTreeSet::new()),
+            folder_roots: RefCell::new(folder_roots),
+            folder_root_config: Some(RefCell::new(ServiceFolderRootConfig {
+                path: config_path,
+                store,
+            })),
+        })
     }
 
     pub fn handle_request(&self, identity: ClientIdentity, request: IpcRequest) -> IpcResponse {
@@ -627,6 +664,10 @@ impl ServiceCore {
     }
 
     fn handle_folder_root_add(&self, id: String, path: String) -> IpcResponse {
+        if let Some(config) = &self.folder_root_config {
+            return self.handle_persisted_folder_root_add(config, id, path);
+        }
+
         let mut folder_roots = self.folder_roots.borrow_mut();
         if folder_roots.iter().any(|root| root.id == id) {
             return IpcResponse::Error {
@@ -641,6 +682,10 @@ impl ServiceCore {
     }
 
     fn handle_folder_root_remove(&self, id: String) -> IpcResponse {
+        if let Some(config) = &self.folder_root_config {
+            return self.handle_persisted_folder_root_remove(config, id);
+        }
+
         let mut folder_roots = self.folder_roots.borrow_mut();
         let Some(index) = folder_roots.iter().position(|root| root.id == id) else {
             return IpcResponse::Error {
@@ -652,6 +697,119 @@ impl ServiceCore {
         folder_roots.remove(index);
         IpcResponse::FolderRootRemoved { id }
     }
+
+    fn handle_persisted_folder_root_add(
+        &self,
+        config: &RefCell<ServiceFolderRootConfig>,
+        id: String,
+        path: String,
+    ) -> IpcResponse {
+        let root_id = match FolderRootId::new(id.clone()) {
+            Ok(root_id) => root_id,
+            Err(_) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::InvalidQuery,
+                    message: "invalid folder root id".to_owned(),
+                };
+            }
+        };
+        let root = FolderRootConfig::new(root_id, PathBuf::from(path.clone()));
+        let mut config = config.borrow_mut();
+        match config.store.add(root) {
+            Ok(()) => {}
+            Err(FolderConfigStoreError::DuplicateRootId) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::AlreadyExists,
+                    message: "folder root id already exists".to_owned(),
+                };
+            }
+            Err(error) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::InvalidQuery,
+                    message: format!("invalid folder root config: {error}"),
+                };
+            }
+        }
+
+        if let Err(error) = write_folder_root_config_file(&config.path, &config.store) {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: format!("folder root config write failed: {error}"),
+            };
+        }
+
+        let root = FolderRootStatus::stale(id, path, "configured; scan required");
+        self.folder_roots.borrow_mut().push(root.clone());
+        IpcResponse::FolderRootChanged { root }
+    }
+
+    fn handle_persisted_folder_root_remove(
+        &self,
+        config: &RefCell<ServiceFolderRootConfig>,
+        id: String,
+    ) -> IpcResponse {
+        let root_id = match FolderRootId::new(id.clone()) {
+            Ok(root_id) => root_id,
+            Err(_) => {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::InvalidQuery,
+                    message: "invalid folder root id".to_owned(),
+                };
+            }
+        };
+        let mut config = config.borrow_mut();
+        if !config.store.remove(&root_id) {
+            return IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "folder root id was not found".to_owned(),
+            };
+        }
+        if let Err(error) = write_folder_root_config_file(&config.path, &config.store) {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: format!("folder root config write failed: {error}"),
+            };
+        }
+        self.folder_roots.borrow_mut().retain(|root| root.id != id);
+        IpcResponse::FolderRootRemoved { id }
+    }
+}
+
+fn read_folder_root_config_file(path: &Path) -> Result<FolderRootConfigStore, IpcError> {
+    match fs::read_to_string(path) {
+        Ok(text) => FolderRootConfigStore::from_text(&text).map_err(|error| {
+            IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                format!("folder root config parse failed: {error}"),
+            )
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FolderRootConfigStore::new()),
+        Err(error) => Err(IpcError::new(
+            IpcErrorCode::PermissionDenied,
+            format!("folder root config read failed: {error}"),
+        )),
+    }
+}
+
+fn write_folder_root_config_file(path: &Path, store: &FolderRootConfigStore) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, store.to_text())
+}
+
+fn folder_root_statuses_from_config_store(store: &FolderRootConfigStore) -> Vec<FolderRootStatus> {
+    store
+        .roots()
+        .iter()
+        .map(|root| {
+            FolderRootStatus::stale(
+                root.id().as_str(),
+                root.root_path().to_string_lossy(),
+                "configured; scan required",
+            )
+        })
+        .collect()
 }
 
 fn error_response(error: IpcError) -> IpcResponse {

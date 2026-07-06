@@ -16,7 +16,7 @@ Implemented in the first Phase 08 checkpoint:
 - scanned entries converted into `SearchDocument` rows tagged with a folder-root source;
 - source-aware search result rows through query, IPC, CLI JSON/CSV, and GUI result state;
 - IPC `FolderRoots` request/response for folder root state;
-- IPC `FolderRootAdd`/`FolderRootRemove` request contracts with in-memory service-core mutation responses;
+- IPC `FolderRootAdd`/`FolderRootRemove` request contracts with in-memory and file-backed service-core mutation responses;
 - CLI `ffinder folders` list/add/remove commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
@@ -49,7 +49,7 @@ ffinder folders add <id> <path> [--output human|json|csv]
 ffinder folders remove <id> [--output human|json|csv]
 ```
 
-Add/remove commands go through the service IPC boundary and do not edit the config store directly. The current service-core implementation records mutations in memory and reports newly added roots as `stale` with `configured; scan required`; it does not start a recursive scan or persist roots across service-host restarts.
+Add/remove commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; add/remove does not start a recursive scan.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
@@ -57,7 +57,7 @@ Search JSON and CSV output includes source identity. Path-only output remains on
 
 - Production watcher hosting.
 - Periodic reconciliation loop.
-- Durable service-host config-store integration for root add/remove.
+- Production service-host lifecycle wiring for the persisted folder-root config path.
 - Root rebuild/rescan command execution.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.

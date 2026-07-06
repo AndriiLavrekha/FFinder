@@ -107,7 +107,7 @@ This is the expected daemon-not-running behavior for scripts. A script should no
 
 `folders` lists folder fallback roots reported by the service. `folders add <id> <path>` and `folders remove <id>` are service-backed IPC commands: the CLI negotiates the protocol version first, then sends the mutation request to the service. The CLI does not edit the folder-root config store directly and does not bypass service-side authorization.
 
-The current service-core mutation boundary is intentionally narrow. Added roots are recorded in memory, reported as `stale` with detail `configured; scan required`, and are not scanned automatically by this command. Durable service-host config integration, watcher hosting, reconciliation, and root rebuild workflows remain later work.
+The current service-core mutation boundary is intentionally narrow. Added roots are reported as `stale` with detail `configured; scan required`. ServiceCore has a file-backed integration path for the project-owned folder-root config format, but production service-host lifecycle wiring is still later work. These commands do not automatically scan, watch, reconcile, or rebuild roots.
 
 ## Diagnostics
 
@@ -147,7 +147,7 @@ This command is a regression scaffold, not a substitute for full release verific
 ## Current Limitations
 
 - Real indexing service installation is not part of Phase 06.
-- Folder root add/remove commands are wired to CLI/service IPC, but the current service-core boundary is in-memory and does not automatically scan, persist, watch, reconcile, or rebuild roots.
+- Folder root add/remove commands are wired to CLI/service IPC, and ServiceCore has a file-backed config integration path, but production service-host lifecycle wiring is not complete and the commands do not automatically scan, watch, reconcile, or rebuild roots.
 - `diagnostics bundle` includes only manifest, service-state snapshot, and explicit `--include-log` files; it does not discover logs automatically or capture search results.
 - `diagnostics repair-plan` recommends actions only; it does not execute repairs.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.

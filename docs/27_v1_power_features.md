@@ -2,7 +2,7 @@
 
 Status: Phase 10 foundation slice
 
-This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; and local alpha issue triage.
+This document describes the first V1 hardening/power-feature boundaries: project-owned local user-profile data for history, saved filters, bookmarks, and file-list export/import; read-only diagnostics; deterministic query regression gates; local alpha issue triage; and bounded regex filename/path matching.
 
 ## Scope
 
@@ -50,12 +50,14 @@ The current bundle writes only a manifest and `service-state.json`. The manifest
 
 Alpha issue triage is a local summary boundary only. The CLI accepts explicit issue rows and reports category counts plus a V1 blocker decision. It does not fetch remote issue trackers, persist issue data, or create regression tests automatically.
 
+Bounded regex mode adds `regex:<pattern>` to the query engine. Patterns are capped at 128 bytes, validated at parse time, matched case-insensitively against normalized name/path metadata, and remain subject to the existing cancellation checks.
+
 ## Current Limits
 
 - Automatic GUI profile persistence is not enabled yet.
 - No encryption or OS credential-store integration is included.
 - No shell context menu integration is included.
-- Regex mode, ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
+- ReFS hardening, advanced sort fields, log-inclusive diagnostic bundles, remote issue ingestion, and repair commands remain later Phase 10 work.
 
 ## Verification
 
@@ -72,3 +74,4 @@ Focused tests cover:
 - CLI diagnostics collection combines service status and folder-root state over existing IPC requests.
 - CLI diagnostics bundle writes a minimal manifest plus service-state snapshot without search results, logs, profile data, or telemetry.
 - Alpha triage classifies local issue rows into Phase 10 categories, counts high-priority issues, and reports V1 blocker status without sending IPC requests.
+- Query-engine parser/evaluator tests cover bounded regex parsing, invalid pattern rejection, metadata matching, cancellation, and deterministic operation-count budgets.

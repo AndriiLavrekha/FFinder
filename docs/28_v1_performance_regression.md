@@ -12,11 +12,18 @@ Implemented in `ffinder-query-engine`:
 - `QueryEvaluationMetrics`
 - `benchmark_synthetic_corpus_with_budget(...)`
 - `v1_query_benchmark_reports()`
+- `v1_regex_benchmark_reports()`
 
 The current V1 gate uses the existing sample query:
 
 ```text
 file ext:txt type:file
+```
+
+The bounded regex gate uses:
+
+```text
+regex:"^file-[0-9]+\.txt$" type:file
 ```
 
 ## Budgets
@@ -27,7 +34,9 @@ file ext:txt type:file
 | medium | 256 | 256 |
 | large | 4096 | 4096 |
 
-These are operation-count budgets, not latency claims. They prove the harness catches accidental increases in evaluated-document work for the current synthetic query shape. Wall-clock latency, memory budgets, and real hardware baselines remain later V1 work.
+These are operation-count budgets, not latency claims. They prove the harness catches accidental increases in evaluated-document work for the current synthetic query shapes, including bounded regex. Wall-clock latency, memory budgets, and real hardware baselines remain later V1 work.
+
+Regex budgets stay paired with the 128-byte pattern cap and cancellation coverage.
 
 ## Verification
 

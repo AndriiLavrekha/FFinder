@@ -1,6 +1,6 @@
 # Phase 10: V1 Hardening and Power Features
 
-Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, and local alpha issue triage scaffolding are implemented.
+Status: in progress; user-profile foundation, default profile path policy, explicit profile/file-list CLI utilities, GUI profile controls, read-only diagnostics collection, minimal diagnostics bundle, deterministic query regression gates, local alpha issue triage scaffolding, and bounded regex query-engine support are implemented.
 
 ## Purpose
 
@@ -34,7 +34,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - More sort fields.
 - Export/import file list.
 - Shell context menu integration if security review accepts it.
-- Regex mode only with limits, cancellation, and benchmarks.
+- Regex mode only with limits, cancellation, and benchmarks. Current implementation supports bounded filename/path regex predicates in the query engine.
 - Broader diagnostics and repair commands. Current implementation includes read-only collection and a minimal manifest/service-state bundle; repair commands remain deferred.
 - Performance and reliability regression suite. Current implementation includes deterministic query-engine operation-count gates; latency and memory baselines remain deferred.
 
@@ -48,7 +48,7 @@ Harden reliability, diagnostics, and performance while adding selected power fea
 - Add bookmarks or saved filters using project-owned formats.
 - Add shell actions with explicit user consent and service authorization.
 - Add export/import file list support with schema versioning.
-- Add regex mode with query limits, timeout, cancellation, and benchmark gates.
+- Add regex mode with query limits, timeout, cancellation, and benchmark gates. Current query-engine slice caps patterns at 128 bytes, validates syntax during parsing, uses existing cancellation checks, and adds deterministic operation-count gates.
 - Expand diagnostics for index corruption, stale roots, service health, and IPC errors.
 - Add regression tests for alpha-reported failures.
 

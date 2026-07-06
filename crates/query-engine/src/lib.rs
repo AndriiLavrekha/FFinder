@@ -5,9 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use regex::{Regex, RegexBuilder};
 
 const MAX_QUERY_BYTES: usize = 4096;
 const MAX_TOKENS: usize = 256;
+const MAX_REGEX_PATTERN_BYTES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedQuery {
@@ -30,6 +32,7 @@ impl ParsedQuery {
 pub enum QueryPredicate {
     Literal(String),
     Phrase(String),
+    Regex(BoundedRegexPredicate),
     Field(FieldPredicate),
     Not(Box<QueryPredicate>),
 }
@@ -43,6 +46,11 @@ impl QueryPredicate {
     #[must_use]
     pub fn phrase(value: impl Into<String>) -> Self {
         Self::Phrase(value.into())
+    }
+
+    #[must_use]
+    pub fn regex(value: impl Into<String>) -> Self {
+        Self::Regex(BoundedRegexPredicate::new_unchecked(value))
     }
 
     #[must_use]
@@ -61,6 +69,36 @@ impl Not for QueryPredicate {
 
     fn not(self) -> Self::Output {
         Self::Not(Box::new(self))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoundedRegexPredicate {
+    pattern: String,
+}
+
+impl BoundedRegexPredicate {
+    fn new_unchecked(pattern: impl Into<String>) -> Self {
+        Self {
+            pattern: pattern.into(),
+        }
+    }
+
+    fn parse(pattern: impl Into<String>) -> Option<Self> {
+        let pattern = pattern.into();
+        if pattern.is_empty() || pattern.len() > MAX_REGEX_PATTERN_BYTES {
+            return None;
+        }
+        RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()
+            .ok()?;
+        Some(Self { pattern })
+    }
+
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        &self.pattern
     }
 }
 
@@ -372,7 +410,7 @@ fn lex_query(input: &str) -> Result<Vec<LexToken>, QueryDiagnostic> {
 }
 
 fn attached_field_quote_start(input: &str, cursor: usize) -> Option<usize> {
-    ["ext", "path", "type", "size", "modified"]
+    ["ext", "path", "type", "size", "modified", "regex"]
         .iter()
         .find_map(|field| {
             let prefix = format!("{field}:\"");
@@ -390,6 +428,9 @@ fn parse_primary(token: &LexToken) -> Result<QueryPredicate, QueryDiagnostic> {
                 token.start,
                 token.end,
             ));
+        }
+        if field_name == "regex" {
+            return parse_regex_predicate(token, raw_value);
         }
         return parse_field(token, field_name, raw_value).map(QueryPredicate::field);
     }
@@ -414,9 +455,18 @@ fn split_field(token: &LexToken) -> Option<(&str, &str)> {
     }
     let (field, value) = token.value.split_once(':')?;
     match field {
-        "ext" | "path" | "type" | "size" | "modified" => Some((field, value)),
+        "ext" | "path" | "type" | "size" | "modified" | "regex" => Some((field, value)),
         _ => None,
     }
+}
+
+fn parse_regex_predicate(
+    token: &LexToken,
+    raw_value: &str,
+) -> Result<QueryPredicate, QueryDiagnostic> {
+    BoundedRegexPredicate::parse(unquote_attached_field_value(raw_value).to_owned())
+        .map(QueryPredicate::Regex)
+        .ok_or_else(|| invalid_field_value(token))
 }
 
 fn parse_field(
@@ -848,14 +898,13 @@ pub fn evaluate_query_with_metrics(
         .into_iter()
         .collect::<Vec<_>>();
     let mut retained = Vec::new();
+    let mut regex_cache = HashMap::new();
     for index in ordered.drain(..) {
         cancellation.check()?;
         metrics.evaluated_documents += 1;
-        if query
-            .predicates()
-            .iter()
-            .all(|predicate| predicate_matches(predicate, &engine.documents[index]))
-        {
+        if query.predicates().iter().all(|predicate| {
+            predicate_matches(predicate, &engine.documents[index], &mut regex_cache)
+        }) {
             retained.push(index);
         }
     }
@@ -899,6 +948,7 @@ fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) ->
                 .reduce(|left, right| intersect_sets(&left, &right))
                 .unwrap_or_else(|| (0..engine.documents.len()).collect())
         }
+        QueryPredicate::Regex(_) => (0..engine.documents.len()).collect(),
         QueryPredicate::Field(FieldPredicate::Extension(value)) => engine
             .extension_index
             .get(&normalize_text(value.trim_start_matches('.')))
@@ -909,13 +959,18 @@ fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) ->
     }
 }
 
-fn predicate_matches(predicate: &QueryPredicate, document: &SearchDocument) -> bool {
+fn predicate_matches(
+    predicate: &QueryPredicate,
+    document: &SearchDocument,
+    regex_cache: &mut HashMap<String, Regex>,
+) -> bool {
     match predicate {
         QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
             let normalized = normalize_path(value);
             document.normalized_name.contains(&normalized)
                 || document.normalized_path.contains(&normalized)
         }
+        QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
         QueryPredicate::Field(FieldPredicate::Extension(value)) => {
             document.extension == normalize_text(value.trim_start_matches('.'))
         }
@@ -931,8 +986,29 @@ fn predicate_matches(predicate: &QueryPredicate, document: &SearchDocument) -> b
         QueryPredicate::Field(FieldPredicate::Modified(modified)) => {
             modified.matches(document.modified_yyyymmdd)
         }
-        QueryPredicate::Not(inner) => !predicate_matches(inner, document),
+        QueryPredicate::Not(inner) => !predicate_matches(inner, document, regex_cache),
     }
+}
+
+fn regex_predicate_matches(
+    predicate: &BoundedRegexPredicate,
+    document: &SearchDocument,
+    regex_cache: &mut HashMap<String, Regex>,
+) -> bool {
+    if !regex_cache.contains_key(predicate.pattern()) {
+        let Ok(regex) = RegexBuilder::new(predicate.pattern())
+            .case_insensitive(true)
+            .build()
+        else {
+            return false;
+        };
+        regex_cache.insert(predicate.pattern().to_owned(), regex);
+    }
+
+    let regex = regex_cache
+        .get(predicate.pattern())
+        .expect("regex cache entry must exist after insertion");
+    regex.is_match(&document.normalized_name) || regex.is_match(&document.normalized_path)
 }
 
 fn intersect_sets(left: &BTreeSet<usize>, right: &BTreeSet<usize>) -> BTreeSet<usize> {
@@ -1019,6 +1095,41 @@ pub fn v1_query_benchmark_reports() -> Vec<QueryBenchmarkReport> {
         .into_iter()
         .filter_map(|(size, budget)| benchmark_synthetic_corpus_with_budget(size, budget))
         .collect()
+}
+
+#[must_use]
+pub fn v1_regex_benchmark_reports() -> Vec<QueryBenchmarkReport> {
+    [("small", 16), ("medium", 256), ("large", 4096)]
+        .into_iter()
+        .filter_map(|(size, budget)| benchmark_regex_synthetic_corpus_with_budget(size, budget))
+        .collect()
+}
+
+fn benchmark_regex_synthetic_corpus_with_budget(
+    size: &str,
+    max_evaluated_documents: usize,
+) -> Option<QueryBenchmarkReport> {
+    let documents = synthetic_corpus(size);
+    if documents.is_empty() {
+        return None;
+    }
+    let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    let query = parse_query(r#"regex:"^file-[0-9]+\.txt$" type:file"#).ok()?;
+    let (page, metrics) = evaluate_query_with_metrics(
+        &engine,
+        &query,
+        PageRequest::new(0, usize::MAX),
+        &CancellationToken::new(),
+    )
+    .ok()?;
+    Some(QueryBenchmarkReport {
+        corpus: size.to_owned(),
+        documents: engine.documents.len(),
+        sample_query: r#"regex:"^file-[0-9]+\.txt$" type:file"#.to_owned(),
+        matched_documents: page.rows.len(),
+        evaluated_documents: metrics.evaluated_documents,
+        max_evaluated_documents,
+    })
 }
 
 #[must_use]

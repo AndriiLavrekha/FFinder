@@ -12,3 +12,4 @@ path = "src/lib.rs"
 
 [dependencies]
 ffinder-core-model = { path = "../core-model" }
+regex = "1"

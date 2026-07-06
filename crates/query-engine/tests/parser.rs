@@ -55,6 +55,19 @@ fn parser_accepts_quoted_field_values_with_spaces() {
 }
 
 #[test]
+fn parser_accepts_bounded_regex_field_values() {
+    let parsed = parse_query(r#"regex:"^report-[0-9]+\.txt$" -regex:temp"#).expect("query parses");
+
+    assert_eq!(
+        parsed,
+        ParsedQuery::new(vec![
+            QueryPredicate::regex(r"^report-[0-9]+\.txt$"),
+            QueryPredicate::negated(QueryPredicate::regex("temp")),
+        ])
+    );
+}
+
+#[test]
 fn parser_reports_deterministic_diagnostics() {
     assert_eq!(
         parse_query("").unwrap_err(),
@@ -86,6 +99,16 @@ fn parser_reports_deterministic_diagnostics() {
     assert_eq!(
         parse_query("size:abc").unwrap_err(),
         QueryDiagnostic::new(QueryDiagnosticKind::InvalidFieldValue, 0, 8)
+    );
+    assert_eq!(
+        parse_query("regex:*unterminated").unwrap_err().kind(),
+        QueryDiagnosticKind::InvalidFieldValue
+    );
+    assert_eq!(
+        parse_query(&format!("regex:{}", "a".repeat(129)))
+            .unwrap_err()
+            .kind(),
+        QueryDiagnosticKind::InvalidFieldValue
     );
     assert_eq!(
         parse_query("type:folder").expect("directory alias parses"),

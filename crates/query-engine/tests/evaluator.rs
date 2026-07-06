@@ -2,7 +2,7 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultPage, SearchResultRow,
     SearchResultSource, benchmark_synthetic_corpus, evaluate_query, parse_query,
-    v1_query_benchmark_reports,
+    v1_query_benchmark_reports, v1_regex_benchmark_reports,
 };
 
 #[test]
@@ -194,6 +194,60 @@ fn evaluator_preserves_folder_root_source_in_result_rows() {
 }
 
 #[test]
+fn evaluator_matches_bounded_regex_against_name_and_path_with_cancellation() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(11),
+        vec![
+            SearchDocument::new(
+                ItemId::new(1),
+                "C:/reports/report-2026.txt",
+                "report-2026.txt",
+                ItemKind::File,
+                10,
+                20260701,
+            ),
+            SearchDocument::new(
+                ItemId::new(2),
+                "C:/reports/report-draft.txt",
+                "report-draft.txt",
+                ItemKind::File,
+                10,
+                20260701,
+            ),
+            SearchDocument::new(
+                ItemId::new(3),
+                "C:/notes/todo.txt",
+                "todo.txt",
+                ItemKind::File,
+                10,
+                20260701,
+            ),
+        ],
+    );
+    let query = parse_query(r#"regex:"^report-[0-9]+\.txt$" type:file"#).expect("query parses");
+
+    let page = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(0, 10),
+        &CancellationToken::new(),
+    )
+    .expect("query evaluates");
+
+    assert_eq!(
+        page.rows(),
+        &[SearchResultRow::new(
+            ItemId::new(1),
+            "C:/reports/report-2026.txt"
+        )]
+    );
+
+    let token = CancellationToken::with_check_budget(1);
+    let err = evaluate_query(&engine, &query, PageRequest::new(0, 10), &token).unwrap_err();
+    assert_eq!(err, ffinder_query_engine::QueryEvaluationError::Cancelled);
+}
+
+#[test]
 fn evaluator_observes_cancellation_during_candidate_filtering() {
     let engine = QueryEngine::build(
         SnapshotGeneration::new(3),
@@ -205,6 +259,22 @@ fn evaluator_observes_cancellation_during_candidate_filtering() {
     let err = evaluate_query(&engine, &query, PageRequest::new(0, 10), &token).unwrap_err();
 
     assert_eq!(err, ffinder_query_engine::QueryEvaluationError::Cancelled);
+}
+
+#[test]
+fn v1_regex_benchmark_reports_enforce_deterministic_operation_budgets() {
+    let reports = v1_regex_benchmark_reports();
+
+    assert_eq!(reports.len(), 3);
+    assert!(reports.iter().all(|report| report.within_budget()));
+
+    let large = reports
+        .iter()
+        .find(|report| report.corpus == "large")
+        .expect("large report should exist");
+    assert_eq!(large.documents, 4096);
+    assert_eq!(large.evaluated_documents, 4096);
+    assert_eq!(large.max_evaluated_documents, 4096);
 }
 
 #[test]

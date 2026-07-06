@@ -55,6 +55,7 @@ ffinder volumes --output csv
 ffinder folders --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
+ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json
 ffinder diagnostics bundle .\ffinder-support-bundle --output json
@@ -71,6 +72,12 @@ ffinder file-list import .\files.fflist --output json
 ## Cancellation
 
 `search` supports timeout and Ctrl+C cancellation. Timeout cancellation uses `--timeout-ms`; Ctrl+C is captured by the CLI's console handler. Cancellation-aware search requests include a cancellation ID, and the CLI sends a service `Cancel` request when cancellation is observed.
+
+## Bounded Regex Queries
+
+Search queries may include `regex:<pattern>` for filename/path metadata matching. Regex patterns are capped at 128 bytes, must compile successfully, and are evaluated case-insensitively against normalized name and path text. Regex mode remains subject to normal page limits and cancellation through `--timeout-ms` or Ctrl+C.
+
+Regex mode does not search file contents or Windows properties.
 
 ## Service Unavailable
 
@@ -119,5 +126,6 @@ The summary reports category counts, high-priority issue count, and `blocks_v1_c
 - Folder root mutation commands are not part of Phase 08's first checkpoint; `folders` lists service-reported roots.
 - `diagnostics bundle` is intentionally minimal: manifest plus service-state snapshot, without logs or captured search results.
 - `alpha-triage` is local issue classification only; remote issue ingestion and automatic regression-test generation are not implemented.
+- `regex:` applies to filename/path metadata only and currently has deterministic operation-count gates, not wall-clock latency or memory budgets.
 - `scan` remains a bounded Phase 01 NTFS proof of concept and is not the production privilege model.
 - Service installation and production service-host lifecycle are later-phase work.

@@ -28,7 +28,7 @@ This document must be reviewed before publishing any release artifact.
 
 - Search covers filename/path metadata first.
 - Content indexing and property extraction are not part of the MVP.
-- Regex mode and advanced ranking are deferred.
+- Regex mode is available only for bounded filename/path metadata matching. It has parser/evaluator tests and deterministic operation-count gates, but no wall-clock latency or memory budget claims yet.
 - Phase 10 local history, bookmarks, saved filters, and file-list export/import have tested data/model, explicit CLI file utility, and explicit GUI profile-file boundaries. The default profile path policy is defined, but automatic GUI profile persistence is not enabled yet.
 
 ## Operations

@@ -31,6 +31,14 @@ The CLI search command is:
 
 The GUI provides a search box, result table, status display, settings/diagnostics surface, and explicit local system-wide metadata warning. If the service is not available, CLI and GUI clients show service-unavailable messaging rather than indexing directly.
 
+Regex matching is available for filename/path metadata through an explicit `regex:` query term:
+
+```powershell
+.\bin\ffinder.exe search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
+```
+
+Regex patterns are capped at 128 bytes, parsed before evaluation, and remain cancellable through timeout or Ctrl+C. Regex mode does not search file contents.
+
 ## Folder Roots
 
 Folder fallback state can be inspected with:

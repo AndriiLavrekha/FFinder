@@ -1,6 +1,6 @@
 # Phase 08: Folder Indexing Fallback
 
-Status: foundation checkpoint in progress; folder-root config store, persisted IPC mutation, explicit rebuild, watcher-event, and reconciliation contracts added
+Status: MVP contract complete; production watcher/scheduler hosting and live hardware/share validation deferred to release/service lifecycle work
 
 ## Purpose
 

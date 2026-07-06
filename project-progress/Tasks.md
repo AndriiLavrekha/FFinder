@@ -383,7 +383,7 @@ updated: 2026-07-06
   - [x] Run `rtk git diff --check`.
   - [x] Run `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`.
   - [x] Commit and push Phase 07 as `d9d6c87`.
-- [ ] Start Phase 08 folder indexing fallback.
+- [x] Start Phase 08 folder indexing fallback.
   - [x] Read `project-progress/Progress.md`, `project-progress/Tasks.md`, and `docs/implementation-phases/08-folder-indexing-fallback.md`.
   - [x] Add failing tests for source-aware search rows.
   - [x] Implement source identity on query/search/IPC rows without breaking existing path consumers.

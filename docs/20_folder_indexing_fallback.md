@@ -1,6 +1,6 @@
 # Folder Indexing Fallback Reference
 
-Status: Phase 08 foundation checkpoint
+Status: Phase 08 MVP contract complete
 
 Folder indexing fallback supports configured non-journal roots through an explicit recursive scan path. It is not as fresh as NTFS journal-backed indexing and must be presented as stale or offline when watcher/reconciliation guarantees are not available.
 

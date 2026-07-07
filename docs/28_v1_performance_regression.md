@@ -50,6 +50,18 @@ These are operation-count budgets, not latency claims. They prove the harness ca
 
 Regex budgets stay paired with the 128-byte pattern cap and cancellation coverage.
 
+## Hardware Baseline Capture
+
+`scripts/measure-v1-baseline.ps1` captures named-hardware evidence around the deterministic V1 regression suite and writes `v1-baseline.json` plus `v1-baseline.md`.
+
+Example:
+
+```powershell
+rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\measure-v1-baseline.ps1 -HardwareName "dev-workstation-01"
+```
+
+The capture harness records hardware name, UTC timestamp, best-effort OS/CPU/memory metadata, and the embedded V1 regression report. It is evidence collection only; wall-clock and memory gates remain deferred until representative results are reviewed in [`34_v1_baseline_results.md`](34_v1_baseline_results.md).
+
 ## Local Format Gates
 
 The V1 regression suite also checks:

@@ -6,6 +6,8 @@ This document records the first V2 advanced/enterprise boundary. It is a project
 
 Phase 11 is complete as a prototype/model foundation. Runtime execution for content extraction, hashing, local/remote APIs, plugin loading, ACL-aware filtering, and advanced-index migration remains deferred until a future phase accepts dedicated security, authorization, persistence, and release criteria.
 
+Future promotion work must start from [`superpowers/plans/v2-capability-promotion-template.md`](superpowers/plans/v2-capability-promotion-template.md). The template requires a reviewed threat model, explicit opt-in storage, service authorization tests, persistence/migration behavior, failure isolation, release criteria, and fresh verification before any model-only capability becomes runtime behavior.
+
 ## Implemented Boundary
 
 Implemented in `crates/v2-advanced`:

@@ -66,3 +66,7 @@ The profile data model is local-only and does not grant index access. GUI and CL
 ## Diagnostics
 
 Diagnostic output should avoid dumping full search result sets by default. Diagnostic bundles require explicit user action and must document what data is included before export.
+
+## Shell Integration
+
+Shell context menu or Explorer integration is not implemented. Future work is gated by proposed ADR [`adr/0004-shell-integration-security.md`](adr/0004-shell-integration-security.md), which requires out-of-process command handling, literal path argument passing, explicit user confirmation for mutations, and service-side authorization.

@@ -589,3 +589,8 @@ updated: 2026-07-06
   - [x] Verify focused scheduler tests and focused daemon clippy.
   - [x] Add bounded injectable service-host loop hosting for the deterministic reconciliation scheduler.
   - [ ] Design nonblocking/autonomous service-mode watcher/scheduler startup policy before enabling the synchronous Windows watcher adapter by default.
+  - [x] Add V1 baseline capture script and focused PowerShell test.
+  - [x] Add V1 baseline results document and performance-regression references.
+  - [x] Add ReFS live smoke checklist updates.
+  - [x] Add proposed shell integration security ADR and security/decision-log references.
+  - [x] Add V2 capability promotion plan template.

@@ -183,6 +183,18 @@ Consequences:
 - Live watcher smoke remains ignored/manual unless explicitly run on a suitable machine.
 - Service-host watcher loop hosting and network/removable validation remain separate release-validation work.
 
+### 2026-07-07: Shell integration security review gate
+
+Decision: shell integration runtime work is blocked until proposed ADR [`adr/0004-shell-integration-security.md`](adr/0004-shell-integration-security.md) is reviewed and accepted.
+
+Rationale: Explorer context menu actions and shell registration touch sensitive path handling, command invocation, installer behavior, and user consent. The project needs a separate reviewed design before adding shell runtime code or installer registry changes.
+
+Consequences:
+
+- No shell context menu or shell action runtime is enabled today.
+- Future shell commands must pass literal path arguments, require explicit confirmation for mutations, and route service changes through IPC authorization.
+- MSI/installer work must not silently enable shell integration.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

@@ -28,15 +28,15 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 ## V1 Hardening
 
 - Run live ReFS smoke verification on suitable ReFS volumes.
-- Define measured latency, startup, and memory baselines on named hardware.
-- Add wall-clock and memory performance gates once representative baselines exist.
+- Capture and review measured latency, startup, and memory baselines on named hardware using `scripts/measure-v1-baseline.ps1`.
+- Add wall-clock and memory performance gates only after representative baseline evidence exists.
 - Convert real alpha correctness/performance issues into focused regression tests.
 - Design mutating repair workflows only after each mutation has a tested service authorization contract.
-- Perform shell integration security review before any shell context menu or shell action runtime work.
+- Review and accept proposed ADR 0004 before any shell context menu or shell action runtime work.
 
 ## V2 Advanced Runtime Work
 
-- Promote V2 capabilities only through separate implementation plans with reviewed threat models.
+- Promote V2 capabilities only through separate implementation plans based on `docs/superpowers/plans/v2-capability-promotion-template.md` with reviewed threat models.
 - Implement runtime content/property extraction only after sandbox, authorization, persistence, and release criteria are accepted.
 - Implement runtime duplicate hashing only after IO/CPU budgets and service scheduling are accepted.
 - Implement a local HTTP API server only after authentication, authorization, rate limits, and threat model review are accepted.

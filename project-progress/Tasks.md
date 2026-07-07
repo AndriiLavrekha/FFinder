@@ -562,4 +562,6 @@ updated: 2026-07-06
   - [x] Add `crates/ffinder-service-host` workspace crate and minimal binary entry point.
   - [x] Implement `ServiceHostConfig`, pipe validation, folder-root config default path policy, and request-limit parsing.
   - [x] Verify focused config tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
-  - [ ] Add bounded named-pipe service loop over persisted folder-root config.
+  - [x] Add bounded named-pipe service loop over persisted folder-root config.
+  - [x] Verify focused named-pipe serve test, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
+  - [ ] Package `ffinder-service-host.exe` in portable release artifacts with honest non-installed service metadata.

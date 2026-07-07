@@ -125,7 +125,7 @@ rtk git commit -m "Add service host config foundation"
 - Produces: `run_service_host_request_count(config: ServiceHostConfig, request_count: usize) -> Result<ServiceHostReport, ServiceHostError>`
 - Produces: `ServiceHostReport { requests_served: usize, folder_root_config_path: PathBuf }`
 
-- [ ] **Step 1: Write failing serve test**
+- [x] **Step 1: Write failing serve test**
 
 ```rust
 use ffinder_ipc::{
@@ -178,15 +178,15 @@ fn service_host_serves_status_over_named_pipe_with_persisted_folder_config_path(
 }
 ```
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Expected: missing `run_service_host_request_count` and `ServiceHostReport`.
 
-- [ ] **Step 3: Implement minimal bounded loop**
+- [x] **Step 3: Implement minimal bounded loop**
 
 Build `ServiceCore::with_folder_root_config_file(ServiceState::ready(...), ServiceLimits::default(), config.folder_root_config_path().to_path_buf())` and reuse the named-pipe serving path for exactly `request_count` requests. Keep it bounded and testable; do not install a Windows service in this task.
 
-- [ ] **Step 4: Run GREEN and commit**
+- [x] **Step 4: Run GREEN and commit**
 
 Run focused service-host tests, `rtk git diff --check`, and focused clippy. Commit `Add bounded service host loop`.
 

@@ -4,7 +4,11 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ffinder_ipc::NamedPipeName;
+use ffinder_core_model::SnapshotGeneration;
+use ffinder_ipc::{
+    IpcError, NamedPipeDevServer, NamedPipeName, PipeTransportError, ServiceCore, ServiceLimits,
+    ServiceState,
+};
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-prod";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
@@ -104,6 +108,71 @@ impl fmt::Display for ServiceHostConfigError {
 }
 
 impl Error for ServiceHostConfigError {}
+
+#[derive(Debug)]
+pub struct ServiceHostReport {
+    requests_served: usize,
+    folder_root_config_path: PathBuf,
+}
+
+impl ServiceHostReport {
+    #[must_use]
+    pub const fn requests_served(&self) -> usize {
+        self.requests_served
+    }
+
+    #[must_use]
+    pub fn folder_root_config_path(&self) -> &Path {
+        &self.folder_root_config_path
+    }
+}
+
+#[derive(Debug)]
+pub enum ServiceHostError {
+    ServiceCore(IpcError),
+    Transport(PipeTransportError),
+}
+
+impl fmt::Display for ServiceHostError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServiceCore(error) => {
+                write!(formatter, "service core initialization failed: {error:?}")
+            }
+            Self::Transport(error) => write!(formatter, "named-pipe transport failed: {error:?}"),
+        }
+    }
+}
+
+impl Error for ServiceHostError {}
+
+pub fn run_service_host_once(
+    config: ServiceHostConfig,
+) -> Result<ServiceHostReport, ServiceHostError> {
+    run_service_host_request_count(config, 1)
+}
+
+pub fn run_service_host_request_count(
+    config: ServiceHostConfig,
+    request_count: usize,
+) -> Result<ServiceHostReport, ServiceHostError> {
+    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+        ServiceLimits::default(),
+        folder_root_config_path.clone(),
+    )
+    .map_err(ServiceHostError::ServiceCore)?;
+    let requests_served =
+        NamedPipeDevServer::serve_request_count(&pipe_name, &service, request_count)
+            .map_err(ServiceHostError::Transport)?;
+
+    Ok(ServiceHostReport {
+        requests_served,
+        folder_root_config_path,
+    })
+}
 
 #[must_use]
 pub fn default_folder_root_config_path() -> PathBuf {

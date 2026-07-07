@@ -15,4 +15,5 @@ name = "ffinder-service-host"
 path = "src/main.rs"
 
 [dependencies]
+ffinder-core-model = { path = "../core-model" }
 ffinder-ipc = { path = "../ipc" }

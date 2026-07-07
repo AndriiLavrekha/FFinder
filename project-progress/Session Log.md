@@ -771,3 +771,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Added the `ffinder-service-host` binary entry point that parses configuration and reports startup argument errors.
 - GREEN/final verification: focused config tests passed 3 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: Track 1 Task 1.2, a bounded named-pipe service loop over persisted folder-root config.
+
+## 2026-07-07 - Bounded Service Host Loop
+
+- Continued remaining-work remediation Track 1 Task 1.2 with TDD.
+- RED evidence: focused `ffinder-service-host --test serve` failed on missing `run_service_host_request_count`.
+- Implemented `run_service_host_once`, `run_service_host_request_count`, `ServiceHostReport`, and `ServiceHostError`.
+- The service host builds `ServiceCore::with_folder_root_config_file` from the configured persisted folder-root config path and serves bounded named-pipe requests through the existing IPC transport.
+- Updated the binary entry point to run the bounded loop, using `--request-limit` when provided.
+- GREEN/final verification: focused serve test passed 1 test; full `ffinder-service-host` tests passed 4 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: Track 1 Task 1.3, package `ffinder-service-host.exe` in portable release artifacts with honest non-installed service metadata.

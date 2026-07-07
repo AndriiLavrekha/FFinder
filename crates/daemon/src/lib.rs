@@ -195,6 +195,173 @@ where
     })
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FolderReconciliationError {
+    InvalidLimit {
+        name: &'static str,
+        value: u64,
+    },
+    DueRootLimitExceeded {
+        max_roots_per_tick: usize,
+        due_roots: usize,
+    },
+}
+
+impl fmt::Display for FolderReconciliationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLimit { name, .. } => {
+                write!(formatter, "{name} must be greater than zero")
+            }
+            Self::DueRootLimitExceeded {
+                max_roots_per_tick,
+                due_roots,
+            } => write!(
+                formatter,
+                "{due_roots} folder roots are due, exceeding per-tick limit {max_roots_per_tick}"
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FolderReconciliationTickLimits {
+    max_roots_per_tick: usize,
+}
+
+impl FolderReconciliationTickLimits {
+    #[must_use]
+    pub const fn new(max_roots_per_tick: usize) -> Self {
+        Self { max_roots_per_tick }
+    }
+
+    #[must_use]
+    pub const fn max_roots_per_tick(&self) -> usize {
+        self.max_roots_per_tick
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ScheduledFolderRoot {
+    id: String,
+    next_due_tick: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderReconciliationScheduler {
+    roots: Vec<ScheduledFolderRoot>,
+    interval_ticks: u64,
+}
+
+impl FolderReconciliationScheduler {
+    #[must_use]
+    pub fn new(root_ids: Vec<String>, interval_ticks: u64) -> Self {
+        Self::try_new(root_ids, interval_ticks).expect("interval_ticks must be greater than zero")
+    }
+
+    pub fn try_new(
+        root_ids: Vec<String>,
+        interval_ticks: u64,
+    ) -> Result<Self, FolderReconciliationError> {
+        if interval_ticks == 0 {
+            return Err(FolderReconciliationError::InvalidLimit {
+                name: "interval_ticks",
+                value: interval_ticks,
+            });
+        }
+        Ok(Self {
+            roots: root_ids
+                .into_iter()
+                .map(|id| ScheduledFolderRoot {
+                    id,
+                    next_due_tick: 0,
+                })
+                .collect(),
+            interval_ticks,
+        })
+    }
+
+    pub fn next_due_roots(
+        &self,
+        now_tick: u64,
+        max_roots_per_tick: usize,
+    ) -> Result<Vec<String>, FolderReconciliationError> {
+        if max_roots_per_tick == 0 {
+            return Err(FolderReconciliationError::InvalidLimit {
+                name: "max_roots_per_tick",
+                value: max_roots_per_tick as u64,
+            });
+        }
+        let due = self
+            .roots
+            .iter()
+            .filter(|root| root.next_due_tick <= now_tick)
+            .map(|root| root.id.clone())
+            .collect::<Vec<_>>();
+        if due.len() > max_roots_per_tick {
+            return Err(FolderReconciliationError::DueRootLimitExceeded {
+                max_roots_per_tick,
+                due_roots: due.len(),
+            });
+        }
+        Ok(due)
+    }
+
+    pub fn dispatch_due_reconciliations(
+        &mut self,
+        service: &ServiceCore,
+        identity: ClientIdentity,
+        now_tick: u64,
+        limits: FolderReconciliationTickLimits,
+    ) -> Result<FolderReconciliationTickReport, FolderReconciliationError> {
+        let due = self.next_due_roots(now_tick, limits.max_roots_per_tick())?;
+        let mut responses = Vec::with_capacity(due.len());
+        for id in &due {
+            responses.push(service.handle_request(
+                identity.clone(),
+                IpcRequest::FolderRootReconcile {
+                    id: id.clone(),
+                    force: true,
+                },
+            ));
+        }
+        for root in self
+            .roots
+            .iter_mut()
+            .filter(|root| due.iter().any(|id| id == &root.id))
+        {
+            root.next_due_tick = now_tick.saturating_add(self.interval_ticks);
+        }
+        Ok(FolderReconciliationTickReport {
+            roots_considered: due.len(),
+            responses,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderReconciliationTickReport {
+    roots_considered: usize,
+    responses: Vec<IpcResponse>,
+}
+
+impl FolderReconciliationTickReport {
+    #[must_use]
+    pub const fn roots_considered(&self) -> usize {
+        self.roots_considered
+    }
+
+    #[must_use]
+    pub fn roots_dispatched(&self) -> usize {
+        self.responses.len()
+    }
+
+    #[must_use]
+    pub fn responses(&self) -> &[IpcResponse] {
+        &self.responses
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LiveReplayVolume {
     root: String,

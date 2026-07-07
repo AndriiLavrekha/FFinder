@@ -840,3 +840,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - The new daemon boundary dispatches polled events through existing `ServiceCore` `FolderRootWatchEvent` requests and rejects oversized polls before mutating service state.
 - GREEN evidence so far: focused watcher runtime tests passed 2 tests; focused daemon clippy passed.
 - Remaining in Track 3.1: live OS watcher adapter and service-host watcher loop hosting.
+
+## 2026-07-07 - Folder Reconciliation Scheduler Boundary
+
+- Continued remaining-work remediation Track 3.2 while avoiding MSI/installer workflow.
+- RED evidence: focused `ffinder-daemon --test folder_reconciliation_scheduler` failed on missing reconciliation scheduler APIs.
+- Implemented `FolderReconciliationScheduler`, fake-time due-root selection, `FolderReconciliationTickLimits`, bounded dispatch reports, and forced `ServiceCore` `FolderRootReconcile` dispatch.
+- The scheduler rejects zero limits and oversized due-root sets before dispatching, so it cannot spin through unbounded reconciliation work in one tick.
+- GREEN evidence so far: focused scheduler tests passed 3 tests; focused daemon clippy passed.
+- Remaining in Track 3.2: production service-host loop hosting for the scheduler.

@@ -582,4 +582,7 @@ updated: 2026-07-06
   - [x] Verify focused watcher runtime tests and focused daemon clippy.
   - [ ] Add live production OS watcher adapter for folder roots.
   - [ ] Wire watcher polling into service-host runtime after live adapter exists.
-  - [ ] Add production periodic reconciliation scheduler hosting.
+  - [x] Add failing daemon tests for deterministic reconciliation scheduler behavior.
+  - [x] Implement fake-time due-root selection, per-tick limits, and forced `ServiceCore` reconciliation dispatch helper.
+  - [x] Verify focused scheduler tests and focused daemon clippy.
+  - [ ] Add production service-host loop hosting for the deterministic reconciliation scheduler.

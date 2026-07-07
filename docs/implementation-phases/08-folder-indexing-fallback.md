@@ -32,7 +32,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - [x] Folder root configuration persistence text model.
 - [x] Recursive folder scanner.
 - [x] Watcher integration for supported locations. Current checkpoints implement service-side watcher event intake over IPC and a deterministic daemon-side poll/dispatch runtime boundary; production OS watcher adapters and service-host loop hosting are deferred to service-host lifecycle work.
-- [x] Periodic reconciliation. Current checkpoint implements the forced service reconciliation action that a scheduler can call; production scheduler hosting is deferred to service-host lifecycle work.
+- [x] Periodic reconciliation. Current checkpoints implement the forced service reconciliation action plus a deterministic daemon-side scheduler boundary; production service-host scheduler loop hosting is deferred to service-host lifecycle work.
 - [x] Include and exclude rules.
 - [x] Offline and stale states.
 - [x] CLI commands for adding, listing, removing, and rebuilding folder roots. Current checkpoint lists service-reported roots, supports service-backed add/remove IPC mutations with an optional file-backed config path, and supports explicit `folders rebuild <id> --force` rescan into the service search generation.
@@ -46,7 +46,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - Add include/exclude rule parsing and validation.
 - Convert scanned entries into the same core model shape used by search.
 - Integrate filesystem watcher events where reliable. Current implementation provides the service IPC intake contract, stale/offline state transitions, and a bounded daemon-side watcher poll/dispatch boundary. Live OS watcher adapters remain deferred.
-- Add periodic reconciliation for missed events. Current implementation provides the forced service reconciliation action that rescans a configured root and replaces that root's indexed rows.
+- Add periodic reconciliation for missed events. Current implementation provides the forced service reconciliation action that rescans a configured root and replaces that root's indexed rows, plus a deterministic scheduler boundary with fake-time due-root selection and per-tick limits.
 - Detect offline roots and mark state visible to clients.
 - Mark stale roots when watcher guarantees are insufficient.
 - Add CLI controls for root management and rebuild. Current implementation covers list/add/remove/rebuild over negotiated IPC with file-backed service-core config support.
@@ -66,7 +66,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - Local folder scan tests.
 - Include/exclude rule tests.
 - Watcher event tests where platform support is reliable. Current service-core tests cover watcher event intake, and daemon tests cover deterministic poll/dispatch into `ServiceCore`; production OS watcher host tests remain deferred.
-- Reconciliation tests for missed changes. Current service-core tests cover reconciliation recovering a missed file into search; production scheduler tests remain deferred.
+- Reconciliation tests for missed changes. Current service-core tests cover reconciliation recovering a missed file into search, and daemon tests cover bounded scheduler dispatch through `ServiceCore`; production service-host scheduler loop tests remain deferred.
 - Offline path simulation.
 - Network path manual behavior checks remain release validation.
 - CLI and GUI fake-state tests for stale and offline roots.
@@ -92,7 +92,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - User can add a folder root and find files from that root in search.
 - Offline and stale states are visible through CLI and GUI.
 - Include and exclude rules affect indexing predictably.
-- Reconciliation can recover from missed watcher events through the forced service reconciliation action. Production scheduler hosting remains deferred.
+- Reconciliation can recover from missed watcher events through the forced service reconciliation action, and a deterministic scheduler boundary can dispatch due roots through the service. Production service-host scheduler loop hosting remains deferred.
 
 ## Exit Criteria
 

@@ -557,3 +557,9 @@ updated: 2026-07-06
   - [x] Verify focused admin policy tests, full `ffinder-v2-advanced`, focused clippy, `rtk git diff --check`, and full `scripts/verify-rust.ps1`.
   - [x] Commit and push the Phase 11 admin policy surface checkpoint as `4f6d100`.
   - [x] Close Phase 11 as a prototype/model foundation with explicit runtime deferrals.
+- [ ] Execute remaining-work remediation plan.
+  - [x] Add failing `ffinder-service-host` config tests before implementation.
+  - [x] Add `crates/ffinder-service-host` workspace crate and minimal binary entry point.
+  - [x] Implement `ServiceHostConfig`, pipe validation, folder-root config default path policy, and request-limit parsing.
+  - [x] Verify focused config tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
+  - [ ] Add bounded named-pipe service loop over persisted folder-root config.

@@ -696,6 +696,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffinder-service-host"
+version = "0.0.0"
+dependencies = [
+ "ffinder-ipc",
+]
+
+[[package]]
 name = "ffinder-user-profile"
 version = "0.0.0"
 

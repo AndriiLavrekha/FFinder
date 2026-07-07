@@ -40,7 +40,7 @@ Purpose: create a production service-host executable that can load persisted fol
 - Produces: `ServiceHostConfig::from_args<I, S>(args: I) -> Result<Self, ServiceHostConfigError>`
 - Produces: `default_folder_root_config_path() -> PathBuf`
 
-- [ ] **Step 1: Write failing config tests**
+- [x] **Step 1: Write failing config tests**
 
 ```rust
 use std::path::PathBuf;
@@ -77,7 +77,7 @@ fn service_host_config_rejects_missing_folder_root_config_value() {
 }
 ```
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run:
 
@@ -87,15 +87,15 @@ rtk powershell -NoProfile -Command "`$env:RUSTC=(& rustup which rustc).Trim(); `
 
 Expected: compile failure because `ffinder-service-host` does not exist.
 
-- [ ] **Step 3: Implement minimal crate and parser**
+- [x] **Step 3: Implement minimal crate and parser**
 
 Implement `ServiceHostConfig` with only `--pipe`, `--folder-root-config`, and `--request-limit`. Default `folder_root_config_path` should use `%ProgramData%\FFinder\folder-roots.ffroots` on Windows and a deterministic temp/local fallback on non-Windows tests.
 
-- [ ] **Step 4: Run GREEN**
+- [x] **Step 4: Run GREEN**
 
 Run the same focused command. Expected: config tests pass.
 
-- [ ] **Step 5: Verify and commit**
+- [x] **Step 5: Verify and commit**
 
 Run:
 
@@ -475,4 +475,3 @@ Commit after each independently verified task. Push after each track checkpoint.
 - Spec coverage: every item in `docs/33_remaining_work.md` maps to one track above.
 - Placeholder scan: MSI and V2 runtime work are gated by explicit prerequisite decisions, not left as vague implementation steps.
 - Type consistency: new service-host interfaces are named consistently across Track 1 and Track 2.
-

@@ -5,6 +5,7 @@ members = [
     "crates/daemon",
     "crates/ffinder-cli",
     "crates/ffinder-gui",
+    "crates/ffinder-service-host",
     "crates/folder-index",
     "crates/index-store",
     "crates/ipc",

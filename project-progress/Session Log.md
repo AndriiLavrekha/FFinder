@@ -762,3 +762,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Focused GREEN evidence so far: `ffinder-cli --test automation_cli` passed 13 tests.
 - Final verification: focused `ffinder-cli --test automation_cli` passed 13 tests; focused `ffinder-cli --test scan_cli` passed 7 tests; `rtk git diff --check` exited 0; full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` exited 0.
 - Pushed Phase 06 hardening as `fb274c4`.
+
+## 2026-07-07 - Service Host Config Foundation
+
+- Continued remaining-work remediation Track 1 Task 1.1 with TDD.
+- RED evidence: focused `ffinder-service-host --test config` failed on missing `ServiceHostConfig`, `ServiceHostConfigError`, and `default_folder_root_config_path`.
+- Implemented `crates/ffinder-service-host` with a config parser for `--pipe`, `--folder-root-config`, and `--request-limit`, validating project-owned `ffinder-*` pipe segments through `ffinder-ipc`.
+- Added the `ffinder-service-host` binary entry point that parses configuration and reports startup argument errors.
+- GREEN/final verification: focused config tests passed 3 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: Track 1 Task 1.2, a bounded named-pipe service loop over persisted folder-root config.

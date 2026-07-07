@@ -1,0 +1,44 @@
+use std::path::PathBuf;
+
+use ffinder_service_host::{
+    ServiceHostConfig, ServiceHostConfigError, default_folder_root_config_path,
+};
+
+#[test]
+fn service_host_config_accepts_explicit_folder_root_config_path() {
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        "ffinder-prod",
+        "--folder-root-config",
+        "D:/state/folder-roots.ffroots",
+        "--request-limit",
+        "25",
+    ])
+    .expect("config parses");
+
+    assert_eq!(config.pipe_name(), "ffinder-prod");
+    assert_eq!(
+        config.folder_root_config_path(),
+        &PathBuf::from("D:/state/folder-roots.ffroots")
+    );
+    assert_eq!(config.request_limit(), Some(25));
+}
+
+#[test]
+fn service_host_config_rejects_missing_folder_root_config_value() {
+    let error =
+        ServiceHostConfig::from_args(["ffinder-service-host", "--folder-root-config"]).unwrap_err();
+
+    assert_eq!(
+        error,
+        ServiceHostConfigError::MissingValue("--folder-root-config")
+    );
+}
+
+#[test]
+fn default_folder_root_config_path_uses_project_owned_file_name() {
+    let path = default_folder_root_config_path();
+
+    assert!(path.ends_with(PathBuf::from("FFinder").join("folder-roots.ffroots")));
+}

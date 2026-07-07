@@ -8,7 +8,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Release And Service Lifecycle
 
-- Build a production Windows service executable and wire service startup to the real persisted folder-root config path.
+- Extend the new `ffinder-service-host` crate beyond its verified config foundation by hosting a bounded named-pipe service loop over the real persisted folder-root config path.
 - Add production Service Control Manager installation, startup, stop, upgrade, and uninstall behavior.
 - Create the MSI installer only after the service executable and installer project exist.
 - Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.

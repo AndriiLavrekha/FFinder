@@ -1,6 +1,8 @@
 //! Service-hosted live replay orchestration for FFinder.
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::path::PathBuf;
 
 use ffinder_core_model::{
     CurrentJournalState, DirtyVolumeReason, DirtyVolumeState, JournalCheckpoint,
@@ -9,13 +11,189 @@ use ffinder_core_model::{
     SnapshotSchemaVersion, SnapshotSegmentDescriptor, plan_journal_replay_from_checkpoint,
 };
 use ffinder_index_store::{SnapshotStore, SnapshotStoreError};
-use ffinder_ipc::{ServiceHealth, ServiceState, VolumeFreshness, VolumeStatus};
+use ffinder_ipc::{
+    ClientIdentity, FolderRootWatchEventKind, IpcRequest, IpcResponse, ServiceCore, ServiceHealth,
+    ServiceState, VolumeFreshness, VolumeStatus,
+};
 use ffinder_query_engine::SearchDocument;
 use ffinder_winfs_usn::{
     UsnJournalChangeKind, UsnJournalMetadata, UsnJournalReadBatch, UsnJournalReadError,
     UsnJournalReadLimits, UsnJournalReadOptions, UsnRecord, classify_usn_journal_change,
     collect_usn_journal_read_batches,
 };
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderWatcherEvent {
+    root_id: String,
+    kind: FolderRootWatchEventKind,
+    path: PathBuf,
+}
+
+impl FolderWatcherEvent {
+    #[must_use]
+    pub fn new(root_id: impl Into<String>, kind: FolderRootWatchEventKind, path: PathBuf) -> Self {
+        Self {
+            root_id: root_id.into(),
+            kind,
+            path,
+        }
+    }
+
+    #[must_use]
+    pub fn root_id(&self) -> &str {
+        &self.root_id
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> FolderRootWatchEventKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+pub trait FolderWatcherRuntime {
+    fn poll_once(&mut self) -> Vec<FolderWatcherEvent>;
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScriptedFolderWatcherRuntime {
+    batches: VecDeque<Vec<FolderWatcherEvent>>,
+}
+
+impl ScriptedFolderWatcherRuntime {
+    #[must_use]
+    pub fn new(batches: Vec<Vec<FolderWatcherEvent>>) -> Self {
+        Self {
+            batches: batches.into(),
+        }
+    }
+}
+
+impl FolderWatcherRuntime for ScriptedFolderWatcherRuntime {
+    fn poll_once(&mut self) -> Vec<FolderWatcherEvent> {
+        self.batches.pop_front().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FolderWatcherPollLimits {
+    max_events_per_poll: usize,
+}
+
+impl FolderWatcherPollLimits {
+    #[must_use]
+    pub const fn new(max_events_per_poll: usize) -> Self {
+        Self {
+            max_events_per_poll,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_events_per_poll(&self) -> usize {
+        self.max_events_per_poll
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FolderWatcherPollError {
+    InvalidLimit {
+        name: &'static str,
+        value: usize,
+    },
+    EventLimitExceeded {
+        max_events_per_poll: usize,
+        events_polled: usize,
+    },
+}
+
+impl fmt::Display for FolderWatcherPollError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLimit { name, .. } => {
+                write!(formatter, "{name} must be greater than zero")
+            }
+            Self::EventLimitExceeded {
+                max_events_per_poll,
+                events_polled,
+            } => write!(
+                formatter,
+                "folder watcher poll returned {events_polled} events, exceeding limit {max_events_per_poll}"
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderWatcherPollReport {
+    events_polled: usize,
+    responses: Vec<IpcResponse>,
+}
+
+impl FolderWatcherPollReport {
+    #[must_use]
+    pub const fn events_polled(&self) -> usize {
+        self.events_polled
+    }
+
+    #[must_use]
+    pub fn events_applied(&self) -> usize {
+        self.responses.len()
+    }
+
+    #[must_use]
+    pub fn responses(&self) -> &[IpcResponse] {
+        &self.responses
+    }
+}
+
+pub fn dispatch_folder_watcher_poll_once<R>(
+    runtime: &mut R,
+    service: &ServiceCore,
+    identity: ClientIdentity,
+    limits: FolderWatcherPollLimits,
+) -> Result<FolderWatcherPollReport, FolderWatcherPollError>
+where
+    R: FolderWatcherRuntime,
+{
+    if limits.max_events_per_poll() == 0 {
+        return Err(FolderWatcherPollError::InvalidLimit {
+            name: "max_events_per_poll",
+            value: limits.max_events_per_poll(),
+        });
+    }
+
+    let events = runtime.poll_once();
+    let events_polled = events.len();
+    if events_polled > limits.max_events_per_poll() {
+        return Err(FolderWatcherPollError::EventLimitExceeded {
+            max_events_per_poll: limits.max_events_per_poll(),
+            events_polled,
+        });
+    }
+
+    let responses = events
+        .into_iter()
+        .map(|event| {
+            service.handle_request(
+                identity.clone(),
+                IpcRequest::FolderRootWatchEvent {
+                    id: event.root_id,
+                    kind: event.kind,
+                    path: event.path.to_string_lossy().to_string(),
+                },
+            )
+        })
+        .collect();
+
+    Ok(FolderWatcherPollReport {
+        events_polled,
+        responses,
+    })
+}
 
 #[derive(Clone, Debug)]
 pub struct LiveReplayVolume {

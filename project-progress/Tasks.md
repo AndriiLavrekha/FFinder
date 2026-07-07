@@ -577,3 +577,9 @@ updated: 2026-07-06
   - [x] Verify focused service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
   - [ ] Run elevated clean-machine SCM smoke for install/query/start/stop/delete and record evidence.
   - [ ] Harden graceful service stop/cancellation for active IPC work after live SCM smoke establishes the baseline.
+  - [x] Add failing daemon tests for deterministic folder watcher poll/dispatch runtime behavior.
+  - [x] Implement `FolderWatcherRuntime`, scripted fake watcher, bounded poll limits, and `ServiceCore` dispatch helper.
+  - [x] Verify focused watcher runtime tests and focused daemon clippy.
+  - [ ] Add live production OS watcher adapter for folder roots.
+  - [ ] Wire watcher polling into service-host runtime after live adapter exists.
+  - [ ] Add production periodic reconciliation scheduler hosting.

@@ -20,6 +20,7 @@ Implemented in the first Phase 08 checkpoint:
 - IPC `FolderRootRebuild` request contract for explicit recursive rescan into the service search generation;
 - IPC `FolderRootWatchEvent` request contract that lets a watcher host mark roots stale/offline without changing indexed rows;
 - IPC `FolderRootReconcile` request contract that rescans one configured root and replaces that root's indexed rows after missed or coalesced watcher events;
+- deterministic daemon-side folder watcher runtime boundary that polls watcher events and dispatches them through the existing `ServiceCore` IPC request path;
 - CLI `ffinder folders` list/add/remove/rebuild commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
@@ -57,15 +58,14 @@ Root management commands go through the service IPC boundary and do not edit the
 
 `folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher baseline guarantees exist.
 
-The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
+The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has a bounded, testable watcher poll/dispatch boundary that feeds those events through `ServiceCore`; live OS watcher adapters and service-host scheduling are still separate work. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
 ## Deferred
 
-- Production OS watcher hosting.
+- Production OS watcher adapter and service-host watcher loop hosting.
 - Production periodic reconciliation scheduler.
-- Production service-host lifecycle wiring for the persisted folder-root config path.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

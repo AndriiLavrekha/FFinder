@@ -31,7 +31,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - [x] Folder root configuration model.
 - [x] Folder root configuration persistence text model.
 - [x] Recursive folder scanner.
-- [x] Watcher integration for supported locations. Current checkpoint implements service-side watcher event intake over IPC; production OS watcher hosting is deferred to service-host lifecycle work.
+- [x] Watcher integration for supported locations. Current checkpoints implement service-side watcher event intake over IPC and a deterministic daemon-side poll/dispatch runtime boundary; production OS watcher adapters and service-host loop hosting are deferred to service-host lifecycle work.
 - [x] Periodic reconciliation. Current checkpoint implements the forced service reconciliation action that a scheduler can call; production scheduler hosting is deferred to service-host lifecycle work.
 - [x] Include and exclude rules.
 - [x] Offline and stale states.
@@ -45,7 +45,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 - Implement recursive scanning with bounded memory and cancellation.
 - Add include/exclude rule parsing and validation.
 - Convert scanned entries into the same core model shape used by search.
-- Integrate filesystem watcher events where reliable. Current implementation provides the service IPC intake contract and stale/offline state transitions for watcher hosts.
+- Integrate filesystem watcher events where reliable. Current implementation provides the service IPC intake contract, stale/offline state transitions, and a bounded daemon-side watcher poll/dispatch boundary. Live OS watcher adapters remain deferred.
 - Add periodic reconciliation for missed events. Current implementation provides the forced service reconciliation action that rescans a configured root and replaces that root's indexed rows.
 - Detect offline roots and mark state visible to clients.
 - Mark stale roots when watcher guarantees are insufficient.
@@ -65,7 +65,7 @@ Add a folder indexing fallback with recursive scan, watch, reconcile, stale/offl
 
 - Local folder scan tests.
 - Include/exclude rule tests.
-- Watcher event tests where platform support is reliable. Current service-core tests cover watcher event intake; production OS watcher host tests remain deferred.
+- Watcher event tests where platform support is reliable. Current service-core tests cover watcher event intake, and daemon tests cover deterministic poll/dispatch into `ServiceCore`; production OS watcher host tests remain deferred.
 - Reconciliation tests for missed changes. Current service-core tests cover reconciliation recovering a missed file into search; production scheduler tests remain deferred.
 - Offline path simulation.
 - Network path manual behavior checks remain release validation.

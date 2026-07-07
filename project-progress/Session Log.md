@@ -831,3 +831,12 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - The service runtime hosts the existing named-pipe service loop and accepts stop/shutdown control notifications, but elevated live SCM smoke has not been run from this shell.
 - GREEN/final verification: focused service-host tests passed 14 tests with 1 ignored live smoke; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: run the clean-machine elevated SCM smoke checklist and record install/query/start/stop/delete evidence; then harden graceful stop/cancellation for active IPC work if needed.
+
+## 2026-07-07 - Folder Watcher Runtime Boundary
+
+- Continued remaining-work remediation Track 3.1 while avoiding MSI/installer workflow.
+- RED evidence: focused `ffinder-daemon --test folder_watch_runtime` failed on missing folder watcher runtime APIs.
+- Implemented `FolderWatcherEvent`, `FolderWatcherRuntime`, `ScriptedFolderWatcherRuntime`, bounded poll limits, poll reports, and `dispatch_folder_watcher_poll_once`.
+- The new daemon boundary dispatches polled events through existing `ServiceCore` `FolderRootWatchEvent` requests and rejects oversized polls before mutating service state.
+- GREEN evidence so far: focused watcher runtime tests passed 2 tests; focused daemon clippy passed.
+- Remaining in Track 3.1: live OS watcher adapter and service-host watcher loop hosting.

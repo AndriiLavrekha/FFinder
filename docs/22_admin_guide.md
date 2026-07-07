@@ -2,13 +2,14 @@
 
 Status: pre-alpha operations guide
 
-FFinder currently provides local CLI/GUI clients and tested IPC/service-core boundaries. Production Windows service installation is not yet part of the repository.
+FFinder currently provides local CLI/GUI clients, a portable service-host executable, and tested IPC/service-core boundaries. Production Windows service installation is not yet part of the repository.
 
 ## Service Posture
 
 Current service-related behavior:
 
 - IPC uses local Windows named pipes in the implemented transport tests.
+- `ffinder-service-host.exe` can host bounded named-pipe requests over the persisted folder-root config path.
 - The server captures the connected client's Windows SID and ignores client-supplied SID fields.
 - The default pipe descriptor is project-owned and documented in `docs/implementation-phases/04-ipc-protocol.md`.
 - CLI/GUI clients remain unprivileged and do not bypass service-side authorization.
@@ -23,7 +24,7 @@ Current service gaps:
 
 ## Portable Deployment
 
-Portable ZIP artifacts are intended for preview and test use. They do not install a service, add PATH entries, or modify machine-wide configuration.
+Portable ZIP artifacts are intended for preview and test use. They include `bin/ffinder-service-host.exe` but do not install a service, add PATH entries, configure boot startup, or modify machine-wide configuration.
 
 For repeatable local packaging:
 
@@ -32,6 +33,14 @@ For repeatable local packaging:
 ```
 
 The script builds release binaries unless `-SkipBuild` is provided, assembles a portable ZIP, and writes `SHA256SUMS.txt`.
+
+For local smoke testing without installation, run the service host explicitly:
+
+```powershell
+.\bin\ffinder-service-host.exe --request-limit 100
+```
+
+Omit `--request-limit` only when you intentionally want the foreground process to keep serving requests.
 
 ## Data Retention
 

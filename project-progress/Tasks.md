@@ -564,4 +564,6 @@ updated: 2026-07-06
   - [x] Verify focused config tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
   - [x] Add bounded named-pipe service loop over persisted folder-root config.
   - [x] Verify focused named-pipe serve test, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
-  - [ ] Package `ffinder-service-host.exe` in portable release artifacts with honest non-installed service metadata.
+  - [x] Package `ffinder-service-host.exe` in portable release artifacts with honest non-installed service metadata.
+  - [x] Verify packaging test, real temp-output package build with `-NoMsi`, formatting, diff check, and full Rust verifier.
+  - [ ] Add pure Windows service lifecycle planning model.

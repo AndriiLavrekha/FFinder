@@ -781,3 +781,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Updated the binary entry point to run the bounded loop, using `--request-limit` when provided.
 - GREEN/final verification: focused serve test passed 1 test; full `ffinder-service-host` tests passed 4 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: Track 1 Task 1.3, package `ffinder-service-host.exe` in portable release artifacts with honest non-installed service metadata.
+
+## 2026-07-07 - Service Host Portable Packaging
+
+- Continued remaining-work remediation Track 1 Task 1.3 with TDD.
+- RED evidence: `scripts/test-release-packaging.ps1` failed because release metadata did not label the service host as included.
+- Updated `scripts/package-release.ps1` to build and copy `ffinder-service-host.exe` into portable ZIP artifacts.
+- Added release metadata `service-host=included` while keeping `msi=not-built` and `service-installer=not-included`.
+- Updated user, admin, and known-limitations docs to explain explicit foreground service-host testing and the absence of installed Windows service lifecycle.
+- GREEN/final verification: packaging test passed; real temp-output package build with `-NoMsi` produced ZIP/checksums/metadata; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: Track 2.1, add a pure Windows service lifecycle planning model. MSI workflow polish remains deferred by user direction.

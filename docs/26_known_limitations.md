@@ -7,13 +7,13 @@ This document must be reviewed before publishing any release artifact.
 ## Packaging
 
 - Current Phase 09 artifacts are portable ZIP packages.
-- MSI installer output is not built yet because the repository does not have a production Windows service executable or installer project.
-- Portable mode does not register a Windows service, add the CLI to PATH, configure startup, or manage uninstall.
+- MSI installer output is not built yet because the repository does not have an installer project or production Service Control Manager lifecycle.
+- Portable mode includes `ffinder-service-host.exe` for explicit foreground service-host testing, but does not register a Windows service, add the CLI to PATH, configure startup, or manage uninstall.
 - Current preview artifacts are unsigned unless release metadata states otherwise. Windows may show warnings for unsigned binaries.
 
 ## Indexing And Freshness
 
-- NTFS enumeration and replay boundaries exist, but production service lifecycle is not complete.
+- NTFS enumeration and replay boundaries exist, and portable service-host IPC hosting exists, but production Service Control Manager lifecycle is not complete.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
 - Folder fallback has scanner/model, persistent root mutation, explicit rebuild, watcher-event intake, and forced reconciliation contracts, but production OS watcher hosting and a periodic scheduler are not packaged yet.
 - Offline/stale states are surfaced, but folder fallback roots should still be treated as stale unless a future watcher baseline can prove freshness.

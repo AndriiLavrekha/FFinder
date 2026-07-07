@@ -8,7 +8,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Release And Service Lifecycle
 
-- Package the new `ffinder-service-host` executable in portable release artifacts and keep portable mode explicit that it hosts IPC but does not register a Windows service.
+- Add a Windows service lifecycle planning model and production Service Control Manager adapter for the packaged `ffinder-service-host` executable.
 - Add production Service Control Manager installation, startup, stop, upgrade, and uninstall behavior.
 - Create the MSI installer only after the service executable and installer project exist.
 - Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.

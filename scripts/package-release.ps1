@@ -61,14 +61,14 @@ if (-not $SkipBuild) {
     $env:RUSTC = (& rustup which rustc).Trim()
     $env:RUSTDOC = (& rustup which rustdoc).Trim()
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target/stable-msvc"
-    & rustup run stable cargo build --release -p ffinder-cli -p ffinder-gui
+    & rustup run stable cargo build --release -p ffinder-cli -p ffinder-gui -p ffinder-service-host
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
 }
 
 if (-not $NoMsi) {
-    throw "MSI packaging is not implemented yet because FFinder does not have a production service executable or installer project. Pass -NoMsi for the portable alpha package."
+    throw "MSI packaging is not implemented yet because FFinder does not have an installer project or production Service Control Manager lifecycle. Pass -NoMsi for the portable alpha package."
 }
 
 $packageName = "FFinder-$Version-windows-x64"
@@ -90,6 +90,7 @@ New-Item -ItemType Directory -Path (Join-Path $packageRoot "docs") -Force | Out-
 
 Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder.exe") -Destination (Join-Path $packageRoot "bin/ffinder.exe")
 Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-gui.exe") -Destination (Join-Path $packageRoot "bin/ffinder-gui.exe")
+Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-service-host.exe") -Destination (Join-Path $packageRoot "bin/ffinder-service-host.exe")
 
 foreach ($rootFile in @("README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "SECURITY.md")) {
     Copy-RequiredFile -Source (Join-Path $repoRoot $rootFile) -Destination (Join-Path $packageRoot $rootFile)
@@ -118,6 +119,7 @@ $metadata = @(
     "package=portable-zip",
     "signing=unsigned",
     "msi=not-built",
+    "service-host=included",
     "service-installer=not-included",
     "telemetry=none"
 )

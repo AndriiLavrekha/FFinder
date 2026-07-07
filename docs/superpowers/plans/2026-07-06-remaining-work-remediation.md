@@ -204,11 +204,11 @@ Run focused service-host tests, `rtk git diff --check`, and focused clippy. Comm
 - Produces release metadata line: `ServiceHost: included`
 - Keeps MSI metadata: `MSI: not-built`
 
-- [ ] **Step 1: Write failing packaging test**
+- [x] **Step 1: Write failing packaging test**
 
 Add assertions in `scripts/test-release-packaging.ps1` that the portable ZIP contains `bin/ffinder-service-host.exe` and that `RELEASE-METADATA.txt` labels the service host as included but not installed.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 Run:
 
@@ -218,11 +218,11 @@ rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-release-p
 
 Expected: failure because the package script does not include the service host.
 
-- [ ] **Step 3: Update packaging script**
+- [x] **Step 3: Update packaging script**
 
 Build/copy `ffinder-service-host.exe` beside CLI and GUI. Keep portable mode documented as not registering the service.
 
-- [ ] **Step 4: Run GREEN and full verification**
+- [x] **Step 4: Run GREEN and full verification**
 
 Run packaging test, real package build with `-NoMsi`, `rtk git diff --check`, and full `scripts/verify-rust.ps1`. Commit `Package service host portable artifact`.
 

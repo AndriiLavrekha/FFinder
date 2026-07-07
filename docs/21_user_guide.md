@@ -10,6 +10,7 @@ The Phase 09 portable package contains:
 
 - `bin/ffinder.exe` for CLI diagnostics and automation;
 - `bin/ffinder-gui.exe` for the desktop GUI;
+- `bin/ffinder-service-host.exe` for a local service-host process over the existing named-pipe IPC contract;
 - license, notice, security, release notes, and operational documentation.
 
 To try a portable build:
@@ -17,9 +18,10 @@ To try a portable build:
 1. Extract `FFinder-<version>-windows-x64.zip` to a local folder.
 2. Open PowerShell in the extracted folder.
 3. Run `.\bin\ffinder.exe status --output human`.
-4. Run `.\bin\ffinder-gui.exe` for the GUI client.
+4. If you need a local test endpoint, start `.\bin\ffinder-service-host.exe --request-limit 100` in a separate PowerShell window.
+5. Run `.\bin\ffinder-gui.exe` for the GUI client.
 
-The portable ZIP does not install or start a production Windows service. Service-backed commands require a compatible FFinder service endpoint to be running separately.
+The portable ZIP includes the service-host executable but does not install, register, or start a Windows service. Service-backed commands require a compatible FFinder service endpoint to be running separately.
 
 ## Searching
 

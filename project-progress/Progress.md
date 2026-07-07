@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-07
-last_milestone: Windows folder watcher adapter boundary implemented
+last_milestone: Remaining validation scaffolds implemented
 deployed: false
 deployment_url:
 sensitivity: normal

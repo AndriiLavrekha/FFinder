@@ -48,6 +48,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 | `adr/0002-windows-service-control-manager-boundary.md` | Accepted Windows service lifecycle unsafe boundary decision. |
+| `adr/0003-windows-folder-watcher-boundary.md` | Accepted Windows folder watcher unsafe boundary decision. |
 
 ## Core design assumption
 

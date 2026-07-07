@@ -849,3 +849,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - The scheduler rejects zero limits and oversized due-root sets before dispatching, so it cannot spin through unbounded reconciliation work in one tick.
 - GREEN evidence so far: focused scheduler tests passed 3 tests; focused daemon clippy passed.
 - Remaining in Track 3.2: production service-host loop hosting for the scheduler.
+
+## 2026-07-07 - Windows Folder Watcher Adapter Boundary
+
+- Continued remaining-work remediation Track 3.1 with the live Windows watcher adapter boundary.
+- RED evidence: focused `ffinder-daemon --test folder_watch_runtime` failed on missing `FileNotifyParseError`, `parse_file_notify_information`, `WindowsFolderWatcherConfig`, `WindowsFolderWatcherError`, and `WindowsFolderWatcherRuntime`.
+- Implemented a safe `FILE_NOTIFY_INFORMATION` parser with malformed-header, malformed-offset, odd-name-length, UTF-16, and unknown-action errors.
+- Implemented `WindowsFolderWatcherRuntime` using private `CreateFileW`/`ReadDirectoryChangesW` FFI and a private RAII directory handle; raw handles and OS buffers do not cross the public boundary.
+- Added ignored live watcher smoke coverage and ADR 0003 for the unsafe boundary.
+- GREEN evidence so far: focused watcher runtime tests passed 6 tests with 1 ignored live smoke; the ignored temp-directory live watcher smoke passed when run explicitly; focused daemon clippy passed after internal `&Path` cleanup.
+- Remaining in Track 3.1: service-host watcher loop hosting and live network/removable validation.

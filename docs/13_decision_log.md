@@ -170,6 +170,19 @@ Consequences:
 - Elevated live install/start/stop/uninstall smoke remains manual release evidence, not an automatic test.
 - MSI install/upgrade/uninstall workflow polish remains deferred until installer work resumes.
 
+### 2026-07-07: Windows folder watcher boundary
+
+Decision: production folder watcher notifications use the accepted Windows watcher boundary in [`adr/0003-windows-folder-watcher-boundary.md`](adr/0003-windows-folder-watcher-boundary.md).
+
+Rationale: folder fallback runtime needs a live watcher adapter, but `ReadDirectoryChangesW` and `FILE_NOTIFY_INFORMATION` buffers require unsafe FFI and strict parsing. The boundary keeps directory handles private and converts raw notification buffers into project-owned `FolderWatcherEvent` rows before they reach service orchestration.
+
+Consequences:
+
+- `crates/ffinder-daemon` may contain Windows-only folder watcher FFI for documented directory notification APIs.
+- Normal verification covers config validation, parser fixtures, malformed-buffer rejection, and deterministic dispatch.
+- Live watcher smoke remains ignored/manual unless explicitly run on a suitable machine.
+- Service-host watcher loop hosting and network/removable validation remain separate release-validation work.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

@@ -19,7 +19,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Folder Fallback Runtime Validation
 
-- Add production OS watcher adapter and service-host watcher loop hosting for folder roots.
+- Add production service-host watcher loop hosting for folder roots.
 - Add production service-host loop hosting for the deterministic reconciliation scheduler.
 - Wire the deterministic watcher poll/dispatch boundary into the service-host runtime once the live watcher adapter exists.
 - Validate live network-share behavior with the actual service user context.

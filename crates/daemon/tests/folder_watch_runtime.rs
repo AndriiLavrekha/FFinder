@@ -2,8 +2,9 @@ use std::path::PathBuf;
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
-    FolderWatcherEvent, FolderWatcherPollError, FolderWatcherPollLimits,
-    ScriptedFolderWatcherRuntime, dispatch_folder_watcher_poll_once,
+    FileNotifyParseError, FolderWatcherEvent, FolderWatcherPollError, FolderWatcherPollLimits,
+    ScriptedFolderWatcherRuntime, WindowsFolderWatcherConfig, WindowsFolderWatcherError,
+    WindowsFolderWatcherRuntime, dispatch_folder_watcher_poll_once, parse_file_notify_information,
 };
 use ffinder_ipc::{
     ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind, IpcRequest,
@@ -109,4 +110,127 @@ fn folder_watcher_runtime_rejects_oversized_poll_without_mutating_service_state(
         panic!("expected folder roots response");
     };
     assert_eq!(roots[0].freshness, FolderRootFreshness::Fresh);
+}
+
+#[test]
+fn file_notify_information_parser_maps_actions_to_project_events() {
+    let buffer = file_notify_buffer([(28, 1, "new.txt"), (0, 3, "nested\\report.txt")]);
+
+    let events = parse_file_notify_information("docs-root", PathBuf::from("D:/docs"), &buffer)
+        .expect("notify buffer parses");
+
+    assert_eq!(
+        events,
+        vec![
+            FolderWatcherEvent::new(
+                "docs-root",
+                FolderRootWatchEventKind::Created,
+                PathBuf::from("D:/docs").join("new.txt"),
+            ),
+            FolderWatcherEvent::new(
+                "docs-root",
+                FolderRootWatchEventKind::Modified,
+                PathBuf::from("D:/docs").join("nested").join("report.txt"),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn file_notify_information_parser_rejects_malformed_offsets_and_names() {
+    assert_eq!(
+        parse_file_notify_information("docs-root", PathBuf::from("D:/docs"), &[0; 11]).unwrap_err(),
+        FileNotifyParseError::TruncatedHeader { offset: 0 }
+    );
+
+    let bad_offset = file_notify_buffer([(7, 1, "new.txt")]);
+    assert_eq!(
+        parse_file_notify_information("docs-root", PathBuf::from("D:/docs"), &bad_offset)
+            .unwrap_err(),
+        FileNotifyParseError::InvalidNextEntryOffset {
+            offset: 0,
+            next_entry_offset: 7,
+        }
+    );
+
+    let mut bad_utf16 = Vec::new();
+    bad_utf16.extend_from_slice(&0_u32.to_le_bytes());
+    bad_utf16.extend_from_slice(&1_u32.to_le_bytes());
+    bad_utf16.extend_from_slice(&2_u32.to_le_bytes());
+    bad_utf16.extend_from_slice(&0xD800_u16.to_le_bytes());
+    assert_eq!(
+        parse_file_notify_information("docs-root", PathBuf::from("D:/docs"), &bad_utf16)
+            .unwrap_err(),
+        FileNotifyParseError::InvalidUtf16Name { offset: 0 }
+    );
+}
+
+#[test]
+fn windows_folder_watcher_config_rejects_zero_buffer_size() {
+    let error = WindowsFolderWatcherConfig::new("docs-root", PathBuf::from("D:/docs"), true, 0)
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        WindowsFolderWatcherError::InvalidBufferSize {
+            buffer_size_bytes: 0,
+        }
+    );
+}
+
+#[test]
+fn windows_folder_watcher_config_records_project_owned_fields() {
+    let config = WindowsFolderWatcherConfig::new("docs-root", PathBuf::from("D:/docs"), true, 4096)
+        .expect("config is valid");
+
+    assert_eq!(config.root_id(), "docs-root");
+    assert_eq!(config.root_path(), &PathBuf::from("D:/docs"));
+    assert!(config.watch_subtree());
+    assert_eq!(config.buffer_size_bytes(), 4096);
+}
+
+#[test]
+#[ignore = "manual live Windows watcher smoke; waits for ReadDirectoryChangesW"]
+fn live_windows_folder_watcher_runtime_observes_created_file() {
+    let root =
+        std::env::temp_dir().join(format!("ffinder-live-folder-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("root directory exists");
+    let config =
+        WindowsFolderWatcherConfig::new("docs-root", root.clone(), true, 16 * 1024).unwrap();
+    let mut watcher = WindowsFolderWatcherRuntime::open(config).expect("watcher opens");
+
+    let writer_root = root.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::fs::write(writer_root.join("created.txt"), "content").expect("file writes");
+    });
+    let events = watcher.poll_once_result().expect("watcher poll succeeds");
+    writer.join().expect("writer joins");
+
+    assert!(events.iter().any(|event| {
+        event.root_id() == "docs-root"
+            && event.kind() == FolderRootWatchEventKind::Created
+            && event.path().ends_with("created.txt")
+    }));
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn file_notify_buffer<const N: usize>(records: [(u32, u32, &str); N]) -> Vec<u8> {
+    let mut output = Vec::new();
+    for (next_entry_offset, action, name) in records {
+        let mut name_bytes = Vec::new();
+        for unit in name.encode_utf16() {
+            name_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        output.extend_from_slice(&next_entry_offset.to_le_bytes());
+        output.extend_from_slice(&action.to_le_bytes());
+        output.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        output.extend_from_slice(&name_bytes);
+        while output.len() % 4 != 0 {
+            output.push(0);
+        }
+    }
+    output
 }

@@ -1,8 +1,14 @@
 //! Service-hosted live replay orchestration for FFinder.
 
 use std::collections::VecDeque;
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::fmt;
-use std::path::PathBuf;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::ptr::null_mut;
 
 use ffinder_core_model::{
     CurrentJournalState, DirtyVolumeReason, DirtyVolumeState, JournalCheckpoint,
@@ -21,6 +27,13 @@ use ffinder_winfs_usn::{
     UsnJournalReadLimits, UsnJournalReadOptions, UsnRecord, classify_usn_journal_change,
     collect_usn_journal_read_batches,
 };
+
+const FILE_NOTIFY_INFORMATION_HEADER_BYTES: usize = 12;
+const FILE_ACTION_ADDED: u32 = 0x0000_0001;
+const FILE_ACTION_REMOVED: u32 = 0x0000_0002;
+const FILE_ACTION_MODIFIED: u32 = 0x0000_0003;
+const FILE_ACTION_RENAMED_OLD_NAME: u32 = 0x0000_0004;
+const FILE_ACTION_RENAMED_NEW_NAME: u32 = 0x0000_0005;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderWatcherEvent {
@@ -55,6 +68,164 @@ impl FolderWatcherEvent {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FileNotifyParseError {
+    TruncatedHeader {
+        offset: usize,
+    },
+    TruncatedName {
+        offset: usize,
+        file_name_length: usize,
+    },
+    OddFileNameLength {
+        offset: usize,
+        file_name_length: usize,
+    },
+    InvalidNextEntryOffset {
+        offset: usize,
+        next_entry_offset: u32,
+    },
+    InvalidUtf16Name {
+        offset: usize,
+    },
+    UnknownAction {
+        offset: usize,
+        action: u32,
+    },
+}
+
+impl fmt::Display for FileNotifyParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TruncatedHeader { offset } => {
+                write!(
+                    formatter,
+                    "FILE_NOTIFY_INFORMATION header at {offset} is truncated"
+                )
+            }
+            Self::TruncatedName {
+                offset,
+                file_name_length,
+            } => write!(
+                formatter,
+                "FILE_NOTIFY_INFORMATION name at {offset} is truncated; length {file_name_length}"
+            ),
+            Self::OddFileNameLength {
+                offset,
+                file_name_length,
+            } => write!(
+                formatter,
+                "FILE_NOTIFY_INFORMATION name at {offset} has odd byte length {file_name_length}"
+            ),
+            Self::InvalidNextEntryOffset {
+                offset,
+                next_entry_offset,
+            } => write!(
+                formatter,
+                "FILE_NOTIFY_INFORMATION at {offset} has invalid NextEntryOffset {next_entry_offset}"
+            ),
+            Self::InvalidUtf16Name { offset } => {
+                write!(
+                    formatter,
+                    "FILE_NOTIFY_INFORMATION name at {offset} is not valid UTF-16"
+                )
+            }
+            Self::UnknownAction { offset, action } => {
+                write!(
+                    formatter,
+                    "FILE_NOTIFY_INFORMATION at {offset} has unknown action {action}"
+                )
+            }
+        }
+    }
+}
+
+pub fn parse_file_notify_information(
+    root_id: impl Into<String>,
+    root_path: PathBuf,
+    buffer: &[u8],
+) -> Result<Vec<FolderWatcherEvent>, FileNotifyParseError> {
+    let root_id = root_id.into();
+    let mut events = Vec::new();
+    let mut offset = 0;
+
+    loop {
+        if buffer.len().saturating_sub(offset) < FILE_NOTIFY_INFORMATION_HEADER_BYTES {
+            return Err(FileNotifyParseError::TruncatedHeader { offset });
+        }
+
+        let next_entry_offset = read_u32_le(buffer, offset);
+        let action = read_u32_le(buffer, offset + 4);
+        let file_name_length = read_u32_le(buffer, offset + 8) as usize;
+        let name_start = offset + FILE_NOTIFY_INFORMATION_HEADER_BYTES;
+        let name_end = name_start.saturating_add(file_name_length);
+        if file_name_length % 2 != 0 {
+            return Err(FileNotifyParseError::OddFileNameLength {
+                offset,
+                file_name_length,
+            });
+        }
+        if name_end > buffer.len() {
+            return Err(FileNotifyParseError::TruncatedName {
+                offset,
+                file_name_length,
+            });
+        }
+
+        let units = buffer[name_start..name_end]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect::<Vec<_>>();
+        let relative_name = String::from_utf16(&units)
+            .map_err(|_| FileNotifyParseError::InvalidUtf16Name { offset })?;
+        let kind = file_notify_action_to_kind(action)
+            .ok_or(FileNotifyParseError::UnknownAction { offset, action })?;
+        events.push(FolderWatcherEvent::new(
+            root_id.clone(),
+            kind,
+            root_path.join(relative_name),
+        ));
+
+        if next_entry_offset == 0 {
+            break;
+        }
+        let next_entry_offset_usize = next_entry_offset as usize;
+        if next_entry_offset_usize % 4 != 0
+            || next_entry_offset_usize < FILE_NOTIFY_INFORMATION_HEADER_BYTES
+            || offset.saturating_add(next_entry_offset_usize) >= buffer.len()
+        {
+            return Err(FileNotifyParseError::InvalidNextEntryOffset {
+                offset,
+                next_entry_offset,
+            });
+        }
+        offset += next_entry_offset_usize;
+    }
+
+    Ok(events)
+}
+
+fn read_u32_le(buffer: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        buffer[offset],
+        buffer[offset + 1],
+        buffer[offset + 2],
+        buffer[offset + 3],
+    ])
+}
+
+fn file_notify_action_to_kind(action: u32) -> Option<FolderRootWatchEventKind> {
+    match action {
+        FILE_ACTION_ADDED => Some(FolderRootWatchEventKind::Created),
+        FILE_ACTION_REMOVED => Some(FolderRootWatchEventKind::Removed),
+        FILE_ACTION_MODIFIED => Some(FolderRootWatchEventKind::Modified),
+        FILE_ACTION_RENAMED_OLD_NAME | FILE_ACTION_RENAMED_NEW_NAME => {
+            Some(FolderRootWatchEventKind::Renamed)
+        }
+        _ => None,
+    }
+}
+
 pub trait FolderWatcherRuntime {
     fn poll_once(&mut self) -> Vec<FolderWatcherEvent>;
 }
@@ -76,6 +247,239 @@ impl ScriptedFolderWatcherRuntime {
 impl FolderWatcherRuntime for ScriptedFolderWatcherRuntime {
     fn poll_once(&mut self) -> Vec<FolderWatcherEvent> {
         self.batches.pop_front().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WindowsFolderWatcherConfig {
+    root_id: String,
+    root_path: PathBuf,
+    watch_subtree: bool,
+    buffer_size_bytes: usize,
+}
+
+impl WindowsFolderWatcherConfig {
+    pub fn new(
+        root_id: impl Into<String>,
+        root_path: PathBuf,
+        watch_subtree: bool,
+        buffer_size_bytes: usize,
+    ) -> Result<Self, WindowsFolderWatcherError> {
+        if buffer_size_bytes == 0 {
+            return Err(WindowsFolderWatcherError::InvalidBufferSize { buffer_size_bytes });
+        }
+        Ok(Self {
+            root_id: root_id.into(),
+            root_path,
+            watch_subtree,
+            buffer_size_bytes,
+        })
+    }
+
+    #[must_use]
+    pub fn root_id(&self) -> &str {
+        &self.root_id
+    }
+
+    #[must_use]
+    pub fn root_path(&self) -> &PathBuf {
+        &self.root_path
+    }
+
+    #[must_use]
+    pub const fn watch_subtree(&self) -> bool {
+        self.watch_subtree
+    }
+
+    #[must_use]
+    pub const fn buffer_size_bytes(&self) -> usize {
+        self.buffer_size_bytes
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WindowsFolderWatcherError {
+    InvalidBufferSize { buffer_size_bytes: usize },
+    InvalidWindowsString { field: &'static str },
+    UnsupportedPlatform,
+    Win32 { operation: &'static str, code: u32 },
+    Parse(FileNotifyParseError),
+}
+
+impl fmt::Display for WindowsFolderWatcherError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBufferSize { .. } => {
+                write!(
+                    formatter,
+                    "folder watcher buffer size must be greater than zero"
+                )
+            }
+            Self::InvalidWindowsString { field } => {
+                write!(formatter, "{field} contains an embedded NUL")
+            }
+            Self::UnsupportedPlatform => {
+                write!(formatter, "Windows folder watcher runtime is Windows-only")
+            }
+            Self::Win32 { operation, code } => {
+                write!(formatter, "{operation} failed with Win32 error {code}")
+            }
+            Self::Parse(error) => write!(formatter, "file notification parse error: {error}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub struct WindowsFolderWatcherRuntime {
+    config: WindowsFolderWatcherConfig,
+    handle: DirectoryHandle,
+}
+
+#[cfg(not(windows))]
+pub struct WindowsFolderWatcherRuntime {
+    config: WindowsFolderWatcherConfig,
+}
+
+impl WindowsFolderWatcherRuntime {
+    #[cfg(windows)]
+    pub fn open(config: WindowsFolderWatcherConfig) -> Result<Self, WindowsFolderWatcherError> {
+        Ok(Self {
+            handle: DirectoryHandle::open(config.root_path())?,
+            config,
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub fn open(config: WindowsFolderWatcherConfig) -> Result<Self, WindowsFolderWatcherError> {
+        let _ = config;
+        Err(WindowsFolderWatcherError::UnsupportedPlatform)
+    }
+
+    #[cfg(windows)]
+    pub fn poll_once_result(
+        &mut self,
+    ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
+        let mut buffer = vec![0_u8; self.config.buffer_size_bytes()];
+        let mut bytes_returned = 0_u32;
+        // SAFETY: `self.handle.raw` is an open directory handle; `buffer` is
+        // valid writable storage for `buffer.len()` bytes; `bytes_returned`
+        // points to initialized writable storage; no OVERLAPPED pointer is
+        // supplied, so this is a synchronous call.
+        let ok = unsafe {
+            watcher_sys::ReadDirectoryChangesW(
+                self.handle.raw,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                buffer.len() as u32,
+                if self.config.watch_subtree() { 1 } else { 0 },
+                watcher_sys::FILE_NOTIFY_CHANGE_FILE_NAME
+                    | watcher_sys::FILE_NOTIFY_CHANGE_DIR_NAME
+                    | watcher_sys::FILE_NOTIFY_CHANGE_SIZE
+                    | watcher_sys::FILE_NOTIFY_CHANGE_LAST_WRITE,
+                &mut bytes_returned,
+                null_mut(),
+                None,
+            )
+        } != 0;
+        if !ok {
+            return Err(last_watcher_win32_error("ReadDirectoryChangesW"));
+        }
+        if bytes_returned == 0 {
+            return Ok(vec![FolderWatcherEvent::new(
+                self.config.root_id().to_owned(),
+                FolderRootWatchEventKind::Overflow,
+                self.config.root_path().clone(),
+            )]);
+        }
+        parse_file_notify_information(
+            self.config.root_id().to_owned(),
+            self.config.root_path().clone(),
+            &buffer[..bytes_returned as usize],
+        )
+        .map_err(WindowsFolderWatcherError::Parse)
+    }
+
+    #[cfg(not(windows))]
+    pub fn poll_once_result(
+        &mut self,
+    ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
+        Err(WindowsFolderWatcherError::UnsupportedPlatform)
+    }
+}
+
+impl FolderWatcherRuntime for WindowsFolderWatcherRuntime {
+    fn poll_once(&mut self) -> Vec<FolderWatcherEvent> {
+        self.poll_once_result().unwrap_or_else(|_| {
+            vec![FolderWatcherEvent::new(
+                self.config.root_id().to_owned(),
+                FolderRootWatchEventKind::Offline,
+                self.config.root_path().clone(),
+            )]
+        })
+    }
+}
+
+#[cfg(windows)]
+struct DirectoryHandle {
+    raw: *mut c_void,
+}
+
+#[cfg(windows)]
+impl DirectoryHandle {
+    fn open(path: &Path) -> Result<Self, WindowsFolderWatcherError> {
+        let wide_path = wide_null_path(path, "root_path")?;
+        // SAFETY: `wide_path` is NUL-terminated UTF-16 storage that lives for
+        // this call. Security attributes, template handle, and OVERLAPPED are
+        // null as documented optional parameters. The returned handle is owned
+        // by `DirectoryHandle` and closed in Drop.
+        let raw = unsafe {
+            watcher_sys::CreateFileW(
+                wide_path.as_ptr(),
+                watcher_sys::FILE_LIST_DIRECTORY,
+                watcher_sys::FILE_SHARE_READ
+                    | watcher_sys::FILE_SHARE_WRITE
+                    | watcher_sys::FILE_SHARE_DELETE,
+                null_mut(),
+                watcher_sys::OPEN_EXISTING,
+                watcher_sys::FILE_FLAG_BACKUP_SEMANTICS,
+                null_mut(),
+            )
+        };
+        if raw == watcher_sys::INVALID_HANDLE_VALUE {
+            Err(last_watcher_win32_error("CreateFileW"))
+        } else {
+            Ok(Self { raw })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DirectoryHandle {
+    fn drop(&mut self) {
+        // SAFETY: `self.raw` is an owned handle returned by `CreateFileW` and
+        // is dropped exactly once by this RAII wrapper.
+        unsafe {
+            watcher_sys::CloseHandle(self.raw);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wide_null_path(path: &Path, field: &'static str) -> Result<Vec<u16>, WindowsFolderWatcherError> {
+    let mut wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    if wide.contains(&0) {
+        return Err(WindowsFolderWatcherError::InvalidWindowsString { field });
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(windows)]
+fn last_watcher_win32_error(operation: &'static str) -> WindowsFolderWatcherError {
+    // SAFETY: `GetLastError` has no preconditions and only reads thread-local
+    // last-error state for the calling thread.
+    WindowsFolderWatcherError::Win32 {
+        operation,
+        code: unsafe { watcher_sys::GetLastError() },
     }
 }
 
@@ -747,4 +1151,49 @@ fn manifest_for_generation(
         segments,
         vec![checkpoint],
     )
+}
+
+#[cfg(windows)]
+mod watcher_sys {
+    use std::ffi::c_void;
+
+    pub const INVALID_HANDLE_VALUE: *mut c_void = -1_isize as *mut c_void;
+    pub const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
+    pub const FILE_SHARE_READ: u32 = 0x0000_0001;
+    pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    pub const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    pub const OPEN_EXISTING: u32 = 0x0000_0003;
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x0000_0001;
+    pub const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x0000_0002;
+    pub const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x0000_0008;
+    pub const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x0000_0010;
+
+    pub type LpoverlappedCompletionRoutine =
+        Option<unsafe extern "system" fn(u32, u32, *mut c_void)>;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn CreateFileW(
+            lpFileName: *const u16,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut c_void,
+            dwCreationDisposition: u32,
+            dwFlagsAndAttributes: u32,
+            hTemplateFile: *mut c_void,
+        ) -> *mut c_void;
+        pub fn ReadDirectoryChangesW(
+            hDirectory: *mut c_void,
+            lpBuffer: *mut c_void,
+            nBufferLength: u32,
+            bWatchSubtree: i32,
+            dwNotifyFilter: u32,
+            lpBytesReturned: *mut u32,
+            lpOverlapped: *mut c_void,
+            lpCompletionRoutine: LpoverlappedCompletionRoutine,
+        ) -> i32;
+        pub fn CloseHandle(hObject: *mut c_void) -> i32;
+        pub fn GetLastError() -> u32;
+    }
 }

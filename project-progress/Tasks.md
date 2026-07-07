@@ -571,4 +571,6 @@ updated: 2026-07-06
   - [x] Add Windows-only SCM adapter behind a safe boundary.
   - [x] Add ADR 0002 for the SCM unsafe boundary.
   - [x] Verify focused SCM adapter tests, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
-  - [ ] Add manual elevated SCM smoke checklist.
+  - [x] Add manual elevated SCM smoke checklist.
+  - [x] Document true Windows service entrypoint as the blocker for start/stop/reboot-start claims.
+  - [ ] Add true Windows service entrypoint for SCM start/stop.

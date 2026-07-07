@@ -18,6 +18,7 @@ Use this checklist before publishing any public alpha artifact.
 
 - [ ] `bin/ffinder.exe`
 - [ ] `bin/ffinder-gui.exe`
+- [ ] `bin/ffinder-service-host.exe`
 - [ ] `README.md`
 - [ ] `LICENSE`
 - [ ] `LICENSE-MIT`
@@ -40,6 +41,39 @@ Use this checklist before publishing any public alpha artifact.
 - [ ] Confirm service-unavailable messaging is actionable when no service is running.
 - [ ] Confirm GUI warning about local system-wide metadata visibility appears.
 - [ ] Confirm docs explain that portable mode does not install a service.
+
+## Elevated SCM Smoke
+
+Run only from an elevated PowerShell on a disposable Windows VM or clean smoke machine.
+
+- [ ] Extract the portable ZIP to `C:\Program Files\FFinder`.
+- [ ] Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists.
+- [ ] Create the config directory if needed:
+
+```powershell
+New-Item -ItemType Directory -Path 'C:\ProgramData\FFinder' -Force
+```
+
+- [ ] From the repository checkout, run the ignored SCM adapter smoke:
+
+```powershell
+$env:RUSTC = (& rustup which rustc).Trim()
+$env:RUSTDOC = (& rustup which rustdoc).Trim()
+rustup run stable cargo test -p ffinder-service-host --test scm_adapter live_windows_service_manager_install_uninstall_smoke -- --ignored --exact
+```
+
+- [ ] After a true Windows service entry point is implemented, run and record:
+
+```powershell
+sc.exe query FFinderService
+sc.exe start FFinderService
+sc.exe query FFinderService
+sc.exe stop FFinderService
+sc.exe query FFinderService
+sc.exe delete FFinderService
+```
+
+Do not mark start/stop/reboot-start behavior as passed until the service executable reports status to the Windows Service Control Manager.
 
 ## Release Review
 

@@ -23,6 +23,19 @@ Actions:
 - Add `--include-log <log-file>` only for explicit local logs you choose to share. Included logs are copied under `logs/` and each log file is capped at 1 MiB.
 - Do not expect the portable ZIP to install or start a production service.
 
+## Windows Service Lifecycle Smoke
+
+Symptom: elevated SCM smoke fails during install/start/stop/uninstall validation.
+
+Actions:
+
+- Confirm PowerShell is elevated.
+- Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists when running the current ignored SCM adapter smoke test.
+- Confirm `C:\ProgramData\FFinder` exists and is writable by the chosen service context.
+- Use `sc.exe query FFinderService` to inspect whether a previous smoke left a service registration behind.
+- Use `sc.exe delete FFinderService` from an elevated shell to remove a failed test registration before retrying.
+- Treat start/stop failures as expected until the executable has a true Windows service entry point that reports status to the Service Control Manager.
+
 ## Rebuild Required
 
 Symptom: status or GUI diagnostics report a stale or rebuild-required volume.

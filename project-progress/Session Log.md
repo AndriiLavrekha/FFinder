@@ -811,3 +811,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Added ignored live SCM smoke coverage for elevated install/uninstall and ADR 0002 for the unsafe boundary.
 - GREEN/final verification: focused SCM adapter tests passed 3 tests with 1 ignored live smoke; full `ffinder-service-host` tests passed 11 tests with 1 ignored; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: Track 2.3, add a manual SCM smoke checklist.
+
+## 2026-07-07 - Manual SCM Smoke Checklist
+
+- Continued remaining-work remediation Track 2 Task 2.3.
+- Added elevated SCM adapter smoke instructions to the alpha release checklist, including artifact placement, config directory setup, ignored adapter test execution, and future `sc.exe query/start/stop/delete` commands.
+- Added troubleshooting guidance for SCM smoke failures and stale service registrations.
+- Identified and recorded a sharper blocker: current `ffinder-service-host.exe` is a foreground host, not a true Windows service entry point, so start/stop/reboot-start behavior cannot be claimed until it reports status to SCM.
+- Updated remaining-work inventory to track the true service entrypoint prerequisite.
+- Verification: `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: add a true Windows service entrypoint for SCM start/stop, then run or document elevated smoke evidence.

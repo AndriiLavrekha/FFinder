@@ -19,12 +19,11 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Folder Fallback Runtime Validation
 
-- Add production service-host watcher loop hosting for folder roots.
-- Add production service-host loop hosting for the deterministic reconciliation scheduler.
-- Wire the deterministic watcher poll/dispatch boundary into the service-host runtime once the live watcher adapter exists.
+- Design and implement nonblocking/autonomous service-mode watcher/scheduler policy before enabling the synchronous Windows watcher adapter by default in long-running service mode.
+- Keep the bounded injectable service-host folder runtime tick hook covered by tests as the current integration boundary for watcher polling and deterministic reconciliation scheduling.
 - Validate live network-share behavior with the actual service user context.
 - Validate removable-drive behavior, including drive-letter or mount-path changes.
-- Decide whether watcher/scheduler hosting belongs in the service lifecycle phase or a dedicated folder-runtime phase before implementation.
+- Decide whether default runtime watcher/scheduler startup should be gated by service lifecycle settings, folder-root config metadata, or a dedicated folder-runtime phase.
 
 ## V1 Hardening
 

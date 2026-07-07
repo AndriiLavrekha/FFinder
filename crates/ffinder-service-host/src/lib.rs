@@ -17,9 +17,14 @@ use std::thread;
 use std::time::Duration;
 
 use ffinder_core_model::SnapshotGeneration;
+use ffinder_daemon::{
+    FolderReconciliationError, FolderReconciliationScheduler, FolderReconciliationTickLimits,
+    FolderReconciliationTickReport, FolderWatcherPollError, FolderWatcherPollLimits,
+    FolderWatcherPollReport, FolderWatcherRuntime, dispatch_folder_watcher_poll_once,
+};
 use ffinder_ipc::{
-    IpcError, NamedPipeDevServer, NamedPipeName, PipeTransportError, ServiceCore, ServiceLimits,
-    ServiceState,
+    ClientIdentity, IpcError, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
+    PipeTransportError, ServiceCore, ServiceLimits, ServiceState,
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-prod";
@@ -155,6 +160,8 @@ impl ServiceHostReport {
 pub enum ServiceHostError {
     ServiceCore(IpcError),
     Transport(PipeTransportError),
+    FolderWatcher(FolderWatcherPollError),
+    FolderReconciliation(FolderReconciliationError),
 }
 
 impl fmt::Display for ServiceHostError {
@@ -164,11 +171,94 @@ impl fmt::Display for ServiceHostError {
                 write!(formatter, "service core initialization failed: {error:?}")
             }
             Self::Transport(error) => write!(formatter, "named-pipe transport failed: {error:?}"),
+            Self::FolderWatcher(error) => write!(formatter, "folder watcher failed: {error}"),
+            Self::FolderReconciliation(error) => {
+                write!(formatter, "folder reconciliation failed: {error}")
+            }
         }
     }
 }
 
 impl Error for ServiceHostError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FolderRuntimeTickLimits {
+    watcher: FolderWatcherPollLimits,
+    reconciliation: FolderReconciliationTickLimits,
+}
+
+impl FolderRuntimeTickLimits {
+    #[must_use]
+    pub const fn new(
+        watcher: FolderWatcherPollLimits,
+        reconciliation: FolderReconciliationTickLimits,
+    ) -> Self {
+        Self {
+            watcher,
+            reconciliation,
+        }
+    }
+
+    #[must_use]
+    pub const fn watcher(&self) -> FolderWatcherPollLimits {
+        self.watcher
+    }
+
+    #[must_use]
+    pub const fn reconciliation(&self) -> FolderReconciliationTickLimits {
+        self.reconciliation
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FolderRuntimeTickReport {
+    watcher: Option<FolderWatcherPollReport>,
+    reconciliation: Option<FolderReconciliationTickReport>,
+}
+
+impl FolderRuntimeTickReport {
+    #[must_use]
+    pub const fn watcher(&self) -> Option<&FolderWatcherPollReport> {
+        self.watcher.as_ref()
+    }
+
+    #[must_use]
+    pub const fn reconciliation(&self) -> Option<&FolderReconciliationTickReport> {
+        self.reconciliation.as_ref()
+    }
+}
+
+pub fn run_folder_runtime_tick<W>(
+    service: &ServiceCore,
+    identity: ClientIdentity,
+    watcher: Option<&mut W>,
+    scheduler: Option<&mut FolderReconciliationScheduler>,
+    now_tick: u64,
+    limits: FolderRuntimeTickLimits,
+) -> Result<FolderRuntimeTickReport, ServiceHostError>
+where
+    W: FolderWatcherRuntime,
+{
+    let watcher = match watcher {
+        Some(watcher) => Some(
+            dispatch_folder_watcher_poll_once(watcher, service, identity.clone(), limits.watcher())
+                .map_err(ServiceHostError::FolderWatcher)?,
+        ),
+        None => None,
+    };
+    let reconciliation = match scheduler {
+        Some(scheduler) => Some(
+            scheduler
+                .dispatch_due_reconciliations(service, identity, now_tick, limits.reconciliation())
+                .map_err(ServiceHostError::FolderReconciliation)?,
+        ),
+        None => None,
+    };
+    Ok(FolderRuntimeTickReport {
+        watcher,
+        reconciliation,
+    })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowsServiceRuntimeState {
@@ -627,6 +717,45 @@ pub fn run_service_host_request_count(
     let requests_served =
         NamedPipeDevServer::serve_request_count(&pipe_name, &service, request_count)
             .map_err(ServiceHostError::Transport)?;
+
+    Ok(ServiceHostReport {
+        requests_served,
+        folder_root_config_path,
+    })
+}
+
+pub fn run_service_host_request_count_with_folder_runtime<W>(
+    config: ServiceHostConfig,
+    request_count: usize,
+    mut watcher: Option<&mut W>,
+    mut scheduler: Option<&mut FolderReconciliationScheduler>,
+    limits: FolderRuntimeTickLimits,
+) -> Result<ServiceHostReport, ServiceHostError>
+where
+    W: FolderWatcherRuntime,
+{
+    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+        ServiceLimits::default(),
+        folder_root_config_path.clone(),
+    )
+    .map_err(ServiceHostError::ServiceCore)?;
+
+    let mut requests_served = 0;
+    while requests_served < request_count {
+        run_folder_runtime_tick(
+            &service,
+            ClientIdentity::service(),
+            watcher.as_deref_mut(),
+            scheduler.as_deref_mut(),
+            requests_served as u64,
+            limits,
+        )?;
+        NamedPipeTransport::serve_one(&pipe_name, &service).map_err(ServiceHostError::Transport)?;
+        requests_served += 1;
+    }
 
     Ok(ServiceHostReport {
         requests_served,

@@ -16,4 +16,5 @@ path = "src/main.rs"
 
 [dependencies]
 ffinder-core-model = { path = "../core-model" }
+ffinder-daemon = { path = "../daemon" }
 ffinder-ipc = { path = "../ipc" }

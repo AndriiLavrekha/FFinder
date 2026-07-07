@@ -23,6 +23,7 @@ Implemented in the first Phase 08 checkpoint:
 - deterministic daemon-side folder watcher runtime boundary that polls watcher events and dispatches them through the existing `ServiceCore` IPC request path;
 - Windows `ReadDirectoryChangesW` folder watcher adapter boundary with tested `FILE_NOTIFY_INFORMATION` parsing and ignored live smoke;
 - deterministic daemon-side reconciliation scheduler boundary with fake-time due-root selection, per-tick limits, and forced reconciliation dispatch through `ServiceCore`;
+- bounded service-host folder runtime tick hook that can run injected watcher and scheduler runtimes before serving named-pipe requests through the existing IPC transport;
 - CLI `ffinder folders` list/add/remove/rebuild commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
@@ -60,14 +61,13 @@ Root management commands go through the service IPC boundary and do not edit the
 
 `folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher baseline guarantees exist.
 
-The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. Service-host scheduling loops are still separate work. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
+The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. The service-host crate has a bounded injectable folder runtime tick hook covered by named-pipe tests; the default foreground and Windows service entry points still do not auto-create long-running watcher/scheduler runtimes because the current Windows watcher adapter is synchronous and needs a nonblocking service policy before default enablement. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
 ## Deferred
 
-- Production service-host watcher loop hosting.
-- Production service-host loop hosting for the deterministic reconciliation scheduler.
+- Default nonblocking/autonomous service-mode watcher/scheduler startup.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

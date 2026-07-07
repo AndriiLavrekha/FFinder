@@ -700,6 +700,7 @@ name = "ffinder-service-host"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "ffinder-daemon",
  "ffinder-ipc",
 ]
 

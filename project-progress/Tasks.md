@@ -583,8 +583,9 @@ updated: 2026-07-06
   - [x] Add safe `FILE_NOTIFY_INFORMATION` parser tests for Windows watcher buffers.
   - [x] Add Windows `ReadDirectoryChangesW` watcher adapter boundary behind ADR 0003.
   - [x] Verify focused watcher runtime tests and focused daemon clippy.
-  - [ ] Wire watcher polling into service-host runtime.
+  - [x] Add bounded injectable service-host runtime tick hook for watcher polling through `ServiceCore`.
   - [x] Add failing daemon tests for deterministic reconciliation scheduler behavior.
   - [x] Implement fake-time due-root selection, per-tick limits, and forced `ServiceCore` reconciliation dispatch helper.
   - [x] Verify focused scheduler tests and focused daemon clippy.
-  - [ ] Add production service-host loop hosting for the deterministic reconciliation scheduler.
+  - [x] Add bounded injectable service-host loop hosting for the deterministic reconciliation scheduler.
+  - [ ] Design nonblocking/autonomous service-mode watcher/scheduler startup policy before enabling the synchronous Windows watcher adapter by default.

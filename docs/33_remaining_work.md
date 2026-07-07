@@ -8,7 +8,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Release And Service Lifecycle
 
-- Add a production Service Control Manager adapter and manual smoke checklist for the packaged `ffinder-service-host` executable.
+- Add a manual elevated Service Control Manager smoke checklist for the packaged `ffinder-service-host` executable.
 - Add production Service Control Manager installation, startup, stop, upgrade, and uninstall behavior.
 - Create the MSI installer only after the service executable and installer project exist.
 - Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.

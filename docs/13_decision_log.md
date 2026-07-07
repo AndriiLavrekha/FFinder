@@ -157,6 +157,19 @@ Consequences:
 - Public APIs return owned project types for roots, drive type, filesystem metadata, candidates, and mapped errors.
 - Later handle ownership and raw-buffer walking must be added in a separate TDD pass.
 
+### 2026-07-07: Windows Service Control Manager boundary
+
+Decision: service lifecycle install/start/stop/uninstall calls use the accepted SCM boundary in [`adr/0002-windows-service-control-manager-boundary.md`](adr/0002-windows-service-control-manager-boundary.md).
+
+Rationale: the packaged `ffinder-service-host.exe` needs a production lifecycle adapter, but SCM calls require unsafe FFI and elevated/manual validation. The boundary keeps raw handles private, exposes safe Rust operations and stable errors, and keeps live service mutation tests ignored by default.
+
+Consequences:
+
+- `crates/ffinder-service-host` may contain Windows-only SCM FFI for documented service APIs.
+- Normal verification covers pure command construction, action validation, and Win32 error mapping.
+- Elevated live install/start/stop/uninstall smoke remains manual release evidence, not an automatic test.
+- MSI install/upgrade/uninstall workflow polish remains deferred until installer work resumes.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

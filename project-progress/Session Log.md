@@ -801,3 +801,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Updated admin and remaining-work docs to show that the pure planner exists while SCM adapter wiring remains open.
 - GREEN/final verification: focused lifecycle tests passed 4 tests; full `ffinder-service-host` tests passed 8 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: Track 2.2, add a Windows-only SCM adapter behind a safe boundary.
+
+## 2026-07-07 - Windows SCM Adapter Boundary
+
+- Continued remaining-work remediation Track 2 Task 2.2 with TDD.
+- RED evidence: focused `ffinder-service-host --test scm_adapter` failed on missing `ServiceManager`, `ServiceManagerError`, and `WindowsServiceManager`.
+- Implemented pure SCM helper coverage for quoted service binary path construction, lifecycle action validation, and Win32 operation/code error mapping.
+- Implemented Windows-only SCM FFI for install/start/stop/uninstall behind `WindowsServiceManager`, with private handles and RAII close behavior.
+- Added ignored live SCM smoke coverage for elevated install/uninstall and ADR 0002 for the unsafe boundary.
+- GREEN/final verification: focused SCM adapter tests passed 3 tests with 1 ignored live smoke; full `ffinder-service-host` tests passed 11 tests with 1 ignored; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: Track 2.3, add a manual SCM smoke checklist.

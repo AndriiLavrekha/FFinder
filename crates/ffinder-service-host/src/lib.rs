@@ -3,6 +3,8 @@ use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::ptr::{null, null_mut};
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
@@ -206,6 +208,106 @@ impl fmt::Display for ServiceLifecycleError {
 
 impl Error for ServiceLifecycleError {}
 
+pub trait ServiceManager {
+    fn install(&self, plan: &ServiceLifecyclePlan) -> Result<(), ServiceManagerError>;
+    fn start(&self, service_name: &str) -> Result<(), ServiceManagerError>;
+    fn stop(&self, service_name: &str) -> Result<(), ServiceManagerError>;
+    fn uninstall(&self, service_name: &str) -> Result<(), ServiceManagerError>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ServiceManagerError {
+    WrongLifecycleAction {
+        expected: ServiceLifecycleAction,
+        actual: ServiceLifecycleAction,
+    },
+    InvalidWindowsString(&'static str),
+    UnsupportedPlatform,
+    Win32 {
+        operation: &'static str,
+        code: u32,
+    },
+}
+
+impl fmt::Display for ServiceManagerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongLifecycleAction { expected, actual } => {
+                write!(
+                    formatter,
+                    "wrong lifecycle action: expected {expected:?}, got {actual:?}"
+                )
+            }
+            Self::InvalidWindowsString(field) => {
+                write!(formatter, "{field} contains an embedded NUL")
+            }
+            Self::UnsupportedPlatform => write!(formatter, "SCM adapter is Windows-only"),
+            Self::Win32 { operation, code } => {
+                write!(formatter, "{operation} failed with Win32 error {code}")
+            }
+        }
+    }
+}
+
+impl Error for ServiceManagerError {}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WindowsServiceManager;
+
+impl WindowsServiceManager {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
+    #[must_use]
+    pub fn service_binary_path(plan: &ServiceLifecyclePlan) -> String {
+        format!(
+            "\"{}\" --folder-root-config \"{}\"",
+            plan.executable_path().display(),
+            plan.config_path().display()
+        )
+    }
+
+    #[must_use]
+    pub const fn map_win32_error(operation: &'static str, code: u32) -> ServiceManagerError {
+        ServiceManagerError::Win32 { operation, code }
+    }
+
+    pub fn validate_plan_action(
+        plan: &ServiceLifecyclePlan,
+        expected: ServiceLifecycleAction,
+    ) -> Result<(), ServiceManagerError> {
+        if plan.action() == expected {
+            Ok(())
+        } else {
+            Err(ServiceManagerError::WrongLifecycleAction {
+                expected,
+                actual: plan.action(),
+            })
+        }
+    }
+}
+
+impl ServiceManager for WindowsServiceManager {
+    fn install(&self, plan: &ServiceLifecyclePlan) -> Result<(), ServiceManagerError> {
+        Self::validate_plan_action(plan, ServiceLifecycleAction::Install)?;
+        install_service_platform(plan)
+    }
+
+    fn start(&self, service_name: &str) -> Result<(), ServiceManagerError> {
+        start_service_platform(service_name)
+    }
+
+    fn stop(&self, service_name: &str) -> Result<(), ServiceManagerError> {
+        stop_service_platform(service_name)
+    }
+
+    fn uninstall(&self, service_name: &str) -> Result<(), ServiceManagerError> {
+        uninstall_service_platform(service_name)
+    }
+}
+
 pub fn plan_service_lifecycle_action(
     action: ServiceLifecycleAction,
     executable_path: PathBuf,
@@ -224,6 +326,168 @@ pub fn plan_service_lifecycle_action(
         config_path,
         action,
     })
+}
+
+#[cfg(not(windows))]
+fn install_service_platform(_plan: &ServiceLifecyclePlan) -> Result<(), ServiceManagerError> {
+    Err(ServiceManagerError::UnsupportedPlatform)
+}
+
+#[cfg(not(windows))]
+fn start_service_platform(_service_name: &str) -> Result<(), ServiceManagerError> {
+    Err(ServiceManagerError::UnsupportedPlatform)
+}
+
+#[cfg(not(windows))]
+fn stop_service_platform(_service_name: &str) -> Result<(), ServiceManagerError> {
+    Err(ServiceManagerError::UnsupportedPlatform)
+}
+
+#[cfg(not(windows))]
+fn uninstall_service_platform(_service_name: &str) -> Result<(), ServiceManagerError> {
+    Err(ServiceManagerError::UnsupportedPlatform)
+}
+
+#[cfg(windows)]
+fn install_service_platform(plan: &ServiceLifecyclePlan) -> Result<(), ServiceManagerError> {
+    let scm = ScHandle::open_scm(scm_sys::SC_MANAGER_CREATE_SERVICE, "OpenSCManagerW")?;
+    let service_name = wide_null(plan.service_name(), "service_name")?;
+    let binary_path = WindowsServiceManager::service_binary_path(plan);
+    let binary_path = wide_null(&binary_path, "binary_path")?;
+
+    // SAFETY: `scm.raw` is a valid SCM handle from `OpenSCManagerW`; all UTF-16
+    // pointers are NUL-terminated and live for the duration of the call; optional
+    // parameters are passed as documented null pointers.
+    let raw_service = unsafe {
+        scm_sys::CreateServiceW(
+            scm.raw,
+            service_name.as_ptr(),
+            service_name.as_ptr(),
+            scm_sys::SERVICE_ALL_ACCESS,
+            scm_sys::SERVICE_WIN32_OWN_PROCESS,
+            scm_sys::SERVICE_DEMAND_START,
+            scm_sys::SERVICE_ERROR_NORMAL,
+            binary_path.as_ptr(),
+            null(),
+            null_mut(),
+            null(),
+            null(),
+            null(),
+        )
+    };
+    if raw_service.is_null() {
+        return Err(last_win32_error("CreateServiceW"));
+    }
+    let _service = ScHandle { raw: raw_service };
+    Ok(())
+}
+
+#[cfg(windows)]
+fn start_service_platform(service_name: &str) -> Result<(), ServiceManagerError> {
+    let scm = ScHandle::open_scm(scm_sys::SC_MANAGER_CONNECT, "OpenSCManagerW")?;
+    let service = ScHandle::open_service(&scm, service_name, scm_sys::SERVICE_START)?;
+
+    // SAFETY: `service.raw` is a valid service handle opened with SERVICE_START.
+    // No service arguments are passed, so the argument vector pointer is null.
+    let started = unsafe { scm_sys::StartServiceW(service.raw, 0, null()) } != 0;
+    if started {
+        Ok(())
+    } else {
+        Err(last_win32_error("StartServiceW"))
+    }
+}
+
+#[cfg(windows)]
+fn stop_service_platform(service_name: &str) -> Result<(), ServiceManagerError> {
+    let scm = ScHandle::open_scm(scm_sys::SC_MANAGER_CONNECT, "OpenSCManagerW")?;
+    let service = ScHandle::open_service(&scm, service_name, scm_sys::SERVICE_STOP)?;
+    let mut status = scm_sys::ServiceStatus::default();
+
+    // SAFETY: `service.raw` is a valid service handle opened with SERVICE_STOP,
+    // and `status` points to writable storage for the documented output struct.
+    let stopped =
+        unsafe { scm_sys::ControlService(service.raw, scm_sys::SERVICE_CONTROL_STOP, &mut status) }
+            != 0;
+    if stopped {
+        Ok(())
+    } else {
+        Err(last_win32_error("ControlService"))
+    }
+}
+
+#[cfg(windows)]
+fn uninstall_service_platform(service_name: &str) -> Result<(), ServiceManagerError> {
+    let scm = ScHandle::open_scm(scm_sys::SC_MANAGER_CONNECT, "OpenSCManagerW")?;
+    let service = ScHandle::open_service(&scm, service_name, scm_sys::DELETE)?;
+
+    // SAFETY: `service.raw` is a valid service handle opened with DELETE access.
+    let deleted = unsafe { scm_sys::DeleteService(service.raw) } != 0;
+    if deleted {
+        Ok(())
+    } else {
+        Err(last_win32_error("DeleteService"))
+    }
+}
+
+#[cfg(windows)]
+fn wide_null(value: &str, field: &'static str) -> Result<Vec<u16>, ServiceManagerError> {
+    if value.as_bytes().contains(&0) {
+        return Err(ServiceManagerError::InvalidWindowsString(field));
+    }
+    Ok(value.encode_utf16().chain([0]).collect())
+}
+
+#[cfg(windows)]
+fn last_win32_error(operation: &'static str) -> ServiceManagerError {
+    // SAFETY: `GetLastError` has no preconditions and only reads the calling
+    // thread's last-error code.
+    WindowsServiceManager::map_win32_error(operation, unsafe { scm_sys::GetLastError() })
+}
+
+#[cfg(windows)]
+struct ScHandle {
+    raw: scm_sys::ScHandle,
+}
+
+#[cfg(windows)]
+impl ScHandle {
+    fn open_scm(access: u32, operation: &'static str) -> Result<Self, ServiceManagerError> {
+        // SAFETY: Null machine/database names request the local active SCM
+        // database, and `access` is one of the documented SCM access masks.
+        let raw = unsafe { scm_sys::OpenSCManagerW(null(), null(), access) };
+        if raw.is_null() {
+            Err(last_win32_error(operation))
+        } else {
+            Ok(Self { raw })
+        }
+    }
+
+    fn open_service(
+        scm: &Self,
+        service_name: &str,
+        access: u32,
+    ) -> Result<Self, ServiceManagerError> {
+        let service_name = wide_null(service_name, "service_name")?;
+        // SAFETY: `scm.raw` is a valid SCM handle; `service_name` is
+        // NUL-terminated and lives for the duration of the call.
+        let raw = unsafe { scm_sys::OpenServiceW(scm.raw, service_name.as_ptr(), access) };
+        if raw.is_null() {
+            Err(last_win32_error("OpenServiceW"))
+        } else {
+            Ok(Self { raw })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ScHandle {
+    fn drop(&mut self) {
+        // SAFETY: `raw` is either an SCM or service handle returned by an SCM
+        // API and owned by this RAII wrapper.
+        unsafe {
+            let _ = scm_sys::CloseServiceHandle(self.raw);
+        }
+    }
 }
 
 pub fn run_service_host_once(
@@ -308,4 +572,76 @@ fn parse_request_limit(value: &str) -> Result<usize, ServiceHostConfigError> {
         ));
     }
     Ok(limit)
+}
+
+#[cfg(windows)]
+mod scm_sys {
+    use std::ffi::c_void;
+
+    pub type ScHandle = *mut c_void;
+
+    pub const SC_MANAGER_CONNECT: u32 = 0x0001;
+    pub const SC_MANAGER_CREATE_SERVICE: u32 = 0x0002;
+    pub const SERVICE_ALL_ACCESS: u32 = 0x000F_01FF;
+    pub const SERVICE_START: u32 = 0x0010;
+    pub const SERVICE_STOP: u32 = 0x0020;
+    pub const DELETE: u32 = 0x0001_0000;
+    pub const SERVICE_WIN32_OWN_PROCESS: u32 = 0x0000_0010;
+    pub const SERVICE_DEMAND_START: u32 = 0x0000_0003;
+    pub const SERVICE_ERROR_NORMAL: u32 = 0x0000_0001;
+    pub const SERVICE_CONTROL_STOP: u32 = 0x0000_0001;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ServiceStatus {
+        pub service_type: u32,
+        pub current_state: u32,
+        pub controls_accepted: u32,
+        pub win32_exit_code: u32,
+        pub service_specific_exit_code: u32,
+        pub check_point: u32,
+        pub wait_hint: u32,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        pub fn OpenSCManagerW(
+            lpMachineName: *const u16,
+            lpDatabaseName: *const u16,
+            dwDesiredAccess: u32,
+        ) -> ScHandle;
+        pub fn CreateServiceW(
+            hSCManager: ScHandle,
+            lpServiceName: *const u16,
+            lpDisplayName: *const u16,
+            dwDesiredAccess: u32,
+            dwServiceType: u32,
+            dwStartType: u32,
+            dwErrorControl: u32,
+            lpBinaryPathName: *const u16,
+            lpLoadOrderGroup: *const u16,
+            lpdwTagId: *mut u32,
+            lpDependencies: *const u16,
+            lpServiceStartName: *const u16,
+            lpPassword: *const u16,
+        ) -> ScHandle;
+        pub fn OpenServiceW(
+            hSCManager: ScHandle,
+            lpServiceName: *const u16,
+            dwDesiredAccess: u32,
+        ) -> ScHandle;
+        pub fn StartServiceW(
+            hService: ScHandle,
+            dwNumServiceArgs: u32,
+            lpServiceArgVectors: *const *const u16,
+        ) -> i32;
+        pub fn ControlService(
+            hService: ScHandle,
+            dwControl: u32,
+            lpServiceStatus: *mut ServiceStatus,
+        ) -> i32;
+        pub fn DeleteService(hService: ScHandle) -> i32;
+        pub fn CloseServiceHandle(hSCObject: ScHandle) -> i32;
+        pub fn GetLastError() -> u32;
+    }
 }

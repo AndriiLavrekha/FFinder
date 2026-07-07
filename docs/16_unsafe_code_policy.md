@@ -13,9 +13,10 @@ FFinder will need Windows API calls that require unsafe Rust. Unsafe code must b
 - Buffer length, alignment, record version, and pointer validity must be checked before parsing.
 - Fuzz or fixture tests are required for binary parsers.
 
-## Allowed Early Boundary
+## Allowed Boundaries
 
-The expected first unsafe boundary is the future Windows filesystem API crate for volume handles, USN journal queries, and record enumeration. It must not expose raw pointers or borrowed OS buffers to higher-level crates.
+- Windows filesystem API crate for volume handles, USN journal queries, and record enumeration, governed by [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md). It must not expose raw pointers or borrowed OS buffers to higher-level crates.
+- Windows Service Control Manager adapter in `crates/ffinder-service-host`, governed by [`adr/0002-windows-service-control-manager-boundary.md`](adr/0002-windows-service-control-manager-boundary.md). It must not expose raw SCM/service handles or raw pointers to higher-level crates, and live service mutation tests must be ignored/manual.
 
 ## Review Checklist
 
@@ -25,4 +26,3 @@ The expected first unsafe boundary is the future Windows filesystem API crate fo
 - Are error paths explicit?
 - Are malformed buffers covered by tests?
 - Can a panic or malformed record cross into undefined behavior?
-

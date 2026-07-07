@@ -568,4 +568,7 @@ updated: 2026-07-06
   - [x] Verify packaging test, real temp-output package build with `-NoMsi`, formatting, diff check, and full Rust verifier.
   - [x] Add pure Windows service lifecycle planning model.
   - [x] Verify focused lifecycle tests, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
-  - [ ] Add Windows-only SCM adapter behind a safe boundary.
+  - [x] Add Windows-only SCM adapter behind a safe boundary.
+  - [x] Add ADR 0002 for the SCM unsafe boundary.
+  - [x] Verify focused SCM adapter tests, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
+  - [ ] Add manual elevated SCM smoke checklist.

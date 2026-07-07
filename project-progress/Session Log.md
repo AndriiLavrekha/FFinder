@@ -821,3 +821,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Updated remaining-work inventory to track the true service entrypoint prerequisite.
 - Verification: `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: add a true Windows service entrypoint for SCM start/stop, then run or document elevated smoke evidence.
+
+## 2026-07-07 - Windows Service Entrypoint
+
+- Continued remaining-work remediation Track 2 service-entrypoint mitigation with TDD.
+- RED evidence: focused `ffinder-service-host` tests failed on missing `--windows-service` config support and missing pure Windows service runtime status APIs.
+- Implemented `--windows-service` parsing and updated SCM service binary path construction to register that mode.
+- Added a Windows-only service runtime boundary using `StartServiceCtrlDispatcherW`, `RegisterServiceCtrlHandlerW`, and `SetServiceStatus`, with pure pending/running/stopped status mapping tests.
+- The service runtime hosts the existing named-pipe service loop and accepts stop/shutdown control notifications, but elevated live SCM smoke has not been run from this shell.
+- GREEN/final verification: focused service-host tests passed 14 tests with 1 ignored live smoke; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: run the clean-machine elevated SCM smoke checklist and record install/query/start/stop/delete evidence; then harden graceful stop/cancellation for active IPC work if needed.

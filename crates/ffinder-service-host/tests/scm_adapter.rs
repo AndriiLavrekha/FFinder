@@ -20,7 +20,7 @@ fn windows_service_manager_builds_quoted_service_binary_path() {
 
     assert_eq!(
         binary_path,
-        r#""C:\Program Files\FFinder\bin\ffinder-service-host.exe" --folder-root-config "C:\ProgramData\FFinder\folder-roots.ffroots""#
+        r#""C:\Program Files\FFinder\bin\ffinder-service-host.exe" --windows-service --folder-root-config "C:\ProgramData\FFinder\folder-roots.ffroots""#
     );
 }
 

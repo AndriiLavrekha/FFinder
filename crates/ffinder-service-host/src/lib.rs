@@ -1,10 +1,20 @@
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::fmt;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+#[cfg(windows)]
+use std::sync::{Mutex, OnceLock, mpsc};
+#[cfg(windows)]
+use std::thread;
+#[cfg(windows)]
+use std::time::Duration;
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
@@ -21,6 +31,7 @@ pub struct ServiceHostConfig {
     pipe_name: String,
     folder_root_config_path: PathBuf,
     request_limit: Option<usize>,
+    windows_service: bool,
 }
 
 impl ServiceHostConfig {
@@ -34,6 +45,7 @@ impl ServiceHostConfig {
         let mut pipe_name = DEFAULT_PIPE_NAME.to_owned();
         let mut folder_root_config_path = default_folder_root_config_path();
         let mut request_limit = None;
+        let mut windows_service = false;
 
         while let Some(arg) = args.next() {
             let arg = os_string_to_string(arg)?;
@@ -51,6 +63,9 @@ impl ServiceHostConfig {
                         os_string_to_string(take_required_value(&mut args, "--request-limit")?)?;
                     request_limit = Some(parse_request_limit(&raw_limit)?);
                 }
+                "--windows-service" => {
+                    windows_service = true;
+                }
                 _ => return Err(ServiceHostConfigError::UnknownArgument(arg)),
             }
         }
@@ -60,6 +75,7 @@ impl ServiceHostConfig {
             pipe_name,
             folder_root_config_path,
             request_limit,
+            windows_service,
         })
     }
 
@@ -76,6 +92,11 @@ impl ServiceHostConfig {
     #[must_use]
     pub const fn request_limit(&self) -> Option<usize> {
         self.request_limit
+    }
+
+    #[must_use]
+    pub const fn windows_service(&self) -> bool {
+        self.windows_service
     }
 }
 
@@ -148,6 +169,101 @@ impl fmt::Display for ServiceHostError {
 }
 
 impl Error for ServiceHostError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowsServiceRuntimeState {
+    StartPending,
+    Running,
+    StopPending,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowsServiceRuntimeStatus {
+    state: WindowsServiceRuntimeState,
+    accepts_stop: bool,
+    checkpoint: u32,
+    wait_hint_ms: u32,
+}
+
+impl WindowsServiceRuntimeStatus {
+    #[must_use]
+    pub const fn state(&self) -> WindowsServiceRuntimeState {
+        self.state
+    }
+
+    #[must_use]
+    pub const fn accepts_stop(&self) -> bool {
+        self.accepts_stop
+    }
+
+    #[must_use]
+    pub const fn checkpoint(&self) -> u32 {
+        self.checkpoint
+    }
+
+    #[must_use]
+    pub const fn wait_hint_ms(&self) -> u32 {
+        self.wait_hint_ms
+    }
+}
+
+#[must_use]
+pub const fn windows_service_status_for_state(
+    state: WindowsServiceRuntimeState,
+) -> WindowsServiceRuntimeStatus {
+    match state {
+        WindowsServiceRuntimeState::StartPending => WindowsServiceRuntimeStatus {
+            state,
+            accepts_stop: false,
+            checkpoint: 1,
+            wait_hint_ms: 3_000,
+        },
+        WindowsServiceRuntimeState::Running => WindowsServiceRuntimeStatus {
+            state,
+            accepts_stop: true,
+            checkpoint: 0,
+            wait_hint_ms: 0,
+        },
+        WindowsServiceRuntimeState::StopPending => WindowsServiceRuntimeStatus {
+            state,
+            accepts_stop: false,
+            checkpoint: 1,
+            wait_hint_ms: 3_000,
+        },
+        WindowsServiceRuntimeState::Stopped => WindowsServiceRuntimeStatus {
+            state,
+            accepts_stop: false,
+            checkpoint: 0,
+            wait_hint_ms: 0,
+        },
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WindowsServiceRuntimeError {
+    InvalidWindowsString(&'static str),
+    UnsupportedPlatform,
+    Win32 { operation: &'static str, code: u32 },
+}
+
+impl fmt::Display for WindowsServiceRuntimeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidWindowsString(field) => {
+                write!(formatter, "{field} contains an embedded NUL")
+            }
+            Self::UnsupportedPlatform => {
+                write!(formatter, "Windows service runtime is Windows-only")
+            }
+            Self::Win32 { operation, code } => {
+                write!(formatter, "{operation} failed with Win32 error {code}")
+            }
+        }
+    }
+}
+
+impl Error for WindowsServiceRuntimeError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ServiceLifecycleAction {
@@ -263,7 +379,7 @@ impl WindowsServiceManager {
     #[must_use]
     pub fn service_binary_path(plan: &ServiceLifecyclePlan) -> String {
         format!(
-            "\"{}\" --folder-root-config \"{}\"",
+            "\"{}\" --windows-service --folder-root-config \"{}\"",
             plan.executable_path().display(),
             plan.config_path().display()
         )
@@ -518,6 +634,173 @@ pub fn run_service_host_request_count(
     })
 }
 
+#[cfg(not(windows))]
+pub fn run_windows_service(_config: ServiceHostConfig) -> Result<(), WindowsServiceRuntimeError> {
+    Err(WindowsServiceRuntimeError::UnsupportedPlatform)
+}
+
+#[cfg(windows)]
+static WINDOWS_SERVICE_CONFIG: OnceLock<Mutex<Option<ServiceHostConfig>>> = OnceLock::new();
+#[cfg(windows)]
+static WINDOWS_SERVICE_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static WINDOWS_SERVICE_STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+#[cfg(windows)]
+pub fn run_windows_service(config: ServiceHostConfig) -> Result<(), WindowsServiceRuntimeError> {
+    {
+        let config_slot = WINDOWS_SERVICE_CONFIG.get_or_init(|| Mutex::new(None));
+        if let Ok(mut config_slot) = config_slot.lock() {
+            *config_slot = Some(config);
+        }
+    }
+    WINDOWS_SERVICE_STOP_REQUESTED.store(false, Ordering::SeqCst);
+    WINDOWS_SERVICE_STATUS_HANDLE.store(null_mut(), Ordering::SeqCst);
+
+    let mut service_name = wide_null_runtime(DEFAULT_SERVICE_NAME, "service_name")?;
+    let mut dispatch_table = [
+        scm_sys::ServiceTableEntry {
+            service_name: service_name.as_mut_ptr(),
+            service_proc: Some(windows_service_main),
+        },
+        scm_sys::ServiceTableEntry {
+            service_name: null_mut(),
+            service_proc: None,
+        },
+    ];
+
+    // SAFETY: `dispatch_table` contains one valid NUL-terminated service name
+    // and callback followed by the required null terminator entry. The table
+    // storage lives until `StartServiceCtrlDispatcherW` returns.
+    let started = unsafe { scm_sys::StartServiceCtrlDispatcherW(dispatch_table.as_mut_ptr()) } != 0;
+    if started {
+        Ok(())
+    } else {
+        Err(last_runtime_win32_error("StartServiceCtrlDispatcherW"))
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn windows_service_main(_argc: u32, _argv: *mut *mut u16) {
+    let Ok(service_name) = wide_null_runtime(DEFAULT_SERVICE_NAME, "service_name") else {
+        return;
+    };
+    // SAFETY: `service_name` is NUL-terminated and lives for the duration of
+    // the call; `windows_service_control_handler` has the required ABI.
+    let status_handle = unsafe {
+        scm_sys::RegisterServiceCtrlHandlerW(
+            service_name.as_ptr(),
+            Some(windows_service_control_handler),
+        )
+    };
+    if status_handle.is_null() {
+        return;
+    }
+    WINDOWS_SERVICE_STATUS_HANDLE.store(status_handle, Ordering::SeqCst);
+    let _ = set_windows_service_status(WindowsServiceRuntimeState::StartPending);
+
+    let config = WINDOWS_SERVICE_CONFIG
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()));
+    let Some(config) = config else {
+        let _ = set_windows_service_status(WindowsServiceRuntimeState::Stopped);
+        return;
+    };
+
+    let request_count = config.request_limit().unwrap_or(usize::MAX);
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let _worker = thread::spawn(move || {
+        let _ = finished_tx.send(run_service_host_request_count(config, request_count));
+    });
+
+    let _ = set_windows_service_status(WindowsServiceRuntimeState::Running);
+    while !WINDOWS_SERVICE_STOP_REQUESTED.load(Ordering::SeqCst) {
+        match finished_rx.try_recv() {
+            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(200)),
+        }
+    }
+    let _ = set_windows_service_status(WindowsServiceRuntimeState::StopPending);
+    let _ = set_windows_service_status(WindowsServiceRuntimeState::Stopped);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn windows_service_control_handler(control: u32) {
+    if matches!(
+        control,
+        scm_sys::SERVICE_CONTROL_STOP | scm_sys::SERVICE_CONTROL_SHUTDOWN
+    ) {
+        WINDOWS_SERVICE_STOP_REQUESTED.store(true, Ordering::SeqCst);
+        let _ = set_windows_service_status(WindowsServiceRuntimeState::StopPending);
+    }
+}
+
+#[cfg(windows)]
+fn set_windows_service_status(
+    state: WindowsServiceRuntimeState,
+) -> Result<(), WindowsServiceRuntimeError> {
+    let status_handle = WINDOWS_SERVICE_STATUS_HANDLE.load(Ordering::SeqCst);
+    if status_handle.is_null() {
+        return Err(WindowsServiceRuntimeError::Win32 {
+            operation: "RegisterServiceCtrlHandlerW",
+            code: 0,
+        });
+    }
+    let status = windows_service_status_for_state(state);
+    let mut raw_status = service_status_to_raw(status);
+    // SAFETY: `status_handle` was returned by `RegisterServiceCtrlHandlerW`,
+    // and `raw_status` points to initialized writable SERVICE_STATUS storage.
+    let reported = unsafe { scm_sys::SetServiceStatus(status_handle, &mut raw_status) } != 0;
+    if reported {
+        Ok(())
+    } else {
+        Err(last_runtime_win32_error("SetServiceStatus"))
+    }
+}
+
+#[cfg(windows)]
+fn service_status_to_raw(status: WindowsServiceRuntimeStatus) -> scm_sys::ServiceStatus {
+    scm_sys::ServiceStatus {
+        service_type: scm_sys::SERVICE_WIN32_OWN_PROCESS,
+        current_state: match status.state() {
+            WindowsServiceRuntimeState::StartPending => scm_sys::SERVICE_START_PENDING,
+            WindowsServiceRuntimeState::Running => scm_sys::SERVICE_RUNNING,
+            WindowsServiceRuntimeState::StopPending => scm_sys::SERVICE_STOP_PENDING,
+            WindowsServiceRuntimeState::Stopped => scm_sys::SERVICE_STOPPED,
+        },
+        controls_accepted: if status.accepts_stop() {
+            scm_sys::SERVICE_ACCEPT_STOP | scm_sys::SERVICE_ACCEPT_SHUTDOWN
+        } else {
+            0
+        },
+        win32_exit_code: scm_sys::NO_ERROR,
+        service_specific_exit_code: 0,
+        check_point: status.checkpoint(),
+        wait_hint: status.wait_hint_ms(),
+    }
+}
+
+#[cfg(windows)]
+fn wide_null_runtime(
+    value: &str,
+    field: &'static str,
+) -> Result<Vec<u16>, WindowsServiceRuntimeError> {
+    if value.as_bytes().contains(&0) {
+        return Err(WindowsServiceRuntimeError::InvalidWindowsString(field));
+    }
+    Ok(value.encode_utf16().chain([0]).collect())
+}
+
+#[cfg(windows)]
+fn last_runtime_win32_error(operation: &'static str) -> WindowsServiceRuntimeError {
+    // SAFETY: `GetLastError` has no preconditions and only reads the calling
+    // thread's last-error code.
+    WindowsServiceRuntimeError::Win32 {
+        operation,
+        code: unsafe { scm_sys::GetLastError() },
+    }
+}
+
 #[must_use]
 pub fn default_folder_root_config_path() -> PathBuf {
     let base = env_path(["ProgramData", "PROGRAMDATA"])
@@ -590,6 +873,24 @@ mod scm_sys {
     pub const SERVICE_DEMAND_START: u32 = 0x0000_0003;
     pub const SERVICE_ERROR_NORMAL: u32 = 0x0000_0001;
     pub const SERVICE_CONTROL_STOP: u32 = 0x0000_0001;
+    pub const SERVICE_CONTROL_SHUTDOWN: u32 = 0x0000_0005;
+    pub const SERVICE_ACCEPT_STOP: u32 = 0x0000_0001;
+    pub const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x0000_0004;
+    pub const SERVICE_STOPPED: u32 = 0x0000_0001;
+    pub const SERVICE_START_PENDING: u32 = 0x0000_0002;
+    pub const SERVICE_STOP_PENDING: u32 = 0x0000_0003;
+    pub const SERVICE_RUNNING: u32 = 0x0000_0004;
+    pub const NO_ERROR: u32 = 0;
+
+    pub type ServiceStatusHandle = *mut c_void;
+    pub type ServiceMainFunction = unsafe extern "system" fn(u32, *mut *mut u16);
+    pub type HandlerFunction = unsafe extern "system" fn(u32);
+
+    #[repr(C)]
+    pub struct ServiceTableEntry {
+        pub service_name: *mut u16,
+        pub service_proc: Option<ServiceMainFunction>,
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -634,6 +935,15 @@ mod scm_sys {
             hService: ScHandle,
             dwNumServiceArgs: u32,
             lpServiceArgVectors: *const *const u16,
+        ) -> i32;
+        pub fn StartServiceCtrlDispatcherW(lpServiceStartTable: *mut ServiceTableEntry) -> i32;
+        pub fn RegisterServiceCtrlHandlerW(
+            lpServiceName: *const u16,
+            lpHandlerProc: Option<HandlerFunction>,
+        ) -> ServiceStatusHandle;
+        pub fn SetServiceStatus(
+            hServiceStatus: ServiceStatusHandle,
+            lpServiceStatus: *mut ServiceStatus,
         ) -> i32;
         pub fn ControlService(
             hService: ScHandle,

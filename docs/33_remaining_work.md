@@ -8,9 +8,10 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Release And Service Lifecycle
 
-- Add a true Windows service entry point for the packaged `ffinder-service-host` executable so SCM start/stop can pass, then run the elevated SCM smoke checklist.
-- Add production Service Control Manager upgrade behavior after start/stop smoke passes.
-- Create the MSI installer only after the service executable and installer project exist.
+- Run the elevated SCM smoke checklist on a clean Windows machine or VM and record install/query/start/stop/delete evidence for the `ffinder-service-host --windows-service` entry point.
+- Harden graceful service stop/cancellation for active IPC work after live SCM smoke establishes the current start/stop baseline.
+- Add production Service Control Manager upgrade behavior after start/stop smoke evidence exists.
+- Create the MSI installer only after the installer project is selected and the service lifecycle evidence is recorded.
 - Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.
 - Keep MSI install/upgrade/uninstall workflow polish as a deferred TODO until the broader project is complete, per user direction.
 - Run the alpha release checklist on a clean Windows machine or VM, including portable ZIP extraction, checksum verification, CLI status, GUI launch, service-unavailable messaging, and metadata warning checks.

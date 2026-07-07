@@ -573,4 +573,7 @@ updated: 2026-07-06
   - [x] Verify focused SCM adapter tests, full service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
   - [x] Add manual elevated SCM smoke checklist.
   - [x] Document true Windows service entrypoint as the blocker for start/stop/reboot-start claims.
-  - [ ] Add true Windows service entrypoint for SCM start/stop.
+  - [x] Add true Windows service entrypoint for SCM start/stop.
+  - [x] Verify focused service-host tests, focused service-host clippy, formatting, diff check, and full Rust verifier.
+  - [ ] Run elevated clean-machine SCM smoke for install/query/start/stop/delete and record evidence.
+  - [ ] Harden graceful service stop/cancellation for active IPC work after live SCM smoke establishes the baseline.

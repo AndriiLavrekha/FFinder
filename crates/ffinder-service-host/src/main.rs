@@ -1,4 +1,6 @@
-use ffinder_service_host::{ServiceHostConfig, run_service_host_request_count};
+use ffinder_service_host::{
+    ServiceHostConfig, run_service_host_request_count, run_windows_service,
+};
 
 fn main() {
     match ServiceHostConfig::from_args(std::env::args_os()) {
@@ -11,6 +13,16 @@ fn main() {
 }
 
 fn run(config: ServiceHostConfig) {
+    if config.windows_service() {
+        match run_windows_service(config) {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("ffinder-service-host service runtime error: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let request_count = config.request_limit().unwrap_or(usize::MAX);
     match run_service_host_request_count(config, request_count) {
         Ok(report) => {

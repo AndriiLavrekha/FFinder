@@ -62,7 +62,13 @@ $env:RUSTDOC = (& rustup which rustdoc).Trim()
 rustup run stable cargo test -p ffinder-service-host --test scm_adapter live_windows_service_manager_install_uninstall_smoke -- --ignored --exact
 ```
 
-- [ ] After a true Windows service entry point is implemented, run and record:
+- [ ] Confirm the registered service binary path includes `--windows-service`:
+
+```powershell
+sc.exe qc FFinderService
+```
+
+- [ ] Run and record:
 
 ```powershell
 sc.exe query FFinderService
@@ -73,7 +79,7 @@ sc.exe query FFinderService
 sc.exe delete FFinderService
 ```
 
-Do not mark start/stop/reboot-start behavior as passed until the service executable reports status to the Windows Service Control Manager.
+Do not mark start/stop/reboot-start behavior as passed until these commands have been run from an elevated shell on a clean smoke machine and the observed service status transitions are recorded.
 
 ## Release Review
 

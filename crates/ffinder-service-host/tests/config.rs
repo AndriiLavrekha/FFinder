@@ -42,3 +42,20 @@ fn default_folder_root_config_path_uses_project_owned_file_name() {
 
     assert!(path.ends_with(PathBuf::from("FFinder").join("folder-roots.ffroots")));
 }
+
+#[test]
+fn service_host_config_accepts_windows_service_mode() {
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--windows-service",
+        "--folder-root-config",
+        "D:/state/folder-roots.ffroots",
+    ])
+    .expect("config parses");
+
+    assert!(config.windows_service());
+    assert_eq!(
+        config.folder_root_config_path(),
+        &PathBuf::from("D:/state/folder-roots.ffroots")
+    );
+}

@@ -9,16 +9,18 @@ FFinder currently provides local CLI/GUI clients, a portable service-host execut
 Current service-related behavior:
 
 - IPC uses local Windows named pipes in the implemented transport tests.
-- `ffinder-service-host.exe` can host bounded named-pipe requests over the persisted folder-root config path.
+- `ffinder-service-host.exe` can host bounded named-pipe requests over the persisted folder-root config path in foreground mode.
+- `ffinder-service-host.exe --windows-service` registers with the Windows Service Control Manager dispatcher, reports service status, and runs the same named-pipe service host loop.
 - The service-host crate includes a pure lifecycle planning model and a Windows-only Service Control Manager adapter for install/start/stop/uninstall calls.
-- Live SCM install/uninstall tests are ignored/manual because they require elevation and mutate machine service state.
+- Live SCM install/start/stop/uninstall checks are ignored/manual because they require elevation and mutate machine service state.
 - The server captures the connected client's Windows SID and ignores client-supplied SID fields.
 - The default pipe descriptor is project-owned and documented in `docs/implementation-phases/04-ipc-protocol.md`.
 - CLI/GUI clients remain unprivileged and do not bypass service-side authorization.
 
 Current service gaps:
 
-- no recorded elevated Service Control Manager smoke checklist run;
+- no recorded elevated Service Control Manager install/start/stop/delete smoke checklist run;
+- no graceful cancellation contract for active IPC work during service stop;
 - no boot-start service lifecycle;
 - no production multi-client worker pool;
 - no installer-owned service account or ACL hardening;

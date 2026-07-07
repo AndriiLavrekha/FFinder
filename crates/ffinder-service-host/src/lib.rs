@@ -11,6 +11,7 @@ use ffinder_ipc::{
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-prod";
+pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -145,6 +146,85 @@ impl fmt::Display for ServiceHostError {
 }
 
 impl Error for ServiceHostError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceLifecycleAction {
+    Install,
+    Start,
+    Stop,
+    Uninstall,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLifecyclePlan {
+    service_name: String,
+    executable_path: PathBuf,
+    config_path: PathBuf,
+    action: ServiceLifecycleAction,
+}
+
+impl ServiceLifecyclePlan {
+    #[must_use]
+    pub fn service_name(&self) -> &str {
+        &self.service_name
+    }
+
+    #[must_use]
+    pub fn executable_path(&self) -> &Path {
+        &self.executable_path
+    }
+
+    #[must_use]
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> ServiceLifecycleAction {
+        self.action
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceLifecycleError {
+    ExecutablePathMustBeAbsolute,
+    ConfigPathMustBeAbsolute,
+}
+
+impl fmt::Display for ServiceLifecycleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ExecutablePathMustBeAbsolute => {
+                write!(formatter, "service executable path must be absolute")
+            }
+            Self::ConfigPathMustBeAbsolute => {
+                write!(formatter, "service config path must be absolute")
+            }
+        }
+    }
+}
+
+impl Error for ServiceLifecycleError {}
+
+pub fn plan_service_lifecycle_action(
+    action: ServiceLifecycleAction,
+    executable_path: PathBuf,
+    config_path: PathBuf,
+) -> Result<ServiceLifecyclePlan, ServiceLifecycleError> {
+    if !executable_path.is_absolute() {
+        return Err(ServiceLifecycleError::ExecutablePathMustBeAbsolute);
+    }
+    if !config_path.is_absolute() {
+        return Err(ServiceLifecycleError::ConfigPathMustBeAbsolute);
+    }
+
+    Ok(ServiceLifecyclePlan {
+        service_name: DEFAULT_SERVICE_NAME.to_owned(),
+        executable_path,
+        config_path,
+        action,
+    })
+}
 
 pub fn run_service_host_once(
     config: ServiceHostConfig,

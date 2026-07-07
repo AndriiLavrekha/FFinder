@@ -791,3 +791,13 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Updated user, admin, and known-limitations docs to explain explicit foreground service-host testing and the absence of installed Windows service lifecycle.
 - GREEN/final verification: packaging test passed; real temp-output package build with `-NoMsi` produced ZIP/checksums/metadata; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
 - Next: Track 2.1, add a pure Windows service lifecycle planning model. MSI workflow polish remains deferred by user direction.
+
+## 2026-07-07 - Service Lifecycle Planning Model
+
+- Continued remaining-work remediation Track 2 Task 2.1 with TDD.
+- RED evidence: focused `ffinder-service-host --test lifecycle_plan` failed on missing `ServiceLifecycleAction`, `ServiceLifecycleError`, and `plan_service_lifecycle_action`.
+- Implemented pure lifecycle planning types for install/start/stop/uninstall actions around the packaged `ffinder-service-host` executable and config path.
+- The planner validates absolute executable/config paths and does not touch the filesystem or call the Windows Service Control Manager.
+- Updated admin and remaining-work docs to show that the pure planner exists while SCM adapter wiring remains open.
+- GREEN/final verification: focused lifecycle tests passed 4 tests; full `ffinder-service-host` tests passed 8 tests; focused service-host clippy passed; `rtk cargo fmt --all` passed; `rtk git diff --check` passed; full `scripts/verify-rust.ps1` passed.
+- Next: Track 2.2, add a Windows-only SCM adapter behind a safe boundary.

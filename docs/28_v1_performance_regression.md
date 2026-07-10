@@ -60,7 +60,7 @@ Example:
 rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\measure-v1-baseline.ps1 -HardwareName "dev-workstation-01"
 ```
 
-The capture harness records hardware name, UTC timestamp, best-effort OS/CPU/memory metadata, and the embedded V1 regression report. It is evidence collection only; wall-clock and memory gates remain deferred until representative results are reviewed in [`34_v1_baseline_results.md`](34_v1_baseline_results.md).
+The capture harness pins Rust compiler/documentation paths through `rustup which`, uses an isolated `target/v1-baseline-msvc` Cargo directory by default, and records hardware name, UTC timestamp, best-effort OS/CPU/memory metadata, plus the embedded V1 regression report. It is evidence collection only; wall-clock and memory gates remain deferred until representative results are reviewed in [`34_v1_baseline_results.md`](34_v1_baseline_results.md).
 
 ## Local Format Gates
 

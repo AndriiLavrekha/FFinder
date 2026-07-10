@@ -7,10 +7,19 @@ param(
 
     [string]$RegressionReportPath,
 
-    [string]$FfinderExePath
+    [string]$FfinderExePath,
+
+    [string]$TargetDir = "target/v1-baseline-msvc"
 )
 
 $ErrorActionPreference = "Stop"
+
+$env:RUSTC = (& rustup which rustc).Trim()
+$env:RUSTDOC = (& rustup which rustdoc).Trim()
+
+if (-not $env:RUSTC -or -not $env:RUSTDOC) {
+    throw "rustup did not resolve the Rust compiler and documentation tool paths."
+}
 
 function Resolve-RepoPath {
     param([string]$Path)
@@ -74,6 +83,7 @@ if (-not $HardwareName) {
 }
 
 $OutputDir = Resolve-RepoPath $OutputDir
+$env:CARGO_TARGET_DIR = Resolve-RepoPath $TargetDir
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
 if ($RegressionReportPath) {
@@ -126,7 +136,7 @@ $markdown = @(
     "| CPU | $($baseline.cpu_name) |",
     "| Memory MiB | $($baseline.total_memory_mib) |",
     "",
-    "The embedded regression report is stored in `v1-baseline.json`."
+    'The embedded regression report is stored in `v1-baseline.json`.'
 )
 
 Set-Content -LiteralPath $markdownPath -Value ($markdown -join "`n") -NoNewline

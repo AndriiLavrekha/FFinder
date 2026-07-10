@@ -28,7 +28,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 ## V1 Hardening
 
 - Run live ReFS smoke verification on suitable ReFS volumes.
-- Capture and review measured latency, startup, and memory baselines on named hardware using `scripts/measure-v1-baseline.ps1`.
+- One named-hardware deterministic V1 baseline is recorded in `docs/34_v1_baseline_results.md`; capture and review representative latency, startup, and memory measurements before using it for release gating.
 - Add wall-clock and memory performance gates only after representative baseline evidence exists.
 - Convert real alpha correctness/performance issues into focused regression tests.
 - Design mutating repair workflows only after each mutation has a tested service authorization contract.

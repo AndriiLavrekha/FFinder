@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-10
-last_milestone: Folder runtime startup policy implemented
+last_milestone: V1 named-hardware baseline capture repaired and recorded
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -15,6 +15,8 @@ commit_progress: true
 # FFinder
 
 ## Resume Snapshot
+
+The live V1 baseline capture path is repaired and one named-hardware evidence run is recorded. `scripts/measure-v1-baseline.ps1` now pins the same rustup-resolved `RUSTC`/`RUSTDOC` paths as `verify-rust.ps1`, defaults to an isolated `target/v1-baseline-msvc` Cargo directory, and preserves inline Markdown code literals. RED evidence: the baseline script test caught missing toolchain pins, missing target isolation, and malformed inline-code output. GREEN/final verification: the focused script test passed after each repair; the live capture on ASUS ROG Strix G713QM / Ryzen 9 5900HX / 64 GiB completed with all four deterministic V1 regression gates passing; `rtk cargo fmt --all` and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This is evidence only, not a wall-clock or memory release gate.
 
 Remaining-work remediation now has a tested, fail-closed folder runtime startup policy in `ffinder-service-host`, pushed as `ee2773a`. `FolderRuntimeStartupMode` defaults to `Disabled`; `InjectedTickOnly` continues to represent caller-owned bounded test/dev hooks; and `Autonomous` requires configured roots plus a nonblocking watcher, rejecting the synchronous Windows watcher adapter. This records the dedicated future folder-runtime phase as the automatic-start gate without changing foreground or SCM service runtime behavior. RED evidence: `folder_runtime_policy` failed first on missing planner types/functions and then on the missing nonblocking-watcher guard. GREEN/final verification: the focused policy test passed 6 tests; the full `ffinder-service-host` suite passed with one manual elevated SCM smoke ignored; focused clippy, `rtk cargo fmt --all`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
 
@@ -435,6 +437,8 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 No current implementation blocker. The prior separate-agent quota blocker was cleared by the user explicitly allowing local implementation in this controller agent.
 
 The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
+
+This controller session has only healthy NTFS fixed volumes available, so it cannot perform the required ReFS smoke. Clean-machine SCM lifecycle, actual-service-user network share, and removable-drive checks also require their respective target environments.
 
 Plain `cargo test --workspace` remains unreliable on this machine because PATH resolves `C:\ProgramData\chocolatey\bin\cargo.exe` and `rustc.exe` before rustup shims, and Octave's MinGW `gcc.exe` is used for GNU linking. Use `scripts/verify-rust.ps1` for local verification.
 

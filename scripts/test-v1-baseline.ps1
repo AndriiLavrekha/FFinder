@@ -21,6 +21,11 @@ function Assert-FileExists {
 
 $scriptPath = Join-Path $PSScriptRoot "measure-v1-baseline.ps1"
 Assert-FileExists $scriptPath
+$scriptContents = Get-Content -LiteralPath $scriptPath -Raw
+Assert-True ($scriptContents -match '\$env:RUSTC\s*=\s*\(& rustup which rustc\)\.Trim\(\)') "measure-v1-baseline.ps1 must pin rustup's resolved RUSTC."
+Assert-True ($scriptContents -match '\$env:RUSTDOC\s*=\s*\(& rustup which rustdoc\)\.Trim\(\)') "measure-v1-baseline.ps1 must pin rustup's resolved RUSTDOC."
+Assert-True ($scriptContents -match '\[string\]\s*\$TargetDir\s*=\s*"target/v1-baseline-msvc"') "measure-v1-baseline.ps1 must default to an isolated MSVC target directory."
+Assert-True ($scriptContents -match '\$env:CARGO_TARGET_DIR\s*=\s*Resolve-RepoPath\s+\$TargetDir') "measure-v1-baseline.ps1 must set CARGO_TARGET_DIR from TargetDir."
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-v1-baseline-test-" + [System.Guid]::NewGuid().ToString("N"))
 $reportPath = Join-Path $tempRoot "regression.json"
@@ -57,6 +62,7 @@ try {
     $markdown = Get-Content -LiteralPath $markdownPath -Raw
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."
     Assert-True ($markdown -match "provided-regression-report") "Markdown must record capture mode."
+    Assert-True ($markdown -match [regex]::Escape('`v1-baseline.json`')) "Markdown must preserve the embedded JSON filename as inline code."
 
     Write-Host "v1 baseline capture test passed"
 }

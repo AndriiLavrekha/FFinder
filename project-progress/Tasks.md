@@ -591,6 +591,7 @@ updated: 2026-07-06
   - [x] Design and test a fail-closed nonblocking/autonomous service-mode watcher/scheduler startup policy before enabling the synchronous Windows watcher adapter by default.
   - [x] Add V1 baseline capture script and focused PowerShell test.
   - [x] Add V1 baseline results document and performance-regression references.
+  - [x] Repair the live baseline capture toolchain/cache isolation and record one named-hardware deterministic V1 baseline.
   - [x] Add ReFS live smoke checklist updates.
   - [x] Add proposed shell integration security ADR and security/decision-log references.
   - [x] Add V2 capability promotion plan template.

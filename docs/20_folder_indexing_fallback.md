@@ -61,13 +61,13 @@ Root management commands go through the service IPC boundary and do not edit the
 
 `folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher baseline guarantees exist.
 
-The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. The service-host crate has a bounded injectable folder runtime tick hook covered by named-pipe tests; the default foreground and Windows service entry points still do not auto-create long-running watcher/scheduler runtimes because the current Windows watcher adapter is synchronous and needs a nonblocking service policy before default enablement. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
+The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. The service-host crate has a bounded injectable folder runtime tick hook covered by named-pipe tests and a fail-closed startup policy: default and injected-tick modes never auto-start a runtime, while autonomous mode rejects the synchronous Windows watcher and requires configured roots. Automatic startup is reserved for a dedicated future folder-runtime phase after a nonblocking watcher exists and live evidence is accepted. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
 ## Deferred
 
-- Default nonblocking/autonomous service-mode watcher/scheduler startup.
+- Nonblocking watcher implementation and autonomous service-mode runtime startup after live validation.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

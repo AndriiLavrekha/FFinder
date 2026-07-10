@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-07
-last_milestone: Remaining validation scaffolds implemented
+updated: 2026-07-10
+last_milestone: Folder runtime startup policy implemented
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -15,6 +15,8 @@ commit_progress: true
 # FFinder
 
 ## Resume Snapshot
+
+Remaining-work remediation now has a tested, fail-closed folder runtime startup policy in `ffinder-service-host`. `FolderRuntimeStartupMode` defaults to `Disabled`; `InjectedTickOnly` continues to represent caller-owned bounded test/dev hooks; and `Autonomous` requires configured roots plus a nonblocking watcher, rejecting the synchronous Windows watcher adapter. This records the dedicated future folder-runtime phase as the automatic-start gate without changing foreground or SCM service runtime behavior. RED evidence: `folder_runtime_policy` failed first on missing planner types/functions and then on the missing nonblocking-watcher guard. GREEN/final verification: the focused policy test passed 6 tests; the full `ffinder-service-host` suite passed with one manual elevated SCM smoke ignored; focused clippy, `rtk cargo fmt --all`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed.
 
 Remaining-work remediation local evidence scaffolds are implemented and verified. Added `scripts/measure-v1-baseline.ps1` plus `scripts/test-v1-baseline.ps1` for named-hardware V1 baseline capture, with RED evidence from the test failing on the missing script and GREEN/final evidence from the focused script test passing. Added `docs/34_v1_baseline_results.md`, ReFS manual smoke checklist updates, proposed ADR 0004 for shell integration security, security/decision-log references, and `docs/superpowers/plans/v2-capability-promotion-template.md`. Verification passed: focused baseline script test, `rtk cargo fmt --all`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Remaining open work is now intentionally manual/elevated, hardware-dependent, post-smoke service hardening, MSI-deferred by user direction, real-alpha-issue follow-up, or explicit V2 runtime promotion.
 
@@ -178,7 +180,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. The next implementable engineering step is Track 1, Task 1.1: add the production service-host crate and config model before MSI workflow polish.
+Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. Local policy/model work is complete; the next actionable validation is the elevated clean-machine SCM install/query/start/stop/delete smoke. Only after that evidence exists should graceful active-IPC cancellation be hardened. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 

@@ -588,7 +588,7 @@ updated: 2026-07-06
   - [x] Implement fake-time due-root selection, per-tick limits, and forced `ServiceCore` reconciliation dispatch helper.
   - [x] Verify focused scheduler tests and focused daemon clippy.
   - [x] Add bounded injectable service-host loop hosting for the deterministic reconciliation scheduler.
-  - [ ] Design nonblocking/autonomous service-mode watcher/scheduler startup policy before enabling the synchronous Windows watcher adapter by default.
+  - [x] Design and test a fail-closed nonblocking/autonomous service-mode watcher/scheduler startup policy before enabling the synchronous Windows watcher adapter by default.
   - [x] Add V1 baseline capture script and focused PowerShell test.
   - [x] Add V1 baseline results document and performance-regression references.
   - [x] Add ReFS live smoke checklist updates.

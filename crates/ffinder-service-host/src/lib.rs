@@ -181,6 +181,110 @@ impl fmt::Display for ServiceHostError {
 
 impl Error for ServiceHostError {}
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FolderRuntimeStartupMode {
+    #[default]
+    Disabled,
+    InjectedTickOnly,
+    Autonomous,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FolderWatcherExecutionModel {
+    Unavailable,
+    Synchronous,
+    Nonblocking,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FolderRuntimeStartupPlan {
+    mode: FolderRuntimeStartupMode,
+    starts_watcher_automatically: bool,
+    starts_scheduler_automatically: bool,
+}
+
+impl FolderRuntimeStartupPlan {
+    #[must_use]
+    pub const fn mode(&self) -> FolderRuntimeStartupMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub const fn starts_watcher_automatically(&self) -> bool {
+        self.starts_watcher_automatically
+    }
+
+    #[must_use]
+    pub const fn starts_scheduler_automatically(&self) -> bool {
+        self.starts_scheduler_automatically
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FolderRuntimeStartupError {
+    NoConfiguredRoots,
+    NonblockingWatcherRequired,
+    SynchronousWatcherCannotRunAutonomously,
+}
+
+impl fmt::Display for FolderRuntimeStartupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoConfiguredRoots => {
+                write!(
+                    formatter,
+                    "autonomous folder runtime requires a configured root"
+                )
+            }
+            Self::NonblockingWatcherRequired => {
+                write!(
+                    formatter,
+                    "autonomous folder runtime requires a nonblocking watcher"
+                )
+            }
+            Self::SynchronousWatcherCannotRunAutonomously => write!(
+                formatter,
+                "a synchronous folder watcher cannot run autonomously in service mode"
+            ),
+        }
+    }
+}
+
+impl Error for FolderRuntimeStartupError {}
+
+pub fn plan_folder_runtime_startup(
+    mode: FolderRuntimeStartupMode,
+    watcher: FolderWatcherExecutionModel,
+    configured_root_count: usize,
+) -> Result<FolderRuntimeStartupPlan, FolderRuntimeStartupError> {
+    match mode {
+        FolderRuntimeStartupMode::Disabled | FolderRuntimeStartupMode::InjectedTickOnly => {
+            Ok(FolderRuntimeStartupPlan {
+                mode,
+                starts_watcher_automatically: false,
+                starts_scheduler_automatically: false,
+            })
+        }
+        FolderRuntimeStartupMode::Autonomous => {
+            if configured_root_count == 0 {
+                return Err(FolderRuntimeStartupError::NoConfiguredRoots);
+            }
+            if watcher == FolderWatcherExecutionModel::Synchronous {
+                return Err(FolderRuntimeStartupError::SynchronousWatcherCannotRunAutonomously);
+            }
+            if watcher == FolderWatcherExecutionModel::Unavailable {
+                return Err(FolderRuntimeStartupError::NonblockingWatcherRequired);
+            }
+
+            Ok(FolderRuntimeStartupPlan {
+                mode,
+                starts_watcher_automatically: true,
+                starts_scheduler_automatically: true,
+            })
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FolderRuntimeTickLimits {
     watcher: FolderWatcherPollLimits,

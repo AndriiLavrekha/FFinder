@@ -19,11 +19,11 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Folder Fallback Runtime Validation
 
-- Design and implement nonblocking/autonomous service-mode watcher/scheduler policy before enabling the synchronous Windows watcher adapter by default in long-running service mode.
+- The fail-closed `FolderRuntimeStartupMode` policy selects a dedicated future folder-runtime phase as the automatic-start gate: default/injected modes do not auto-start, and autonomous mode rejects the synchronous watcher. Implement a nonblocking watcher and autonomous runtime loop before enabling automatic startup.
 - Keep the bounded injectable service-host folder runtime tick hook covered by tests as the current integration boundary for watcher polling and deterministic reconciliation scheduling.
 - Validate live network-share behavior with the actual service user context.
 - Validate removable-drive behavior, including drive-letter or mount-path changes.
-- Decide whether default runtime watcher/scheduler startup should be gated by service lifecycle settings, folder-root config metadata, or a dedicated folder-runtime phase.
+- Keep the dedicated folder-runtime phase gate until a nonblocking watcher, lifecycle configuration, and live validation evidence are accepted.
 
 ## V1 Hardening
 

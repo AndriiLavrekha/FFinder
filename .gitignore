@@ -13,5 +13,6 @@
 !.env.example
 .vscode/
 .idea/
+.worktrees/
 Thumbs.db
 Desktop.ini

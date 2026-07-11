@@ -26,6 +26,32 @@ Current service gaps:
 - no installer-owned service account or ACL hardening;
 - no MSI install/repair/uninstall behavior.
 
+## SCM Smoke Evidence
+
+Use the runner from a repository checkout to capture a non-mutating preflight
+and a planned lifecycle record. It writes one JSON and Markdown evidence pair
+under `artifacts/scm-smoke` for every invocation. A dry-run is evidence of
+runner configuration only; it is not a successful service lifecycle result.
+
+```powershell
+# Non-mutating preflight and evidence capture.
+.\scripts\invoke-scm-smoke.ps1 `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots'
+```
+
+Run this command only from an elevated PowerShell on a clean Windows machine
+or VM when you are ready to exercise SCM. The runner refuses to change an
+existing `FFinderService`; it only cleans up a registration it created itself.
+
+```powershell
+# Elevated clean-machine lifecycle execution.
+.\scripts\invoke-scm-smoke.ps1 `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots' `
+  -Execute
+```
+
 ## Portable Deployment
 
 Portable ZIP artifacts are intended for preview and test use. They include `bin/ffinder-service-host.exe` but do not install a service, add PATH entries, configure boot startup, or modify machine-wide configuration.

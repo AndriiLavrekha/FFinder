@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-11
-last_milestone: SCM smoke runner design ready for review
+last_milestone: SCM smoke runner verified; isolated branch commit pending
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-An isolated `scm-smoke-automation` worktree was created from `main` after main integration. The approved SCM smoke-runner design is documented at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md` and is awaiting user review. It specifies a default dry-run, explicit `-Execute` mutation gate, safe pre-existing-service refusal, structured JSON/Markdown evidence, transition polling, cleanup recording, and non-elevated dry-run tests. No production implementation has started.
+An isolated `scm-smoke-automation` worktree was created from `main` after main integration. The approved SCM smoke-runner design is documented at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md`. Its implementation now provides `scripts/invoke-scm-smoke.ps1` plus TDD coverage in `scripts/test-scm-smoke.ps1`: default dry-run evidence, strict absolute-path/project-owned-service validation, explicit elevated `-Execute`, pre-existing-service refusal, recorded SCM commands and state polling, and cleanup evidence for services created by the runner. RED evidence covered the missing runner, elevation boundary, and documentation wiring. GREEN/final verification passed `scripts/test-scm-smoke.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, and `scripts/verify-rust.ps1`. Elevated clean-machine execution remains an unperformed manual release gate.
 
 The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. Fresh validation before integration passed `scripts/test-v1-baseline.ps1`, `scripts/test-release-packaging.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, focused CLI named-pipe/automation tests, and full `scripts/verify-rust.ps1`. The first combined validation command exceeded the command budget while packaging plus the full verifier ran in one shell, but the isolated full verifier and all component checks passed. Continue new work only from an isolated branch based on `main`.
 
@@ -186,7 +186,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. The next candidate slice is the reviewed design at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md`; do not implement it until the user reviews and approves the written spec. The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
+Commit and push the verified isolated `scm-smoke-automation` branch. The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 

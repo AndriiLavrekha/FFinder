@@ -48,38 +48,24 @@ Run only from an elevated PowerShell on a disposable Windows VM or clean smoke m
 
 - [ ] Extract the portable ZIP to `C:\Program Files\FFinder`.
 - [ ] Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists.
-- [ ] Create the config directory if needed:
+- [ ] From the repository checkout, capture a non-mutating preflight. This writes evidence under `artifacts/scm-smoke` but does not pass the lifecycle gate:
 
 ```powershell
-New-Item -ItemType Directory -Path 'C:\ProgramData\FFinder' -Force
+.\scripts\invoke-scm-smoke.ps1 `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots'
 ```
 
-- [ ] From the repository checkout, run the ignored SCM adapter smoke:
+- [ ] Run the elevated clean-machine lifecycle execution and retain its evidence directory:
 
 ```powershell
-$env:RUSTC = (& rustup which rustc).Trim()
-$env:RUSTDOC = (& rustup which rustdoc).Trim()
-rustup run stable cargo test -p ffinder-service-host --test scm_adapter live_windows_service_manager_install_uninstall_smoke -- --ignored --exact
+.\scripts\invoke-scm-smoke.ps1 `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots' `
+  -Execute
 ```
 
-- [ ] Confirm the registered service binary path includes `--windows-service`:
-
-```powershell
-sc.exe qc FFinderService
-```
-
-- [ ] Run and record:
-
-```powershell
-sc.exe query FFinderService
-sc.exe start FFinderService
-sc.exe query FFinderService
-sc.exe stop FFinderService
-sc.exe query FFinderService
-sc.exe delete FFinderService
-```
-
-Do not mark start/stop/reboot-start behavior as passed until these commands have been run from an elevated shell on a clean smoke machine and the observed service status transitions are recorded.
+Do not mark start/stop/reboot-start behavior as passed until the `-Execute` command has been run from an elevated shell on a clean Windows machine or VM and the recorded service status transitions show a successful lifecycle and cleanup.
 
 ## Live ReFS Smoke
 

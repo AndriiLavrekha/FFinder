@@ -596,3 +596,4 @@ updated: 2026-07-06
   - [x] Add ReFS live smoke checklist updates.
   - [x] Add proposed shell integration security ADR and security/decision-log references.
   - [x] Add V2 capability promotion plan template.
+  - [x] Repair the Windows named-pipe default descriptor so the pipe object owner can host and connect to foreground/dev instances.

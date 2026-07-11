@@ -1729,7 +1729,7 @@ impl PipeSecurityDescriptor {
     #[must_use]
     pub fn default_local_service() -> Self {
         Self {
-            sddl: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)".to_owned(),
+            sddl: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)".to_owned(),
         }
     }
 

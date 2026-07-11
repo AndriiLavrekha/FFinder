@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-11
-last_milestone: Phase branch merged and verified on main
+last_milestone: Named-pipe owner access repaired
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. Fresh validation before integration passed `scripts/test-v1-baseline.ps1`, `scripts/test-release-packaging.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, focused CLI named-pipe/automation tests, and full `scripts/verify-rust.ps1`. The first combined validation command exceeded the command budget while packaging plus the full verifier ran in one shell, but the isolated full verifier and all component checks passed. Continue new work only from an isolated branch based on `main`.
+The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. A subsequent fresh validation exposed a reproducible Windows named-pipe client access denial: direct one-request and two-request smoke tests returned `CreateFileW` Win32 error 5, and the CLI smoke hung while joining a server that never received its first request. The isolated `fix/named-pipe-smoke-hang` branch repairs the default descriptor by adding an `OW` owner-rights ACE while retaining LocalSystem/admin full access and authenticated-user read/write access. RED evidence: focused IPC transport tests and the CLI smoke failed/hung on the old descriptor. GREEN/final verification: all 10 IPC transport tests, focused CLI smoke, `rtk cargo fmt --all`, `rtk git diff --check`, full `scripts/verify-rust.ps1`, and `scripts/test-release-packaging.ps1` passed. Merge this repair into `main` before beginning another task.
 
 The live V1 baseline capture path is repaired and one named-hardware evidence run is recorded, pushed as `e7d3600`. `scripts/measure-v1-baseline.ps1` now pins the same rustup-resolved `RUSTC`/`RUSTDOC` paths as `verify-rust.ps1`, defaults to an isolated `target/v1-baseline-msvc` Cargo directory, and preserves inline Markdown code literals. RED evidence: the baseline script test caught missing toolchain pins, missing target isolation, and malformed inline-code output. GREEN/final verification: the focused script test passed after each repair; the live capture on ASUS ROG Strix G713QM / Ryzen 9 5900HX / 64 GiB completed with all four deterministic V1 regression gates passing; `rtk cargo fmt --all` and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This is evidence only, not a wall-clock or memory release gate.
 

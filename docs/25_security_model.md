@@ -32,7 +32,7 @@ Implemented IPC protections include:
 - cancellation IDs;
 - local Windows named-pipe transport tests;
 - server-side client SID capture in the named-pipe adapter;
-- explicit default pipe SDDL documented in the IPC contract.
+- explicit default pipe SDDL documented in the IPC contract, including object-owner access for foreground and dev-mode pipe hosts.
 
 Deferred:
 

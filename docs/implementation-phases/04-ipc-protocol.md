@@ -107,10 +107,10 @@ Error messages are owned by FFinder and are not compatibility promises. Clients 
 Phase 04 uses an explicit SDDL descriptor for the local named-pipe server:
 
 ```text
-D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)
+D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)
 ```
 
-This grants full access to LocalSystem and built-in administrators, and read/write access to authenticated users. The descriptor is project-owned and is not a final installer or enterprise authorization policy.
+This grants full access to LocalSystem, built-in administrators, and the pipe object owner, plus read/write access to authenticated users. Owner rights keep foreground and dev-mode hosts able to open later instances of their own pipe without widening authenticated-user access. The descriptor is project-owned and is not a final installer or enterprise authorization policy.
 
 ## Hosting Boundary
 

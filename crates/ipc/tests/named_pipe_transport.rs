@@ -57,7 +57,7 @@ fn default_pipe_security_descriptor_is_explicit_project_owned_sddl() {
 
     assert_eq!(
         descriptor.sddl(),
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)"
     );
     assert!(descriptor.allows_local_system());
     assert!(descriptor.allows_builtin_administrators());

@@ -564,7 +564,7 @@ updated: 2026-07-06
   - [x] Implement the default-dry-run SCM evidence runner with an explicit elevated execution and cleanup boundary.
   - [x] Update admin, troubleshooting, release-checklist, and remaining-work documentation for the runner.
   - [x] Run final SCM runner/workspace verification.
-  - [ ] Commit and push the verified isolated SCM runner branch.
+  - [x] Commit and push the verified isolated SCM runner branch as `b954f4f`.
   - [x] Add failing `ffinder-service-host` config tests before implementation.
   - [x] Add `crates/ffinder-service-host` workspace crate and minimal binary entry point.
   - [x] Implement `ServiceHostConfig`, pipe validation, folder-root config default path policy, and request-limit parsing.

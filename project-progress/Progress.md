@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
 updated: 2026-07-11
-last_milestone: SCM smoke runner verified; isolated branch commit pending
+last_milestone: SCM smoke runner verified and pushed as b954f4f
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -186,7 +186,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Commit and push the verified isolated `scm-smoke-automation` branch. The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
+The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 

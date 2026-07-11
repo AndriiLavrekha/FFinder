@@ -559,6 +559,7 @@ updated: 2026-07-06
   - [x] Close Phase 11 as a prototype/model foundation with explicit runtime deferrals.
 - [ ] Execute remaining-work remediation plan.
   - [x] Validate the completed phase branch and fast-forward it into `main` at `2f624a8`.
+  - [x] Draft the isolated SCM smoke-runner design for user review before implementation.
   - [x] Add failing `ffinder-service-host` config tests before implementation.
   - [x] Add `crates/ffinder-service-host` workspace crate and minimal binary entry point.
   - [x] Implement `ServiceHostConfig`, pipe validation, folder-root config default path policy, and request-limit parsing.

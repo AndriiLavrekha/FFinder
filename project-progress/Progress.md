@@ -483,4 +483,4 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 
 ## Resume Instructions
 
-Open this repository, read `project-progress/Progress.md`, then continue from the next action above. The primary checkout is `main` at `428deea`; the merged source worktrees can be removed after this handoff.
+Open this repository, read `project-progress/Progress.md`, then continue from the next action above. The primary checkout is `main` at `4915d2c`; the merged source worktrees can be removed after this handoff.

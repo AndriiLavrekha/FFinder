@@ -30,11 +30,14 @@ Symptom: elevated SCM smoke fails during install/start/stop/uninstall validation
 Actions:
 
 - Confirm PowerShell is elevated.
+- Run `.\scripts\invoke-scm-smoke.ps1` without `-Execute` first to capture a non-mutating preflight evidence record under `artifacts/scm-smoke`.
+- Run `.\scripts\invoke-scm-smoke.ps1 -ServiceHostPath <absolute exe> -FolderRootConfigPath <absolute config> -Execute` only on a clean Windows machine or VM. It refuses an existing `FFinderService` without changing it.
 - Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists when running the current ignored SCM adapter smoke test.
 - Confirm `C:\ProgramData\FFinder` exists and is writable by the chosen service context.
 - Use `sc.exe qc FFinderService` to confirm the service command line includes `--windows-service` and the expected `--folder-root-config` path.
 - Use `sc.exe query FFinderService` to inspect whether a previous smoke left a service registration behind.
 - Use `sc.exe delete FFinderService` from an elevated shell to remove a failed test registration before retrying.
+- If an evidence file reports `cleanup.succeeded=false`, preserve the evidence directory, inspect the recorded `cleanup` command output, then use the elevated `sc.exe delete FFinderService` recovery command only after confirming the service belongs to the smoke run.
 - If start/stop fails, inspect the service status code from `sc.exe query FFinderService`, check the Windows Event Viewer system/service logs, and verify the configured folder-root path can be read by the service context.
 - Current automated verification does not run elevated SCM start/stop checks; record those results manually before release claims.
 

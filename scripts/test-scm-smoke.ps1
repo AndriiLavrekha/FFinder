@@ -1,0 +1,114 @@
+param()
+
+$ErrorActionPreference = "Stop"
+
+function Assert-True {
+    param(
+        [bool]$Condition,
+        [string]$Message
+    )
+
+    if (-not $Condition) {
+        throw $Message
+    }
+}
+
+function Assert-FileExists {
+    param([string]$Path)
+
+    Assert-True (Test-Path -LiteralPath $Path -PathType Leaf) "Expected file to exist: $Path"
+}
+
+function Assert-Throws {
+    param(
+        [scriptblock]$Action,
+        [string]$Message
+    )
+
+    $failed = $false
+    try {
+        & $Action
+    }
+    catch {
+        $failed = $true
+    }
+
+    Assert-True $failed $Message
+}
+
+$runnerPath = Join-Path $PSScriptRoot "invoke-scm-smoke.ps1"
+Assert-FileExists $runnerPath
+$runnerContents = Get-Content -LiteralPath $runnerPath -Raw
+Assert-True ($runnerContents -match '\[switch\]\$Execute') "Runner must expose an explicit Execute switch."
+Assert-True ($runnerContents -match 'IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)') "Execute mode must require elevation."
+Assert-True ($runnerContents -match 'sc\.exe') "Runner must record the SCM command boundary."
+Assert-True ($runnerContents -match 'cleanup') "Runner must record cleanup evidence."
+
+$adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
+$troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw
+$releaseChecklist = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\24_alpha_release_checklist.md") -Raw
+Assert-True ($adminGuide -match 'invoke-scm-smoke\.ps1') "Admin guide must document the SCM smoke runner."
+Assert-True ($troubleshootingGuide -match 'invoke-scm-smoke\.ps1') "Troubleshooting guide must document the SCM smoke runner."
+Assert-True ($releaseChecklist -match 'invoke-scm-smoke\.ps1') "Release checklist must document the SCM smoke runner."
+Assert-True ($releaseChecklist -match '-Execute') "Release checklist must distinguish the explicit execute mode."
+Assert-True ($releaseChecklist -match 'clean Windows machine or VM') "Release checklist must retain the clean-machine gate."
+
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-scm-smoke-test-" + [Guid]::NewGuid().ToString("N"))
+$hostPath = Join-Path $tempRoot "ffinder-service-host.exe"
+$configPath = Join-Path $tempRoot "folder-roots.ffroots"
+$evidenceRoot = Join-Path $tempRoot "evidence"
+
+try {
+    New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+    Set-Content -LiteralPath $hostPath -Value "fake service host" -NoNewline
+    Set-Content -LiteralPath $configPath -Value "ffinder-folder-roots-v1`nend`n" -NoNewline
+
+    Assert-Throws -Action {
+        & $runnerPath -ServiceHostPath "relative-host.exe" -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
+    } -Message "Runner must reject a relative service-host path."
+
+    Assert-Throws -Action {
+        & $runnerPath -ServiceHostPath (Join-Path $tempRoot "missing.exe") -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
+    } -Message "Runner must reject a missing service-host path."
+
+    Assert-Throws -Action {
+        & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -ServiceName "FFinder Service" -EvidenceDir $evidenceRoot
+    } -Message "Runner must reject a service name containing whitespace."
+
+    & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
+
+    $runs = @(Get-ChildItem -LiteralPath $evidenceRoot -Directory)
+    Assert-True ($runs.Count -eq 1) "Dry-run must create one evidence directory."
+
+    $firstRun = $runs[0].FullName
+    $jsonPath = Join-Path $firstRun "scm-smoke.json"
+    $markdownPath = Join-Path $firstRun "SCM-SMOKE.md"
+    Assert-FileExists $jsonPath
+    Assert-FileExists $markdownPath
+
+    $json = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+    Assert-True ($json.schema -eq "ffinder-scm-smoke-v1") "Evidence must use the SCM smoke schema."
+    Assert-True ($json.mode -eq "dry-run") "Default runner mode must be dry-run."
+    Assert-True ($json.outcome -eq "dry-run") "Dry-run must not claim a lifecycle pass."
+    Assert-True (($json.steps.name -join ",") -eq "create,query-initial,start,wait-running,stop,wait-stopped,delete") "Dry-run must record every lifecycle step."
+    Assert-True (-not ($json.steps | Where-Object { $_.executed })) "Dry-run must not execute service commands."
+    Assert-True (-not ($json.steps | Get-Member -Name "exit_code")) "Dry-run steps must not contain command exit codes."
+    Assert-True (-not ($json.steps | Where-Object { $_.PSObject.Properties.Name -contains "exit_code" })) "Dry-run evidence must not contain command exit codes."
+
+    $markdown = Get-Content -LiteralPath $markdownPath -Raw
+    Assert-True ($markdown -match "dry-run") "Markdown evidence must label dry-run mode."
+    Assert-True ($markdown -match "FFinderService") "Markdown evidence must record the service name."
+
+    & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
+
+    $runs = @(Get-ChildItem -LiteralPath $evidenceRoot -Directory)
+    Assert-True ($runs.Count -eq 2) "Each dry-run must create a unique evidence directory."
+    Assert-True (@($runs.FullName | Where-Object { $_ -eq $firstRun }).Count -eq 1) "The first evidence directory must remain intact."
+
+    Write-Host "scm smoke runner test passed"
+}
+finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    }
+}

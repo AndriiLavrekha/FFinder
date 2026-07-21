@@ -8,6 +8,7 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Release And Service Lifecycle
 
+- Use `scripts/invoke-scm-smoke.ps1` to capture dry-run or elevated SCM lifecycle evidence; dry-run does not satisfy the release gate, and the elevated execution must still run on a clean Windows machine or VM.
 - Run the elevated SCM smoke checklist on a clean Windows machine or VM and record install/query/start/stop/delete evidence for the `ffinder-service-host --windows-service` entry point.
 - Harden graceful service stop/cancellation for active IPC work after live SCM smoke establishes the current start/stop baseline.
 - Add production Service Control Manager upgrade behavior after start/stop smoke evidence exists.

@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-21
-last_milestone: SCM smoke evidence runner implemented and pushed on isolated branch
+updated: 2026-07-11
+last_milestone: SCM smoke runner verified and pushed as b954f4f
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -16,7 +16,9 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. A subsequent fresh validation exposed a reproducible Windows named-pipe client access denial: direct one-request and two-request smoke tests returned `CreateFileW` Win32 error 5, and the CLI smoke hung while joining a server that never received its first request. The isolated `fix/named-pipe-smoke-hang` branch repaired the default descriptor by adding an `OW` owner-rights ACE while retaining LocalSystem/admin full access and authenticated-user read/write access. RED evidence: focused IPC transport tests and the CLI smoke failed/hung on the old descriptor. The repair is fast-forwarded and pushed to `main`/`origin/main` as `12a18d3`. Final verification on the merged checkout passed all 10 IPC transport tests, focused CLI smoke, `rtk cargo fmt --all`, `rtk git diff --check`, full `scripts/verify-rust.ps1`, and `scripts/test-release-packaging.ps1`.
+An isolated `scm-smoke-automation` worktree was created from `main` after main integration. The approved SCM smoke-runner design is documented at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md`. Its implementation now provides `scripts/invoke-scm-smoke.ps1` plus TDD coverage in `scripts/test-scm-smoke.ps1`: default dry-run evidence, strict absolute-path/project-owned-service validation, explicit elevated `-Execute`, pre-existing-service refusal, recorded SCM commands and state polling, and cleanup evidence for services created by the runner. RED evidence covered the missing runner, elevation boundary, and documentation wiring. GREEN/final verification passed `scripts/test-scm-smoke.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, and `scripts/verify-rust.ps1`. Elevated clean-machine execution remains an unperformed manual release gate.
+
+The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. Fresh validation before integration passed `scripts/test-v1-baseline.ps1`, `scripts/test-release-packaging.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, focused CLI named-pipe/automation tests, and full `scripts/verify-rust.ps1`. The first combined validation command exceeded the command budget while packaging plus the full verifier ran in one shell, but the isolated full verifier and all component checks passed. Continue new work only from an isolated branch based on `main`.
 
 The live V1 baseline capture path is repaired and one named-hardware evidence run is recorded, pushed as `e7d3600`. `scripts/measure-v1-baseline.ps1` now pins the same rustup-resolved `RUSTC`/`RUSTDOC` paths as `verify-rust.ps1`, defaults to an isolated `target/v1-baseline-msvc` Cargo directory, and preserves inline Markdown code literals. RED evidence: the baseline script test caught missing toolchain pins, missing target isolation, and malformed inline-code output. GREEN/final verification: the focused script test passed after each repair; the live capture on ASUS ROG Strix G713QM / Ryzen 9 5900HX / 64 GiB completed with all four deterministic V1 regression gates passing; `rtk cargo fmt --all` and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This is evidence only, not a wall-clock or memory release gate.
 
@@ -186,7 +188,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. `main` is clean and synchronized at `065519d`; the completed SCM smoke runner is on isolated branch `scm-smoke-automation` at `15585ef` and is not merged. First decide whether to review/merge that branch. Then run its dry-run evidence check locally, and run the explicit elevated SCM lifecycle smoke on a clean Windows machine or VM. After that evidence, harden graceful cancellation for active IPC work if needed. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
+The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 

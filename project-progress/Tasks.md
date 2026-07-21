@@ -565,6 +565,9 @@ updated: 2026-07-06
   - [x] Update admin, troubleshooting, release-checklist, and remaining-work documentation for the runner.
   - [x] Run final SCM runner/workspace verification.
   - [x] Commit and push the verified isolated SCM runner branch as `b954f4f`.
+  - [x] Review and merge `scm-smoke-automation` into `main` as `0e87492`.
+  - [x] Harden and merge `scm-smoke-hardening` through `428deea` for absolute SCM resolution, cleanup retry/removal verification, validation evidence, and dry-run regressions.
+  - [x] Run merged focused SCM runner tests, full Rust verification, and non-mutating dry-run evidence.
   - [x] Add failing `ffinder-service-host` config tests before implementation.
   - [x] Add `crates/ffinder-service-host` workspace crate and minimal binary entry point.
   - [x] Implement `ServiceHostConfig`, pipe validation, folder-root config default path policy, and request-limit parsing.

@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-11
-last_milestone: Named-pipe owner access merged and verified
+updated: 2026-07-21
+last_milestone: SCM smoke evidence runner implemented and pushed on isolated branch
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -25,6 +25,8 @@ Remaining-work remediation now has a tested, fail-closed folder runtime startup 
 Remaining-work remediation local evidence scaffolds are implemented and verified. Added `scripts/measure-v1-baseline.ps1` plus `scripts/test-v1-baseline.ps1` for named-hardware V1 baseline capture, with RED evidence from the test failing on the missing script and GREEN/final evidence from the focused script test passing. Added `docs/34_v1_baseline_results.md`, ReFS manual smoke checklist updates, proposed ADR 0004 for shell integration security, security/decision-log references, and `docs/superpowers/plans/v2-capability-promotion-template.md`. Verification passed: focused baseline script test, `rtk cargo fmt --all`, `rtk git diff --check`, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1`. Remaining open work is now intentionally manual/elevated, hardware-dependent, post-smoke service hardening, MSI-deferred by user direction, real-alpha-issue follow-up, or explicit V2 runtime promotion.
 
 Remaining-work remediation Track 3 service-host runtime hosting is implemented and verified. `ffinder-service-host` now depends on `ffinder-daemon`, exposes `FolderRuntimeTickLimits`, `FolderRuntimeTickReport`, and `run_folder_runtime_tick`, and has `run_service_host_request_count_with_folder_runtime` for bounded named-pipe request serving that runs injected watcher and reconciliation scheduler ticks through the same `ServiceCore` IPC request path before serving each request. RED evidence: focused `ffinder-service-host --test folder_runtime_hosting` failed on missing runtime tick APIs, and focused `--test serve service_host_runs_folder_runtime_tick_before_serving_request` failed on missing service-host loop integration. GREEN/final verification passed: focused folder runtime hosting tests passed 2 tests, focused service-host named-pipe runtime test passed, combined focused service-host runtime tests passed 4 tests, full `ffinder-service-host` tests passed with the manual SCM smoke ignored, focused service-host clippy passed after cleanup, `rtk cargo fmt --all` passed, `rtk git diff --check` passed, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This does not yet auto-create the synchronous Windows watcher adapter in long-running service mode; nonblocking/autonomous service policy and live network/removable validation remain manual/future work.
+
+The SCM smoke-evidence runner was implemented and fully locally verified on isolated branch `scm-smoke-automation`, pushed as `b954f4f` plus progress checkpoint `15585ef` to `origin/scm-smoke-automation`. The worktree `D:/depot/FFinder/.worktrees/scm-smoke-automation` is clean. The runner defaults to non-mutating dry-run evidence; explicit `-Execute` requires elevation, refuses pre-existing services, records lifecycle commands/polls, and cleans up only services it created. It has not been merged into `main`, and no elevated clean-machine SCM run has been performed.
 
 Remaining-work remediation Track 1 Task 1.1 is implemented and verified. Added `crates/ffinder-service-host` as a workspace crate with `ServiceHostConfig`, `ServiceHostConfigError`, `default_folder_root_config_path()`, and the `ffinder-service-host` binary entry point. The config parser supports `--pipe`, `--folder-root-config`, and `--request-limit`; validates project-owned `ffinder-*` pipe segments through `ffinder-ipc`; defaults the folder-root config path under `FFinder/folder-roots.ffroots`; and keeps runtime hosting, SCM lifecycle, packaging, watcher/scheduler hosting, MSI polish, and V2 runtime promotion out of this slice. RED evidence: focused `ffinder-service-host --test config` failed on missing config APIs. GREEN/final verification passed: focused config tests passed 3 tests, focused service-host clippy passed, `rtk cargo fmt --all` passed, `rtk git diff --check` passed, and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. Next implementable step is Track 1 Task 1.2, the bounded named-pipe service loop over the persisted folder-root config path.
 
@@ -184,7 +186,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. `main` now contains the completed implementation. Create an isolated continuation branch from `main`, then select only work whose explicit prerequisite is already met. The elevated clean-machine SCM smoke remains the next lifecycle validation; graceful active-IPC cancellation follows its evidence. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
+Use `docs/33_remaining_work.md` and `docs/superpowers/plans/2026-07-06-remaining-work-remediation.md` as the active remediation plan. `main` is clean and synchronized at `065519d`; the completed SCM smoke runner is on isolated branch `scm-smoke-automation` at `15585ef` and is not merged. First decide whether to review/merge that branch. Then run its dry-run evidence check locally, and run the explicit elevated SCM lifecycle smoke on a clean Windows machine or VM. After that evidence, harden graceful cancellation for active IPC work if needed. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 
@@ -479,4 +481,4 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 
 ## Resume Instructions
 
-Open this repository, read `project-progress/Progress.md`, then continue from the next action above. Current implementation branch is `phase00-01-foundation-usn-scaffold`.
+Open this repository, read `project-progress/Progress.md`, then continue from the next action above. The primary checkout is `main` at `065519d`; the latest implementation work is in the clean worktree `D:/depot/FFinder/.worktrees/scm-smoke-automation` on branch `scm-smoke-automation` at `15585ef`.

@@ -39,6 +39,15 @@ function Test-IsAdministrator {
     $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Get-ScExecutablePath {
+    $scPath = Join-Path ([Environment]::SystemDirectory) "sc.exe"
+    if (-not (Test-Path -LiteralPath $scPath -PathType Leaf)) {
+        throw "SCM executable was not found at the expected System32 path: $scPath"
+    }
+
+    [System.IO.Path]::GetFullPath($scPath)
+}
+
 function Invoke-RecordedCommand {
     param(
         [Parameter(Mandatory = $true)]
@@ -110,13 +119,16 @@ function Wait-ForServiceState {
         [string]$Name,
 
         [Parameter(Mandatory = $true)]
+        [string]$ScExecutablePath,
+
+        [Parameter(Mandatory = $true)]
         [int]$TimeoutSeconds
     )
 
     $polls = @()
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        $result = Invoke-RecordedCommand -Name "$StepName-query" -FilePath "sc.exe" -Arguments @("query", $Name)
+        $result = Invoke-RecordedCommand -Name "$StepName-query" -FilePath $ScExecutablePath -Arguments @("query", $Name)
         $polls += $result
         if ($result.succeeded -and $result.stdout -match "STATE\s*:\s*\d+\s+$ExpectedState") {
             return [ordered]@{
@@ -138,6 +150,45 @@ function Wait-ForServiceState {
         executed = $true
         succeeded = $false
         expected_state = $ExpectedState
+        polls = $polls
+    }
+}
+
+function Wait-ForServiceNotFound {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ScExecutablePath,
+
+        [Parameter(Mandatory = $true)]
+        [int]$TimeoutSeconds
+    )
+
+    $polls = @()
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        $result = Invoke-RecordedCommand -Name "cleanup-wait-removed-query" -FilePath $ScExecutablePath -Arguments @("query", $Name)
+        $polls += $result
+        if ($result.stdout -match "\b1060\b" -or $result.stderr -match "\b1060\b") {
+            return [ordered]@{
+                name = "cleanup-wait-removed"
+                executed = $true
+                succeeded = $true
+                polls = $polls
+            }
+        }
+
+        if ([DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Seconds 1
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+
+    [ordered]@{
+        name = "cleanup-wait-removed"
+        executed = $true
+        succeeded = $false
         polls = $polls
     }
 }
@@ -177,17 +228,6 @@ $($rows -join [Environment]::NewLine)
 "@ | Set-Content -LiteralPath $markdownPath -Encoding utf8
 }
 
-$serviceHostPath = Resolve-AbsolutePath -Path $ServiceHostPath -ParameterName "ServiceHostPath"
-$folderRootConfigPath = Resolve-AbsolutePath -Path $FolderRootConfigPath -ParameterName "FolderRootConfigPath"
-
-if (-not (Test-Path -LiteralPath $serviceHostPath -PathType Leaf)) {
-    throw "ServiceHostPath does not exist or is not a file: $serviceHostPath"
-}
-
-if ($ServiceName -notmatch "^FFinder[A-Za-z0-9_-]*$") {
-    throw "ServiceName must be a project-owned FFinder service name without whitespace or path separators."
-}
-
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $evidenceRoot = if ([System.IO.Path]::IsPathRooted($EvidenceDir)) {
     [System.IO.Path]::GetFullPath($EvidenceDir)
@@ -200,6 +240,8 @@ $runDirectory = Join-Path $evidenceRoot $runName
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 
 $steps = New-PlannedSteps
+$serviceHostPath = $ServiceHostPath
+$folderRootConfigPath = $FolderRootConfigPath
 $evidence = [ordered]@{
     schema = "ffinder-scm-smoke-v1"
     started_at_utc = [DateTime]::UtcNow.ToString("o")
@@ -214,81 +256,109 @@ $evidence = [ordered]@{
     cleanup = [ordered]@{ attempted = $false; succeeded = $false }
 }
 
-if (-not $Execute) {
-    Write-SmokeEvidence -Evidence $evidence -RunDirectory $runDirectory
-    Write-Output $runDirectory
-    exit 0
-}
-
 $createdService = $false
 $deleteSucceeded = $false
 $failureReason = $null
+$scExecutablePath = $null
 try {
-    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-        throw "Execute mode is supported only on Windows."
+    $serviceHostPath = Resolve-AbsolutePath -Path $ServiceHostPath -ParameterName "ServiceHostPath"
+    $folderRootConfigPath = Resolve-AbsolutePath -Path $FolderRootConfigPath -ParameterName "FolderRootConfigPath"
+
+    if (-not (Test-Path -LiteralPath $serviceHostPath -PathType Leaf)) {
+        throw "ServiceHostPath does not exist or is not a file: $serviceHostPath"
     }
 
-    if (-not (Test-IsAdministrator)) {
-        throw "Execute mode requires an elevated Administrator PowerShell session."
+    if ($ServiceName -notmatch "^FFinder[A-Za-z0-9_-]*$") {
+        throw "ServiceName must be a project-owned FFinder service name without whitespace or path separators."
     }
 
-    $configDirectory = Split-Path -Parent $folderRootConfigPath
-    if (-not [string]::IsNullOrWhiteSpace($configDirectory)) {
-        New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
-    }
+    $evidence.service_host_path = $serviceHostPath
+    $evidence.folder_root_config_path = $folderRootConfigPath
 
-    $steps[1] = Invoke-RecordedCommand -Name "query-initial" -FilePath "sc.exe" -Arguments @("query", $ServiceName)
-    if ($steps[1].succeeded) {
-        throw "The service '$ServiceName' already exists. The runner will not modify an existing service."
-    }
-    if ($steps[1].stdout -notmatch "\b1060\b" -and $steps[1].stderr -notmatch "\b1060\b") {
-        throw "SCM preflight did not confirm service-not-found (1060)."
-    }
+    if ($Execute) {
+        if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+            throw "Execute mode is supported only on Windows."
+        }
 
-    $serviceCommandLine = '"{0}" --windows-service --folder-root-config "{1}"' -f $serviceHostPath, $folderRootConfigPath
-    $steps[0] = Invoke-RecordedCommand -Name "create" -FilePath "sc.exe" -Arguments @("create", $ServiceName, "binPath=", $serviceCommandLine, "start=", "demand")
-    if (-not $steps[0].succeeded) {
-        throw "SCM service creation failed."
-    }
-    $createdService = $true
+        if (-not (Test-IsAdministrator)) {
+            throw "Execute mode requires an elevated Administrator PowerShell session."
+        }
 
-    $steps[2] = Invoke-RecordedCommand -Name "start" -FilePath "sc.exe" -Arguments @("start", $ServiceName)
-    if (-not $steps[2].succeeded) {
-        throw "SCM service start failed."
-    }
+        $scExecutablePath = Get-ScExecutablePath
+        $configDirectory = Split-Path -Parent $folderRootConfigPath
+        if (-not [string]::IsNullOrWhiteSpace($configDirectory)) {
+            New-Item -ItemType Directory -Path $configDirectory -Force | Out-Null
+        }
 
-    $steps[3] = Wait-ForServiceState -StepName "wait-running" -ExpectedState "RUNNING" -Name $ServiceName -TimeoutSeconds $TransitionTimeoutSeconds
-    if (-not $steps[3].succeeded) {
-        throw "The service did not reach RUNNING within $TransitionTimeoutSeconds seconds."
-    }
+        $steps[1] = Invoke-RecordedCommand -Name "query-initial" -FilePath $scExecutablePath -Arguments @("query", $ServiceName)
+        if ($steps[1].succeeded) {
+            throw "The service '$ServiceName' already exists. The runner will not modify an existing service."
+        }
+        if ($steps[1].stdout -notmatch "\b1060\b" -and $steps[1].stderr -notmatch "\b1060\b") {
+            throw "SCM preflight did not confirm service-not-found (1060)."
+        }
 
-    $steps[4] = Invoke-RecordedCommand -Name "stop" -FilePath "sc.exe" -Arguments @("stop", $ServiceName)
-    if (-not $steps[4].succeeded) {
-        throw "SCM service stop failed."
-    }
+        $serviceCommandLine = '"{0}" --windows-service --folder-root-config "{1}"' -f $serviceHostPath, $folderRootConfigPath
+        $steps[0] = Invoke-RecordedCommand -Name "create" -FilePath $scExecutablePath -Arguments @("create", $ServiceName, "binPath=", $serviceCommandLine, "start=", "demand")
+        if (-not $steps[0].succeeded) {
+            throw "SCM service creation failed."
+        }
+        $createdService = $true
 
-    $steps[5] = Wait-ForServiceState -StepName "wait-stopped" -ExpectedState "STOPPED" -Name $ServiceName -TimeoutSeconds $TransitionTimeoutSeconds
-    if (-not $steps[5].succeeded) {
-        throw "The service did not reach STOPPED within $TransitionTimeoutSeconds seconds."
-    }
+        $steps[2] = Invoke-RecordedCommand -Name "start" -FilePath $scExecutablePath -Arguments @("start", $ServiceName)
+        if (-not $steps[2].succeeded) {
+            throw "SCM service start failed."
+        }
 
-    $steps[6] = Invoke-RecordedCommand -Name "delete" -FilePath "sc.exe" -Arguments @("delete", $ServiceName)
-    $deleteSucceeded = $steps[6].succeeded
-    if (-not $deleteSucceeded) {
-        throw "SCM service deletion failed."
-    }
+        $steps[3] = Wait-ForServiceState -StepName "wait-running" -ExpectedState "RUNNING" -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
+        if (-not $steps[3].succeeded) {
+            throw "The service did not reach RUNNING within $TransitionTimeoutSeconds seconds."
+        }
 
-    $evidence.outcome = "passed"
+        $steps[4] = Invoke-RecordedCommand -Name "stop" -FilePath $scExecutablePath -Arguments @("stop", $ServiceName)
+        if (-not $steps[4].succeeded) {
+            throw "SCM service stop failed."
+        }
+
+        $steps[5] = Wait-ForServiceState -StepName "wait-stopped" -ExpectedState "STOPPED" -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
+        if (-not $steps[5].succeeded) {
+            throw "The service did not reach STOPPED within $TransitionTimeoutSeconds seconds."
+        }
+
+        $steps[6] = Invoke-RecordedCommand -Name "delete" -FilePath $scExecutablePath -Arguments @("delete", $ServiceName)
+        $deleteSucceeded = $steps[6].succeeded
+        if (-not $deleteSucceeded) {
+            throw "SCM service deletion failed."
+        }
+
+        $removal = Wait-ForServiceNotFound -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
+        $steps += $removal
+        if (-not $removal.succeeded) {
+            throw "SCM service removal was not observable within $TransitionTimeoutSeconds seconds."
+        }
+
+        $evidence.outcome = "passed"
+    }
 }
 catch {
     $failureReason = $_.Exception.Message
+    $evidence.outcome = "failed"
     $evidence.failure_reason = $failureReason
 }
 finally {
     if ($createdService -and -not $deleteSucceeded) {
         $evidence.cleanup.attempted = $true
-        $evidence.cleanup.result = Invoke-RecordedCommand -Name "cleanup-delete" -FilePath "sc.exe" -Arguments @("delete", $ServiceName)
-        $evidence.cleanup.succeeded = $evidence.cleanup.result.succeeded
+        $cleanupSteps = @()
+        $cleanupStop = Invoke-RecordedCommand -Name "cleanup-stop" -FilePath $scExecutablePath -Arguments @("stop", $ServiceName)
+        $cleanupSteps += $cleanupStop
+        $cleanupWaitStopped = Wait-ForServiceState -StepName "cleanup-wait-stopped" -ExpectedState "STOPPED" -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
+        $cleanupSteps += $cleanupWaitStopped
+        $cleanupDelete = Invoke-RecordedCommand -Name "cleanup-delete" -FilePath $scExecutablePath -Arguments @("delete", $ServiceName)
+        $cleanupSteps += $cleanupDelete
+        $cleanupWaitRemoved = Wait-ForServiceNotFound -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
+        $cleanupSteps += $cleanupWaitRemoved
+        $evidence.cleanup.steps = $cleanupSteps
+        $evidence.cleanup.succeeded = $cleanupWaitStopped.succeeded -and $cleanupDelete.succeeded -and $cleanupWaitRemoved.succeeded
         if (-not $evidence.cleanup.succeeded) {
             $evidence.failure_reason = "$failureReason Cleanup delete failed."
         }
@@ -298,6 +368,6 @@ finally {
 }
 
 Write-Output $runDirectory
-if ($evidence.outcome -ne "passed") {
+if ($evidence.outcome -eq "failed") {
     exit 1
 }

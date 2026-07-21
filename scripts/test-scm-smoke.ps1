@@ -42,7 +42,11 @@ $runnerContents = Get-Content -LiteralPath $runnerPath -Raw
 Assert-True ($runnerContents -match '\[switch\]\$Execute') "Runner must expose an explicit Execute switch."
 Assert-True ($runnerContents -match 'IsInRole\(\[Security\.Principal\.WindowsBuiltInRole\]::Administrator\)') "Execute mode must require elevation."
 Assert-True ($runnerContents -match 'sc\.exe') "Runner must record the SCM command boundary."
+Assert-True ($runnerContents -match 'SystemDirectory') "SCM commands must use the absolute System32 sc.exe path."
 Assert-True ($runnerContents -match 'cleanup') "Runner must record cleanup evidence."
+Assert-True ($runnerContents -match 'cleanup-stop') "Failure cleanup must attempt to stop a created service."
+Assert-True ($runnerContents -match 'cleanup-wait-stopped') "Failure cleanup must wait for a created service to stop."
+Assert-True ($runnerContents -match 'Wait-ForServiceNotFound') "Failure cleanup must verify service removal."
 
 $adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
 $troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw
@@ -63,17 +67,22 @@ try {
     Set-Content -LiteralPath $hostPath -Value "fake service host" -NoNewline
     Set-Content -LiteralPath $configPath -Value "ffinder-folder-roots-v1`nend`n" -NoNewline
 
-    Assert-Throws -Action {
-        & $runnerPath -ServiceHostPath "relative-host.exe" -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
-    } -Message "Runner must reject a relative service-host path."
+    & $runnerPath -ServiceHostPath "relative-host.exe" -FolderRootConfigPath $configPath -EvidenceDir (Join-Path $tempRoot "relative-evidence")
+    Assert-True ($LASTEXITCODE -ne 0) "Runner must reject a relative service-host path."
 
-    Assert-Throws -Action {
-        & $runnerPath -ServiceHostPath (Join-Path $tempRoot "missing.exe") -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
-    } -Message "Runner must reject a missing service-host path."
+    $invalidEvidenceRoot = Join-Path $tempRoot "invalid-evidence"
+    & $runnerPath -ServiceHostPath "relative-host.exe" -FolderRootConfigPath $configPath -EvidenceDir $invalidEvidenceRoot
+    $invalidRuns = @(Get-ChildItem -LiteralPath $invalidEvidenceRoot -Directory)
+    Assert-True ($invalidRuns.Count -eq 1) "Validation failures must create an evidence directory."
+    $invalidJson = Get-Content -LiteralPath (Join-Path $invalidRuns[0].FullName "scm-smoke.json") -Raw | ConvertFrom-Json
+    Assert-True ($invalidJson.outcome -eq "failed") "Validation failures must record a failed outcome."
+    Assert-True ($invalidJson.failure_reason -match "absolute") "Validation evidence must record the failure reason."
 
-    Assert-Throws -Action {
-        & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -ServiceName "FFinder Service" -EvidenceDir $evidenceRoot
-    } -Message "Runner must reject a service name containing whitespace."
+    & $runnerPath -ServiceHostPath (Join-Path $tempRoot "missing.exe") -FolderRootConfigPath $configPath -EvidenceDir (Join-Path $tempRoot "missing-evidence")
+    Assert-True ($LASTEXITCODE -ne 0) "Runner must reject a missing service-host path."
+
+    & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -ServiceName "FFinder Service" -EvidenceDir (Join-Path $tempRoot "service-name-evidence")
+    Assert-True ($LASTEXITCODE -ne 0) "Runner must reject a service name containing whitespace."
 
     & $runnerPath -ServiceHostPath $hostPath -FolderRootConfigPath $configPath -EvidenceDir $evidenceRoot
 

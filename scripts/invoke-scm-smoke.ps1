@@ -258,6 +258,7 @@ $evidence = [ordered]@{
 
 $createdService = $false
 $deleteSucceeded = $false
+$removalSucceeded = $false
 $failureReason = $null
 $scExecutablePath = $null
 try {
@@ -333,6 +334,7 @@ try {
 
         $removal = Wait-ForServiceNotFound -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
         $steps += $removal
+        $removalSucceeded = $removal.succeeded
         if (-not $removal.succeeded) {
             throw "SCM service removal was not observable within $TransitionTimeoutSeconds seconds."
         }
@@ -346,21 +348,37 @@ catch {
     $evidence.failure_reason = $failureReason
 }
 finally {
-    if ($createdService -and -not $deleteSucceeded) {
+    if ($createdService -and (-not $deleteSucceeded -or -not $removalSucceeded)) {
         $evidence.cleanup.attempted = $true
         $cleanupSteps = @()
+        $cleanupFailures = @()
         $cleanupStop = Invoke-RecordedCommand -Name "cleanup-stop" -FilePath $scExecutablePath -Arguments @("stop", $ServiceName)
         $cleanupSteps += $cleanupStop
+        $cleanupStopAccepted = $cleanupStop.succeeded -or (($cleanupStop.stdout + $cleanupStop.stderr) -match "\b1060\b|\b1062\b")
+        if (-not $cleanupStopAccepted) {
+            $cleanupFailures += "cleanup-stop"
+        }
         $cleanupWaitStopped = Wait-ForServiceState -StepName "cleanup-wait-stopped" -ExpectedState "STOPPED" -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
         $cleanupSteps += $cleanupWaitStopped
+        if (-not $cleanupWaitStopped.succeeded) {
+            $cleanupFailures += "cleanup-wait-stopped"
+        }
         $cleanupDelete = Invoke-RecordedCommand -Name "cleanup-delete" -FilePath $scExecutablePath -Arguments @("delete", $ServiceName)
         $cleanupSteps += $cleanupDelete
+        $cleanupDeleteAccepted = $cleanupDelete.succeeded -or (($cleanupDelete.stdout + $cleanupDelete.stderr) -match "\b1060\b")
+        if (-not $cleanupDeleteAccepted) {
+            $cleanupFailures += "cleanup-delete"
+        }
         $cleanupWaitRemoved = Wait-ForServiceNotFound -Name $ServiceName -ScExecutablePath $scExecutablePath -TimeoutSeconds $TransitionTimeoutSeconds
         $cleanupSteps += $cleanupWaitRemoved
+        if (-not $cleanupWaitRemoved.succeeded) {
+            $cleanupFailures += "cleanup-wait-removed"
+        }
         $evidence.cleanup.steps = $cleanupSteps
-        $evidence.cleanup.succeeded = $cleanupWaitStopped.succeeded -and $cleanupDelete.succeeded -and $cleanupWaitRemoved.succeeded
+        $evidence.cleanup.succeeded = $cleanupFailures.Count -eq 0
         if (-not $evidence.cleanup.succeeded) {
-            $evidence.failure_reason = "$failureReason Cleanup delete failed."
+            $evidence.cleanup_failure_reason = "Cleanup failed at: $($cleanupFailures -join ', ')."
+            $evidence.failure_reason = "$failureReason $($evidence.cleanup_failure_reason)"
         }
     }
 

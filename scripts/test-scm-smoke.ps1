@@ -47,6 +47,8 @@ Assert-True ($runnerContents -match 'cleanup') "Runner must record cleanup evide
 Assert-True ($runnerContents -match 'cleanup-stop') "Failure cleanup must attempt to stop a created service."
 Assert-True ($runnerContents -match 'cleanup-wait-stopped') "Failure cleanup must wait for a created service to stop."
 Assert-True ($runnerContents -match 'Wait-ForServiceNotFound') "Failure cleanup must verify service removal."
+Assert-True ($runnerContents -match 'removalSucceeded') "Failed removal verification must keep cleanup active for retry."
+Assert-True ($runnerContents -match 'cleanup_failure_reason') "Cleanup failures must have a specific evidence reason."
 
 $adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
 $troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw

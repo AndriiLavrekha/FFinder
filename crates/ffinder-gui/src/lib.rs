@@ -1172,3 +1172,30 @@ fn platform_open_containing_folder(path: &str) -> Result<(), String> {
         Err("open folder is only implemented for Windows".to_owned())
     }
 }
+
+/// Runs the plain-window GUI app (previous `ffinder-gui.exe` behavior).
+pub fn run_gui_app() -> eframe::Result {
+    let client: Box<dyn GuiIpcClient> = match RealGuiIpcClient::default_local_service() {
+        Ok(client) => Box::new(client),
+        Err(error) => Box::new(StartupErrorClient { error }),
+    };
+    let options = eframe::NativeOptions::default();
+    eframe::run_native(
+        "FFinder",
+        options,
+        Box::new(move |_cc| Ok(Box::new(FFinderGuiApp::new(client)))),
+    )
+}
+
+struct StartupErrorClient {
+    error: GuiServiceError,
+}
+
+impl GuiIpcClient for StartupErrorClient {
+    fn send(
+        &mut self,
+        _request: ffinder_ipc::IpcRequest,
+    ) -> Result<ffinder_ipc::IpcResponse, GuiServiceError> {
+        Err(self.error.clone())
+    }
+}

@@ -800,6 +800,44 @@ impl Drop for ScHandle {
     }
 }
 
+/// Runs the background service role from role-scoped arguments
+/// (the argument list after the `service` subcommand). Returns a process exit code.
+pub fn run_service_role(role_args: &[String]) -> i32 {
+    let mut args: Vec<OsString> = vec!["ffinder-service".into()];
+    args.extend(role_args.iter().map(OsString::from));
+    let config = match ServiceHostConfig::from_args(args) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("ffinder service configuration error: {error}");
+            return 2;
+        }
+    };
+    if config.windows_service() {
+        return match run_windows_service(config) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("ffinder service runtime error: {error}");
+                1
+            }
+        };
+    }
+    let request_count = config.request_limit().unwrap_or(usize::MAX);
+    match run_service_host_request_count(config, request_count) {
+        Ok(report) => {
+            println!(
+                "ffinder service stopped after serving {} request(s); folder_root_config={}",
+                report.requests_served(),
+                report.folder_root_config_path().display()
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("ffinder service runtime error: {error}");
+            1
+        }
+    }
+}
+
 pub fn run_service_host_once(
     config: ServiceHostConfig,
 ) -> Result<ServiceHostReport, ServiceHostError> {

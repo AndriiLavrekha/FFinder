@@ -10,6 +10,10 @@ rust-version.workspace = true
 name = "ffinder_app"
 path = "src/lib.rs"
 
+[[bin]]
+name = "ffinder"
+path = "src/main.rs"
+
 [dependencies]
 ffinder-cli = { path = "../ffinder-cli" }
 ffinder-gui = { path = "../ffinder-gui" }

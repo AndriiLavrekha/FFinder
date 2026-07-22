@@ -6,10 +6,6 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[[bin]]
-name = "ffinder"
-path = "src/main.rs"
-
 [dependencies]
 ffinder-alpha-triage = { path = "../alpha-triage" }
 ffinder-core-model = { path = "../core-model" }

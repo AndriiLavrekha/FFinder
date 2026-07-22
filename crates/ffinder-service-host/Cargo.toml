@@ -10,10 +10,6 @@ rust-version.workspace = true
 name = "ffinder_service_host"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ffinder-service-host"
-path = "src/main.rs"
-
 [dependencies]
 ffinder-core-model = { path = "../core-model" }
 ffinder-daemon = { path = "../daemon" }

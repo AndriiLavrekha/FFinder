@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Codex
-updated: 2026-07-21
-last_milestone: SCM smoke runner hardened, merged, and dry-run verified
+updated: 2026-07-22
+last_milestone: SCM runner and portable runtime fixes verified in a clean Windows 11 VM
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -19,6 +19,10 @@ commit_progress: true
 An isolated `scm-smoke-automation` worktree was created from `main` after main integration. The approved SCM smoke-runner design is documented at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md`. Its implementation now provides `scripts/invoke-scm-smoke.ps1` plus TDD coverage in `scripts/test-scm-smoke.ps1`: default dry-run evidence, strict absolute-path/project-owned-service validation, explicit elevated `-Execute`, pre-existing-service refusal, recorded SCM commands and state polling, and cleanup evidence for services created by the runner. RED evidence covered the missing runner, elevation boundary, and documentation wiring. GREEN/final verification passed `scripts/test-scm-smoke.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, and `scripts/verify-rust.ps1`. Elevated clean-machine execution remains an unperformed manual release gate.
 
 The completed implementation branch `phase00-01-foundation-usn-scaffold` was fast-forwarded into `main` and pushed to `origin/main` at `2f624a8`. Fresh validation before integration passed `scripts/test-v1-baseline.ps1`, `scripts/test-release-packaging.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, focused CLI named-pipe/automation tests, and full `scripts/verify-rust.ps1`. The first combined validation command exceeded the command budget while packaging plus the full verifier ran in one shell, but the isolated full verifier and all component checks passed. Continue new work only from an isolated branch based on `main`.
+
+The 2026-07-21 host probe for the remaining elevated SCM gate found VirtualBox 7.2.6 with hardware virtualization available, no existing VMs, no Windows ISO in the repository/download locations checked, approximately 421.5 GiB free on `D:`, and an available packaged `target/stable-msvc/release/ffinder-service-host.exe`. The controller PowerShell is not elevated. Do not create or download a guest image blindly: the next actionable prerequisite is an explicitly supplied Windows ISO/evaluation image (or permission to obtain one) and an elevated host session for VM setup and lifecycle execution.
+
+The supplied `Z:\Downloads\Windows\Win11_EnglishInternational_x64v1.iso` was used to create and install the preserved VirtualBox VM `FFinder-SCM-Smoke-20260721` at `D:\VirtualBox VMs\FFinder-SCM-Smoke-20260721`; it is currently powered off. The VM reached Windows 11 Pro desktop with an elevated automation account. A fresh `0.4.0-vm-smoke` release build was required because the prior July 7 artifact lacked the current runtime. On the clean guest, the fresh service host initially failed with `0xC0000135` (`STATUS_DLL_NOT_FOUND`); after placing the required MSVC runtime DLLs beside the test binary, direct SCM verification passed create, start/RUNNING, stop/STOPPED, and delete. The actual `scripts/invoke-scm-smoke.ps1 -Execute` command did not produce evidence: each guest execution process grew beyond 1 GiB and stalled, including after the runtime dependency was fixed; those runaway guest PowerShell processes were terminated. Breakpoint tracing localized the stall to `Write-SmokeEvidence`/`ConvertTo-Json` after `sc.exe create` failed with exit `1639` when the quoted service command line was passed through Windows PowerShell `Start-Process`. The dry-run path completed inside the guest. The remaining release gate is runner argument/evidence hardening plus packaging the MSVC runtime dependency for clean Windows deployment.
 
 The live V1 baseline capture path is repaired and one named-hardware evidence run is recorded, pushed as `e7d3600`. `scripts/measure-v1-baseline.ps1` now pins the same rustup-resolved `RUSTC`/`RUSTDOC` paths as `verify-rust.ps1`, defaults to an isolated `target/v1-baseline-msvc` Cargo directory, and preserves inline Markdown code literals. RED evidence: the baseline script test caught missing toolchain pins, missing target isolation, and malformed inline-code output. GREEN/final verification: the focused script test passed after each repair; the live capture on ASUS ROG Strix G713QM / Ryzen 9 5900HX / 64 GiB completed with all four deterministic V1 regression gates passing; `rtk cargo fmt --all` and full `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1` passed. This is evidence only, not a wall-clock or memory release gate.
 
@@ -188,7 +192,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-The merged and hardened SCM smoke runner’s dry-run evidence is verified. A safe `-Execute` attempt from this non-elevated controller wrote `outcome=failed`, `failure_reason=Execute mode requires an elevated Administrator PowerShell session`, and `executed_steps=0`. Next run the real lifecycle smoke from an elevated PowerShell on a clean Windows machine or VM, then harden graceful active-IPC cancellation if live evidence shows it is needed. The nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
+The merged and hardened SCM smoke runner’s dry-run evidence is verified. The approved fix was implemented and merged as `a8f4a57`: native PowerShell argument passing replaced lossy `Start-Process -ArgumentList`, command output is bounded, Windows PowerShell evidence uses `JavaScriptSerializer`, and portable ZIPs bundle the six required MSVC runtime DLLs. Fresh focused tests, release packaging, full Rust verification, and the exact documented `-Execute` command passed in the preserved Windows 11 VM. A malformed-service-name execute run also produced failed JSON/Markdown evidence without hanging. The VM is preserved and powered off; the nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
 ## Remaining Work
 
@@ -440,7 +444,7 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-No current implementation blocker. The prior separate-agent quota blocker was cleared by the user explicitly allowing local implementation in this controller agent.
+The live SCM runner has a current implementation blocker: Windows PowerShell `Start-Process -ArgumentList` is not preserving the quoted `sc.exe create` binPath payload (guest reproduction returned exit `1639`), and failure evidence then stalls during `ConvertTo-Json`. The VM is preserved for rerun after an approved fix; its Guest Additions were not ready after the latest reboot, so no additional guest execution is claimed.
 
 The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
 
@@ -483,4 +487,4 @@ Backed up to `https://github.com/AndriiLavrekha/FFinder`.
 
 ## Resume Instructions
 
-Open this repository, read `project-progress/Progress.md`, then continue from the next action above. The primary checkout is `main` at `4915d2c`; the merged source worktrees can be removed after this handoff.
+Open this repository, read `project-progress/Progress.md`, then continue from the next action above. The primary checkout is `main` at `6270cc4`; preserve the existing `D:\depot\FFinder\.worktrees\fix-named-pipe-smoke-hang` worktree unless its owner explicitly requests cleanup.

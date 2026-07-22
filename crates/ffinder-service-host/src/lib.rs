@@ -573,7 +573,7 @@ impl WindowsServiceManager {
     #[must_use]
     pub fn service_binary_path(plan: &ServiceLifecyclePlan) -> String {
         format!(
-            "\"{}\" --windows-service --folder-root-config \"{}\"",
+            "\"{}\" service --windows-service --folder-root-config \"{}\"",
             plan.executable_path().display(),
             plan.config_path().display()
         )

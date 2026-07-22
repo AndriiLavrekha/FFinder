@@ -7,7 +7,7 @@ use ffinder_service_host::{
 
 #[test]
 fn windows_service_manager_builds_quoted_service_binary_path() {
-    let executable_path = PathBuf::from(r"C:\Program Files\FFinder\bin\ffinder-service-host.exe");
+    let executable_path = PathBuf::from(r"C:\Program Files\FFinder\bin\ffinder.exe");
     let config_path = PathBuf::from(r"C:\ProgramData\FFinder\folder-roots.ffroots");
     let plan = plan_service_lifecycle_action(
         ServiceLifecycleAction::Install,
@@ -20,7 +20,7 @@ fn windows_service_manager_builds_quoted_service_binary_path() {
 
     assert_eq!(
         binary_path,
-        r#""C:\Program Files\FFinder\bin\ffinder-service-host.exe" --windows-service --folder-root-config "C:\ProgramData\FFinder\folder-roots.ffroots""#
+        r#""C:\Program Files\FFinder\bin\ffinder.exe" service --windows-service --folder-root-config "C:\ProgramData\FFinder\folder-roots.ffroots""#
     );
 }
 

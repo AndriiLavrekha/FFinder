@@ -623,6 +623,16 @@ name = "ffinder-alpha-triage"
 version = "0.0.0"
 
 [[package]]
+name = "ffinder-app"
+version = "0.0.0"
+dependencies = [
+ "ffinder-cli",
+ "ffinder-gui",
+ "ffinder-ipc",
+ "ffinder-service-host",
+]
+
+[[package]]
 name = "ffinder-cli"
 version = "0.0.0"
 dependencies = [

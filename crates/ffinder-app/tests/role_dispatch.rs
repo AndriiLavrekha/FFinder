@@ -1,0 +1,44 @@
+use ffinder_app::{AppRole, parse_role};
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|value| (*value).to_string()).collect()
+}
+
+#[test]
+fn service_first_argument_selects_service_role_and_keeps_flags() {
+    let role = parse_role(&args(&[
+        "ffinder.exe",
+        "service",
+        "--pipe",
+        "ffinder-service",
+        "--windows-service",
+    ]));
+    assert_eq!(
+        role,
+        AppRole::Service(args(&["--pipe", "ffinder-service", "--windows-service"]))
+    );
+}
+
+#[test]
+fn tray_and_gui_first_arguments_select_ui_roles() {
+    assert_eq!(parse_role(&args(&["ffinder.exe", "tray"])), AppRole::Tray);
+    assert_eq!(parse_role(&args(&["ffinder.exe", "gui"])), AppRole::Gui);
+}
+
+#[test]
+fn admin_first_argument_selects_admin_role_with_remaining_args() {
+    let role = parse_role(&args(&["ffinder.exe", "admin", "shutdown"]));
+    assert_eq!(role, AppRole::Admin(args(&["shutdown"])));
+}
+
+#[test]
+fn unknown_first_argument_falls_through_to_cli_with_full_args() {
+    let full = args(&["ffinder.exe", "status", "--output", "json"]);
+    assert_eq!(parse_role(&full), AppRole::Cli(full.clone()));
+}
+
+#[test]
+fn empty_args_fall_through_to_cli() {
+    let full = args(&["ffinder.exe"]);
+    assert_eq!(parse_role(&full), AppRole::Cli(full.clone()));
+}

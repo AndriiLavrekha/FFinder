@@ -687,6 +687,8 @@ git add -A; git commit -m "feat: wire authorized shutdown through service host, 
 
 ## Milestone 3 — Autonomous service runtime
 
+> **Status: COMPLETE** (2026-07-22, commit `df8cbd1` + stop-race fix in `7ee7130`). `ThreadedFolderWatcherRuntime` (per-root threads, channel-drained nonblocking poll, offline retry/reopen, CancelSynchronousIo stop retried until worker exit confirmation), `serve_until_stopped_with_tick`, `run_service_host_autonomous` (startup forced reconcile, per-root watcher hosting, wall-clock scheduled reconciliation), console + SCM roles on the autonomous loop. Task 3.2 was a no-op: the gate already accepted `Nonblocking` with an existing pinning test. Live test proves watcher-path indexing (file created after service up) and restart recovery.
+
 ### Task 3.1: Thread-hosted nonblocking watcher adapter
 
 **Files:**
@@ -795,6 +797,8 @@ Behavior: build `ServiceCore::with_folder_root_config_file`; start `ThreadedFold
 ---
 
 ## Milestone 4 — Tray role
+
+> **Status: COMPLETE** (2026-07-22, commits `8a5abb1` tray controller, `3d91ad2` single instance, `7ee7130` tray shell + tray app + service-install query). Tray icon FFI, HUD-in-tray with hide-on-close, single-instance activation, background status probes, portable child supervision, elevation helpers. Tray icon interaction itself is deferred to the manual/VM smoke (Milestone 8) per plan.
 
 ### Task 4.1: Tray controller state machine (pure logic)
 
@@ -912,6 +916,8 @@ fn second_instance_detects_first_and_can_signal_show_hud() {
 
 ## Milestone 5 — HUD connection states
 
+> **Status: COMPLETE** (2026-07-22, commit `1c45444`). ConnectionState machine, doubling retry backoff with reset, actions_enabled gating, connection banner, auto-retry loop replacing click-to-retry.
+
 ### Task 5.1: Connection-state machine in `FFinderGuiState`
 
 **Files:**
@@ -964,6 +970,8 @@ Adapt fake-client construction to the actual helpers already present in `gui_sta
 ---
 
 ## Milestone 6 — Admin lifecycle + startup registration
+
+> **Status: COMPLETE** (2026-07-22, commit `e573399`). ServiceStartMode with --auto-start install mapping to SERVICE_AUTO_START, admin service install/uninstall/start/stop via the SCM adapter with access-denied → exit 6, admin startup enable/disable/status over the HKCU Run value with injectable-name registry round-trip test. Live elevated install/uninstall remains covered by the ignored SCM smoke + Milestone 8 VM checklist.
 
 ### Task 6.1: `admin service` commands with `--auto-start`
 

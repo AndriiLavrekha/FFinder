@@ -468,12 +468,22 @@ pub enum ServiceLifecycleAction {
     Uninstall,
 }
 
+/// How an installed service starts: on demand (default) or automatically at
+/// boot (`--auto-start` installs).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ServiceStartMode {
+    #[default]
+    Demand,
+    Auto,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceLifecyclePlan {
     service_name: String,
     executable_path: PathBuf,
     config_path: PathBuf,
     action: ServiceLifecycleAction,
+    start_mode: ServiceStartMode,
 }
 
 impl ServiceLifecyclePlan {
@@ -495,6 +505,11 @@ impl ServiceLifecyclePlan {
     #[must_use]
     pub const fn action(&self) -> ServiceLifecycleAction {
         self.action
+    }
+
+    #[must_use]
+    pub const fn start_mode(&self) -> ServiceStartMode {
+        self.start_mode
     }
 }
 
@@ -624,6 +639,20 @@ pub fn plan_service_lifecycle_action(
     executable_path: PathBuf,
     config_path: PathBuf,
 ) -> Result<ServiceLifecyclePlan, ServiceLifecycleError> {
+    plan_service_lifecycle_action_with_start_mode(
+        action,
+        executable_path,
+        config_path,
+        ServiceStartMode::Demand,
+    )
+}
+
+pub fn plan_service_lifecycle_action_with_start_mode(
+    action: ServiceLifecycleAction,
+    executable_path: PathBuf,
+    config_path: PathBuf,
+    start_mode: ServiceStartMode,
+) -> Result<ServiceLifecyclePlan, ServiceLifecycleError> {
     if !executable_path.is_absolute() {
         return Err(ServiceLifecycleError::ExecutablePathMustBeAbsolute);
     }
@@ -636,6 +665,7 @@ pub fn plan_service_lifecycle_action(
         executable_path,
         config_path,
         action,
+        start_mode,
     })
 }
 
@@ -676,7 +706,10 @@ fn install_service_platform(plan: &ServiceLifecyclePlan) -> Result<(), ServiceMa
             service_name.as_ptr(),
             scm_sys::SERVICE_ALL_ACCESS,
             scm_sys::SERVICE_WIN32_OWN_PROCESS,
-            scm_sys::SERVICE_DEMAND_START,
+            match plan.start_mode() {
+                ServiceStartMode::Demand => scm_sys::SERVICE_DEMAND_START,
+                ServiceStartMode::Auto => scm_sys::SERVICE_AUTO_START,
+            },
             scm_sys::SERVICE_ERROR_NORMAL,
             binary_path.as_ptr(),
             null(),
@@ -1432,6 +1465,7 @@ mod scm_sys {
     pub const DELETE: u32 = 0x0001_0000;
     pub const SERVICE_WIN32_OWN_PROCESS: u32 = 0x0000_0010;
     pub const SERVICE_DEMAND_START: u32 = 0x0000_0003;
+    pub const SERVICE_AUTO_START: u32 = 0x0000_0002;
     pub const SERVICE_ERROR_NORMAL: u32 = 0x0000_0001;
     pub const SERVICE_CONTROL_STOP: u32 = 0x0000_0001;
     pub const SERVICE_CONTROL_SHUTDOWN: u32 = 0x0000_0005;

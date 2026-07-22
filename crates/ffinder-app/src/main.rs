@@ -25,7 +25,9 @@ fn main() {
             Ok(command) => std::process::exit(ffinder_app::run_admin_command(command)),
             Err(error) => {
                 eprintln!("ffinder admin: {error}");
-                eprintln!("usage: ffinder admin shutdown [--pipe <segment>]");
+                eprintln!(
+                    "usage: ffinder admin shutdown [--pipe <segment>] | service install [--auto-start] | service uninstall|start|stop | startup enable|disable|status"
+                );
                 std::process::exit(2);
             }
         },

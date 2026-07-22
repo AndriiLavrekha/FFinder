@@ -63,3 +63,32 @@ fn lifecycle_plan_rejects_relative_config_path() {
 
     assert_eq!(error, ServiceLifecycleError::ConfigPathMustBeAbsolute);
 }
+
+#[test]
+fn install_plan_defaults_to_demand_start_and_carries_auto_start_mode() {
+    let executable_path = PathBuf::from(r"C:\Program Files\FFinder\bin\ffinder.exe");
+    let config_path = PathBuf::from(r"C:\ProgramData\FFinder\folder-roots.ffroots");
+
+    let default_plan = plan_service_lifecycle_action(
+        ServiceLifecycleAction::Install,
+        executable_path.clone(),
+        config_path.clone(),
+    )
+    .expect("default install plan");
+    assert_eq!(
+        default_plan.start_mode(),
+        ffinder_service_host::ServiceStartMode::Demand
+    );
+
+    let auto_plan = ffinder_service_host::plan_service_lifecycle_action_with_start_mode(
+        ServiceLifecycleAction::Install,
+        executable_path,
+        config_path,
+        ffinder_service_host::ServiceStartMode::Auto,
+    )
+    .expect("auto-start install plan");
+    assert_eq!(
+        auto_plan.start_mode(),
+        ffinder_service_host::ServiceStartMode::Auto
+    );
+}

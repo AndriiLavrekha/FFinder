@@ -3,7 +3,7 @@ use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
     NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
     PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
-    ServiceState, StatusResponse, VolumeStatus,
+    ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
 };
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
@@ -275,6 +275,76 @@ fn dev_server_serves_multiple_requests_then_stops_cleanly() {
     assert_eq!(cancel, IpcResponse::Cancelled);
 
     assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_signal_unblocks_pending_accept_without_client() {
+    let pipe = unique_pipe_name();
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(24),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+            .expect("server exits on stop signal")
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    stop.signal();
+
+    assert_eq!(server.join().expect("server thread joins"), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn accepted_shutdown_request_stops_the_serve_loop() {
+    // First run: bounded serve to observe the transport-captured current-user SID.
+    let sid_pipe = unique_pipe_name();
+    let sid_service = search_service(SnapshotGeneration::new(25));
+    let sid_server_pipe = sid_pipe.clone();
+    let sid_server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&sid_server_pipe, &sid_service)
+            .expect("server handles status request")
+    });
+    let status = NamedPipeTransport::send_request(
+        &sid_pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("client receives status response");
+    sid_server.join().expect("sid server thread joins");
+    let current_user_sid = match status {
+        IpcResponse::Status(status) => status.client_sid,
+        other => panic!("expected status response, got {other:?}"),
+    };
+    assert!(current_user_sid.starts_with("S-1-"));
+
+    // Second run: an accepted Shutdown request must end the serve loop without
+    // any stop signal being raised.
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(26));
+    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(current_user_sid));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &stop)
+            .expect("server exits after accepted shutdown")
+    });
+
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Shutdown,
+    )
+    .expect("client receives shutdown response");
+    assert_eq!(response, IpcResponse::ShutdownAccepted);
+
+    assert!(server.join().expect("server thread joins") >= 1);
 }
 
 #[cfg(windows)]

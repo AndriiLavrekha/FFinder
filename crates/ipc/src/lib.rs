@@ -8,7 +8,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
+#[cfg(windows)]
+use std::sync::Arc;
 #[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
@@ -1936,6 +1938,104 @@ impl NamedPipeDevServer {
         }
         Ok(served)
     }
+
+    /// Serve requests until either `stop` is signaled while waiting for a
+    /// client, or an accepted `IpcRequest::Shutdown` marks the service core
+    /// as shutdown-requested. Returns the number of served requests.
+    pub fn serve_until_stopped(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        stop: &StopSignal,
+    ) -> Result<usize, PipeTransportError> {
+        serve_until_stopped_platform(pipe_name, service, stop)
+    }
+}
+
+/// Cloneable signal used to unblock a pending named-pipe accept so a
+/// stopping service can exit its serve loop promptly.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct StopSignal {
+    event: Arc<OwnedEventHandle>,
+}
+
+#[cfg(windows)]
+impl StopSignal {
+    /// Creates a non-signaled stop signal backed by a Win32 manual-reset
+    /// event, so once signaled it stays signaled for every waiter.
+    pub fn new() -> Result<Self, PipeTransportError> {
+        Ok(Self {
+            event: Arc::new(OwnedEventHandle::new_manual_reset()?),
+        })
+    }
+
+    /// Signals every current and future waiter to stop.
+    pub fn signal(&self) {
+        // SAFETY: `self.event.raw` is a live event handle owned by the Arc'd
+        // RAII wrapper; SetEvent on an event handle is documented and safe to
+        // call from any thread.
+        unsafe {
+            let _ = pipe_sys::SetEvent(self.event.raw);
+        }
+    }
+
+    fn raw_handle(&self) -> pipe_sys::Handle {
+        self.event.raw
+    }
+}
+
+/// Cloneable signal used to unblock a pending named-pipe accept; the
+/// named-pipe transport is only implemented on Windows.
+#[cfg(not(windows))]
+#[derive(Clone)]
+pub struct StopSignal;
+
+#[cfg(not(windows))]
+impl StopSignal {
+    pub fn new() -> Result<Self, PipeTransportError> {
+        Err(PipeTransportError::new(
+            PipeTransportErrorCode::UnsupportedPlatform,
+            "named-pipe transport is only implemented on Windows",
+        ))
+    }
+
+    pub fn signal(&self) {}
+}
+
+/// Private RAII wrapper owning a Win32 event handle and closing it on drop.
+#[cfg(windows)]
+struct OwnedEventHandle {
+    raw: pipe_sys::Handle,
+}
+
+#[cfg(windows)]
+impl OwnedEventHandle {
+    fn new_manual_reset() -> Result<Self, PipeTransportError> {
+        // SAFETY: CreateEventW with null attributes and name creates an
+        // unnamed manual-reset (TRUE), initially non-signaled (FALSE) event;
+        // failure is reported as a null handle.
+        let raw = unsafe { pipe_sys::CreateEventW(null_mut(), 1, 0, null()) };
+        if raw.is_null() {
+            return Err(PipeTransportError::win32("CreateEventW"));
+        }
+        Ok(Self { raw })
+    }
+}
+
+// SAFETY: Win32 event handles are process-wide kernel objects that may be
+// signaled, waited on, and closed from any thread.
+#[cfg(windows)]
+unsafe impl Send for OwnedEventHandle {}
+#[cfg(windows)]
+unsafe impl Sync for OwnedEventHandle {}
+
+#[cfg(windows)]
+impl Drop for OwnedEventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::CloseHandle(self.raw);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -1961,6 +2061,18 @@ fn send_request_platform(
     ))
 }
 
+#[cfg(not(windows))]
+fn serve_until_stopped_platform(
+    _pipe_name: &NamedPipeName,
+    _service: &ServiceCore,
+    _stop: &StopSignal,
+) -> Result<usize, PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "named-pipe transport is only implemented on Windows",
+    ))
+}
+
 #[cfg(windows)]
 fn serve_one_platform(
     pipe_name: &NamedPipeName,
@@ -1968,6 +2080,19 @@ fn serve_one_platform(
 ) -> Result<(), PipeTransportError> {
     let pipe = PipeHandle::create_server(pipe_name)?;
     pipe.connect()?;
+    serve_connected_request(&pipe, service)
+}
+
+/// Serves exactly one request/response exchange on an already-connected pipe
+/// instance: read the framed request, capture the client identity through
+/// impersonation, dispatch it to the service core, write the framed response,
+/// flush, and disconnect. Shared by the blocking `serve_one` path and the
+/// overlapped `serve_until_stopped` loop.
+#[cfg(windows)]
+fn serve_connected_request(
+    pipe: &PipeHandle,
+    service: &ServiceCore,
+) -> Result<(), PipeTransportError> {
     let request_bytes = pipe.read_frame()?;
     let client_identity = pipe.capture_client_identity()?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
@@ -1987,6 +2112,116 @@ fn serve_one_platform(
     pipe.flush()?;
     pipe.disconnect()?;
     Ok(())
+}
+
+/// Serve loop with an interruptible accept.
+///
+/// Each iteration creates a fresh overlapped pipe instance and starts an
+/// asynchronous `ConnectNamedPipe`, then waits on
+/// `WaitForMultipleObjects(stop_event, connect_event)`: the stop signal
+/// cancels the pending accept and returns, while a completed connect serves
+/// exactly one request through [`serve_connected_request`]. After a served
+/// request the loop also exits when the service core reports that an
+/// authorized shutdown request was accepted.
+#[cfg(windows)]
+fn serve_until_stopped_platform(
+    pipe_name: &NamedPipeName,
+    service: &ServiceCore,
+    stop: &StopSignal,
+) -> Result<usize, PipeTransportError> {
+    let mut served = 0_usize;
+    loop {
+        // Overlapped-accept unsafe boundary. Documented Win32 APIs used:
+        // CreateNamedPipeW (FILE_FLAG_OVERLAPPED), CreateEventW,
+        // ConnectNamedPipe (asynchronous form with an OVERLAPPED whose
+        // hEvent is a manual-reset event), WaitForMultipleObjects,
+        // GetOverlappedResult, and CancelIo. The OVERLAPPED structure and
+        // its event must outlive the pending connect, so the stop path
+        // cancels the I/O and drains completion before either goes out of
+        // scope.
+        let pipe = PipeHandle::create_server_overlapped(pipe_name)?;
+        let connect_event = OwnedEventHandle::new_manual_reset()?;
+        let mut overlapped = pipe_sys::Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            h_event: connect_event.raw,
+        };
+        let mut connected = unsafe {
+            pipe_sys::ConnectNamedPipe(
+                pipe.raw,
+                (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+            )
+        } != 0;
+        if !connected {
+            match unsafe { pipe_sys::GetLastError() } {
+                pipe_sys::ERROR_PIPE_CONNECTED => connected = true,
+                pipe_sys::ERROR_IO_PENDING => {}
+                error => {
+                    return Err(PipeTransportError {
+                        code: PipeTransportErrorCode::Win32,
+                        message: "ConnectNamedPipe".to_owned(),
+                        win32_code: Some(error),
+                    });
+                }
+            }
+        }
+        if !connected {
+            let handles = [stop.raw_handle(), connect_event.raw];
+            let wait = unsafe {
+                pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, pipe_sys::INFINITE)
+            };
+            if wait == pipe_sys::WAIT_OBJECT_0 {
+                // Stop signaled: cancel the pending connect and wait for the
+                // cancellation to complete so the kernel no longer references
+                // the stack-allocated OVERLAPPED before it drops.
+                cancel_pending_overlapped(&pipe, &mut overlapped);
+                return Ok(served);
+            } else if wait == pipe_sys::WAIT_OBJECT_0 + 1 {
+                let mut transferred = 0_u32;
+                let completed = unsafe {
+                    pipe_sys::GetOverlappedResult(
+                        pipe.raw,
+                        (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                        &mut transferred,
+                        0,
+                    )
+                } != 0;
+                if !completed {
+                    return Err(PipeTransportError::win32("GetOverlappedResult"));
+                }
+            } else {
+                cancel_pending_overlapped(&pipe, &mut overlapped);
+                return Err(PipeTransportError::win32("WaitForMultipleObjects"));
+            }
+        }
+        serve_connected_request(&pipe, service)?;
+        served += 1;
+        if service.shutdown_requested() {
+            return Ok(served);
+        }
+    }
+}
+
+/// Cancels an in-flight overlapped operation on `pipe` and drains its
+/// completion so the kernel releases the caller's OVERLAPPED structure.
+#[cfg(windows)]
+fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) {
+    // SAFETY: `pipe.raw` is a live handle and `overlapped` is the structure
+    // passed to the pending operation; GetOverlappedResult with bWait = TRUE
+    // blocks until the cancelled operation completes (typically with
+    // ERROR_OPERATION_ABORTED, which is ignored here).
+    unsafe {
+        let _ = pipe_sys::CancelIo(pipe.raw);
+        let mut transferred = 0_u32;
+        let _ = pipe_sys::GetOverlappedResult(
+            pipe.raw,
+            (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+            &mut transferred,
+            1,
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -2018,11 +2253,30 @@ fn send_request_platform(
 #[cfg(windows)]
 struct PipeHandle {
     raw: pipe_sys::Handle,
+    /// Whether the handle was opened with FILE_FLAG_OVERLAPPED; reads and
+    /// writes on such a handle must always pass an OVERLAPPED structure.
+    overlapped: bool,
 }
 
 #[cfg(windows)]
 impl PipeHandle {
     fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
+        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false)
+    }
+
+    fn create_server_overlapped(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
+        Self::create_server_with_open_mode(
+            pipe_name,
+            pipe_sys::PIPE_ACCESS_DUPLEX | pipe_sys::FILE_FLAG_OVERLAPPED,
+            true,
+        )
+    }
+
+    fn create_server_with_open_mode(
+        pipe_name: &NamedPipeName,
+        open_mode: u32,
+        overlapped: bool,
+    ) -> Result<Self, PipeTransportError> {
         let wide_name = pipe_name.to_wide_null();
         let mut security = WindowsSecurityDescriptor::from_sddl(
             PipeSecurityDescriptor::default_local_service().sddl(),
@@ -2030,7 +2284,7 @@ impl PipeHandle {
         let raw = unsafe {
             pipe_sys::CreateNamedPipeW(
                 wide_name.as_ptr(),
-                pipe_sys::PIPE_ACCESS_DUPLEX,
+                open_mode,
                 pipe_sys::PIPE_TYPE_BYTE | pipe_sys::PIPE_READMODE_BYTE | pipe_sys::PIPE_WAIT,
                 1,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
@@ -2042,7 +2296,7 @@ impl PipeHandle {
         if raw == pipe_sys::INVALID_HANDLE_VALUE {
             return Err(PipeTransportError::win32("CreateNamedPipeW"));
         }
-        Ok(Self { raw })
+        Ok(Self { raw, overlapped })
     }
 
     fn connect_client(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
@@ -2061,7 +2315,10 @@ impl PipeHandle {
                 )
             };
             if raw != pipe_sys::INVALID_HANDLE_VALUE {
-                return Ok(Self { raw });
+                return Ok(Self {
+                    raw,
+                    overlapped: false,
+                });
             }
             last_error = Some(unsafe { pipe_sys::GetLastError() });
             thread::sleep(Duration::from_millis(10));
@@ -2165,6 +2422,9 @@ impl PipeHandle {
     }
 
     fn write_all(&self, mut bytes: &[u8]) -> Result<(), PipeTransportError> {
+        if self.overlapped {
+            return self.overlapped_write(bytes);
+        }
         while !bytes.is_empty() {
             let chunk_len = bytes.len().min(u32::MAX as usize);
             let mut written = 0_u32;
@@ -2192,6 +2452,9 @@ impl PipeHandle {
     }
 
     fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), PipeTransportError> {
+        if self.overlapped {
+            return self.overlapped_read(bytes);
+        }
         while !bytes.is_empty() {
             let chunk_len = bytes.len().min(u32::MAX as usize);
             let mut read = 0_u32;
@@ -2217,6 +2480,122 @@ impl PipeHandle {
             bytes = remaining;
         }
         Ok(())
+    }
+
+    /// Write path for FILE_FLAG_OVERLAPPED handles: every WriteFile call
+    /// passes a per-call OVERLAPPED with its own manual-reset event and the
+    /// result is collected through GetOverlappedResult with bWait = TRUE.
+    fn overlapped_write(&self, mut bytes: &[u8]) -> Result<(), PipeTransportError> {
+        while !bytes.is_empty() {
+            let chunk_len = bytes.len().min(u32::MAX as usize);
+            let event = OwnedEventHandle::new_manual_reset()?;
+            let mut overlapped = pipe_sys::Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                h_event: event.raw,
+            };
+            let mut written = 0_u32;
+            // SAFETY: buffer, OVERLAPPED, and event all outlive the
+            // operation, which is always driven to completion (or drained on
+            // failure) by `complete_overlapped("WriteFile")` before they drop.
+            let ok = unsafe {
+                pipe_sys::WriteFile(
+                    self.raw,
+                    bytes.as_ptr().cast::<c_void>(),
+                    chunk_len as u32,
+                    &mut written,
+                    (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                )
+            } != 0;
+            let written = self.complete_overlapped(ok, &mut overlapped, "WriteFile")?;
+            if written == 0 {
+                return Err(PipeTransportError::new(
+                    PipeTransportErrorCode::TruncatedFrame,
+                    "WriteFile wrote zero bytes",
+                ));
+            }
+            bytes = &bytes[written as usize..];
+        }
+        Ok(())
+    }
+
+    /// Read path for FILE_FLAG_OVERLAPPED handles; mirrors `read_exact` but
+    /// with per-call OVERLAPPED completion, as required for such handles.
+    fn overlapped_read(&self, mut bytes: &mut [u8]) -> Result<(), PipeTransportError> {
+        while !bytes.is_empty() {
+            let chunk_len = bytes.len().min(u32::MAX as usize);
+            let event = OwnedEventHandle::new_manual_reset()?;
+            let mut overlapped = pipe_sys::Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                h_event: event.raw,
+            };
+            let mut read = 0_u32;
+            // SAFETY: buffer, OVERLAPPED, and event all outlive the
+            // operation, which is always driven to completion (or drained on
+            // failure) by `complete_overlapped("ReadFile")` before they drop.
+            let ok = unsafe {
+                pipe_sys::ReadFile(
+                    self.raw,
+                    bytes.as_mut_ptr().cast::<c_void>(),
+                    chunk_len as u32,
+                    &mut read,
+                    (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                )
+            } != 0;
+            let read = self.complete_overlapped(ok, &mut overlapped, "ReadFile")?;
+            if read == 0 {
+                return Err(PipeTransportError::new(
+                    PipeTransportErrorCode::TruncatedFrame,
+                    "ReadFile returned zero bytes",
+                ));
+            }
+            let (_, remaining) = bytes.split_at_mut(read as usize);
+            bytes = remaining;
+        }
+        Ok(())
+    }
+
+    /// Drives one overlapped ReadFile/WriteFile call to completion and
+    /// returns the transferred byte count. `started_ok` is the call's raw
+    /// return; a zero return with anything other than ERROR_IO_PENDING is an
+    /// immediate failure with no pending I/O to drain.
+    fn complete_overlapped(
+        &self,
+        started_ok: bool,
+        overlapped: &mut pipe_sys::Overlapped,
+        operation: &'static str,
+    ) -> Result<u32, PipeTransportError> {
+        if !started_ok {
+            let error = unsafe { pipe_sys::GetLastError() };
+            if error != pipe_sys::ERROR_IO_PENDING {
+                return Err(PipeTransportError {
+                    code: PipeTransportErrorCode::Win32,
+                    message: operation.to_owned(),
+                    win32_code: Some(error),
+                });
+            }
+        }
+        let mut transferred = 0_u32;
+        // SAFETY: `overlapped` is the structure passed to the operation on
+        // `self.raw`; bWait = TRUE blocks until the operation completes so
+        // the kernel is done with the structure when this returns.
+        let completed = unsafe {
+            pipe_sys::GetOverlappedResult(
+                self.raw,
+                (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                &mut transferred,
+                1,
+            )
+        } != 0;
+        if !completed {
+            return Err(PipeTransportError::win32("GetOverlappedResult"));
+        }
+        Ok(transferred)
     }
 }
 
@@ -2396,6 +2775,10 @@ mod pipe_sys {
     pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_WAIT: u32 = 0x0000_0000;
     pub const ERROR_PIPE_CONNECTED: u32 = 535;
+    pub const ERROR_IO_PENDING: u32 = 997;
+    pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    pub const WAIT_OBJECT_0: u32 = 0;
+    pub const INFINITE: u32 = 0xFFFF_FFFF;
     pub const TOKEN_QUERY: u32 = 0x0008;
     pub const TOKEN_USER_CLASS: u32 = 1;
     pub const SDDL_REVISION_1: u32 = 1;
@@ -2405,6 +2788,16 @@ mod pipe_sys {
         pub length: u32,
         pub security_descriptor: *mut c_void,
         pub inherit_handle: i32,
+    }
+
+    /// Win32 OVERLAPPED structure for asynchronous I/O.
+    #[repr(C)]
+    pub struct Overlapped {
+        pub internal: usize,
+        pub internal_high: usize,
+        pub offset: u32,
+        pub offset_high: u32,
+        pub h_event: Handle,
     }
 
     #[repr(C)]
@@ -2462,6 +2855,26 @@ mod pipe_sys {
         pub fn CloseHandle(hObject: Handle) -> i32;
         pub fn GetLastError() -> u32;
         pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
+        pub fn CreateEventW(
+            lpEventAttributes: *mut c_void,
+            bManualReset: i32,
+            bInitialState: i32,
+            lpName: *const u16,
+        ) -> Handle;
+        pub fn SetEvent(hEvent: Handle) -> i32;
+        pub fn WaitForMultipleObjects(
+            nCount: u32,
+            lpHandles: *const Handle,
+            bWaitAll: i32,
+            dwMilliseconds: u32,
+        ) -> u32;
+        pub fn CancelIo(hFile: Handle) -> i32;
+        pub fn GetOverlappedResult(
+            hFile: Handle,
+            lpOverlapped: *mut c_void,
+            lpNumberOfBytesTransferred: *mut u32,
+            bWait: i32,
+        ) -> i32;
     }
 
     #[link(name = "advapi32")]

@@ -1060,6 +1060,8 @@ Run → FAIL.
 
 ## Milestone 7 — Documentation
 
+> **Status: COMPLETE** (2026-07-22, commit `fdb1cac`). New `docs/35_unified_app_shell.md` + ADR 0005; admin/user/CLI/GUI/troubleshooting/security/known-limitations/release-distribution/alpha-checklist/remaining-work docs and both README indexes updated. Cross-reference sweep clean; `test-scm-smoke.ps1` and `test-release-packaging.ps1` doc assertions green.
+
 ### Task 7.1: Docs pass
 
 **Files:**
@@ -1074,6 +1076,8 @@ Run → FAIL.
 ---
 
 ## Milestone 8 — Packaging build + VM smoke
+
+> **Status: LOCAL PARTS COMPLETE; VM SMOKE PENDING (user-gated).** Task 8.0 done in `6ffb9d9` (raw-argument sc.exe create with C-runtime escaper + functional test; staging-dir packaging assertions). Task 8.1 local evidence (2026-07-22): `package-release.ps1 -Version 0.5.0-unified -NoMsi` produced a single-binary zip (bin/ffinder.exe + 6 MSVC DLLs, correct metadata rows); real dry-run smoke evidence written under `artifacts/scm-smoke/run-20260722T191511918Z-*`; live release-exe end-to-end on this machine passed: portable service start on default pipe, health=ready, file created after startup searchable within seconds (after the `c89dbc0` prompt-reconcile fix this run surfaced), `ffinder admin shutdown` exit 0 with service exit, usage/unavailable exit codes 2/3 confirmed. REMAINING: the elevated clean-VM checklist in `docs/24_alpha_release_checklist.md` (install --auto-start, reboot auto-start, tray icon interaction, HUD lifecycle, denied non-elevated shutdown, uninstall cleanup) on the preserved `FFinder-SCM-Smoke-20260721` VM — requires the user's elevated environment.
 
 ### Task 8.0: Smoke-runner quoting hardening (added from Task 1.4 review)
 

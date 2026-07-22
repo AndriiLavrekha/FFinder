@@ -6,12 +6,14 @@ fn main() {
         AppRole::Service(role_args) => {
             std::process::exit(ffinder_service_host::run_service_role(&role_args));
         }
+        #[cfg(windows)]
         AppRole::Tray => {
-            // Tray role lands in Milestone 4; until then reuse the plain window.
-            if let Err(error) = ffinder_gui::run_gui_app() {
-                eprintln!("ffinder tray startup error: {error}");
-                std::process::exit(1);
-            }
+            std::process::exit(ffinder_app::tray_app::run_tray_app());
+        }
+        #[cfg(not(windows))]
+        AppRole::Tray => {
+            eprintln!("ffinder tray: the tray role is only available on Windows");
+            std::process::exit(1);
         }
         AppRole::Gui => {
             if let Err(error) = ffinder_gui::run_gui_app() {

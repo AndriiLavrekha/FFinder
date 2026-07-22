@@ -2,6 +2,10 @@
 
 pub mod single_instance;
 pub mod tray;
+#[cfg(windows)]
+pub mod tray_app;
+#[cfg(windows)]
+pub mod tray_shell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {

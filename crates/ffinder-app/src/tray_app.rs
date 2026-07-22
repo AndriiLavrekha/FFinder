@@ -1,0 +1,359 @@
+//! Tray role: per-user process hosting the tray icon and the HUD window.
+//!
+//! The HUD is the existing egui search window running inside this process;
+//! closing it hides the viewport (state preserved) and the tray re-shows
+//! it. The tray supervises the background service: probing status on a
+//! background thread, spawning a portable user-process service with bounded
+//! backoff when none is installed, and routing start/shutdown through the
+//! elevation helper when an installed service exists.
+
+#![cfg(windows)]
+
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use ffinder_gui::{FFinderGuiApp, GuiIpcClient, RealGuiIpcClient};
+use ffinder_ipc::{ClientIdentity, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport};
+
+use crate::single_instance::{SingleInstance, TRAY_SINGLE_INSTANCE_NAME};
+use crate::tray::{
+    ServiceState, TrayAction, TrayController, TrayEvent, TrayMenuItem, TrayServiceMode,
+};
+use crate::tray_shell::{TrayMenuEntry, TrayMenuSnapshot, TrayShell};
+
+const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const FRAME_WAKE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Runs the tray role; returns a process exit code.
+pub fn run_tray_app() -> i32 {
+    let instance = match SingleInstance::acquire(TRAY_SINGLE_INSTANCE_NAME) {
+        Ok(instance) => instance,
+        Err(error) => {
+            eprintln!("ffinder tray: single-instance guard failed: {error}");
+            return 1;
+        }
+    };
+    if !instance.is_primary() {
+        // Another tray owns this session: ask it to show the HUD and exit.
+        let _ = instance.signal_show_hud();
+        return 0;
+    }
+
+    let mode = if ffinder_service_host::windows_service_is_installed(
+        ffinder_service_host::DEFAULT_SERVICE_NAME,
+    ) {
+        TrayServiceMode::Installed
+    } else {
+        TrayServiceMode::Portable
+    };
+    let controller = TrayController::with_mode(mode);
+
+    let (event_tx, event_rx) = mpsc::channel();
+    let menu: TrayMenuSnapshot = Arc::new(Mutex::new(Vec::new()));
+    let egui_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let wake_ctx = Arc::clone(&egui_ctx);
+    let shell = match TrayShell::spawn(
+        event_tx.clone(),
+        Arc::clone(&menu),
+        Box::new(move || {
+            if let Ok(slot) = wake_ctx.lock()
+                && let Some(ctx) = slot.as_ref()
+            {
+                ctx.request_repaint();
+            }
+        }),
+    ) {
+        Ok(shell) => shell,
+        Err(message) => {
+            eprintln!("ffinder tray: {message}");
+            return 1;
+        }
+    };
+
+    let client: Box<dyn GuiIpcClient> = match RealGuiIpcClient::default_local_service() {
+        Ok(client) => Box::new(client),
+        Err(error) => {
+            eprintln!("ffinder tray: IPC client setup failed: {error:?}");
+            shell.shutdown();
+            return 1;
+        }
+    };
+    let (status_tx, status_rx) = mpsc::channel();
+    let app = TrayHudApp {
+        gui: FFinderGuiApp::new(client),
+        controller,
+        events: event_rx,
+        status_results: status_rx,
+        status_tx,
+        menu,
+        instance,
+        shell: Some(shell),
+        child: None,
+        pending_spawn: Some(Instant::now()),
+        next_status_poll: Instant::now(),
+        exiting: false,
+    };
+    // Portable mode spawns the service immediately at startup; installed
+    // mode only probes (the service is expected to be running or started
+    // through the elevation helper).
+    let app = if mode == TrayServiceMode::Installed {
+        TrayHudApp {
+            pending_spawn: None,
+            ..app
+        }
+    } else {
+        app
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_visible(false)
+            .with_title("FFinder"),
+        ..Default::default()
+    };
+    let creation_ctx = Arc::clone(&egui_ctx);
+    match eframe::run_native(
+        "FFinder",
+        options,
+        Box::new(move |cc| {
+            if let Ok(mut slot) = creation_ctx.lock() {
+                *slot = Some(cc.egui_ctx.clone());
+            }
+            Ok(Box::new(app))
+        }),
+    ) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("ffinder tray runtime error: {error}");
+            1
+        }
+    }
+}
+
+struct TrayHudApp {
+    gui: FFinderGuiApp,
+    controller: TrayController,
+    events: Receiver<TrayEvent>,
+    status_results: Receiver<ServiceState>,
+    status_tx: Sender<ServiceState>,
+    menu: TrayMenuSnapshot,
+    instance: SingleInstance,
+    shell: Option<TrayShell>,
+    child: Option<std::process::Child>,
+    pending_spawn: Option<Instant>,
+    next_status_poll: Instant,
+    exiting: bool,
+}
+
+impl eframe::App for TrayHudApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Close means hide: the tray owns the process lifetime.
+        if !self.exiting && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dispatch(TrayEvent::HudCloseRequested, ctx);
+        }
+
+        // A second `ffinder tray` invocation asks us to surface the HUD.
+        if self.instance.take_show_hud_signal(Duration::ZERO) {
+            self.execute(TrayAction::ShowHud, ctx);
+        }
+
+        while let Ok(event) = self.events.try_recv() {
+            self.dispatch(event, ctx);
+        }
+        while let Ok(state) = self.status_results.try_recv() {
+            self.dispatch(TrayEvent::StatusPollCompleted(state), ctx);
+        }
+
+        // Portable child supervision: an exited child triggers backoff
+        // respawn through the controller.
+        if let Some(child) = self.child.as_mut()
+            && let Ok(Some(_status)) = child.try_wait()
+        {
+            self.child = None;
+            self.dispatch(TrayEvent::ChildServiceExited, ctx);
+        }
+        if let Some(due) = self.pending_spawn
+            && Instant::now() >= due
+        {
+            self.pending_spawn = None;
+            self.spawn_portable_service();
+        }
+
+        if Instant::now() >= self.next_status_poll {
+            self.next_status_poll = Instant::now() + STATUS_POLL_INTERVAL;
+            self.spawn_status_probe(ctx);
+        }
+
+        self.publish_menu();
+        eframe::App::update(&mut self.gui, ctx, frame);
+        ctx.request_repaint_after(FRAME_WAKE_INTERVAL);
+    }
+}
+
+impl TrayHudApp {
+    fn dispatch(&mut self, event: TrayEvent, ctx: &egui::Context) {
+        for action in self.controller.handle_event(event) {
+            self.execute(action, ctx);
+        }
+    }
+
+    fn execute(&mut self, action: TrayAction, ctx: &egui::Context) {
+        match action {
+            TrayAction::ShowHud => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            TrayAction::HideHud => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            TrayAction::PollStatus => {
+                self.next_status_poll = Instant::now() + STATUS_POLL_INTERVAL;
+                self.spawn_status_probe(ctx);
+            }
+            TrayAction::SpawnServiceAfter(delay) => {
+                self.pending_spawn = Some(Instant::now() + delay);
+            }
+            TrayAction::SendIpcShutdown => {
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = send_service_request(IpcRequest::Shutdown);
+                    ctx.request_repaint();
+                });
+            }
+            TrayAction::RunElevatedAdminShutdown => {
+                run_elevated_helper("admin shutdown");
+            }
+            TrayAction::RunElevatedServiceStart => {
+                run_elevated_helper("admin service start");
+            }
+            TrayAction::ExitTray => {
+                self.exiting = true;
+                if let Some(shell) = self.shell.take() {
+                    shell.shutdown();
+                }
+                // A portable child service is deliberately left running:
+                // the background service outlives the tray by design.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn spawn_portable_service(&mut self) {
+        if self.controller.mode() != TrayServiceMode::Portable || self.child.is_some() {
+            return;
+        }
+        match std::env::current_exe()
+            .map(|exe| std::process::Command::new(exe).arg("service").spawn())
+        {
+            Ok(Ok(child)) => {
+                self.child = Some(child);
+            }
+            Ok(Err(error)) => {
+                eprintln!("ffinder tray: service spawn failed: {error}");
+            }
+            Err(error) => {
+                eprintln!("ffinder tray: current_exe failed: {error}");
+            }
+        }
+    }
+
+    fn spawn_status_probe(&self, ctx: &egui::Context) {
+        let results = self.status_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let state = match send_service_request(IpcRequest::Status) {
+                Ok(IpcResponse::Status(status)) => ServiceState::Running {
+                    generation: status.generation.map_or(0, |generation| generation.get()),
+                },
+                _ => ServiceState::Unavailable,
+            };
+            let _ = results.send(state);
+            ctx.request_repaint();
+        });
+    }
+
+    fn publish_menu(&self) {
+        let entries: Vec<TrayMenuEntry> = self
+            .controller
+            .menu()
+            .into_iter()
+            .map(|item| TrayMenuEntry {
+                item,
+                label: menu_label(item, &self.controller),
+                enabled: item != TrayMenuItem::ServiceStatusLabel,
+            })
+            .collect();
+        if let Ok(mut snapshot) = self.menu.lock() {
+            *snapshot = entries;
+        }
+    }
+}
+
+fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
+    match item {
+        TrayMenuItem::ShowHud => "Show search window".to_string(),
+        TrayMenuItem::HideHud => "Hide search window".to_string(),
+        TrayMenuItem::RefreshReconnect => "Refresh connection".to_string(),
+        TrayMenuItem::ServiceStatusLabel => controller.status_label(),
+        TrayMenuItem::StartService => "Start service".to_string(),
+        TrayMenuItem::RestartService => "Restart service".to_string(),
+        TrayMenuItem::ShutDownServer => "Shut down server".to_string(),
+        TrayMenuItem::ExitTray => "Exit tray".to_string(),
+    }
+}
+
+fn send_service_request(
+    request: IpcRequest,
+) -> Result<IpcResponse, ffinder_ipc::PipeTransportError> {
+    let pipe = NamedPipeName::new(ffinder_service_host::DEFAULT_PIPE_NAME)?;
+    let sid = ffinder_ipc::current_process_user_sid().unwrap_or_else(|_| "S-1-0-0".to_string());
+    NamedPipeTransport::send_request(&pipe, ClientIdentity::local_user(sid), request)
+}
+
+fn run_elevated_helper(arguments: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("ffinder tray: current_exe failed for elevation helper");
+        return;
+    };
+    let verb = wide_null("runas");
+    let file = wide_null(&exe.to_string_lossy());
+    let params = wide_null(arguments);
+    // SAFETY: all strings are NUL-terminated UTF-16 living across the call;
+    // ShellExecuteW with the runas verb triggers the UAC consent prompt,
+    // which is the user-facing authorization gate for elevated actions.
+    unsafe {
+        let _ = shell_exec_sys::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            shell_exec_sys::SW_SHOWNORMAL,
+        );
+    }
+}
+
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+mod shell_exec_sys {
+    use std::ffi::c_void;
+
+    pub const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        pub fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lpOperation: *const u16,
+            lpFile: *const u16,
+            lpParameters: *const u16,
+            lpDirectory: *const u16,
+            nShowCmd: i32,
+        ) -> *mut c_void;
+    }
+}

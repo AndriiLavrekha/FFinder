@@ -441,6 +441,7 @@ pub struct ThreadedFolderWatcherRuntime {
     receiver: mpsc::Receiver<FolderWatcherEvent>,
     stop: Arc<AtomicBool>,
     workers: Vec<thread::JoinHandle<()>>,
+    exited: mpsc::Receiver<()>,
 }
 
 impl ThreadedFolderWatcherRuntime {
@@ -450,6 +451,7 @@ impl ThreadedFolderWatcherRuntime {
         roots: Vec<(String, PathBuf)>,
     ) -> Result<Self, WindowsFolderWatcherError> {
         let (sender, receiver) = mpsc::channel();
+        let (exit_sender, exited) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();
         for (root_id, root_path) in roots {
@@ -461,15 +463,18 @@ impl ThreadedFolderWatcherRuntime {
             )?;
             let watcher = WindowsFolderWatcherRuntime::open(config.clone())?;
             let sender = sender.clone();
+            let exit_sender = exit_sender.clone();
             let stop = Arc::clone(&stop);
             workers.push(thread::spawn(move || {
                 run_threaded_watcher_loop(config, watcher, &sender, &stop);
+                let _ = exit_sender.send(());
             }));
         }
         Ok(Self {
             receiver,
             stop,
             workers,
+            exited,
         })
     }
 
@@ -488,10 +493,24 @@ impl ThreadedFolderWatcherRuntime {
 
     /// Signals watcher threads to stop, cancels their in-flight synchronous
     /// directory reads, and joins them.
+    ///
+    /// `CancelSynchronousIo` only cancels an operation that is already in
+    /// flight; a worker that was between polls when the cancel landed would
+    /// block again on its next `ReadDirectoryChangesW`. The cancel is
+    /// therefore retried until every worker has confirmed its exit through
+    /// the exit channel.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        for worker in &self.workers {
-            cancel_thread_synchronous_io(worker);
+        let mut remaining = self.workers.len();
+        while remaining > 0 {
+            for worker in &self.workers {
+                cancel_thread_synchronous_io(worker);
+            }
+            match self.exited.recv_timeout(Duration::from_millis(100)) {
+                Ok(()) => remaining -= 1,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
         for worker in self.workers.drain(..) {
             let _ = worker.join();

@@ -626,6 +626,7 @@ version = "0.0.0"
 name = "ffinder-app"
 version = "0.0.0"
 dependencies = [
+ "eframe",
  "ffinder-cli",
  "ffinder-gui",
  "ffinder-ipc",

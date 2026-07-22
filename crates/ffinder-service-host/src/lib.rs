@@ -801,6 +801,27 @@ impl Drop for ScHandle {
     }
 }
 
+/// Returns whether a Windows service with the given name is registered with
+/// the local Service Control Manager. Requires no elevation: connecting to
+/// the SCM and querying a service's status are user-level operations.
+#[cfg(windows)]
+#[must_use]
+pub fn windows_service_is_installed(service_name: &str) -> bool {
+    const SERVICE_QUERY_STATUS: u32 = 0x0004;
+    let Ok(scm) = ScHandle::open_scm(scm_sys::SC_MANAGER_CONNECT, "OpenSCManagerW") else {
+        return false;
+    };
+    ScHandle::open_service(&scm, service_name, SERVICE_QUERY_STATUS).is_ok()
+}
+
+/// Returns whether a Windows service is registered; SCM queries are only
+/// implemented on Windows.
+#[cfg(not(windows))]
+#[must_use]
+pub fn windows_service_is_installed(_service_name: &str) -> bool {
+    false
+}
+
 /// Runs the background service role from role-scoped arguments
 /// (the argument list after the `service` subcommand). Returns a process exit code.
 pub fn run_service_role(role_args: &[String]) -> i32 {

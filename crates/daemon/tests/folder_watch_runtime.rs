@@ -288,3 +288,36 @@ fn threaded_watcher_delivers_create_events_from_live_directory() {
     runtime.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(windows)]
+#[test]
+fn threaded_watcher_stop_returns_promptly_with_no_events() {
+    // Regression: CancelSynchronousIo only cancels an in-flight read, so a
+    // worker between polls could re-block forever; stop must retry until
+    // every worker exits.
+    let root = std::env::temp_dir().join(format!(
+        "ffinder-threaded-stop-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).expect("temp root exists");
+
+    for _ in 0..5 {
+        let mut runtime = ffinder_daemon::ThreadedFolderWatcherRuntime::start_for_roots(vec![(
+            "quiet-root".to_owned(),
+            root.clone(),
+        )])
+        .expect("threaded watcher starts");
+        let started = std::time::Instant::now();
+        runtime.stop();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "stop must not hang on a quiet root"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -6,11 +6,11 @@ use ffinder_daemon::{
 };
 use ffinder_ipc::{
     ClientIdentity, FolderRootFreshness, FolderRootWatchEventKind, IpcRequest, IpcResponse,
-    NamedPipeName, NamedPipeTransport,
+    NamedPipeName, NamedPipeTransport, ShutdownPolicy, StopSignal, current_process_user_sid,
 };
 use ffinder_service_host::{
     FolderRuntimeTickLimits, ServiceHostConfig, run_service_host_request_count,
-    run_service_host_request_count_with_folder_runtime,
+    run_service_host_request_count_with_folder_runtime, run_service_host_until_shutdown,
 };
 
 #[test]
@@ -55,6 +55,58 @@ fn service_host_serves_status_over_named_pipe_with_persisted_folder_config_path(
     let report = server.join().expect("server thread joins");
     assert_eq!(report.requests_served(), 1);
     assert_eq!(report.folder_root_config_path(), &expected_config_path);
+}
+
+#[test]
+fn service_host_serves_until_authorized_shutdown() {
+    let unique = format!(
+        "ffinder-service-host-shutdown-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let pipe = NamedPipeName::new(&unique).expect("pipe name");
+    let config_path = std::env::temp_dir().join(format!("{unique}.ffroots"));
+    let _ = std::fs::remove_file(&config_path);
+
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        &unique,
+        "--folder-root-config",
+        config_path.to_str().expect("utf-8 temp path"),
+    ])
+    .expect("config parses");
+
+    let owner_sid = current_process_user_sid().expect("current process user SID");
+    let policy = ShutdownPolicy::RequireOwnerSid(owner_sid);
+    let stop = StopSignal::new().expect("stop signal");
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_until_shutdown(config, policy, &server_stop).expect("service host runs")
+    });
+
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Status,
+    )
+    .expect("status response");
+    assert!(matches!(status, IpcResponse::Status(_)));
+
+    let shutdown = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    )
+    .expect("shutdown response");
+    assert_eq!(shutdown, IpcResponse::ShutdownAccepted);
+
+    let report = server.join().expect("server thread joins");
+    assert_eq!(report.requests_served(), 2);
+    let _ = std::fs::remove_file(&config_path);
 }
 
 #[test]

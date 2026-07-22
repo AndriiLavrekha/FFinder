@@ -2380,7 +2380,12 @@ impl PipeHandle {
                     0,
                     null_mut(),
                     pipe_sys::OPEN_EXISTING,
-                    0,
+                    // Cap server-side impersonation of this client at
+                    // identification level: the server's SID capture and
+                    // Administrators membership check still work, but a
+                    // process squatting the pipe name cannot act with the
+                    // client's token.
+                    pipe_sys::SECURITY_SQOS_PRESENT | pipe_sys::SECURITY_SQOS_IDENTIFICATION,
                     null_mut(),
                 )
             };
@@ -3083,6 +3088,11 @@ mod pipe_sys {
     pub const GENERIC_READ: u32 = 0x8000_0000;
     pub const GENERIC_WRITE: u32 = 0x4000_0000;
     pub const OPEN_EXISTING: u32 = 3;
+    /// CreateFileW flag enabling security quality-of-service handling.
+    pub const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+    /// CreateFileW SQOS flag capping server impersonation of this client at
+    /// identification level (SecurityIdentification << 16).
+    pub const SECURITY_SQOS_IDENTIFICATION: u32 = 0x0001_0000;
     pub const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     pub const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;

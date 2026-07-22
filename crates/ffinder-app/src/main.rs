@@ -19,14 +19,14 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        AppRole::Admin(role_args) => {
-            // Admin commands land in Milestone 6.
-            eprintln!(
-                "ffinder admin: unknown or not-yet-supported command: {:?}",
-                role_args
-            );
-            std::process::exit(2);
-        }
+        AppRole::Admin(role_args) => match ffinder_app::parse_admin_command(&role_args) {
+            Ok(command) => std::process::exit(ffinder_app::run_admin_command(command)),
+            Err(error) => {
+                eprintln!("ffinder admin: {error}");
+                eprintln!("usage: ffinder admin shutdown [--pipe <segment>]");
+                std::process::exit(2);
+            }
+        },
         AppRole::Cli(full_args) => {
             let outcome = ffinder_cli::run(full_args);
             if !outcome.stdout.is_empty() {

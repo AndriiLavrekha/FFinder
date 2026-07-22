@@ -8,13 +8,11 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
 #[cfg(windows)]
 use std::sync::{Mutex, OnceLock, mpsc};
 #[cfg(windows)]
 use std::thread;
-#[cfg(windows)]
-use std::time::Duration;
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
@@ -24,7 +22,7 @@ use ffinder_daemon::{
 };
 use ffinder_ipc::{
     ClientIdentity, IpcError, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
-    PipeTransportError, ServiceCore, ServiceLimits, ServiceState,
+    PipeTransportError, ServiceCore, ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
@@ -821,8 +819,47 @@ pub fn run_service_role(role_args: &[String]) -> i32 {
             }
         };
     }
-    let request_count = config.request_limit().unwrap_or(usize::MAX);
-    match run_service_host_request_count(config, request_count) {
+    if let Some(request_count) = config.request_limit() {
+        // Explicit --request-limit keeps the bounded dev/test loop.
+        return match run_service_host_request_count(config, request_count) {
+            Ok(report) => {
+                println!(
+                    "ffinder service stopped after serving {} request(s); folder_root_config={}",
+                    report.requests_served(),
+                    report.folder_root_config_path().display()
+                );
+                0
+            }
+            Err(error) => {
+                eprintln!("ffinder service runtime error: {error}");
+                1
+            }
+        };
+    }
+    // Portable console mode: serve until an authorized shutdown request from
+    // the same user that owns this service process.
+    let owner_sid = match ffinder_ipc::current_process_user_sid() {
+        Ok(sid) => sid,
+        Err(error) => {
+            eprintln!(
+                "ffinder service runtime error: {}",
+                ServiceHostError::Transport(error)
+            );
+            return 1;
+        }
+    };
+    let stop = match StopSignal::new() {
+        Ok(stop) => stop,
+        Err(error) => {
+            eprintln!(
+                "ffinder service runtime error: {}",
+                ServiceHostError::Transport(error)
+            );
+            return 1;
+        }
+    };
+    match run_service_host_until_shutdown(config, ShutdownPolicy::RequireOwnerSid(owner_sid), &stop)
+    {
         Ok(report) => {
             println!(
                 "ffinder service stopped after serving {} request(s); folder_root_config={}",
@@ -842,6 +879,31 @@ pub fn run_service_host_once(
     config: ServiceHostConfig,
 ) -> Result<ServiceHostReport, ServiceHostError> {
     run_service_host_request_count(config, 1)
+}
+
+/// Serves named-pipe requests until the stop signal fires or an authorized
+/// `Shutdown` request is accepted under the supplied policy.
+pub fn run_service_host_until_shutdown(
+    config: ServiceHostConfig,
+    policy: ShutdownPolicy,
+    stop: &StopSignal,
+) -> Result<ServiceHostReport, ServiceHostError> {
+    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+        ServiceLimits::default(),
+        folder_root_config_path.clone(),
+    )
+    .map_err(ServiceHostError::ServiceCore)?;
+    service.set_shutdown_policy(policy);
+    let requests_served = NamedPipeDevServer::serve_until_stopped(&pipe_name, &service, stop)
+        .map_err(ServiceHostError::Transport)?;
+
+    Ok(ServiceHostReport {
+        requests_served,
+        folder_root_config_path,
+    })
 }
 
 pub fn run_service_host_request_count(
@@ -913,7 +975,7 @@ pub fn run_windows_service(_config: ServiceHostConfig) -> Result<(), WindowsServ
 #[cfg(windows)]
 static WINDOWS_SERVICE_CONFIG: OnceLock<Mutex<Option<ServiceHostConfig>>> = OnceLock::new();
 #[cfg(windows)]
-static WINDOWS_SERVICE_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static WINDOWS_SERVICE_STOP_SIGNAL: OnceLock<Mutex<Option<StopSignal>>> = OnceLock::new();
 #[cfg(windows)]
 static WINDOWS_SERVICE_STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
@@ -925,7 +987,12 @@ pub fn run_windows_service(config: ServiceHostConfig) -> Result<(), WindowsServi
             *config_slot = Some(config);
         }
     }
-    WINDOWS_SERVICE_STOP_REQUESTED.store(false, Ordering::SeqCst);
+    {
+        let stop_slot = WINDOWS_SERVICE_STOP_SIGNAL.get_or_init(|| Mutex::new(None));
+        if let Ok(mut stop_slot) = stop_slot.lock() {
+            *stop_slot = None;
+        }
+    }
     WINDOWS_SERVICE_STATUS_HANDLE.store(null_mut(), Ordering::SeqCst);
 
     let mut service_name = wide_null_runtime(DEFAULT_SERVICE_NAME, "service_name")?;
@@ -978,19 +1045,35 @@ unsafe extern "system" fn windows_service_main(_argc: u32, _argv: *mut *mut u16)
         return;
     };
 
-    let request_count = config.request_limit().unwrap_or(usize::MAX);
+    let Ok(stop) = StopSignal::new() else {
+        let _ = set_windows_service_status(WindowsServiceRuntimeState::Stopped);
+        return;
+    };
+    {
+        let stop_slot = WINDOWS_SERVICE_STOP_SIGNAL.get_or_init(|| Mutex::new(None));
+        if let Ok(mut stop_slot) = stop_slot.lock() {
+            *stop_slot = Some(stop.clone());
+        }
+    }
+
+    let worker_stop = stop.clone();
     let (finished_tx, finished_rx) = mpsc::channel();
-    let _worker = thread::spawn(move || {
-        let _ = finished_tx.send(run_service_host_request_count(config, request_count));
+    let worker = thread::spawn(move || {
+        // Installed SCM mode: shutdown over IPC requires BUILTIN\
+        // Administrators membership on the client's impersonation token; the
+        // SCM control handler stops the loop through the shared stop signal.
+        let _ = finished_tx.send(run_service_host_until_shutdown(
+            config,
+            ShutdownPolicy::RequireAdministrators,
+            &worker_stop,
+        ));
     });
 
     let _ = set_windows_service_status(WindowsServiceRuntimeState::Running);
-    while !WINDOWS_SERVICE_STOP_REQUESTED.load(Ordering::SeqCst) {
-        match finished_rx.try_recv() {
-            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => break,
-            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(200)),
-        }
-    }
+    // The worker exits when the SCM control handler signals stop or an
+    // authorized IPC shutdown is accepted; recv returns either way.
+    let _ = finished_rx.recv();
+    let _ = worker.join();
     let _ = set_windows_service_status(WindowsServiceRuntimeState::StopPending);
     let _ = set_windows_service_status(WindowsServiceRuntimeState::Stopped);
 }
@@ -1001,7 +1084,12 @@ unsafe extern "system" fn windows_service_control_handler(control: u32) {
         control,
         scm_sys::SERVICE_CONTROL_STOP | scm_sys::SERVICE_CONTROL_SHUTDOWN
     ) {
-        WINDOWS_SERVICE_STOP_REQUESTED.store(true, Ordering::SeqCst);
+        if let Some(stop_slot) = WINDOWS_SERVICE_STOP_SIGNAL.get()
+            && let Ok(stop_slot) = stop_slot.lock()
+            && let Some(stop) = stop_slot.as_ref()
+        {
+            stop.signal();
+        }
         let _ = set_windows_service_status(WindowsServiceRuntimeState::StopPending);
     }
 }

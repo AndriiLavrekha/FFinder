@@ -70,6 +70,12 @@ try {
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder.exe")
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
+
+    # Defense in depth: the pre-zip staging tree must match the archive.
+    $stagingPackageRoot = Join-Path $outDir "staging/FFinder-$Version-windows-x64"
+    Assert-FileExists (Join-Path $stagingPackageRoot "bin/ffinder.exe")
+    Assert-FileNotExists (Join-Path $stagingPackageRoot "bin/ffinder-gui.exe")
+    Assert-FileNotExists (Join-Path $stagingPackageRoot "bin/ffinder-service-host.exe")
     foreach ($runtimeFile in @(
         "vcruntime140.dll",
         "vcruntime140_1.dll",

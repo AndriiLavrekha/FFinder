@@ -54,6 +54,21 @@ Assert-True ($runnerContents -match 'Read-BoundedCommandOutput') "SCM command ou
 Assert-True ($runnerContents -match '& \$FilePath @Arguments') "SCM commands must use native PowerShell argument passing."
 Assert-True ($runnerContents -notmatch 'Start-Process -FilePath \$FilePath -ArgumentList \$Arguments') "SCM commands must not use lossy Start-Process argument-array joining."
 Assert-True ($runnerContents -match '"\{0\}" service --windows-service --folder-root-config "\{1\}"') "SCM binPath must invoke the unified ffinder.exe binary via its service subcommand."
+Assert-True ($runnerContents -match 'function ConvertTo-ProcessArgument') "Runner must define the process-argument escaper for composite arguments."
+Assert-True ($runnerContents -match 'function Invoke-RecordedRawCommand') "Runner must define a raw-argument-string invocation for quoting-sensitive commands."
+Assert-True ($runnerContents -match 'Invoke-RecordedRawCommand -Name "create"') "The sc.exe create step must use the raw-argument invocation so the quoted binPath survives paths with spaces."
+
+# Functional check of the escaper: extract the function from the runner
+# source and exercise it against a space-containing composite binPath.
+$escaperMatch = [regex]::Match($runnerContents, '(?s)function ConvertTo-ProcessArgument.*?\r?\n}')
+Assert-True $escaperMatch.Success "Escaper function body must be extractable for functional verification."
+Invoke-Expression $escaperMatch.Value
+$compositeValue = '"C:\Program Files\FFinder\bin\ffinder.exe" service --windows-service --folder-root-config "C:\ProgramData\FFinder\folder-roots.ffroots"'
+$escaped = ConvertTo-ProcessArgument -Value $compositeValue
+Assert-True ($escaped.StartsWith('"') -and $escaped.EndsWith('"')) "Escaped composite argument must be wrapped in outer quotes."
+Assert-True ($escaped.Contains('\"C:\Program Files\FFinder\bin\ffinder.exe\"')) "Inner quotes around the spaced executable path must be backslash-escaped."
+$plain = ConvertTo-ProcessArgument -Value 'demand'
+Assert-True ($plain -eq 'demand') "Arguments without spaces or quotes must pass through unquoted."
 
 $adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
 $troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw

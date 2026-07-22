@@ -121,6 +121,106 @@ function Invoke-RecordedCommand {
     }
 }
 
+function ConvertTo-ProcessArgument {
+    # Escapes one argument for a native process command line under the
+    # standard C-runtime parsing rules. PowerShell's native argument passing
+    # re-quotes composite arguments that already contain quotes (for example
+    # the sc.exe binPath value with a space-containing executable path), so
+    # quoting-sensitive commands must compose the raw command line with this
+    # escaper instead.
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') {
+        return $Value
+    }
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($character -eq '"') {
+            [void]$builder.Append('\' * (2 * $backslashes + 1))
+            [void]$builder.Append('"')
+        }
+        else {
+            [void]$builder.Append('\' * $backslashes)
+            [void]$builder.Append($character)
+        }
+        $backslashes = 0
+    }
+    [void]$builder.Append('\' * (2 * $backslashes))
+    [void]$builder.Append('"')
+    $builder.ToString()
+}
+
+function Invoke-RecordedRawCommand {
+    # Like Invoke-RecordedCommand, but the caller supplies the exact raw
+    # argument string (already escaped with ConvertTo-ProcessArgument), so
+    # PowerShell cannot re-quote composite arguments.
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Name,
+
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+
+        [Parameter(Mandatory = $true)]
+        [string]$RawArguments
+    )
+
+    $startedAt = [DateTime]::UtcNow.ToString("o")
+    try {
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $FilePath
+        $startInfo.Arguments = $RawArguments
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.CreateNoWindow = $true
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($stdout.Length -gt $MaxCommandOutputCharacters) {
+            $stdout = $stdout.Substring(0, $MaxCommandOutputCharacters) + "`n[output truncated]"
+        }
+        if ($stderr.Length -gt $MaxCommandOutputCharacters) {
+            $stderr = $stderr.Substring(0, $MaxCommandOutputCharacters) + "`n[output truncated]"
+        }
+        [ordered]@{
+            name = $Name
+            executed = $true
+            arguments = @($RawArguments)
+            started_at_utc = $startedAt
+            completed_at_utc = [DateTime]::UtcNow.ToString("o")
+            exit_code = $process.ExitCode
+            stdout = $stdout
+            stderr = $stderr
+            succeeded = ($process.ExitCode -eq 0)
+        }
+    }
+    catch {
+        [ordered]@{
+            name = $Name
+            executed = $true
+            arguments = @($RawArguments)
+            started_at_utc = $startedAt
+            completed_at_utc = [DateTime]::UtcNow.ToString("o")
+            exit_code = -1
+            stdout = ""
+            stderr = $_.Exception.Message
+            succeeded = $false
+        }
+    }
+}
+
 function Convert-EvidenceToJson {
     param(
         [Parameter(Mandatory = $true)]
@@ -342,7 +442,12 @@ try {
         }
 
         $serviceCommandLine = '"{0}" service --windows-service --folder-root-config "{1}"' -f $serviceHostPath, $folderRootConfigPath
-        $steps[0] = Invoke-RecordedCommand -Name "create" -FilePath $scExecutablePath -Arguments @("create", $ServiceName, "binPath=", $serviceCommandLine, "start=", "demand")
+        # The binPath value is a composite quoted command line; compose the
+        # raw argument string so PowerShell cannot re-quote it (which breaks
+        # when the executable or config path contains a space).
+        $rawCreateArguments = (@("create", $ServiceName, "binPath=", $serviceCommandLine, "start=", "demand") |
+            ForEach-Object { ConvertTo-ProcessArgument -Value $_ }) -join ' '
+        $steps[0] = Invoke-RecordedRawCommand -Name "create" -FilePath $scExecutablePath -RawArguments $rawCreateArguments
         if (-not $steps[0].succeeded) {
             throw "SCM service creation failed."
         }

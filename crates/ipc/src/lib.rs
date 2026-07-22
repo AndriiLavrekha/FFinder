@@ -639,7 +639,10 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
-            IpcRequest::Shutdown => IpcResponse::ShutdownAccepted,
+            IpcRequest::Shutdown => IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "shutdown requires authorization".to_owned(),
+            },
         }
     }
 

@@ -645,3 +645,25 @@ fn service_core_rejects_rebuild_without_force() {
 
     assert_eq!(response.error_code(), Some(IpcErrorCode::PermissionDenied));
 }
+
+#[test]
+fn shutdown_request_is_denied_by_default() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    );
+
+    assert_eq!(
+        response,
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires authorization".to_owned(),
+        }
+    );
+}

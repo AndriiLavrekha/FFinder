@@ -416,6 +416,8 @@ git commit -m "feat: package single unified ffinder.exe and update SCM smoke bin
 
 ## Milestone 2 — IPC v2: Shutdown verb + interruptible serving
 
+> **Status: COMPLETE** (2026-07-22). Commits: `61fa2ab`+`138726b`+`298dac0` (2.1 protocol v2, fail-closed default deny, negotiation range pinning), `ef521ec`+`ae0e497` (2.2 ShutdownPolicy + authorization matrix + SID canonical-form invariant), `bdae31b`+`178202f` (2.3 StopSignal + OVERLAPPED accept, hardened against faulty/silent clients after review), `b43e4ca`+`0fdf4b4` (2.4 Administrators-membership capture, elevation-aware test, `current_process_user_sid`/`current_process_is_admin`), `ae3191e` (2.5 service-host wiring: `run_service_host_until_shutdown`, portable RequireOwnerSid console mode, SCM StopSignal handler with joined worker, `ffinder admin shutdown`, client SQOS identification hardening). All spec + quality reviews passed (2.3/2.4 fixes applied and re-approved); full `verify-rust.ps1` green at every commit.
+
 ### Task 2.1: Protocol v2 codec
 
 **Files:**

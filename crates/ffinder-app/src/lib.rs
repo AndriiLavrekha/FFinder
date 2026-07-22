@@ -1,5 +1,7 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
+pub mod tray;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {
     /// Background service role; payload is the argument list after `service`.

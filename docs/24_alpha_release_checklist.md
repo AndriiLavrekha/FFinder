@@ -16,9 +16,7 @@ Use this checklist before publishing any public alpha artifact.
 
 ## Artifact Contents
 
-- [ ] `bin/ffinder.exe`
-- [ ] `bin/ffinder-gui.exe`
-- [ ] `bin/ffinder-service-host.exe`
+- [ ] `bin/ffinder.exe` (single unified binary; no other executables)
 - [ ] `README.md`
 - [ ] `LICENSE`
 - [ ] `LICENSE-MIT`
@@ -37,22 +35,25 @@ Use this checklist before publishing any public alpha artifact.
 - [ ] Extract portable ZIP on a clean Windows machine or VM.
 - [ ] Verify the ZIP checksum.
 - [ ] Run `bin\ffinder.exe status --output human`.
-- [ ] Run `bin\ffinder-gui.exe`.
+- [ ] Run `bin\ffinder.exe tray`; confirm the tray icon appears and the portable service starts.
+- [ ] Open the search window from the tray; close it; confirm the tray and service keep running and the window reopens from the tray.
+- [ ] Create a file under a configured folder root; confirm it appears in search results.
+- [ ] Use the tray's "Shut down server"; confirm the service stops and the HUD shows the disconnected banner.
 - [ ] Confirm service-unavailable messaging is actionable when no service is running.
 - [ ] Confirm GUI warning about local system-wide metadata visibility appears.
-- [ ] Confirm docs explain that portable mode does not install a service.
+- [ ] Confirm docs explain that portable mode does not install a service automatically and how `ffinder admin` configures startup.
 
 ## Elevated SCM Smoke
 
 Run only from an elevated PowerShell on a disposable Windows VM or clean smoke machine.
 
 - [ ] Extract the portable ZIP to `C:\Program Files\FFinder`.
-- [ ] Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists.
+- [ ] Confirm `C:\Program Files\FFinder\bin\ffinder.exe` exists.
 - [ ] From the repository checkout, capture a non-mutating preflight. This writes evidence under `artifacts/scm-smoke` but does not pass the lifecycle gate:
 
 ```powershell
 .\scripts\invoke-scm-smoke.ps1 `
-  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder.exe' `
   -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots'
 ```
 
@@ -60,10 +61,13 @@ Run only from an elevated PowerShell on a disposable Windows VM or clean smoke m
 
 ```powershell
 .\scripts\invoke-scm-smoke.ps1 `
-  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder-service-host.exe' `
+  -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder.exe' `
   -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots' `
   -Execute
 ```
+
+- [ ] Exercise the admin lifecycle from an elevated prompt: `ffinder admin service install --auto-start`, reboot, confirm the service is RUNNING and the tray reconnects, then `ffinder admin service uninstall`.
+- [ ] Confirm a non-elevated `ffinder admin shutdown` against the installed service is denied (exit 6) and the elevated path succeeds.
 
 Do not mark start/stop/reboot-start behavior as passed until the `-Execute` command has been run from an elevated shell on a clean Windows machine or VM and the recorded service status transitions show a successful lifecycle and cleanup.
 

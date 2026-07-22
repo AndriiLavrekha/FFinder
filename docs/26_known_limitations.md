@@ -6,18 +6,18 @@ This document must be reviewed before publishing any release artifact.
 
 ## Packaging
 
-- Current Phase 09 artifacts are portable ZIP packages.
-- Portable packages bundle the required MSVC runtime DLLs in `bin/`; they do not install a system-wide VC++ runtime.
-- MSI installer output is not built yet because the repository does not have an installer project or production Service Control Manager lifecycle.
-- Portable mode includes `ffinder-service-host.exe` for explicit foreground service-host testing, but does not register a Windows service, add the CLI to PATH, configure startup, or manage uninstall.
+- Current artifacts are portable ZIP packages containing one primary executable, `bin/ffinder.exe`, plus the required MSVC runtime DLLs; they do not install a system-wide VC++ runtime.
+- MSI installer output is not built yet because the repository does not have an installer project.
+- Portable mode does not register a Windows service or add the CLI to PATH by itself; use `ffinder admin service install [--auto-start]` (elevated) and `ffinder admin startup enable` for startup registration, and `ffinder admin service uninstall` / `startup disable` to remove them. There is no bundled uninstaller beyond those commands.
 - Current preview artifacts are unsigned unless release metadata states otherwise. Windows may show warnings for unsigned binaries.
 
 ## Indexing And Freshness
 
-- NTFS enumeration and replay boundaries exist, and portable service-host IPC hosting exists, but production Service Control Manager lifecycle is not complete.
+- The service role watches configured folder roots with thread-hosted watchers and incorporates changes through scheduled reconciliation; rename/delete handling is coarse (a changed root is rescanned rather than patched per event).
+- The unified-shell clean-VM smoke (service startup, tray connect, HUD lifecycle, file-detection, authorized shutdown, restart recovery) has not been recorded yet; treat lifecycle claims as locally tested until that evidence exists.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
-- Folder fallback has scanner/model, persistent root mutation, explicit rebuild, watcher-event intake, and forced reconciliation contracts, but production OS watcher hosting and a periodic scheduler are not packaged yet.
-- Offline/stale states are surfaced, but folder fallback roots should still be treated as stale unless a future watcher baseline can prove freshness.
+- Offline folder roots are retried with backoff; while a root is offline its results go stale until reconciliation after recovery.
+- Live network-share and removable-drive behavior checks remain manual/deferred.
 
 ## Security
 
@@ -35,7 +35,9 @@ This document must be reviewed before publishing any release artifact.
 
 ## Operations
 
-- Clean install, upgrade, uninstall, and reboot-start service tests are not executable until a production installer exists.
+- Clean install, upgrade, and reboot-start behavior is exercised through the admin commands and the manual clean-VM smoke checklist; MSI-based install/upgrade/uninstall tests remain blocked until an installer project exists.
+- IPC serving is sequential (one request per connection, single pipe instance); there is no multi-client worker pool.
+- The tray offers no global hotkey; showing the HUD requires the tray icon or a second `ffinder tray` invocation.
 - Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
 - `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.
 - Performance regression gates currently use deterministic local checks: query-engine operation counts, bounded-regex operation counts, and profile/file-list format roundtrips. Wall-clock latency, memory budgets, live filesystem smoke, and real-hardware benchmark baselines are not published yet.

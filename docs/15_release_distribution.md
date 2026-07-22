@@ -59,7 +59,7 @@ Installer responsibilities:
 
 Portable ZIP responsibilities:
 
-- include `ffinder.exe` CLI and `ffinder-gui.exe` only after those binaries exist;
+- include the single unified `ffinder.exe` (CLI, tray/HUD, and service roles in one binary);
 - include `README`, `LICENSE`, `NOTICE`, and checksum instructions;
 - avoid installing the service automatically.
 

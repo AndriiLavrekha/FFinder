@@ -46,11 +46,13 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `32_v2_advanced_foundation.md` | Phase 11 V2 capability gate, threat-model status, opt-in, and advanced namespace foundation. |
 | `33_remaining_work.md` | Current remaining work inventory across release/service lifecycle, folder runtime validation, V1 hardening, and V2 runtime promotion. |
 | `34_v1_baseline_results.md` | V1 named-hardware baseline capture instructions and pending representative evidence. |
+| `35_unified_app_shell.md` | Unified single-executable application shell: role dispatch, tray/HUD lifecycle, shutdown authorization, startup registration. |
 | `release-notes-template.md` | Release notes template with artifact, verification, limitation, and review sections. |
 | `adr/0001-windows-filesystem-api-boundary.md` | Accepted Phase 01 Windows API sequence and unsafe boundary decision. |
 | `adr/0002-windows-service-control-manager-boundary.md` | Accepted Windows service lifecycle unsafe boundary decision. |
 | `adr/0003-windows-folder-watcher-boundary.md` | Accepted Windows folder watcher unsafe boundary decision. |
 | `adr/0004-shell-integration-security.md` | Proposed shell integration security boundary and implementation gate. |
+| `adr/0005-tray-session-and-shutdown-boundary.md` | Accepted tray Session 0 boundary, single-instance/startup FFI, and shutdown authorization decision. |
 
 ## Core design assumption
 

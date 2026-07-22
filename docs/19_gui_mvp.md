@@ -1,16 +1,19 @@
 # GUI MVP Reference
 
-Status: Phase 07 implemented MVP client
+Status: Phase 07 implemented MVP client, hosted by the unified shell
 
-The `ffinder-gui` binary is a local Windows desktop client for the FFinder service. It is an unprivileged IPC client: status, search, paging, cancellation, and service errors go through the same project-owned named-pipe protocol used by the Phase 06 CLI.
+The GUI is a local Windows desktop client for the FFinder service inside the unified `ffinder.exe`. It is an unprivileged IPC client: status, search, paging, cancellation, and service errors go through the same project-owned named-pipe protocol used by the CLI.
 
 ## Run
 
 ```powershell
-cargo run -p ffinder-gui
+ffinder tray   # tray icon + search window; closing the window hides it
+ffinder gui    # plain window without a tray (compatibility/diagnostics)
 ```
 
-The GUI expects the local service named pipe `ffinder-service`. If the service is not running, the Diagnostics and Search surfaces show an actionable service-unavailable message. The GUI does not perform privileged indexing work itself.
+The GUI expects the local service named pipe `ffinder-service`. If the service is not running, a banner reports the disconnected state and the client retries automatically with doubling backoff (1 s to 30 s); service-backed actions are disabled until it reconnects. Under `ffinder tray` in portable mode, the tray starts and supervises the service itself. The GUI does not perform privileged indexing work.
+
+See `docs/35_unified_app_shell.md` for tray menu behavior, hide-on-close, single instance, and shutdown authorization.
 
 ## Search
 

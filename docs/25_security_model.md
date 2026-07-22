@@ -12,15 +12,26 @@ ACL-aware result filtering is not implemented in the MVP and must not be claimed
 
 ## Privilege Boundary
 
-Expected architecture:
+Implemented architecture (see `docs/35_unified_app_shell.md` and ADR 0005):
 
-- service performs privileged indexing work;
-- CLI and GUI run as normal user clients;
-- IPC captures local client identity;
+- the service role performs indexing and watching in its own process (Session 0 for the installed service);
+- CLI, GUI, and tray run as normal user clients;
+- IPC captures local client identity and Administrators membership from the impersonation token, ignoring client-supplied identity fields;
 - service-side authorization decides administrative operations;
-- GUI and CLI do not bypass service authorization.
+- clients connect with identification-level impersonation quality of service, so a process squatting the pipe name cannot act with a connecting client's token;
+- no UI code executes inside the service process.
 
-Current limitation: production Windows service installation and installer-managed service account behavior are not implemented.
+Current limitation: installer-managed service account selection and pipe ACL hardening beyond the documented default SDDL are not implemented.
+
+## Shutdown Authorization
+
+The IPC `Shutdown` request is fail-closed and authorized server-side:
+
+- installed (SCM) service: the client's impersonation token must hold enabled BUILTIN\Administrators membership (`CheckTokenMembership`); UAC-filtered administrator tokens are denied by design, and the tray's elevation helper (`ShellExecuteW` `runas`, i.e. the UAC consent prompt) is the user-facing authorization gate;
+- portable user-process service: the client SID must equal the service process owner's SID in canonical `ConvertSidToStringSidW` form;
+- unconfigured: every shutdown request is denied.
+
+`sc.exe stop` (elevated) remains available for the installed service. All other requests keep their existing authorization posture; hardening beyond Shutdown remains deferred.
 
 ## IPC
 

@@ -15,13 +15,21 @@ Meaning: the CLI or GUI could not reach the FFinder IPC endpoint.
 
 Actions:
 
-- Confirm a compatible FFinder service or dev server is running.
+- Confirm a compatible FFinder service is running: `ffinder tray` supervises a portable service automatically, `ffinder service` runs one in the foreground, and `sc.exe query FFinderService` checks an installed service.
+- The HUD shows a "Service unavailable" banner and retries automatically with backoff; it reconnects on its own once the service is back.
 - Use `ffinder status --output human` to check whether the CLI can connect.
 - Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
 - Use `ffinder diagnostics repair-plan --output json` to convert dirty/stale state into recommended operator actions. This command is read-only and does not execute repairs.
 - Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest and service-state snapshot.
 - Add `--include-log <log-file>` only for explicit local logs you choose to share. Included logs are copied under `logs/` and each log file is capped at 1 MiB.
-- Do not expect the portable ZIP to install or start a production service.
+- Do not expect the portable ZIP to install a production service by itself; use `ffinder admin service install --auto-start` (elevated) for an installed service.
+
+## Tray Icon Or Shutdown Problems
+
+- Tray icon missing: confirm `ffinder tray` is running (`Get-Process ffinder`), check the taskbar overflow area, and start a second `ffinder tray` — it asks the existing tray to show the search window and exits.
+- Closing the search window is not an exit: the window hides and the tray plus service keep running. Use the tray's "Exit tray" to end the tray (the service keeps running by design).
+- "Shut down server" or `ffinder admin shutdown` reports permission denied (exit 6): against an installed service the request requires an elevated (UAC-consented) administrator token; the tray routes through the UAC prompt, and a plain non-elevated prompt is denied by design. Against a portable service it must come from the same user that started the service.
+- Service does not start at boot: confirm the install used `--auto-start` (`sc.exe qc FFinderService` shows `AUTO_START`); tray does not start at login: run `ffinder admin startup status`.
 
 ## Windows Service Lifecycle Smoke
 
@@ -32,7 +40,7 @@ Actions:
 - Confirm PowerShell is elevated.
 - Run `.\scripts\invoke-scm-smoke.ps1` without `-Execute` first to capture a non-mutating preflight evidence record under `artifacts/scm-smoke`.
 - Run `.\scripts\invoke-scm-smoke.ps1 -ServiceHostPath <absolute exe> -FolderRootConfigPath <absolute config> -Execute` only on a clean Windows machine or VM. It refuses an existing `FFinderService` without changing it.
-- Confirm `C:\Program Files\FFinder\bin\ffinder-service-host.exe` exists when running the current ignored SCM adapter smoke test.
+- Confirm the unified `ffinder.exe` exists at the path passed to the runner when running the current ignored SCM adapter smoke test.
 - Confirm `C:\ProgramData\FFinder` exists and is writable by the chosen service context.
 - Use `sc.exe qc FFinderService` to confirm the service command line includes `--windows-service` and the expected `--folder-root-config` path.
 - Use `sc.exe query FFinderService` to inspect whether a previous smoke left a service registration behind.

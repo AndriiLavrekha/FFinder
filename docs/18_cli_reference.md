@@ -1,8 +1,28 @@
 # CLI Reference
 
-Status: Phase 10 implemented contract
+Status: Phase 10 implemented contract plus unified-shell role subcommands
 
-The `ffinder` CLI is a scriptable client surface. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile, file-list, alpha-triage, and V1 regression commands are local utilities and do not contact the service.
+The `ffinder` CLI is a scriptable client surface inside the single unified executable. The Phase 01 `scan` command remains a bounded NTFS proof of concept. Service-backed commands use the IPC boundary and are intended for automation, diagnostics, and install smoke tests. Phase 10 profile, file-list, alpha-triage, and V1 regression commands are local utilities and do not contact the service.
+
+## Role Subcommands
+
+The first argument can select an application role instead of a CLI verb (see `docs/35_unified_app_shell.md`):
+
+```powershell
+ffinder service [--pipe <segment>] [--folder-root-config <path>] [--request-limit <n>] [--windows-service]
+ffinder tray
+ffinder gui
+ffinder admin shutdown [--pipe <segment>]
+ffinder admin service install [--auto-start]
+ffinder admin service uninstall
+ffinder admin service start
+ffinder admin service stop
+ffinder admin startup enable
+ffinder admin startup disable
+ffinder admin startup status
+```
+
+`admin service` commands require an elevated prompt; `admin shutdown` against an installed service requires elevation, while the portable user-process service accepts it from the same user. Admin exit codes follow the CLI table: 0 success, 2 usage, 3 service unavailable, 6 permission denied.
 
 Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
 

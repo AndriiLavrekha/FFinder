@@ -6,22 +6,21 @@ FFinder is a local Windows file metadata search project. Current builds are prev
 
 ## Portable ZIP
 
-The Phase 09 portable package contains:
+The portable package contains:
 
-- `bin/ffinder.exe` for CLI diagnostics and automation;
-- `bin/ffinder-gui.exe` for the desktop GUI;
-- `bin/ffinder-service-host.exe` for a local service-host process over the existing named-pipe IPC contract;
+- `bin/ffinder.exe` — the single unified executable: CLI, tray + search window, and the background service role (see `docs/35_unified_app_shell.md`);
+- the required MSVC runtime DLLs beside the executable;
 - license, notice, security, release notes, and operational documentation.
 
 To try a portable build:
 
 1. Extract `FFinder-<version>-windows-x64.zip` to a local folder.
 2. Open PowerShell in the extracted folder.
-3. Run `.\bin\ffinder.exe status --output human`.
-4. If you need a local test endpoint, start `.\bin\ffinder-service-host.exe --request-limit 100` in a separate PowerShell window.
-5. Run `.\bin\ffinder-gui.exe` for the GUI client.
+3. Run `.\bin\ffinder.exe tray` — the tray icon appears, and in portable mode the tray starts the background service for you automatically.
+4. Click the tray icon (or run `.\bin\ffinder.exe tray` again) to open the search window. Closing the window hides it; the tray and the service keep running.
+5. Optional: `.\bin\ffinder.exe admin startup enable` makes the tray start at your next login. `.\bin\ffinder.exe gui` opens a plain window without a tray.
 
-The portable ZIP includes the service-host executable but does not install, register, or start a Windows service. Service-backed commands require a compatible FFinder service endpoint to be running separately.
+To stop the background service explicitly, use the tray's "Shut down server" entry or `.\bin\ffinder.exe admin shutdown` (same user for the portable service; elevated for an installed service).
 
 ## Searching
 

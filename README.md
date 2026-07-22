@@ -27,8 +27,10 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - `docs/` - product, architecture, roadmap, security, testing, and Phase 0 decision docs.
 - `crates/core-model/` - foundational identity/model types.
 - `crates/winfs-usn/` - safe NTFS USN parser/path scaffolding for the Phase 01 proof of concept.
-- `crates/ffinder-cli/` - scriptable CLI client and Phase 01 scan proof of concept.
-- `crates/ffinder-gui/` - egui/eframe GUI MVP over IPC.
+- `crates/ffinder-app/` - the single unified `ffinder.exe` binary: role dispatch (service/tray/gui/admin/CLI), tray shell, single-instance guard, startup registration.
+- `crates/ffinder-cli/` - scriptable CLI client library and Phase 01 scan proof of concept.
+- `crates/ffinder-gui/` - egui/eframe GUI library over IPC (hosted by the unified binary).
+- `crates/ffinder-service-host/` - background service role: autonomous watcher/reconciliation runtime, SCM lifecycle, admin planning.
 - `crates/folder-index/` - folder fallback scanner/model foundation.
 - `crates/user-profile/` - local user-profile data boundary for optional history, bookmarks, saved filters, and file-list export/import.
 - `crates/v1-regression/` - deterministic local V1 regression gate scaffold.

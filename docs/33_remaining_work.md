@@ -1,6 +1,6 @@
 # Remaining Work
 
-Status: active handoff inventory after Phase 08 MVP contract closeout
+Status: active handoff inventory after the unified application shell implementation (see `docs/35_unified_app_shell.md`)
 
 This document lists work that is still open after the current verified checkpoints. It separates implementable engineering work from manual release validation and explicitly deferred future-phase work.
 
@@ -9,8 +9,8 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 ## Release And Service Lifecycle
 
 - Use `scripts/invoke-scm-smoke.ps1` to capture dry-run or elevated SCM lifecycle evidence; dry-run does not satisfy the release gate, and the elevated execution must still run on a clean Windows machine or VM.
-- Run the elevated SCM smoke checklist on a clean Windows machine or VM and record install/query/start/stop/delete evidence for the `ffinder-service-host --windows-service` entry point.
-- Harden graceful service stop/cancellation for active IPC work after live SCM smoke establishes the current start/stop baseline.
+- Run the elevated unified-shell smoke checklist on a clean Windows machine or VM and record evidence for the `ffinder service --windows-service` entry point plus the tray/HUD lifecycle, file-detection, authorized shutdown, restart recovery, and startup registration steps (`docs/24_alpha_release_checklist.md`).
+- Harden the SCM smoke runner's `sc.exe create` argument construction for space-containing paths before the next `-Execute` run (Task 8.0 in the unified-shell plan).
 - Add production Service Control Manager upgrade behavior after start/stop smoke evidence exists.
 - Create the MSI installer only after the installer project is selected and the service lifecycle evidence is recorded.
 - Add MSI install, upgrade, uninstall, reboot-start, and service-permission smoke tests.
@@ -20,11 +20,10 @@ Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.m
 
 ## Folder Fallback Runtime Validation
 
-- The fail-closed `FolderRuntimeStartupMode` policy selects a dedicated future folder-runtime phase as the automatic-start gate: default/injected modes do not auto-start, and autonomous mode rejects the synchronous watcher. Implement a nonblocking watcher and autonomous runtime loop before enabling automatic startup.
-- Keep the bounded injectable service-host folder runtime tick hook covered by tests as the current integration boundary for watcher polling and deterministic reconciliation scheduling.
+- The nonblocking watcher and autonomous runtime loop are implemented (`ThreadedFolderWatcherRuntime`, `run_service_host_autonomous`) and satisfy the fail-closed `FolderRuntimeStartupMode::Autonomous` gate; the bounded injectable tick hook remains the deterministic test boundary.
 - Validate live network-share behavior with the actual service user context.
 - Validate removable-drive behavior, including drive-letter or mount-path changes.
-- Keep the dedicated folder-runtime phase gate until a nonblocking watcher, lifecycle configuration, and live validation evidence are accepted.
+- Record clean-VM evidence for autonomous watcher/reconciliation behavior as part of the unified-shell smoke before making freshness claims for release notes.
 
 ## V1 Hardening
 

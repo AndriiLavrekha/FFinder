@@ -710,3 +710,42 @@ fn service_core_shutdown_respects_policy_and_flags_stop() {
     assert_eq!(accepted, IpcResponse::ShutdownAccepted);
     assert!(service.shutdown_requested());
 }
+
+#[test]
+fn service_core_shutdown_accepts_administrators_policy() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    service.set_shutdown_policy(ShutdownPolicy::RequireAdministrators);
+
+    let accepted =
+        service.handle_request_for_client("S-1-5-21-1-2-3-1001", true, IpcRequest::Shutdown);
+    assert_eq!(accepted, IpcResponse::ShutdownAccepted);
+    assert!(service.shutdown_requested());
+}
+
+#[test]
+fn handle_request_never_grants_admin_authorization() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    service.set_shutdown_policy(ShutdownPolicy::RequireAdministrators);
+
+    let response = service.handle_request(
+        ClientIdentity::local_user("S-1-5-21-1-2-3-1001"),
+        IpcRequest::Shutdown,
+    );
+
+    assert_eq!(
+        response,
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires authorization".to_owned(),
+        }
+    );
+    assert!(!service.shutdown_requested());
+}

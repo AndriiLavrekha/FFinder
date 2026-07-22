@@ -541,12 +541,35 @@ pub enum ShutdownPolicy {
     /// Installed (SCM) mode: client must hold BUILTIN\Administrators membership.
     RequireAdministrators,
     /// Portable user-process mode: client SID must equal the service owner SID.
+    ///
+    /// # SID canonicalization invariant
+    ///
+    /// The stored owner SID, and every `client_sid` compared against it via
+    /// [`ShutdownPolicy::authorizes`], must be the canonical string form
+    /// produced by `ConvertSidToStringSidW` — the same form captured from
+    /// the transport's impersonation of the connecting client and, later,
+    /// returned by `current_process_user_sid`. Comparison is case-sensitive
+    /// exact string equality with no normalization. Never populate this
+    /// variant with a SID sourced from config files, CLI args, or
+    /// environment variables unless it has first been round-tripped through
+    /// that canonical `ConvertSidToStringSidW` form — an uncanonicalized
+    /// owner SID will silently fail to match a legitimate owner and can
+    /// either lock out the rightful owner or, if written carelessly,
+    /// accidentally match an unintended client.
     RequireOwnerSid(String),
     /// Default until configured: every shutdown request is denied.
     Deny,
 }
 
 impl ShutdownPolicy {
+    /// Returns whether `client_sid` (with `client_is_admin` membership, when
+    /// relevant) is authorized to request shutdown under this policy.
+    ///
+    /// For [`ShutdownPolicy::RequireOwnerSid`], `client_sid` is compared to
+    /// the stored owner SID using case-sensitive exact string equality; both
+    /// values must already be in canonical `ConvertSidToStringSidW` form
+    /// (see the invariant documented on that variant). This method performs
+    /// no normalization of its own.
     #[must_use]
     pub fn authorizes(&self, client_sid: &str, client_is_admin: bool) -> bool {
         match self {

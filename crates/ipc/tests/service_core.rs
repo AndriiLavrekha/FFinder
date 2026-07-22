@@ -3,7 +3,8 @@ use ffinder_folder_index::FolderRootConfigStore;
 use ffinder_ipc::{
     CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind,
     IpcErrorCode, IpcRequest, IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore,
-    ServiceHealth, ServiceLimits, ServiceState, StatusResponse, VolumeFreshness, VolumeStatus,
+    ServiceHealth, ServiceLimits, ServiceState, ShutdownPolicy, StatusResponse, VolumeFreshness,
+    VolumeStatus,
 };
 use ffinder_query_engine::SearchDocument;
 use ffinder_query_engine::SearchResultRow;
@@ -666,4 +667,46 @@ fn shutdown_request_is_denied_by_default() {
             message: "shutdown requires authorization".to_owned(),
         }
     );
+}
+
+#[test]
+fn shutdown_policy_authorizes_owner_sid_and_rejects_others() {
+    let policy = ShutdownPolicy::RequireOwnerSid("S-1-5-21-1-2-3-1001".to_string());
+    assert!(policy.authorizes("S-1-5-21-1-2-3-1001", false));
+    assert!(!policy.authorizes("S-1-5-21-9-9-9-1002", false));
+    assert!(!policy.authorizes("S-1-5-21-9-9-9-1002", true));
+
+    let admin_policy = ShutdownPolicy::RequireAdministrators;
+    assert!(admin_policy.authorizes("S-1-5-21-1-2-3-1001", true));
+    assert!(!admin_policy.authorizes("S-1-5-21-1-2-3-1001", false));
+
+    assert!(!ShutdownPolicy::Deny.authorizes("S-1-5-21-1-2-3-1001", true));
+}
+
+#[test]
+fn service_core_shutdown_respects_policy_and_flags_stop() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
+        "S-1-5-21-1-2-3-1001".to_string(),
+    ));
+
+    let denied =
+        service.handle_request_for_client("S-1-5-21-9-9-9-1002", false, IpcRequest::Shutdown);
+    assert_eq!(
+        denied,
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires authorization".to_owned(),
+        }
+    );
+    assert!(!service.shutdown_requested());
+
+    let accepted =
+        service.handle_request_for_client("S-1-5-21-1-2-3-1001", false, IpcRequest::Shutdown);
+    assert_eq!(accepted, IpcResponse::ShutdownAccepted);
+    assert!(service.shutdown_requested());
 }

@@ -1,6 +1,6 @@
 //! IPC protocol and service-core boundaries for FFinder.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -535,6 +535,28 @@ impl Default for ServiceLimits {
     }
 }
 
+/// Authorization policy governing who may request service shutdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShutdownPolicy {
+    /// Installed (SCM) mode: client must hold BUILTIN\Administrators membership.
+    RequireAdministrators,
+    /// Portable user-process mode: client SID must equal the service owner SID.
+    RequireOwnerSid(String),
+    /// Default until configured: every shutdown request is denied.
+    Deny,
+}
+
+impl ShutdownPolicy {
+    #[must_use]
+    pub fn authorizes(&self, client_sid: &str, client_is_admin: bool) -> bool {
+        match self {
+            Self::RequireAdministrators => client_is_admin,
+            Self::RequireOwnerSid(owner) => client_sid == owner,
+            Self::Deny => false,
+        }
+    }
+}
+
 pub struct ServiceCore {
     state: ServiceState,
     limits: ServiceLimits,
@@ -544,6 +566,8 @@ pub struct ServiceCore {
     cancellation_ids: RefCell<BTreeSet<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
+    shutdown_policy: RefCell<ShutdownPolicy>,
+    shutdown_requested: Cell<bool>,
 }
 
 struct ServiceFolderRootConfig {
@@ -573,6 +597,8 @@ impl ServiceCore {
             query_engine: RefCell::new(query_engine),
             cancellation_ids: RefCell::new(BTreeSet::new()),
             folder_root_config: None,
+            shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
+            shutdown_requested: Cell::new(false),
         }
     }
 
@@ -601,10 +627,42 @@ impl ServiceCore {
                 path: config_path,
                 store,
             })),
+            shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
+            shutdown_requested: Cell::new(false),
         })
     }
 
+    /// Configure the authorization policy for `IpcRequest::Shutdown`.
+    ///
+    /// Defaults to [`ShutdownPolicy::Deny`] until set explicitly.
+    pub fn set_shutdown_policy(&self, policy: ShutdownPolicy) {
+        *self.shutdown_policy.borrow_mut() = policy;
+    }
+
+    /// Whether an authorized shutdown request has been accepted.
+    #[must_use]
+    pub fn shutdown_requested(&self) -> bool {
+        self.shutdown_requested.get()
+    }
+
     pub fn handle_request(&self, identity: ClientIdentity, request: IpcRequest) -> IpcResponse {
+        self.handle_request_for_client(identity.sid(), false, request)
+    }
+
+    /// Dispatch a request on behalf of a client, given its SID and whether
+    /// the transport has established that the client holds
+    /// BUILTIN\Administrators membership.
+    ///
+    /// `handle_request` delegates here with `client_is_admin = false`; the
+    /// real admin-membership check is wired by the transport layer (see
+    /// Task 2.4).
+    pub fn handle_request_for_client(
+        &self,
+        client_sid: &str,
+        client_is_admin: bool,
+        request: IpcRequest,
+    ) -> IpcResponse {
+        let identity = ClientIdentity::local_user(client_sid.to_owned());
         match request {
             IpcRequest::Negotiate {
                 client_min_version,
@@ -639,10 +697,21 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
-            IpcRequest::Shutdown => IpcResponse::Error {
-                code: IpcErrorCode::PermissionDenied,
-                message: "shutdown requires authorization".to_owned(),
-            },
+            IpcRequest::Shutdown => {
+                if self
+                    .shutdown_policy
+                    .borrow()
+                    .authorizes(client_sid, client_is_admin)
+                {
+                    self.shutdown_requested.set(true);
+                    IpcResponse::ShutdownAccepted
+                } else {
+                    IpcResponse::Error {
+                        code: IpcErrorCode::PermissionDenied,
+                        message: "shutdown requires authorization".to_owned(),
+                    }
+                }
+            }
         }
     }
 

@@ -348,6 +348,68 @@ fn accepted_shutdown_request_stops_the_serve_loop() {
 }
 
 #[cfg(windows)]
+#[test]
+fn malformed_client_frame_does_not_stop_serve_loop() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(27));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+            .expect("server survives a faulty client")
+    });
+
+    // Client 1 writes an oversized length prefix and disconnects; the serve
+    // loop must treat this as a per-connection failure and keep accepting.
+    let oversized_length = ((PipeFrame::MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes();
+    write_raw_frame(&pipe, &oversized_length);
+
+    // Client 2 must still be served a valid response afterwards.
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("client receives status response after faulty client");
+    match response {
+        IpcResponse::Status(status) => assert!(status.client_sid.starts_with("S-1-")),
+        other => panic!("expected status response, got {other:?}"),
+    }
+
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_signal_interrupts_in_flight_silent_client() {
+    let pipe = unique_pipe_name();
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(28),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+            .expect("server exits on stop signal despite silent client")
+    });
+
+    // Silent client: connects but never sends a byte, keeping the server's
+    // per-request read in flight.
+    let silent_client = connect_raw_client(&pipe);
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    stop.signal();
+
+    assert_eq!(server.join().expect("server thread joins"), 0);
+    drop(silent_client);
+}
+
+#[cfg(windows)]
 fn assert_status_response_uses_captured_sid(response: IpcResponse, generation: SnapshotGeneration) {
     match response {
         IpcResponse::Status(StatusResponse {
@@ -380,6 +442,12 @@ fn unique_pipe_name() -> NamedPipeName {
 
 #[cfg(windows)]
 fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
+    let mut client = connect_raw_client(pipe);
+    client.write_all(bytes).expect("raw frame writes");
+}
+
+#[cfg(windows)]
+fn connect_raw_client(pipe: &NamedPipeName) -> std::fs::File {
     let mut last_error = None;
     for _ in 0..100 {
         match std::fs::OpenOptions::new()
@@ -387,10 +455,7 @@ fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
             .write(true)
             .open(pipe.as_str())
         {
-            Ok(mut client) => {
-                client.write_all(bytes).expect("raw frame writes");
-                return;
-            }
+            Ok(client) => return client,
             Err(error) => {
                 last_error = Some(error);
                 std::thread::sleep(std::time::Duration::from_millis(10));

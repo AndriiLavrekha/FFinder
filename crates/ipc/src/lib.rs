@@ -1868,6 +1868,9 @@ pub enum PipeTransportErrorCode {
     IpcDecodeFailed,
     IdentityCaptureFailed,
     Win32,
+    /// A stop signal interrupted an in-flight pipe operation; the serve loop
+    /// treats this as a clean shutdown rather than a failure.
+    Stopped,
     UnsupportedPlatform,
 }
 
@@ -2131,15 +2134,24 @@ fn serve_until_stopped_platform(
 ) -> Result<usize, PipeTransportError> {
     let mut served = 0_usize;
     loop {
+        // A continuously reconnecting client can keep completing the accept
+        // synchronously (ERROR_PIPE_CONNECTED), so check the stop signal
+        // before committing to a fresh instance.
+        // SAFETY: zero-timeout WaitForSingleObject on a live event handle is
+        // a non-blocking signaled-state probe.
+        let stop_wait = unsafe { pipe_sys::WaitForSingleObject(stop.raw_handle(), 0) };
+        if stop_wait == pipe_sys::WAIT_OBJECT_0 {
+            return Ok(served);
+        }
         // Overlapped-accept unsafe boundary. Documented Win32 APIs used:
         // CreateNamedPipeW (FILE_FLAG_OVERLAPPED), CreateEventW,
         // ConnectNamedPipe (asynchronous form with an OVERLAPPED whose
         // hEvent is a manual-reset event), WaitForMultipleObjects,
-        // GetOverlappedResult, and CancelIo. The OVERLAPPED structure and
-        // its event must outlive the pending connect, so the stop path
-        // cancels the I/O and drains completion before either goes out of
-        // scope.
-        let pipe = PipeHandle::create_server_overlapped(pipe_name)?;
+        // WaitForSingleObject, GetOverlappedResult, and CancelIo. The
+        // OVERLAPPED structure and its event must outlive the pending
+        // connect, so the stop path cancels the I/O and drains completion
+        // before either goes out of scope.
+        let pipe = PipeHandle::create_server_overlapped(pipe_name, stop)?;
         let connect_event = OwnedEventHandle::new_manual_reset()?;
         let mut overlapped = pipe_sys::Overlapped {
             internal: 0,
@@ -2192,35 +2204,75 @@ fn serve_until_stopped_platform(
                     return Err(PipeTransportError::win32("GetOverlappedResult"));
                 }
             } else {
+                // Capture the wait failure before cancellation clobbers the
+                // thread's last error.
+                let error = unsafe { pipe_sys::GetLastError() };
                 cancel_pending_overlapped(&pipe, &mut overlapped);
-                return Err(PipeTransportError::win32("WaitForMultipleObjects"));
+                return Err(PipeTransportError {
+                    code: PipeTransportErrorCode::Win32,
+                    message: "WaitForMultipleObjects".to_owned(),
+                    win32_code: Some(error),
+                });
             }
         }
-        serve_connected_request(&pipe, service)?;
-        served += 1;
-        if service.shutdown_requested() {
-            return Ok(served);
+        match serve_connected_request(&pipe, service) {
+            Ok(()) => {
+                served += 1;
+                if service.shutdown_requested() {
+                    return Ok(served);
+                }
+            }
+            Err(error) if error.code() == PipeTransportErrorCode::Stopped => {
+                // Stop signal interrupted the in-flight request: clean exit.
+                return Ok(served);
+            }
+            Err(_) => {
+                // Per-connection failure (truncated/oversized frame, decode
+                // failure, broken pipe, identity capture failure): a faulty
+                // client must not terminate the serve loop. Drop this
+                // instance and keep accepting.
+            }
         }
     }
 }
 
 /// Cancels an in-flight overlapped operation on `pipe` and drains its
 /// completion so the kernel releases the caller's OVERLAPPED structure.
+///
+/// If `CancelIo` itself fails the completion wait is bounded rather than
+/// infinite, so a failed cancellation cannot hang the stopping thread.
 #[cfg(windows)]
 fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) {
+    const CANCEL_DRAIN_TIMEOUT_MS: u32 = 5000;
     // SAFETY: `pipe.raw` is a live handle and `overlapped` is the structure
-    // passed to the pending operation; GetOverlappedResult with bWait = TRUE
-    // blocks until the cancelled operation completes (typically with
-    // ERROR_OPERATION_ABORTED, which is ignored here).
+    // passed to the pending operation. After a successful CancelIo,
+    // GetOverlappedResult with bWait = TRUE blocks until the cancelled
+    // operation completes (typically ERROR_OPERATION_ABORTED, ignored). If
+    // CancelIo fails, wait on the operation's event with a finite timeout
+    // and only drain a completion that actually arrived.
     unsafe {
-        let _ = pipe_sys::CancelIo(pipe.raw);
+        let cancelled = pipe_sys::CancelIo(pipe.raw) != 0;
         let mut transferred = 0_u32;
-        let _ = pipe_sys::GetOverlappedResult(
-            pipe.raw,
-            (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-            &mut transferred,
-            1,
-        );
+        if cancelled {
+            let _ = pipe_sys::GetOverlappedResult(
+                pipe.raw,
+                (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                &mut transferred,
+                1,
+            );
+        } else if pipe_sys::WaitForSingleObject(overlapped.h_event, CANCEL_DRAIN_TIMEOUT_MS)
+            == pipe_sys::WAIT_OBJECT_0
+        {
+            let _ = pipe_sys::GetOverlappedResult(
+                pipe.raw,
+                (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                &mut transferred,
+                0,
+            );
+        }
+        // If the bounded wait timed out the operation is still pending; the
+        // caller is about to close the pipe handle, which forces completion
+        // of outstanding I/O on it.
     }
 }
 
@@ -2256,19 +2308,30 @@ struct PipeHandle {
     /// Whether the handle was opened with FILE_FLAG_OVERLAPPED; reads and
     /// writes on such a handle must always pass an OVERLAPPED structure.
     overlapped: bool,
+    /// Raw stop-event handle for interruptible overlapped I/O. When present,
+    /// pending overlapped operations wait on (stop, io) instead of only the
+    /// I/O event, so a stop signal can cancel an in-flight request. The
+    /// handle is borrowed from a [`StopSignal`] that must outlive this
+    /// `PipeHandle` (guaranteed by `serve_until_stopped_platform`, which
+    /// holds `&StopSignal` across the whole loop).
+    stop: Option<pipe_sys::Handle>,
 }
 
 #[cfg(windows)]
 impl PipeHandle {
     fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
-        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false)
+        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false, None)
     }
 
-    fn create_server_overlapped(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
+    fn create_server_overlapped(
+        pipe_name: &NamedPipeName,
+        stop: &StopSignal,
+    ) -> Result<Self, PipeTransportError> {
         Self::create_server_with_open_mode(
             pipe_name,
             pipe_sys::PIPE_ACCESS_DUPLEX | pipe_sys::FILE_FLAG_OVERLAPPED,
             true,
+            Some(stop.raw_handle()),
         )
     }
 
@@ -2276,6 +2339,7 @@ impl PipeHandle {
         pipe_name: &NamedPipeName,
         open_mode: u32,
         overlapped: bool,
+        stop: Option<pipe_sys::Handle>,
     ) -> Result<Self, PipeTransportError> {
         let wide_name = pipe_name.to_wide_null();
         let mut security = WindowsSecurityDescriptor::from_sddl(
@@ -2296,7 +2360,11 @@ impl PipeHandle {
         if raw == pipe_sys::INVALID_HANDLE_VALUE {
             return Err(PipeTransportError::win32("CreateNamedPipeW"));
         }
-        Ok(Self { raw, overlapped })
+        Ok(Self {
+            raw,
+            overlapped,
+            stop,
+        })
     }
 
     fn connect_client(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
@@ -2318,6 +2386,7 @@ impl PipeHandle {
                 return Ok(Self {
                     raw,
                     overlapped: false,
+                    stop: None,
                 });
             }
             last_error = Some(unsafe { pipe_sys::GetLastError() });
@@ -2496,16 +2565,17 @@ impl PipeHandle {
                 offset_high: 0,
                 h_event: event.raw,
             };
-            let mut written = 0_u32;
             // SAFETY: buffer, OVERLAPPED, and event all outlive the
             // operation, which is always driven to completion (or drained on
-            // failure) by `complete_overlapped("WriteFile")` before they drop.
+            // failure) by `complete_overlapped("WriteFile")` before they
+            // drop. lpNumberOfBytesWritten is NULL as recommended for
+            // overlapped WriteFile; the count comes from GetOverlappedResult.
             let ok = unsafe {
                 pipe_sys::WriteFile(
                     self.raw,
                     bytes.as_ptr().cast::<c_void>(),
                     chunk_len as u32,
-                    &mut written,
+                    null_mut(),
                     (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
                 )
             } != 0;
@@ -2534,16 +2604,17 @@ impl PipeHandle {
                 offset_high: 0,
                 h_event: event.raw,
             };
-            let mut read = 0_u32;
             // SAFETY: buffer, OVERLAPPED, and event all outlive the
             // operation, which is always driven to completion (or drained on
-            // failure) by `complete_overlapped("ReadFile")` before they drop.
+            // failure) by `complete_overlapped("ReadFile")` before they
+            // drop. lpNumberOfBytesRead is NULL as recommended for
+            // overlapped ReadFile; the count comes from GetOverlappedResult.
             let ok = unsafe {
                 pipe_sys::ReadFile(
                     self.raw,
                     bytes.as_mut_ptr().cast::<c_void>(),
                     chunk_len as u32,
-                    &mut read,
+                    null_mut(),
                     (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
                 )
             } != 0;
@@ -2564,6 +2635,12 @@ impl PipeHandle {
     /// returns the transferred byte count. `started_ok` is the call's raw
     /// return; a zero return with anything other than ERROR_IO_PENDING is an
     /// immediate failure with no pending I/O to drain.
+    ///
+    /// When a stop handle is attached (`create_server_overlapped`), a pending
+    /// operation waits on (stop_event, io_event); a stop signal cancels the
+    /// in-flight I/O, drains its completion, and reports
+    /// [`PipeTransportErrorCode::Stopped`] so the serve loop can exit
+    /// cleanly.
     fn complete_overlapped(
         &self,
         started_ok: bool,
@@ -2579,6 +2656,33 @@ impl PipeHandle {
                     win32_code: Some(error),
                 });
             }
+            if let Some(stop) = self.stop {
+                let handles = [stop, overlapped.h_event];
+                // SAFETY: both handles are live events (the stop signal
+                // outlives this pipe handle, the I/O event outlives the
+                // operation); waiting on any-of-two with INFINITE is the
+                // documented WaitForMultipleObjects usage.
+                let wait = unsafe {
+                    pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, pipe_sys::INFINITE)
+                };
+                if wait == pipe_sys::WAIT_OBJECT_0 {
+                    cancel_pending_overlapped(self, overlapped);
+                    return Err(PipeTransportError::new(
+                        PipeTransportErrorCode::Stopped,
+                        format!("stop signal interrupted {operation}"),
+                    ));
+                } else if wait != pipe_sys::WAIT_OBJECT_0 + 1 {
+                    // Capture the wait failure before cancellation clobbers
+                    // the thread's last error.
+                    let error = unsafe { pipe_sys::GetLastError() };
+                    cancel_pending_overlapped(self, overlapped);
+                    return Err(PipeTransportError {
+                        code: PipeTransportErrorCode::Win32,
+                        message: format!("WaitForMultipleObjects ({operation})"),
+                        win32_code: Some(error),
+                    });
+                }
+            }
         }
         let mut transferred = 0_u32;
         // SAFETY: `overlapped` is the structure passed to the operation on
@@ -2593,7 +2697,12 @@ impl PipeHandle {
             )
         } != 0;
         if !completed {
-            return Err(PipeTransportError::win32("GetOverlappedResult"));
+            let error = unsafe { pipe_sys::GetLastError() };
+            return Err(PipeTransportError {
+                code: PipeTransportErrorCode::Win32,
+                message: format!("GetOverlappedResult ({operation})"),
+                win32_code: Some(error),
+            });
         }
         Ok(transferred)
     }
@@ -2862,6 +2971,7 @@ mod pipe_sys {
             lpName: *const u16,
         ) -> Handle;
         pub fn SetEvent(hEvent: Handle) -> i32;
+        pub fn WaitForSingleObject(hHandle: Handle, dwMilliseconds: u32) -> u32;
         pub fn WaitForMultipleObjects(
             nCount: u32,
             lpHandles: *const Handle,

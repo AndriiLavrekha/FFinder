@@ -1,5 +1,6 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
+pub mod single_instance;
 pub mod tray;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

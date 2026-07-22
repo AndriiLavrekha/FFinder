@@ -49,6 +49,10 @@ Assert-True ($runnerContents -match 'cleanup-wait-stopped') "Failure cleanup mus
 Assert-True ($runnerContents -match 'Wait-ForServiceNotFound') "Failure cleanup must verify service removal."
 Assert-True ($runnerContents -match 'removalSucceeded') "Failed removal verification must keep cleanup active for retry."
 Assert-True ($runnerContents -match 'cleanup_failure_reason') "Cleanup failures must have a specific evidence reason."
+Assert-True ($runnerContents -match 'JavaScriptSerializer') "Evidence serialization must avoid the Windows PowerShell ConvertTo-Json hang."
+Assert-True ($runnerContents -match 'Read-BoundedCommandOutput') "SCM command output must be bounded before evidence serialization."
+Assert-True ($runnerContents -match '& \$FilePath @Arguments') "SCM commands must use native PowerShell argument passing."
+Assert-True ($runnerContents -notmatch 'Start-Process -FilePath \$FilePath -ArgumentList \$Arguments') "SCM commands must not use lossy Start-Process argument-array joining."
 
 $adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
 $troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw

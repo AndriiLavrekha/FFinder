@@ -7,6 +7,7 @@ This document must be reviewed before publishing any release artifact.
 ## Packaging
 
 - Current Phase 09 artifacts are portable ZIP packages.
+- Portable packages bundle the required MSVC runtime DLLs in `bin/`; they do not install a system-wide VC++ runtime.
 - MSI installer output is not built yet because the repository does not have an installer project or production Service Control Manager lifecycle.
 - Portable mode includes `ffinder-service-host.exe` for explicit foreground service-host testing, but does not register a Windows service, add the CLI to PATH, configure startup, or manage uninstall.
 - Current preview artifacts are unsigned unless release metadata states otherwise. Windows may show warnings for unsigned binaries.

@@ -54,7 +54,7 @@ existing `FFinderService`; it only cleans up a registration it created itself.
 
 ## Portable Deployment
 
-Portable ZIP artifacts are intended for preview and test use. They include `bin/ffinder-service-host.exe` but do not install a service, add PATH entries, configure boot startup, or modify machine-wide configuration.
+Portable ZIP artifacts are intended for preview and test use. They include `bin/ffinder-service-host.exe` and the required MSVC runtime DLLs beside the Windows binaries, but do not install a service, add PATH entries, configure boot startup, or modify machine-wide configuration.
 
 For repeatable local packaging:
 

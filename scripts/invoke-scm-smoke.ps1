@@ -18,6 +18,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$MaxCommandOutputCharacters = 8192
+
 function Resolve-AbsolutePath {
     param(
         [Parameter(Mandatory = $true)]
@@ -48,6 +50,29 @@ function Get-ScExecutablePath {
     [System.IO.Path]::GetFullPath($scPath)
 }
 
+function Read-BoundedCommandOutput {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [int]$MaximumCharacters = 8192
+    )
+
+    $text = [System.IO.File]::ReadAllText($Path)
+    if ($null -eq $text) {
+        return ""
+    }
+
+    if ($text.Length -le $MaximumCharacters) {
+        return [string]$text
+    }
+
+    return [string]::Concat(
+        $text.Substring(0, $MaximumCharacters),
+        "`r`n[output truncated at $MaximumCharacters characters]"
+    )
+}
+
 function Invoke-RecordedCommand {
     param(
         [Parameter(Mandatory = $true)]
@@ -64,17 +89,18 @@ function Invoke-RecordedCommand {
     $stderrPath = [System.IO.Path]::GetTempFileName()
     $startedAt = [DateTime]::UtcNow.ToString("o")
     try {
-        $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        & $FilePath @Arguments 1> $stdoutPath 2> $stderrPath
+        $exitCode = $LASTEXITCODE
         [ordered]@{
             name = $Name
             executed = $true
             arguments = $Arguments
             started_at_utc = $startedAt
             completed_at_utc = [DateTime]::UtcNow.ToString("o")
-            exit_code = $process.ExitCode
-            stdout = Get-Content -LiteralPath $stdoutPath -Raw
-            stderr = Get-Content -LiteralPath $stderrPath -Raw
-            succeeded = ($process.ExitCode -eq 0)
+            exit_code = $exitCode
+            stdout = Read-BoundedCommandOutput -Path $stdoutPath -MaximumCharacters $MaxCommandOutputCharacters
+            stderr = Read-BoundedCommandOutput -Path $stderrPath -MaximumCharacters $MaxCommandOutputCharacters
+            succeeded = ($exitCode -eq 0)
         }
     }
     catch {
@@ -93,6 +119,21 @@ function Invoke-RecordedCommand {
     finally {
         Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Convert-EvidenceToJson {
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Evidence
+    )
+
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+        Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+        $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+        return $serializer.Serialize($Evidence)
+    }
+
+    $Evidence | ConvertTo-Json -Depth 12
 }
 
 function New-PlannedSteps {
@@ -205,7 +246,8 @@ function Write-SmokeEvidence {
     $Evidence.completed_at_utc = [DateTime]::UtcNow.ToString("o")
     $jsonPath = Join-Path $RunDirectory "scm-smoke.json"
     $markdownPath = Join-Path $RunDirectory "SCM-SMOKE.md"
-    $Evidence | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $jsonPath -Encoding utf8
+    $json = Convert-EvidenceToJson -Evidence $Evidence
+    Set-Content -LiteralPath $jsonPath -Value $json -Encoding utf8
 
     $rows = foreach ($step in $Evidence.steps) {
         $succeeded = if ($step.Contains("succeeded")) { $step.succeeded } else { "planned" }

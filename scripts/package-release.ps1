@@ -92,6 +92,22 @@ Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder.exe") -Destination (Joi
 Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-gui.exe") -Destination (Join-Path $packageRoot "bin/ffinder-gui.exe")
 Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-service-host.exe") -Destination (Join-Path $packageRoot "bin/ffinder-service-host.exe")
 
+$msvcRuntimeFiles = @(
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "concrt140.dll"
+)
+$runtimeSystemDirectory = [Environment]::SystemDirectory
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $runtimeSystemDirectory = Join-Path $env:WINDIR "Sysnative"
+}
+foreach ($runtimeFile in $msvcRuntimeFiles) {
+    Copy-RequiredFile -Source (Join-Path $runtimeSystemDirectory $runtimeFile) -Destination (Join-Path $packageRoot "bin/$runtimeFile")
+}
+
 foreach ($rootFile in @("README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "SECURITY.md")) {
     Copy-RequiredFile -Source (Join-Path $repoRoot $rootFile) -Destination (Join-Path $packageRoot $rootFile)
 }
@@ -121,6 +137,7 @@ $metadata = @(
     "msi=not-built",
     "service-host=included",
     "service-installer=not-included",
+    "msvc-runtime=bundled-in-bin",
     "telemetry=none"
 )
 Set-Content -LiteralPath (Join-Path $packageRoot "RELEASE-METADATA.txt") -Value ($metadata -join "`n") -NoNewline

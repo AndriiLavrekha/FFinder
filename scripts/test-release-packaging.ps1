@@ -58,6 +58,7 @@ try {
     Assert-True ($metadata -match "msi=not-built") "Release metadata must label MSI as not built when -NoMsi is used."
     Assert-True ($metadata -match "service-host=included") "Release metadata must label the service host as included."
     Assert-True ($metadata -match "service-installer=not-included") "Release metadata must label service installation as not included."
+    Assert-True ($metadata -match "msvc-runtime=bundled-in-bin") "Release metadata must label the bundled MSVC runtime."
 
     Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
     $packageRoot = Join-Path $extractDir "FFinder-$Version-windows-x64"
@@ -65,6 +66,16 @@ try {
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder.exe")
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
+    foreach ($runtimeFile in @(
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "concrt140.dll"
+    )) {
+        Assert-FileExists (Join-Path $packageRoot "bin/$runtimeFile")
+    }
     Assert-FileExists (Join-Path $packageRoot "README.md")
     Assert-FileExists (Join-Path $packageRoot "LICENSE")
     Assert-FileExists (Join-Path $packageRoot "LICENSE-MIT")

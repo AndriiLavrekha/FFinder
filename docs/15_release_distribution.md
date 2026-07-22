@@ -39,7 +39,7 @@ Current Phase 09 packaging provides a repeatable portable ZIP path through:
 .\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi
 ```
 
-The package script emits `FFinder-<version>-windows-x64.zip`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt`. The metadata file labels preview artifacts as unsigned and records `msi=not-built` when MSI output is intentionally omitted.
+The package script emits `FFinder-<version>-windows-x64.zip`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt`. The portable ZIP places the MSVC runtime DLLs beside the Windows binaries so a clean machine does not need a separately installed VC++ runtime. The metadata file labels preview artifacts as unsigned, records `msvc-runtime=bundled-in-bin`, and records `msi=not-built` when MSI output is intentionally omitted.
 
 ## Installer Strategy
 

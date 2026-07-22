@@ -614,6 +614,8 @@ fn admin_policy_denies_shutdown_from_non_elevated_client() {
 
 ### Task 2.5: Service-host wiring + `ffinder admin shutdown`
 
+> **Added from Task 2.4 review:** the client-side pipe connect (`CreateFileW` in the transport) passes no `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`, so a local process squatting the pipe name could impersonate a connecting client at SecurityImpersonation level. Harden the client connect path (at minimum for the elevated `ffinder admin shutdown` helper) to request identification-level impersonation only — `CheckTokenMembership`/`GetTokenInformation` on the server still work with an identification token.
+
 **Files:**
 - Modify: `crates/ffinder-service-host/src/lib.rs` (`run_service_host_request_count` area lines ~809–868; `windows_service_main` lines ~917–958; `run_service_role` from Task 1.2)
 - Modify: `crates/ffinder-app/src/lib.rs` + `src/main.rs` (admin dispatch)

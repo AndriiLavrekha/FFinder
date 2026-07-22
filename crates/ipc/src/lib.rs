@@ -2097,7 +2097,7 @@ fn serve_connected_request(
     service: &ServiceCore,
 ) -> Result<(), PipeTransportError> {
     let request_bytes = pipe.read_frame()?;
-    let client_identity = pipe.capture_client_identity()?;
+    let client = pipe.capture_client_identity()?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
         PipeTransportError::new(
             PipeTransportErrorCode::IpcDecodeFailed,
@@ -2105,7 +2105,9 @@ fn serve_connected_request(
         )
     })?;
     let response = match envelope.payload() {
-        IpcPayload::Request(request) => service.handle_request(client_identity, request.clone()),
+        IpcPayload::Request(request) => {
+            service.handle_request_for_client(&client.sid, client.is_admin, request.clone())
+        }
         IpcPayload::Response(_) => IpcResponse::Error {
             code: IpcErrorCode::MalformedMessage,
             message: "server expected request envelope".to_owned(),
@@ -2416,7 +2418,7 @@ impl PipeHandle {
         }
     }
 
-    fn capture_client_identity(&self) -> Result<ClientIdentity, PipeTransportError> {
+    fn capture_client_identity(&self) -> Result<CapturedClientIdentity, PipeTransportError> {
         let impersonated = unsafe { pipe_sys::ImpersonateNamedPipeClient(self.raw) } != 0;
         if !impersonated {
             return Err(PipeTransportError::new(
@@ -2448,8 +2450,9 @@ impl PipeHandle {
         }
         let token = TokenHandle { raw: token };
 
-        let sid_string = token.user_sid_string()?;
-        Ok(ClientIdentity::local_user(sid_string))
+        let sid = token.user_sid_string()?;
+        let is_admin = token.is_administrators_member();
+        Ok(CapturedClientIdentity { sid, is_admin })
     }
 
     fn disconnect(&self) -> Result<(), PipeTransportError> {
@@ -2708,6 +2711,16 @@ impl PipeHandle {
     }
 }
 
+/// Client identity captured by the transport from the connecting client's
+/// impersonation token: the user SID in canonical `ConvertSidToStringSidW`
+/// string form, plus whether that token holds BUILTIN\Administrators
+/// membership.
+#[cfg(windows)]
+struct CapturedClientIdentity {
+    sid: String,
+    is_admin: bool,
+}
+
 #[cfg(windows)]
 struct RevertToSelfGuard;
 
@@ -2823,6 +2836,130 @@ impl TokenHandle {
             unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<pipe_sys::TokenUser>()) };
         sid_to_string(token_user.user.sid)
     }
+
+    /// Whether this token holds BUILTIN\Administrators membership.
+    ///
+    /// The token handle is passed to `CheckTokenMembership` explicitly
+    /// rather than as NULL (which would use the calling thread's current
+    /// token): being explicit ties the check to the exact impersonation
+    /// token whose user SID was captured, so a UAC-filtered admin token
+    /// correctly reports non-membership regardless of the caller's own
+    /// impersonation state.
+    ///
+    /// Every failure path — building the well-known Administrators SID or
+    /// the membership check itself — fails closed to `false` instead of
+    /// erroring the request: a failed check can only deny authorization,
+    /// never grant it.
+    fn is_administrators_member(&self) -> bool {
+        let Ok(admin_sid) = AdministratorsGroupSid::allocate() else {
+            return false;
+        };
+        let mut is_member = 0_i32;
+        // SAFETY: `self.raw` is a live impersonation token opened with
+        // TOKEN_QUERY, `admin_sid.raw` is a live SID owned by the RAII
+        // wrapper, and `is_member` is a valid BOOL out-parameter; this is
+        // the documented CheckTokenMembership usage.
+        let checked =
+            unsafe { pipe_sys::CheckTokenMembership(self.raw, admin_sid.raw, &mut is_member) } != 0;
+        checked && is_member != 0
+    }
+}
+
+/// Private RAII wrapper owning the well-known BUILTIN\Administrators SID
+/// (S-1-5-32-544) allocated by `AllocateAndInitializeSid`, releasing it with
+/// `FreeSid` on drop.
+#[cfg(windows)]
+struct AdministratorsGroupSid {
+    raw: *mut c_void,
+}
+
+#[cfg(windows)]
+impl AdministratorsGroupSid {
+    fn allocate() -> Result<Self, PipeTransportError> {
+        let mut authority = pipe_sys::SidIdentifierAuthority {
+            value: pipe_sys::SECURITY_NT_AUTHORITY,
+        };
+        let mut raw = null_mut();
+        // SAFETY: documented AllocateAndInitializeSid usage building the
+        // well-known BUILTIN\Administrators SID from the NT authority with
+        // two sub-authorities (builtin domain RID, Administrators alias
+        // RID); the allocation is released by FreeSid on drop.
+        let allocated = unsafe {
+            pipe_sys::AllocateAndInitializeSid(
+                &mut authority,
+                2,
+                pipe_sys::SECURITY_BUILTIN_DOMAIN_RID,
+                pipe_sys::DOMAIN_ALIAS_RID_ADMINS,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                &mut raw,
+            )
+        } != 0;
+        if !allocated {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!(
+                    "AllocateAndInitializeSid failed with Win32 error {}",
+                    unsafe { pipe_sys::GetLastError() }
+                ),
+            ));
+        }
+        Ok(Self { raw })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for AdministratorsGroupSid {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = pipe_sys::FreeSid(self.raw);
+        }
+    }
+}
+
+/// Returns the current process token's user SID as a string.
+///
+/// The value is in the same canonical `ConvertSidToStringSidW` form the
+/// transport captures from a connecting client's impersonation token, so it
+/// satisfies the SID canonicalization invariant documented on
+/// [`ShutdownPolicy::RequireOwnerSid`] and may be stored there directly.
+#[cfg(windows)]
+pub fn current_process_user_sid() -> Result<String, PipeTransportError> {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that never needs
+    // closing; OpenProcessToken with TOKEN_QUERY yields a real token handle
+    // whose ownership passes to the RAII TokenHandle below.
+    let opened = unsafe {
+        pipe_sys::OpenProcessToken(
+            pipe_sys::GetCurrentProcess(),
+            pipe_sys::TOKEN_QUERY,
+            &mut token,
+        )
+    } != 0;
+    if !opened {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IdentityCaptureFailed,
+            format!("OpenProcessToken failed with Win32 error {}", unsafe {
+                pipe_sys::GetLastError()
+            }),
+        ));
+    }
+    let token = TokenHandle { raw: token };
+    token.user_sid_string()
+}
+
+/// Returns the current process token's user SID; the token-based SID capture
+/// is only implemented on Windows.
+#[cfg(not(windows))]
+pub fn current_process_user_sid() -> Result<String, PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "current_process_user_sid is only implemented on Windows",
+    ))
 }
 
 #[cfg(windows)]
@@ -2891,6 +3028,10 @@ mod pipe_sys {
     pub const TOKEN_QUERY: u32 = 0x0008;
     pub const TOKEN_USER_CLASS: u32 = 1;
     pub const SDDL_REVISION_1: u32 = 1;
+    /// SECURITY_NT_AUTHORITY identifier authority ({0,0,0,0,0,5}).
+    pub const SECURITY_NT_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
+    pub const SECURITY_BUILTIN_DOMAIN_RID: u32 = 0x20;
+    pub const DOMAIN_ALIAS_RID_ADMINS: u32 = 0x220;
 
     #[repr(C)]
     pub struct SecurityAttributes {
@@ -2909,6 +3050,12 @@ mod pipe_sys {
         pub h_event: Handle,
     }
 
+    /// Win32 SID_IDENTIFIER_AUTHORITY structure.
+    #[repr(C)]
+    pub struct SidIdentifierAuthority {
+        pub value: [u8; 6],
+    }
+
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct SidAndAttributes {
@@ -2925,6 +3072,7 @@ mod pipe_sys {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         pub fn GetCurrentThread() -> Handle;
+        pub fn GetCurrentProcess() -> Handle;
         pub fn CreateNamedPipeW(
             lpName: *const u16,
             dwOpenMode: u32,
@@ -2996,6 +3144,30 @@ mod pipe_sys {
             DesiredAccess: u32,
             OpenAsSelf: i32,
             TokenHandle: *mut Handle,
+        ) -> i32;
+        pub fn OpenProcessToken(
+            ProcessHandle: Handle,
+            DesiredAccess: u32,
+            TokenHandle: *mut Handle,
+        ) -> i32;
+        pub fn AllocateAndInitializeSid(
+            pIdentifierAuthority: *mut SidIdentifierAuthority,
+            nSubAuthorityCount: u8,
+            nSubAuthority0: u32,
+            nSubAuthority1: u32,
+            nSubAuthority2: u32,
+            nSubAuthority3: u32,
+            nSubAuthority4: u32,
+            nSubAuthority5: u32,
+            nSubAuthority6: u32,
+            nSubAuthority7: u32,
+            pSid: *mut *mut c_void,
+        ) -> i32;
+        pub fn FreeSid(pSid: *mut c_void) -> *mut c_void;
+        pub fn CheckTokenMembership(
+            TokenHandle: Handle,
+            SidToCheck: *mut c_void,
+            IsMember: *mut i32,
         ) -> i32;
         pub fn GetTokenInformation(
             TokenHandle: Handle,

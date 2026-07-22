@@ -349,6 +349,54 @@ fn accepted_shutdown_request_stops_the_serve_loop() {
 
 #[cfg(windows)]
 #[test]
+fn admin_policy_denies_shutdown_from_non_elevated_client() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(29));
+    service.set_shutdown_policy(ShutdownPolicy::RequireAdministrators);
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+            .expect("server keeps serving after denied shutdown")
+    });
+
+    // The test client is a non-elevated process, so the transport-captured
+    // impersonation token must not report BUILTIN\Administrators membership
+    // and the RequireAdministrators policy must deny the shutdown.
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Shutdown,
+    )
+    .expect("client receives shutdown response");
+    assert_eq!(
+        response,
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires authorization".to_owned(),
+        }
+    );
+
+    // The denial must not stop the serve loop: a follow-up request is still
+    // served on the same loop.
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("client receives status response after denied shutdown");
+    match status {
+        IpcResponse::Status(status) => assert!(status.client_sid.starts_with("S-1-")),
+        other => panic!("expected status response, got {other:?}"),
+    }
+
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
+#[test]
 fn malformed_client_frame_does_not_stop_serve_loop() {
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(27));
@@ -407,6 +455,15 @@ fn stop_signal_interrupts_in_flight_silent_client() {
 
     assert_eq!(server.join().expect("server thread joins"), 0);
     drop(silent_client);
+}
+
+#[cfg(windows)]
+#[test]
+fn current_process_user_sid_returns_canonical_sid() {
+    let sid =
+        ffinder_ipc::current_process_user_sid().expect("current process user SID is captured");
+    assert!(!sid.is_empty());
+    assert!(sid.starts_with("S-1-"));
 }
 
 #[cfg(windows)]

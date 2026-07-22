@@ -3,9 +3,9 @@ project: FFinder
 progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
-agent_last_used: Codex
+agent_last_used: Claude Code
 updated: 2026-07-22
-last_milestone: SCM runner and portable runtime fixes verified in a clean Windows 11 VM
+last_milestone: Unified application shell design approved and spec committed
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -15,6 +15,8 @@ commit_progress: true
 # FFinder
 
 ## Resume Snapshot
+
+The unified application shell brainstorm is complete and the design is approved and committed as `docs/superpowers/specs/2026-07-22-unified-app-shell-design.md` (`d085108` on isolated branch `unified-app-shell` from `main`). User-confirmed decisions: full merge into one `ffinder.exe` (CLI verbs unchanged plus `service`/`tray`/`gui`/`admin` role subcommands, `ffinder-gui`/`ffinder-service-host` become lib-only); authorized IPC `Shutdown` verb (protocol v2, impersonated-token checks: BUILTIN\Administrators for installed SCM mode, same-user SID for portable) plus the SCM stop path; portable fallback where the tray spawns and supervises the service as a user process; HUD inside the tray process with hide-on-close. The design also covers pipe-name default unification to `ffinder-service`, an interruptible OVERLAPPED pipe accept with a stop event, a thread-hosted nonblocking watcher adapter to satisfy the fail-closed `Autonomous` gate, wall-clock reconciliation hosting, restart-recovery forced reconciles, hand-rolled Win32 tray FFI, single-instance named mutex, `--auto-start` service install plus HKCU Run tray startup registration, and single-binary packaging. Next: user reviews the spec, then a detailed implementation plan via the writing-plans process before any code.
 
 An isolated `scm-smoke-automation` worktree was created from `main` after main integration. The approved SCM smoke-runner design is documented at `docs/superpowers/specs/2026-07-11-scm-smoke-runner-design.md`. Its implementation now provides `scripts/invoke-scm-smoke.ps1` plus TDD coverage in `scripts/test-scm-smoke.ps1`: default dry-run evidence, strict absolute-path/project-owned-service validation, explicit elevated `-Execute`, pre-existing-service refusal, recorded SCM commands and state polling, and cleanup evidence for services created by the runner. RED evidence covered the missing runner, elevation boundary, and documentation wiring. GREEN/final verification passed `scripts/test-scm-smoke.ps1`, `rtk cargo fmt --all`, `rtk git diff --check`, and `scripts/verify-rust.ps1`. Elevated clean-machine execution remains an unperformed manual release gate.
 
@@ -191,6 +193,8 @@ Continued Phase 05 with dirty replay outcome publication in `crates/index-store`
 Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. Added `LiveReplayVolume`, `run_live_replay_tick`, `run_live_replay_loop`, bounded loop limits/reporting, service-state freshness updates, dirty-state publication on journal mismatch, replayed generation publication on applied journal batches, and `fetch_replay_batch_from_usn_journal` over the safe `winfs-usn` bounded journal-read API. RED evidence: focused `ffinder-daemon` failed on missing live replay APIs; focused adapter test failed on missing `fetch_replay_batch_from_usn_journal`. GREEN/final verification: focused `ffinder-daemon` passed 5 tests covering dirty status, applied replay, bounded high-change loop, zero-limit rejection, and safe USN read adapter; `rtk git diff --check` exited 0; full `scripts/verify-rust.ps1` exited 0.
 
 ## Next Action
+
+The approved unified application shell spec at `docs/superpowers/specs/2026-07-22-unified-app-shell-design.md` awaits user review on branch `unified-app-shell`. After review approval, write the detailed implementation plan under `docs/superpowers/plans/` (milestones: unified binary dispatch in new `crates/ffinder-app`, IPC v2 Shutdown + interruptible accept, autonomous thread-hosted watcher runtime, tray role, HUD hide-on-close and reconnect states, admin lifecycle/startup commands, docs, packaging + VM smoke), then implement test-first per milestone with `scripts/verify-rust.ps1` gating each slice. The prior SCM-smoke thread remains: nonblocking watcher implementation (now folded into this design), live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities stay explicitly gated.
 
 The merged and hardened SCM smoke runner’s dry-run evidence is verified. The approved fix was implemented and merged as `a8f4a57`: native PowerShell argument passing replaced lossy `Start-Process -ArgumentList`, command output is bounded, Windows PowerShell evidence uses `JavaScriptSerializer`, and portable ZIPs bundle the six required MSVC runtime DLLs. Fresh focused tests, release packaging, full Rust verification, and the exact documented `-Execute` command passed in the preserved Windows 11 VM. A malformed-service-name execute run also produced failed JSON/Markdown evidence without hanging. The VM is preserved and powered off; the nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 

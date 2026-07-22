@@ -44,6 +44,12 @@ fn default_folder_root_config_path_uses_project_owned_file_name() {
 }
 
 #[test]
+fn default_pipe_name_matches_gui_and_cli_default() {
+    let config = ServiceHostConfig::from_args(["ffinder-service-host"]).expect("default config");
+    assert_eq!(config.pipe_name(), "ffinder-service");
+}
+
+#[test]
 fn service_host_config_accepts_windows_service_mode() {
     let config = ServiceHostConfig::from_args([
         "ffinder-service-host",

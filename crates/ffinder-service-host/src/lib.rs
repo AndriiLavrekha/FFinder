@@ -27,7 +27,7 @@ use ffinder_ipc::{
     PipeTransportError, ServiceCore, ServiceLimits, ServiceState,
 };
 
-pub const DEFAULT_PIPE_NAME: &str = "ffinder-prod";
+pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
 pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
 

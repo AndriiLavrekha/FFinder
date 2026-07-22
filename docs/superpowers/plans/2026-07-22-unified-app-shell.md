@@ -21,6 +21,8 @@ Full-workspace gate per task group: `rtk powershell -NoProfile -ExecutionPolicy 
 
 ## Milestone 1 — Unified binary dispatch
 
+> **Status: COMPLETE** (2026-07-22). Commits: `5981373` (1.1 role parser), `fdfbe06` (1.2 unified binary), `71edbd3` (1.3 pipe default), `fe820b1` (1.4 packaging/smoke scripts), `ef6960f` (review fix: `service` subcommand in SCM install binPath + scm_adapter test). Spec + quality reviews passed per task; full `verify-rust.ps1`, both script tests, and a real dry-run smoke passed.
+
 ### Task 1.1: Role parser in new `crates/ffinder-app`
 
 **Files:**
@@ -1060,6 +1062,10 @@ Run → FAIL.
 ---
 
 ## Milestone 8 — Packaging build + VM smoke
+
+### Task 8.0: Smoke-runner quoting hardening (added from Task 1.4 review)
+
+Pre-existing defect deferred from the Task 1.4 code review: `scripts/invoke-scm-smoke.ps1` passes the pre-quoted `binPath=` composite value through PowerShell native argument splatting (`& $FilePath @Arguments`), which re-quotes and corrupts the command line when the staged executable/config path contains a space (empirically verified). The Rust production install path (`CreateServiceW`) is NOT affected. Before the Milestone 8 VM smoke: either (a) build the `sc.exe create` invocation via `ProcessStartInfo` with a single raw argument string, or (b) add a space-containing path to the `test-scm-smoke.ps1` fixture matrix and fix until green. Also add the staging-dir `Assert-FileNotExists` defense in `test-release-packaging.ps1` flagged in the same review.
 
 ### Task 8.1: Release build + evidence
 

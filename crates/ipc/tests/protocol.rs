@@ -84,6 +84,21 @@ fn negotiation_accepts_overlapping_version_range_and_rejects_mismatch() {
 }
 
 #[test]
+fn negotiation_serves_full_supported_range() {
+    let old_client =
+        ProtocolNegotiation::negotiate(MINIMUM_PROTOCOL_VERSION, MINIMUM_PROTOCOL_VERSION)
+            .expect("v1-only client overlaps supported range");
+
+    assert_eq!(old_client.version(), MINIMUM_PROTOCOL_VERSION);
+
+    let range_client =
+        ProtocolNegotiation::negotiate(MINIMUM_PROTOCOL_VERSION, CURRENT_PROTOCOL_VERSION)
+            .expect("client spanning the full supported range overlaps");
+
+    assert_eq!(range_client.version(), CURRENT_PROTOCOL_VERSION);
+}
+
+#[test]
 fn response_errors_roundtrip_with_stable_code_and_message() {
     let response = IpcEnvelope::response(
         RequestId::new(7),

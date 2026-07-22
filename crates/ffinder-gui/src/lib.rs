@@ -154,6 +154,23 @@ enum GuiPanel {
     Diagnostics,
 }
 
+/// HUD view of the service connection, driving the status banner, action
+/// enablement, and the auto-retry schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// Status has never been fetched in this session.
+    Connecting,
+    Connected,
+    Disconnected,
+    /// Connected, but the service reports an index rebuild is required.
+    Rebuilding,
+    /// The service accepted a shutdown and is stopping.
+    ShuttingDown,
+}
+
+const RETRY_BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_secs(1);
+const RETRY_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct FFinderGuiState {
     search_text: String,
     status: Option<GuiStatus>,
@@ -174,6 +191,8 @@ pub struct FFinderGuiState {
     profile_issue: Option<GuiProfileIssue>,
     saved_filters: Vec<GuiSavedFilter>,
     bookmarks: Vec<GuiBookmark>,
+    connection_state: ConnectionState,
+    retry_backoff: std::time::Duration,
 }
 
 impl Default for FFinderGuiState {
@@ -205,7 +224,72 @@ impl FFinderGuiState {
             profile_issue: None,
             saved_filters: Vec::new(),
             bookmarks: Vec::new(),
+            connection_state: ConnectionState::Connecting,
+            retry_backoff: RETRY_BACKOFF_INITIAL,
         }
+    }
+
+    #[must_use]
+    pub const fn connection_state(&self) -> ConnectionState {
+        self.connection_state
+    }
+
+    /// Whether the elapsed time since the last connection attempt satisfies
+    /// the current retry backoff.
+    #[must_use]
+    pub fn retry_due(&self, elapsed_since_last_attempt: std::time::Duration) -> bool {
+        elapsed_since_last_attempt >= self.retry_backoff
+    }
+
+    /// Whether service-backed actions (search, rebuild, folder mutations)
+    /// should be enabled.
+    #[must_use]
+    pub const fn actions_enabled(&self) -> bool {
+        matches!(
+            self.connection_state,
+            ConnectionState::Connected | ConnectionState::Rebuilding
+        )
+    }
+
+    /// Banner text describing a non-nominal connection state.
+    #[must_use]
+    pub fn connection_banner(&self) -> Option<String> {
+        match self.connection_state {
+            ConnectionState::Connected => None,
+            ConnectionState::Connecting => Some("Connecting to the FFinder service...".to_owned()),
+            ConnectionState::Disconnected => Some(
+                "Service unavailable - retrying automatically; results may be stale".to_owned(),
+            ),
+            ConnectionState::Rebuilding => {
+                Some("Service is rebuilding the index; results may be incomplete".to_owned())
+            }
+            ConnectionState::ShuttingDown => Some("Service is shutting down".to_owned()),
+        }
+    }
+
+    /// Marks the connection as shutting down (set when a shutdown request
+    /// is accepted, until the next successful status refresh).
+    pub fn mark_shutting_down(&mut self) {
+        self.connection_state = ConnectionState::ShuttingDown;
+    }
+
+    fn record_connection_failure(&mut self) {
+        // The first failure waits the initial backoff; consecutive failures
+        // double it up to the cap.
+        self.retry_backoff = if self.connection_state == ConnectionState::Disconnected {
+            (self.retry_backoff * 2).min(RETRY_BACKOFF_CAP)
+        } else {
+            RETRY_BACKOFF_INITIAL
+        };
+        self.connection_state = ConnectionState::Disconnected;
+    }
+
+    fn record_connection_success(&mut self, health: ServiceHealth) {
+        self.retry_backoff = RETRY_BACKOFF_INITIAL;
+        self.connection_state = match health {
+            ServiceHealth::RebuildRequired => ConnectionState::Rebuilding,
+            ServiceHealth::Starting | ServiceHealth::Ready => ConnectionState::Connected,
+        };
     }
 
     pub fn refresh_status<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
@@ -213,11 +297,15 @@ impl FFinderGuiState {
         if let Err(issue) = negotiate(client).map_err(service_issue_from_error_response) {
             self.service_issue = Some(issue);
             self.status = None;
+            self.record_connection_failure();
             return;
         }
 
         match client.send(IpcRequest::Status) {
-            Ok(IpcResponse::Status(status)) => self.apply_status(status),
+            Ok(IpcResponse::Status(status)) => {
+                self.record_connection_success(status.health);
+                self.apply_status(status);
+            }
             Ok(IpcResponse::Error { code, message }) => {
                 self.service_issue = Some(service_issue_from_ipc_error(code, message));
             }
@@ -229,6 +317,7 @@ impl FFinderGuiState {
             Err(error) => {
                 self.service_issue = Some(service_issue_from_service_error(error));
                 self.status = None;
+                self.record_connection_failure();
             }
         }
     }
@@ -787,6 +876,7 @@ pub struct FFinderGuiApp {
     profile_filter_name: String,
     profile_bookmark_name: String,
     profile_bookmark_path: String,
+    last_refresh_attempt: Option<std::time::Instant>,
 }
 
 impl FFinderGuiApp {
@@ -798,16 +888,43 @@ impl FFinderGuiApp {
             profile_filter_name: String::new(),
             profile_bookmark_name: String::new(),
             profile_bookmark_path: String::new(),
+            last_refresh_attempt: None,
         }
     }
 
     pub fn refresh_status(&mut self) {
+        self.last_refresh_attempt = Some(std::time::Instant::now());
         self.state.refresh_status(self.client.as_mut());
+    }
+
+    /// Auto-retry: while the service is unavailable (or never contacted),
+    /// refresh on the state's backoff schedule instead of waiting for a
+    /// manual click.
+    fn drive_auto_retry(&mut self) {
+        let due = match self.last_refresh_attempt {
+            None => true,
+            Some(last) => !self.state.actions_enabled() && self.state.retry_due(last.elapsed()),
+        };
+        if due {
+            self.last_refresh_attempt = Some(std::time::Instant::now());
+            self.state.refresh_status(self.client.as_mut());
+            if self.state.actions_enabled() {
+                self.state.refresh_folder_roots(self.client.as_mut());
+            }
+        }
+    }
+
+    fn render_connection_banner(&self, ui: &mut egui::Ui) {
+        if let Some(banner) = self.state.connection_banner() {
+            ui.colored_label(egui::Color32::from_rgb(0xC0, 0x60, 0x20), banner);
+            ui.add_space(4.0);
+        }
     }
 }
 
 impl eframe::App for FFinderGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drive_auto_retry();
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("FFinder");
@@ -839,6 +956,7 @@ impl eframe::App for FFinderGuiApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            self.render_connection_banner(ui);
             self.render_metadata_warning(ui);
             match self.state.panel {
                 GuiPanel::Search => self.render_search(ui),
@@ -846,6 +964,12 @@ impl eframe::App for FFinderGuiApp {
                 GuiPanel::Diagnostics => self.render_diagnostics(ui),
             }
         });
+
+        if !self.state.actions_enabled() {
+            // Keep frames coming while disconnected so the auto-retry
+            // schedule fires without user interaction.
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
     }
 }
 

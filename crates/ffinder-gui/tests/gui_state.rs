@@ -403,3 +403,91 @@ fn saves_current_search_filter_and_bookmark_to_explicit_profile_file() {
     assert_eq!(decoded.bookmarks()[0].path(), "D:/depot/FFinder");
     let _ = std::fs::remove_file(profile_path);
 }
+
+#[test]
+fn transport_failure_enters_disconnected_and_schedules_retry() {
+    let mut state = FFinderGuiState::new();
+    let mut failing = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    state.refresh_status(&mut failing);
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Disconnected
+    );
+    // First failure: retry due after the initial one-second backoff.
+    assert!(!state.retry_due(std::time::Duration::from_millis(200)));
+    assert!(state.retry_due(std::time::Duration::from_secs(3)));
+
+    // Repeated failures double the backoff.
+    let mut failing = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    state.refresh_status(&mut failing);
+    assert!(!state.retry_due(std::time::Duration::from_secs(1)));
+    assert!(state.retry_due(std::time::Duration::from_secs(2)));
+}
+
+#[test]
+fn successful_status_returns_to_connected_and_resets_backoff() {
+    let mut state = FFinderGuiState::new();
+    let mut failing = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    state.refresh_status(&mut failing);
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Disconnected
+    );
+
+    let mut healthy = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(7)),
+            volumes: vec![],
+            volume_statuses: vec![],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    state.refresh_status(&mut healthy);
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Connected
+    );
+    assert!(state.retry_due(std::time::Duration::from_secs(1)));
+    assert!(state.connection_banner().is_none());
+}
+
+#[test]
+fn rebuild_required_health_maps_to_rebuilding_banner() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: None,
+            volumes: vec![],
+            volume_statuses: vec![],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    state.refresh_status(&mut client);
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Rebuilding
+    );
+    assert!(state.connection_banner().is_some());
+    assert!(state.actions_enabled());
+}
+
+#[test]
+fn actions_are_disabled_while_disconnected() {
+    let mut state = FFinderGuiState::new();
+    let mut failing = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    state.refresh_status(&mut failing);
+    assert!(!state.actions_enabled());
+    assert!(state.connection_banner().is_some());
+}

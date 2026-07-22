@@ -61,7 +61,7 @@ if (-not $SkipBuild) {
     $env:RUSTC = (& rustup which rustc).Trim()
     $env:RUSTDOC = (& rustup which rustdoc).Trim()
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target/stable-msvc"
-    & rustup run stable cargo build --release -p ffinder-cli -p ffinder-gui -p ffinder-service-host
+    & rustup run stable cargo build --release -p ffinder-app
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
@@ -89,8 +89,6 @@ New-Item -ItemType Directory -Path (Join-Path $packageRoot "bin") -Force | Out-N
 New-Item -ItemType Directory -Path (Join-Path $packageRoot "docs") -Force | Out-Null
 
 Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder.exe") -Destination (Join-Path $packageRoot "bin/ffinder.exe")
-Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-gui.exe") -Destination (Join-Path $packageRoot "bin/ffinder-gui.exe")
-Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder-service-host.exe") -Destination (Join-Path $packageRoot "bin/ffinder-service-host.exe")
 
 $msvcRuntimeFiles = @(
     "vcruntime140.dll",
@@ -135,7 +133,7 @@ $metadata = @(
     "package=portable-zip",
     "signing=unsigned",
     "msi=not-built",
-    "service-host=included",
+    "unified-binary=ffinder.exe",
     "service-installer=not-included",
     "msvc-runtime=bundled-in-bin",
     "telemetry=none"

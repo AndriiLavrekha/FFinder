@@ -341,7 +341,7 @@ try {
             throw "SCM preflight did not confirm service-not-found (1060)."
         }
 
-        $serviceCommandLine = '"{0}" --windows-service --folder-root-config "{1}"' -f $serviceHostPath, $folderRootConfigPath
+        $serviceCommandLine = '"{0}" service --windows-service --folder-root-config "{1}"' -f $serviceHostPath, $folderRootConfigPath
         $steps[0] = Invoke-RecordedCommand -Name "create" -FilePath $scExecutablePath -Arguments @("create", $ServiceName, "binPath=", $serviceCommandLine, "start=", "demand")
         if (-not $steps[0].succeeded) {
             throw "SCM service creation failed."

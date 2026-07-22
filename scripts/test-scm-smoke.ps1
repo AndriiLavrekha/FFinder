@@ -53,6 +53,7 @@ Assert-True ($runnerContents -match 'JavaScriptSerializer') "Evidence serializat
 Assert-True ($runnerContents -match 'Read-BoundedCommandOutput') "SCM command output must be bounded before evidence serialization."
 Assert-True ($runnerContents -match '& \$FilePath @Arguments') "SCM commands must use native PowerShell argument passing."
 Assert-True ($runnerContents -notmatch 'Start-Process -FilePath \$FilePath -ArgumentList \$Arguments') "SCM commands must not use lossy Start-Process argument-array joining."
+Assert-True ($runnerContents -match '"\{0\}" service --windows-service --folder-root-config "\{1\}"') "SCM binPath must invoke the unified ffinder.exe binary via its service subcommand."
 
 $adminGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\22_admin_guide.md") -Raw
 $troubleshootingGuide = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\docs\23_troubleshooting.md") -Raw
@@ -64,7 +65,7 @@ Assert-True ($releaseChecklist -match '-Execute') "Release checklist must distin
 Assert-True ($releaseChecklist -match 'clean Windows machine or VM') "Release checklist must retain the clean-machine gate."
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-scm-smoke-test-" + [Guid]::NewGuid().ToString("N"))
-$hostPath = Join-Path $tempRoot "ffinder-service-host.exe"
+$hostPath = Join-Path $tempRoot "ffinder.exe"
 $configPath = Join-Path $tempRoot "folder-roots.ffroots"
 $evidenceRoot = Join-Path $tempRoot "evidence"
 

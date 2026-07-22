@@ -21,6 +21,12 @@ function Assert-FileExists {
     Assert-True (Test-Path -LiteralPath $Path -PathType Leaf) "Expected file to exist: $Path"
 }
 
+function Assert-FileNotExists {
+    param([string]$Path)
+
+    Assert-True (-not (Test-Path -LiteralPath $Path -PathType Leaf)) "Expected file to NOT exist: $Path"
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $packageScript = Join-Path $PSScriptRoot "package-release.ps1"
 Assert-FileExists $packageScript
@@ -32,9 +38,7 @@ $extractDir = Join-Path $tempRoot "extract"
 
 try {
     New-Item -ItemType Directory -Path $fakeTarget -Force | Out-Null
-    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder.exe") -Value "fake cli binary" -NoNewline
-    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder-gui.exe") -Value "fake gui binary" -NoNewline
-    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder-service-host.exe") -Value "fake service host binary" -NoNewline
+    Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder.exe") -Value "fake unified binary" -NoNewline
 
     & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild -NoMsi
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
@@ -56,7 +60,7 @@ try {
     $metadata = Get-Content -LiteralPath $metadataPath -Raw
     Assert-True ($metadata -match "signing=unsigned") "Release metadata must label unsigned artifacts."
     Assert-True ($metadata -match "msi=not-built") "Release metadata must label MSI as not built when -NoMsi is used."
-    Assert-True ($metadata -match "service-host=included") "Release metadata must label the service host as included."
+    Assert-True ($metadata -match "unified-binary=ffinder\.exe") "Release metadata must label the unified binary."
     Assert-True ($metadata -match "service-installer=not-included") "Release metadata must label service installation as not included."
     Assert-True ($metadata -match "msvc-runtime=bundled-in-bin") "Release metadata must label the bundled MSVC runtime."
 
@@ -64,8 +68,8 @@ try {
     $packageRoot = Join-Path $extractDir "FFinder-$Version-windows-x64"
 
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder.exe")
-    Assert-FileExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
-    Assert-FileExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
+    Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
+    Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
     foreach ($runtimeFile in @(
         "vcruntime140.dll",
         "vcruntime140_1.dll",

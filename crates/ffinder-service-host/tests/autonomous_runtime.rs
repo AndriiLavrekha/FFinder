@@ -137,3 +137,117 @@ fn autonomous_service_indexes_newly_created_files_and_recovers_on_restart() {
     let _ = std::fs::remove_file(&config_path);
     let _ = std::fs::remove_dir_all(&root_dir);
 }
+
+#[cfg(windows)]
+#[test]
+fn watcher_events_trigger_prompt_reconcile_despite_long_schedule() {
+    use ffinder_daemon::{FolderReconciliationTickLimits, FolderWatcherPollLimits};
+    use ffinder_service_host::FolderRuntimeTickLimits;
+
+    let unique = format!(
+        "ffinder-prompt-reconcile-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let pipe = NamedPipeName::new(&unique).expect("pipe name");
+    let root_dir = std::env::temp_dir().join(format!("{unique}-root"));
+    let config_path = std::env::temp_dir().join(format!("{unique}.ffroots"));
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+    std::fs::create_dir_all(&root_dir).expect("root directory exists");
+    std::fs::write(
+        &config_path,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tprompt-root\t{}\nend\n",
+            root_dir.to_string_lossy()
+        ),
+    )
+    .expect("config writes");
+
+    let owner_sid = current_process_user_sid().expect("current process user SID");
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        &unique,
+        "--folder-root-config",
+        config_path.to_str().expect("utf-8 temp path"),
+    ])
+    .expect("config parses");
+
+    // Production-like schedule: the periodic reconciliation is effectively
+    // never due during this test, so only event-driven prompt reconciliation
+    // can make a newly created file searchable.
+    let limits = ffinder_service_host::AutonomousLimits::new(
+        Duration::from_millis(100),
+        FolderRuntimeTickLimits::new(
+            FolderWatcherPollLimits::new(8),
+            FolderReconciliationTickLimits::new(8),
+        ),
+        10_000,
+    );
+
+    let stop = StopSignal::new().expect("stop signal");
+    let server_stop = stop.clone();
+    let policy = ShutdownPolicy::RequireOwnerSid(owner_sid);
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(config, policy, &server_stop, limits)
+            .expect("autonomous service runs")
+    });
+
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Status,
+    )
+    .expect("status response while running");
+    assert!(matches!(status, IpcResponse::Status(_)));
+
+    // Let the scheduler's first due tick (tick 0) pass before creating the
+    // file, so neither the startup forced reconcile nor the first scheduled
+    // reconcile can index it: only event-driven prompt reconciliation can.
+    std::thread::sleep(Duration::from_millis(600));
+    std::fs::write(root_dir.join("prompt-target.txt"), b"now").expect("file writes");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut found = false;
+    while Instant::now() < deadline {
+        let response = NamedPipeTransport::send_request(
+            &pipe,
+            ClientIdentity::local_user("S-1-5-21-test"),
+            IpcRequest::Search(SearchRequest {
+                query: "prompt-target".to_owned(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 10,
+                },
+                cancellation_id: None,
+            }),
+        );
+        if let Ok(IpcResponse::Search { rows, .. }) = response
+            && !rows.is_empty()
+        {
+            found = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        found,
+        "a file created while running must become searchable promptly via event-driven reconcile"
+    );
+
+    let shutdown = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    )
+    .expect("shutdown response");
+    assert_eq!(shutdown, IpcResponse::ShutdownAccepted);
+    server.join().expect("server thread joins");
+
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_dir_all(&root_dir);
+}

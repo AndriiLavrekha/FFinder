@@ -1104,12 +1104,34 @@ pub fn run_service_host_autonomous(
     );
     let mut tick_index = 0_u64;
     let mut tick = |service: &ServiceCore| {
+        // Event-driven freshness: roots that a watcher just marked stale are
+        // force-reconciled on this tick instead of waiting for the periodic
+        // schedule (which remains the missed-event safety net).
+        let mut prompt_roots: Vec<String> = Vec::new();
         for watcher in &mut watchers {
-            let _ = dispatch_folder_watcher_poll_once(
+            if let Ok(report) = dispatch_folder_watcher_poll_once(
                 watcher,
                 service,
                 ClientIdentity::service(),
                 limits.tick_limits().watcher(),
+            ) {
+                for response in report.responses() {
+                    if let IpcResponse::FolderRootChanged { root } = response
+                        && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
+                        && !prompt_roots.contains(&root.id)
+                    {
+                        prompt_roots.push(root.id.clone());
+                    }
+                }
+            }
+        }
+        for root_id in prompt_roots {
+            let _ = service.handle_request(
+                ClientIdentity::service(),
+                IpcRequest::FolderRootReconcile {
+                    id: root_id,
+                    force: true,
+                },
             );
         }
         let _ = scheduler.dispatch_due_reconciliations(

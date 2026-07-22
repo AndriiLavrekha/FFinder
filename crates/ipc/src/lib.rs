@@ -25,7 +25,8 @@ use ffinder_query_engine::{
     SearchResultSource, evaluate_query, parse_query,
 };
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 1;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 2;
+pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
 
@@ -138,7 +139,7 @@ impl IpcEnvelope {
         }
         let mut cursor = ByteCursor::new(bytes);
         let version = cursor.read_u8()?;
-        if version != CURRENT_PROTOCOL_VERSION {
+        if !(MINIMUM_PROTOCOL_VERSION..=CURRENT_PROTOCOL_VERSION).contains(&version) {
             return Err(IpcError::new(
                 IpcErrorCode::UnsupportedVersion,
                 "unsupported IPC protocol version",
@@ -199,6 +200,7 @@ pub enum IpcRequest {
         id: String,
         force: bool,
     },
+    Shutdown,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -263,6 +265,7 @@ pub enum IpcResponse {
         code: IpcErrorCode,
         message: String,
     },
+    ShutdownAccepted,
 }
 
 impl IpcResponse {
@@ -438,11 +441,11 @@ pub struct ProtocolNegotiation {
 
 impl ProtocolNegotiation {
     pub fn negotiate(client_min_version: u8, client_max_version: u8) -> Result<Self, IpcError> {
-        if client_min_version <= CURRENT_PROTOCOL_VERSION
-            && CURRENT_PROTOCOL_VERSION <= client_max_version
-        {
+        let overlap_min = client_min_version.max(MINIMUM_PROTOCOL_VERSION);
+        let overlap_max = client_max_version.min(CURRENT_PROTOCOL_VERSION);
+        if overlap_min <= overlap_max {
             Ok(Self {
-                version: CURRENT_PROTOCOL_VERSION,
+                version: overlap_max,
             })
         } else {
             Err(IpcError::new(
@@ -636,6 +639,7 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
+            IpcRequest::Shutdown => IpcResponse::ShutdownAccepted,
         }
     }
 
@@ -1141,6 +1145,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_string(output, id);
             output.push(u8::from(*force));
         }
+        IpcPayload::Request(IpcRequest::Shutdown) => output.push(12),
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -1216,6 +1221,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_u64(output, generation.get());
             write_u64(output, *indexed_entries as u64);
         }
+        IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
     }
 }
 
@@ -1262,6 +1268,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             id: cursor.read_string()?,
             force: decode_bool(cursor.read_u8()?)?,
         })),
+        12 => Ok(IpcPayload::Request(IpcRequest::Shutdown)),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -1320,6 +1327,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             generation: SnapshotGeneration::new(cursor.read_u64()?),
             indexed_entries: cursor.read_usize()?,
         })),
+        112 => Ok(IpcPayload::Response(IpcResponse::ShutdownAccepted)),
         _ => Err(malformed("unknown IPC payload tag")),
     }
 }

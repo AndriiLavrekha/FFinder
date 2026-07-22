@@ -2,8 +2,8 @@ use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, ClientIdentity, FolderRootFreshness, FolderRootStatus,
     FolderRootWatchEventKind, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest, IpcResponse,
-    MAX_REQUEST_BYTES, ProtocolNegotiation, RebuildRequest, RequestId, ServiceHealth,
-    StatusResponse, VolumeFreshness, VolumeStatus,
+    MAX_REQUEST_BYTES, MINIMUM_PROTOCOL_VERSION, ProtocolNegotiation, RebuildRequest, RequestId,
+    ServiceHealth, StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 
@@ -350,6 +350,36 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
     let decoded_reconciled =
         IpcEnvelope::decode(&reconciled.encode()).expect("reconciled response decodes");
     assert_eq!(decoded_reconciled.payload(), reconciled.payload());
+}
+
+#[test]
+fn shutdown_request_and_responses_round_trip_under_protocol_v2() {
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 2);
+    assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
+
+    let request = IpcEnvelope::request(
+        RequestId::new(20),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    );
+    let decoded_request = IpcEnvelope::decode(&request.encode()).expect("shutdown request decodes");
+    assert_eq!(decoded_request.payload(), request.payload());
+
+    let accepted = IpcEnvelope::response(RequestId::new(20), IpcResponse::ShutdownAccepted);
+    let decoded_accepted =
+        IpcEnvelope::decode(&accepted.encode()).expect("shutdown accepted response decodes");
+    assert_eq!(decoded_accepted.payload(), accepted.payload());
+
+    let denied = IpcEnvelope::response(
+        RequestId::new(20),
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires elevated privileges".to_owned(),
+        },
+    );
+    let decoded_denied =
+        IpcEnvelope::decode(&denied.encode()).expect("shutdown denied response decodes");
+    assert_eq!(decoded_denied.payload(), denied.payload());
 }
 
 #[test]

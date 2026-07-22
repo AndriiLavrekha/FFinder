@@ -2849,7 +2849,15 @@ impl TokenHandle {
     /// Every failure path — building the well-known Administrators SID or
     /// the membership check itself — fails closed to `false` instead of
     /// erroring the request: a failed check can only deny authorization,
-    /// never grant it.
+    /// never grant it. That silent fail-closed behavior is deliberate; a
+    /// membership-check failure must degrade to denial, not abort the
+    /// request.
+    ///
+    /// The handle must be an impersonation token: `CheckTokenMembership`
+    /// fails on a primary token opened with `TOKEN_QUERY` alone, which this
+    /// method then reports as `false` even for a genuinely elevated process.
+    /// Duplicate a primary token to an identification-level impersonation
+    /// token first (see `current_process_is_admin`).
     fn is_administrators_member(&self) -> bool {
         let Ok(admin_sid) = AdministratorsGroupSid::allocate() else {
             return false;
@@ -2962,6 +2970,65 @@ pub fn current_process_user_sid() -> Result<String, PipeTransportError> {
     ))
 }
 
+/// Returns whether the current process token holds effective (enabled)
+/// BUILTIN\Administrators membership.
+///
+/// The process (primary) token is duplicated to an identification-level
+/// impersonation token first because `CheckTokenMembership` requires an
+/// impersonation token. A UAC-filtered administrator token carries the
+/// Administrators group as deny-only, so it reports `false` by design —
+/// matching the transport's capture of a connecting client's membership.
+#[cfg(windows)]
+pub fn current_process_is_admin() -> Result<bool, PipeTransportError> {
+    let mut token = null_mut();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that never needs
+    // closing; OpenProcessToken with TOKEN_QUERY | TOKEN_DUPLICATE yields a
+    // real token handle whose ownership passes to the RAII TokenHandle.
+    let opened = unsafe {
+        pipe_sys::OpenProcessToken(
+            pipe_sys::GetCurrentProcess(),
+            pipe_sys::TOKEN_QUERY | pipe_sys::TOKEN_DUPLICATE,
+            &mut token,
+        )
+    } != 0;
+    if !opened {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IdentityCaptureFailed,
+            format!("OpenProcessToken failed with Win32 error {}", unsafe {
+                pipe_sys::GetLastError()
+            }),
+        ));
+    }
+    let token = TokenHandle { raw: token };
+    let mut duplicate = null_mut();
+    // SAFETY: DuplicateToken produces an identification-level impersonation
+    // token from the queried primary token; ownership of the new handle
+    // passes to the RAII TokenHandle below.
+    let duplicated = unsafe {
+        pipe_sys::DuplicateToken(token.raw, pipe_sys::SECURITY_IDENTIFICATION, &mut duplicate)
+    } != 0;
+    if !duplicated {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IdentityCaptureFailed,
+            format!("DuplicateToken failed with Win32 error {}", unsafe {
+                pipe_sys::GetLastError()
+            }),
+        ));
+    }
+    let duplicate = TokenHandle { raw: duplicate };
+    Ok(duplicate.is_administrators_member())
+}
+
+/// Returns whether the current process holds administrator rights; the
+/// token-based membership check is only implemented on Windows.
+#[cfg(not(windows))]
+pub fn current_process_is_admin() -> Result<bool, PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "current_process_is_admin is only implemented on Windows",
+    ))
+}
+
 #[cfg(windows)]
 impl Drop for TokenHandle {
     fn drop(&mut self) {
@@ -3026,6 +3093,9 @@ mod pipe_sys {
     pub const WAIT_OBJECT_0: u32 = 0;
     pub const INFINITE: u32 = 0xFFFF_FFFF;
     pub const TOKEN_QUERY: u32 = 0x0008;
+    pub const TOKEN_DUPLICATE: u32 = 0x0002;
+    /// SECURITY_IMPERSONATION_LEVEL value SecurityIdentification.
+    pub const SECURITY_IDENTIFICATION: u32 = 1;
     pub const TOKEN_USER_CLASS: u32 = 1;
     pub const SDDL_REVISION_1: u32 = 1;
     /// SECURITY_NT_AUTHORITY identifier authority ({0,0,0,0,0,5}).
@@ -3149,6 +3219,11 @@ mod pipe_sys {
             ProcessHandle: Handle,
             DesiredAccess: u32,
             TokenHandle: *mut Handle,
+        ) -> i32;
+        pub fn DuplicateToken(
+            ExistingTokenHandle: Handle,
+            ImpersonationLevel: u32,
+            DuplicateTokenHandle: *mut Handle,
         ) -> i32;
         pub fn AllocateAndInitializeSid(
             pIdentifierAuthority: *mut SidIdentifierAuthority,

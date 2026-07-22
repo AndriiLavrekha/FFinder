@@ -350,6 +350,13 @@ fn accepted_shutdown_request_stops_the_serve_loop() {
 #[cfg(windows)]
 #[test]
 fn admin_policy_denies_shutdown_from_non_elevated_client() {
+    // The outcome under RequireAdministrators depends on whether this test
+    // process itself is elevated (elevated dev shells and CI runners with
+    // UAC disabled impersonate with Administrators ENABLED), so pin the
+    // branch matching the environment: denial + continued serving when
+    // non-elevated, acceptance + loop exit when elevated.
+    let elevated =
+        ffinder_ipc::current_process_is_admin().expect("current process admin state resolves");
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(29));
     service.set_shutdown_policy(ShutdownPolicy::RequireAdministrators);
@@ -358,18 +365,28 @@ fn admin_policy_denies_shutdown_from_non_elevated_client() {
     let server_pipe = pipe.clone();
     let server = std::thread::spawn(move || {
         NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
-            .expect("server keeps serving after denied shutdown")
+            .expect("server exits cleanly")
     });
 
-    // The test client is a non-elevated process, so the transport-captured
-    // impersonation token must not report BUILTIN\Administrators membership
-    // and the RequireAdministrators policy must deny the shutdown.
     let response = NamedPipeTransport::send_request(
         &pipe,
         ClientIdentity::local_user("S-1-5-21-spoofed"),
         IpcRequest::Shutdown,
     )
     .expect("client receives shutdown response");
+
+    if elevated {
+        // Elevated environment: the transport-captured impersonation token
+        // reports BUILTIN\Administrators membership, the shutdown is
+        // accepted, and the accepted shutdown ends the serve loop.
+        assert_eq!(response, IpcResponse::ShutdownAccepted);
+        assert_eq!(server.join().expect("server thread joins"), 1);
+        return;
+    }
+
+    // Non-elevated client: the transport-captured impersonation token must
+    // not report BUILTIN\Administrators membership and the
+    // RequireAdministrators policy must deny the shutdown.
     assert_eq!(
         response,
         IpcResponse::Error {
@@ -464,6 +481,29 @@ fn current_process_user_sid_returns_canonical_sid() {
         ffinder_ipc::current_process_user_sid().expect("current process user SID is captured");
     assert!(!sid.is_empty());
     assert!(sid.starts_with("S-1-"));
+
+    // The helper must produce exactly the canonical string the transport
+    // captures from an impersonated client, because RequireOwnerSid compares
+    // the two with exact string equality: round-trip a Status request and
+    // pin the equality.
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(30));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&server_pipe, &service)
+            .expect("server handles status request")
+    });
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("client receives status response");
+    server.join().expect("server thread joins");
+    match status {
+        IpcResponse::Status(status) => assert_eq!(status.client_sid, sid),
+        other => panic!("expected status response, got {other:?}"),
+    }
 }
 
 #[cfg(windows)]

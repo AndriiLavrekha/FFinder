@@ -15,6 +15,8 @@ use std::sync::Arc;
 use std::thread;
 #[cfg(windows)]
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_folder_index::{
@@ -1950,9 +1952,27 @@ impl NamedPipeDevServer {
         service: &ServiceCore,
         stop: &StopSignal,
     ) -> Result<usize, PipeTransportError> {
-        serve_until_stopped_platform(pipe_name, service, stop)
+        serve_until_stopped_platform(pipe_name, service, stop, None)
+    }
+
+    /// Like [`Self::serve_until_stopped`], but invokes `tick` at least every
+    /// `tick_interval` even while no client is connecting, so the caller can
+    /// run periodic background work (watcher draining, reconciliation) on
+    /// the serving thread. If a tick leaves the service core
+    /// shutdown-requested, the loop exits cleanly.
+    pub fn serve_until_stopped_with_tick(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        stop: &StopSignal,
+        tick_interval: Duration,
+        tick: &mut dyn FnMut(&ServiceCore),
+    ) -> Result<usize, PipeTransportError> {
+        serve_until_stopped_platform(pipe_name, service, stop, Some((tick_interval, tick)))
     }
 }
+
+/// Periodic tick callback with its interval for interruptible serving.
+type ServeTick<'a> = (Duration, &'a mut dyn FnMut(&ServiceCore));
 
 /// Cloneable signal used to unblock a pending named-pipe accept so a
 /// stopping service can exit its serve loop promptly.
@@ -2069,6 +2089,7 @@ fn serve_until_stopped_platform(
     _pipe_name: &NamedPipeName,
     _service: &ServiceCore,
     _stop: &StopSignal,
+    _tick: Option<ServeTick<'_>>,
 ) -> Result<usize, PipeTransportError> {
     Err(PipeTransportError::new(
         PipeTransportErrorCode::UnsupportedPlatform,
@@ -2133,9 +2154,29 @@ fn serve_until_stopped_platform(
     pipe_name: &NamedPipeName,
     service: &ServiceCore,
     stop: &StopSignal,
+    tick: Option<ServeTick<'_>>,
 ) -> Result<usize, PipeTransportError> {
     let mut served = 0_usize;
+    let (tick_interval, mut tick) = match tick {
+        Some((interval, tick)) => (Some(interval), Some(tick)),
+        None => (None, None),
+    };
+    let mut last_tick = Instant::now();
+    let mut run_tick_if_due = |last_tick: &mut Instant, service: &ServiceCore| -> bool {
+        if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
+            && last_tick.elapsed() >= interval
+        {
+            tick(service);
+            *last_tick = Instant::now();
+            return service.shutdown_requested();
+        }
+        false
+    };
     loop {
+        // Run periodic work first so a busy accept loop cannot starve ticks.
+        if run_tick_if_due(&mut last_tick, service) {
+            return Ok(served);
+        }
         // A continuously reconnecting client can keep completing the accept
         // synchronously (ERROR_PIPE_CONNECTED), so check the stop signal
         // before committing to a fresh instance.
@@ -2183,38 +2224,54 @@ fn serve_until_stopped_platform(
         }
         if !connected {
             let handles = [stop.raw_handle(), connect_event.raw];
-            let wait = unsafe {
-                pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, pipe_sys::INFINITE)
-            };
-            if wait == pipe_sys::WAIT_OBJECT_0 {
-                // Stop signaled: cancel the pending connect and wait for the
-                // cancellation to complete so the kernel no longer references
-                // the stack-allocated OVERLAPPED before it drops.
-                cancel_pending_overlapped(&pipe, &mut overlapped);
-                return Ok(served);
-            } else if wait == pipe_sys::WAIT_OBJECT_0 + 1 {
-                let mut transferred = 0_u32;
-                let completed = unsafe {
-                    pipe_sys::GetOverlappedResult(
-                        pipe.raw,
-                        (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-                        &mut transferred,
-                        0,
-                    )
-                } != 0;
-                if !completed {
-                    return Err(PipeTransportError::win32("GetOverlappedResult"));
+            loop {
+                let timeout_ms = match tick_interval {
+                    Some(interval) => {
+                        let remaining = interval.saturating_sub(last_tick.elapsed());
+                        (remaining.as_millis() as u32).max(1)
+                    }
+                    None => pipe_sys::INFINITE,
+                };
+                let wait =
+                    unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
+                if wait == pipe_sys::WAIT_OBJECT_0 {
+                    // Stop signaled: cancel the pending connect and wait for
+                    // the cancellation to complete so the kernel no longer
+                    // references the stack-allocated OVERLAPPED before it
+                    // drops.
+                    cancel_pending_overlapped(&pipe, &mut overlapped);
+                    return Ok(served);
+                } else if wait == pipe_sys::WAIT_OBJECT_0 + 1 {
+                    let mut transferred = 0_u32;
+                    let completed = unsafe {
+                        pipe_sys::GetOverlappedResult(
+                            pipe.raw,
+                            (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                            &mut transferred,
+                            0,
+                        )
+                    } != 0;
+                    if !completed {
+                        return Err(PipeTransportError::win32("GetOverlappedResult"));
+                    }
+                    break;
+                } else if wait == pipe_sys::WAIT_TIMEOUT {
+                    // Periodic tick while the accept stays pending.
+                    if run_tick_if_due(&mut last_tick, service) {
+                        cancel_pending_overlapped(&pipe, &mut overlapped);
+                        return Ok(served);
+                    }
+                } else {
+                    // Capture the wait failure before cancellation clobbers
+                    // the thread's last error.
+                    let error = unsafe { pipe_sys::GetLastError() };
+                    cancel_pending_overlapped(&pipe, &mut overlapped);
+                    return Err(PipeTransportError {
+                        code: PipeTransportErrorCode::Win32,
+                        message: "WaitForMultipleObjects".to_owned(),
+                        win32_code: Some(error),
+                    });
                 }
-            } else {
-                // Capture the wait failure before cancellation clobbers the
-                // thread's last error.
-                let error = unsafe { pipe_sys::GetLastError() };
-                cancel_pending_overlapped(&pipe, &mut overlapped);
-                return Err(PipeTransportError {
-                    code: PipeTransportErrorCode::Win32,
-                    message: "WaitForMultipleObjects".to_owned(),
-                    win32_code: Some(error),
-                });
             }
         }
         match serve_connected_request(&pipe, service) {
@@ -3101,6 +3158,7 @@ mod pipe_sys {
     pub const ERROR_IO_PENDING: u32 = 997;
     pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
     pub const WAIT_OBJECT_0: u32 = 0;
+    pub const WAIT_TIMEOUT: u32 = 0x0000_0102;
     pub const INFINITE: u32 = 0xFFFF_FFFF;
     pub const TOKEN_QUERY: u32 = 0x0008;
     pub const TOKEN_DUPLICATE: u32 = 0x0002;

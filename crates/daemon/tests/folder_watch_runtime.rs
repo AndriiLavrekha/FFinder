@@ -234,3 +234,57 @@ fn file_notify_buffer<const N: usize>(records: [(u32, u32, &str); N]) -> Vec<u8>
     }
     output
 }
+
+#[test]
+fn threaded_watcher_poll_returns_immediately_when_no_events() {
+    let runtime = ffinder_daemon::ThreadedFolderWatcherRuntime::start_for_roots(vec![])
+        .expect("empty threaded watcher starts");
+    let started = std::time::Instant::now();
+    let events = runtime.poll_available_events(16);
+    assert!(events.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_millis(100));
+}
+
+#[cfg(windows)]
+#[test]
+fn threaded_watcher_delivers_create_events_from_live_directory() {
+    let root = std::env::temp_dir().join(format!(
+        "ffinder-threaded-watch-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).expect("temp root exists");
+
+    let mut runtime = ffinder_daemon::ThreadedFolderWatcherRuntime::start_for_roots(vec![(
+        "threaded-root".to_owned(),
+        root.clone(),
+    )])
+    .expect("threaded watcher starts");
+
+    std::fs::write(root.join("created.txt"), b"new").expect("file writes");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut seen = Vec::new();
+    while std::time::Instant::now() < deadline {
+        seen.extend(runtime.poll_available_events(16));
+        if seen.iter().any(|event: &FolderWatcherEvent| {
+            event.root_id() == "threaded-root"
+                && event.kind() == FolderRootWatchEventKind::Created
+                && event.path().ends_with("created.txt")
+        }) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(seen.iter().any(|event| {
+        event.root_id() == "threaded-root"
+            && event.kind() == FolderRootWatchEventKind::Created
+            && event.path().ends_with("created.txt")
+    }));
+
+    runtime.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

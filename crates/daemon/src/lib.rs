@@ -9,6 +9,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::null_mut;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use ffinder_core_model::{
     CurrentJournalState, DirtyVolumeReason, DirtyVolumeState, JournalCheckpoint,
@@ -418,10 +423,154 @@ impl FolderWatcherRuntime for WindowsFolderWatcherRuntime {
     }
 }
 
+/// Default per-poll notification buffer for thread-hosted watchers.
+pub const THREADED_WATCHER_BUFFER_BYTES: usize = 64 * 1024;
+const THREADED_WATCHER_OFFLINE_RETRY: Duration = Duration::from_millis(500);
+const THREADED_WATCHER_DEFAULT_DRAIN: usize = 64;
+
+/// Thread-hosted nonblocking watcher runtime.
+///
+/// One dedicated thread per configured root runs the blocking synchronous
+/// `ReadDirectoryChangesW` adapter and forwards parsed events through a
+/// channel, so `poll_once`/`poll_available_events` drain without blocking.
+/// This satisfies the autonomous startup gate's nonblocking-watcher
+/// requirement. An offline root keeps its thread alive: the offline event is
+/// forwarded, then the thread retries reopening the root with a fixed
+/// backoff until it recovers or the runtime stops.
+pub struct ThreadedFolderWatcherRuntime {
+    receiver: mpsc::Receiver<FolderWatcherEvent>,
+    stop: Arc<AtomicBool>,
+    workers: Vec<thread::JoinHandle<()>>,
+}
+
+impl ThreadedFolderWatcherRuntime {
+    /// Opens every root eagerly (failing fast on invalid roots) and starts
+    /// one watcher thread per root.
+    pub fn start_for_roots(
+        roots: Vec<(String, PathBuf)>,
+    ) -> Result<Self, WindowsFolderWatcherError> {
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for (root_id, root_path) in roots {
+            let config = WindowsFolderWatcherConfig::new(
+                root_id,
+                root_path,
+                true,
+                THREADED_WATCHER_BUFFER_BYTES,
+            )?;
+            let watcher = WindowsFolderWatcherRuntime::open(config.clone())?;
+            let sender = sender.clone();
+            let stop = Arc::clone(&stop);
+            workers.push(thread::spawn(move || {
+                run_threaded_watcher_loop(config, watcher, &sender, &stop);
+            }));
+        }
+        Ok(Self {
+            receiver,
+            stop,
+            workers,
+        })
+    }
+
+    /// Drains up to `max_events` already-delivered events without blocking.
+    #[must_use]
+    pub fn poll_available_events(&self, max_events: usize) -> Vec<FolderWatcherEvent> {
+        let mut events = Vec::new();
+        while events.len() < max_events {
+            match self.receiver.try_recv() {
+                Ok(event) => events.push(event),
+                Err(_) => break,
+            }
+        }
+        events
+    }
+
+    /// Signals watcher threads to stop, cancels their in-flight synchronous
+    /// directory reads, and joins them.
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for worker in &self.workers {
+            cancel_thread_synchronous_io(worker);
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for ThreadedFolderWatcherRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl FolderWatcherRuntime for ThreadedFolderWatcherRuntime {
+    fn poll_once(&mut self) -> Vec<FolderWatcherEvent> {
+        self.poll_available_events(THREADED_WATCHER_DEFAULT_DRAIN)
+    }
+}
+
+fn run_threaded_watcher_loop(
+    config: WindowsFolderWatcherConfig,
+    mut watcher: WindowsFolderWatcherRuntime,
+    sender: &mpsc::Sender<FolderWatcherEvent>,
+    stop: &AtomicBool,
+) {
+    while !stop.load(Ordering::SeqCst) {
+        let events = watcher.poll_once();
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut offline = false;
+        for event in events {
+            offline = offline || event.kind() == FolderRootWatchEventKind::Offline;
+            if sender.send(event).is_err() {
+                return;
+            }
+        }
+        if offline {
+            // Root unavailable: retry with backoff, reopening the directory
+            // handle, and exit promptly once stop is requested.
+            loop {
+                thread::sleep(THREADED_WATCHER_OFFLINE_RETRY);
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(reopened) = WindowsFolderWatcherRuntime::open(config.clone()) {
+                    watcher = reopened;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn cancel_thread_synchronous_io(worker: &thread::JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the raw handle belongs to a live JoinHandle owned by the
+    // caller; CancelSynchronousIo only requests cancellation of that
+    // thread's in-flight synchronous I/O, and failure (nothing pending to
+    // cancel) is intentionally ignored.
+    unsafe {
+        let _ = watcher_sys::CancelSynchronousIo(worker.as_raw_handle().cast());
+    }
+}
+
+#[cfg(not(windows))]
+fn cancel_thread_synchronous_io(_worker: &thread::JoinHandle<()>) {}
+
 #[cfg(windows)]
 struct DirectoryHandle {
     raw: *mut c_void,
 }
+
+// SAFETY: the owned directory handle is a process-wide kernel object usable
+// from any thread; the wrapper has a single owner and is moved into the
+// watcher thread, never shared, so Send is sound.
+#[cfg(windows)]
+unsafe impl Send for DirectoryHandle {}
 
 #[cfg(windows)]
 impl DirectoryHandle {
@@ -1195,5 +1344,6 @@ mod watcher_sys {
         ) -> i32;
         pub fn CloseHandle(hObject: *mut c_void) -> i32;
         pub fn GetLastError() -> u32;
+        pub fn CancelSynchronousIo(hThread: *mut c_void) -> i32;
     }
 }

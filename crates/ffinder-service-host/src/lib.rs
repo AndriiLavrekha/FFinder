@@ -13,16 +13,19 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 #[cfg(windows)]
 use std::thread;
+use std::time::Duration;
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
     FolderReconciliationError, FolderReconciliationScheduler, FolderReconciliationTickLimits,
     FolderReconciliationTickReport, FolderWatcherPollError, FolderWatcherPollLimits,
-    FolderWatcherPollReport, FolderWatcherRuntime, dispatch_folder_watcher_poll_once,
+    FolderWatcherPollReport, FolderWatcherRuntime, ThreadedFolderWatcherRuntime,
+    dispatch_folder_watcher_poll_once,
 };
 use ffinder_ipc::{
-    ClientIdentity, IpcError, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
-    PipeTransportError, ServiceCore, ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
+    ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
+    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError, ServiceCore,
+    ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
@@ -858,8 +861,12 @@ pub fn run_service_role(role_args: &[String]) -> i32 {
             return 1;
         }
     };
-    match run_service_host_until_shutdown(config, ShutdownPolicy::RequireOwnerSid(owner_sid), &stop)
-    {
+    match run_service_host_autonomous(
+        config,
+        ShutdownPolicy::RequireOwnerSid(owner_sid),
+        &stop,
+        AutonomousLimits::production(),
+    ) {
         Ok(report) => {
             println!(
                 "ffinder service stopped after serving {} request(s); folder_root_config={}",
@@ -899,6 +906,179 @@ pub fn run_service_host_until_shutdown(
     service.set_shutdown_policy(policy);
     let requests_served = NamedPipeDevServer::serve_until_stopped(&pipe_name, &service, stop)
         .map_err(ServiceHostError::Transport)?;
+
+    Ok(ServiceHostReport {
+        requests_served,
+        folder_root_config_path,
+    })
+}
+
+/// Limits governing the autonomous service runtime's periodic work.
+#[derive(Clone, Copy, Debug)]
+pub struct AutonomousLimits {
+    tick_interval: Duration,
+    tick_limits: FolderRuntimeTickLimits,
+    reconcile_interval_ticks: u64,
+}
+
+impl AutonomousLimits {
+    #[must_use]
+    pub const fn new(
+        tick_interval: Duration,
+        tick_limits: FolderRuntimeTickLimits,
+        reconcile_interval_ticks: u64,
+    ) -> Self {
+        Self {
+            tick_interval,
+            tick_limits,
+            reconcile_interval_ticks,
+        }
+    }
+
+    /// Production defaults: 2 s ticks, bounded per-tick event/root budgets,
+    /// scheduled reconciliation roughly every five minutes per root.
+    #[must_use]
+    pub fn production() -> Self {
+        Self::new(
+            Duration::from_secs(2),
+            FolderRuntimeTickLimits::new(
+                FolderWatcherPollLimits::new(64),
+                FolderReconciliationTickLimits::new(4),
+            ),
+            150,
+        )
+    }
+
+    /// Aggressive settings for integration tests: 100 ms ticks and
+    /// reconciliation due every tick.
+    #[must_use]
+    pub fn for_tests() -> Self {
+        Self::new(
+            Duration::from_millis(100),
+            FolderRuntimeTickLimits::new(
+                FolderWatcherPollLimits::new(8),
+                FolderReconciliationTickLimits::new(8),
+            ),
+            1,
+        )
+    }
+
+    #[must_use]
+    pub const fn tick_interval(&self) -> Duration {
+        self.tick_interval
+    }
+
+    #[must_use]
+    pub const fn tick_limits(&self) -> FolderRuntimeTickLimits {
+        self.tick_limits
+    }
+
+    #[must_use]
+    pub const fn reconcile_interval_ticks(&self) -> u64 {
+        self.reconcile_interval_ticks
+    }
+}
+
+/// Runs the autonomous service runtime: interruptible request serving plus
+/// periodic watcher draining and scheduled reconciliation on the serving
+/// thread, until the stop signal fires or an authorized shutdown is
+/// accepted.
+///
+/// Restart recovery: every configured root is force-reconciled at startup so
+/// changes made while the service was stopped are incorporated. Roots whose
+/// watcher cannot be opened at startup are reported offline and remain
+/// covered by scheduled reconciliation.
+pub fn run_service_host_autonomous(
+    config: ServiceHostConfig,
+    policy: ShutdownPolicy,
+    stop: &StopSignal,
+    limits: AutonomousLimits,
+) -> Result<ServiceHostReport, ServiceHostError> {
+    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+        ServiceLimits::default(),
+        folder_root_config_path.clone(),
+    )
+    .map_err(ServiceHostError::ServiceCore)?;
+    service.set_shutdown_policy(policy);
+
+    // Discover configured roots through the same IPC contract clients use.
+    let roots = match service.handle_request(ClientIdentity::service(), IpcRequest::FolderRoots) {
+        IpcResponse::FolderRoots { roots } => roots,
+        _ => Vec::new(),
+    };
+
+    // Restart recovery: force-reconcile every configured root so changes
+    // made while the service was stopped are incorporated immediately.
+    for root in &roots {
+        let _ = service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootReconcile {
+                id: root.id.clone(),
+                force: true,
+            },
+        );
+    }
+
+    // Watcher hosting: open each root's thread-hosted watcher individually
+    // so one unavailable root cannot disable watching for the others.
+    let mut watchers: Vec<ThreadedFolderWatcherRuntime> = Vec::new();
+    for root in &roots {
+        match ThreadedFolderWatcherRuntime::start_for_roots(vec![(
+            root.id.clone(),
+            PathBuf::from(&root.path),
+        )]) {
+            Ok(watcher) => watchers.push(watcher),
+            Err(_) => {
+                let _ = service.handle_request(
+                    ClientIdentity::service(),
+                    IpcRequest::FolderRootWatchEvent {
+                        id: root.id.clone(),
+                        kind: FolderRootWatchEventKind::Offline,
+                        path: root.path.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let mut scheduler = FolderReconciliationScheduler::new(
+        roots.iter().map(|root| root.id.clone()).collect(),
+        limits.reconcile_interval_ticks().max(1),
+    );
+    let mut tick_index = 0_u64;
+    let mut tick = |service: &ServiceCore| {
+        for watcher in &mut watchers {
+            let _ = dispatch_folder_watcher_poll_once(
+                watcher,
+                service,
+                ClientIdentity::service(),
+                limits.tick_limits().watcher(),
+            );
+        }
+        let _ = scheduler.dispatch_due_reconciliations(
+            service,
+            ClientIdentity::service(),
+            tick_index,
+            limits.tick_limits().reconciliation(),
+        );
+        tick_index = tick_index.wrapping_add(1);
+    };
+
+    let requests_served = NamedPipeDevServer::serve_until_stopped_with_tick(
+        &pipe_name,
+        &service,
+        stop,
+        limits.tick_interval(),
+        &mut tick,
+    )
+    .map_err(ServiceHostError::Transport)?;
+
+    for mut watcher in watchers {
+        watcher.stop();
+    }
 
     Ok(ServiceHostReport {
         requests_served,
@@ -1062,10 +1242,11 @@ unsafe extern "system" fn windows_service_main(_argc: u32, _argv: *mut *mut u16)
         // Installed SCM mode: shutdown over IPC requires BUILTIN\
         // Administrators membership on the client's impersonation token; the
         // SCM control handler stops the loop through the shared stop signal.
-        let _ = finished_tx.send(run_service_host_until_shutdown(
+        let _ = finished_tx.send(run_service_host_autonomous(
             config,
             ShutdownPolicy::RequireAdministrators,
             &worker_stop,
+            AutonomousLimits::production(),
         ));
     });
 

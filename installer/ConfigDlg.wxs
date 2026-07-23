@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Custom configuration dialog: the install-option checkboxes, spliced into
+  WixUI_InstallDir between the install-directory and ready dialogs, plus the
+  exit-dialog "launch tray now" action.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Fragment>
+    <UI Id="WixUI_FFinder">
+      <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+      <!-- Splice ConfigDlg after the install-directory dialog. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="ConfigDlg" Order="3"
+               Condition="WIXUI_INSTALLDIR_VALID = &quot;1&quot;" />
+      <Publish Dialog="ConfigDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
+      <Publish Dialog="ConfigDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ConfigDlg" Order="3"
+               Condition="NOT Installed" />
+
+      <!-- Optional launch of the tray from the exit dialog. -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchTray"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+
+      <Dialog Id="ConfigDlg" Width="370" Height="270" Title="FFinder Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44"
+                 TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Configuration" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="Choose which FFinder features to install." />
+
+        <Control Id="InstallServiceCheckBox" Type="CheckBox" X="20" Y="60" Width="330" Height="17"
+                 Property="INSTALL_SERVICE" CheckBoxValue="1"
+                 Text="Install the FFinder background service" />
+        <Control Id="ServiceAutostartCheckBox" Type="CheckBox" X="34" Y="80" Width="316" Height="17"
+                 Property="SERVICE_AUTOSTART" CheckBoxValue="1"
+                 Text="Start the service automatically at boot" />
+        <Control Id="TrayStartupCheckBox" Type="CheckBox" X="20" Y="104" Width="330" Height="17"
+                 Property="TRAY_STARTUP" CheckBoxValue="1"
+                 Text="Start the FFinder tray at login (this user)" />
+        <Control Id="PathCheckBox" Type="CheckBox" X="20" Y="124" Width="330" Height="17"
+                 Property="ADD_TO_PATH" CheckBoxValue="1"
+                 Text="Add FFinder to the system PATH" />
+        <Control Id="ShortcutCheckBox" Type="CheckBox" X="20" Y="144" Width="330" Height="17"
+                 Property="STARTMENU_SHORTCUT" CheckBoxValue="1"
+                 Text="Create a Start-menu shortcut" />
+
+        <Control Id="ServiceNote" Type="Text" X="20" Y="180" Width="330" Height="30" Transparent="yes" NoPrefix="yes"
+                 Text="The service runs as LocalSystem and monitors folder roots configured under %ProgramData%\FFinder. Installing the service requires administrator rights." />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>

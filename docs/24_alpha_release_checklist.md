@@ -16,6 +16,8 @@ Use this checklist before publishing any public alpha artifact.
 
 ## Artifact Contents
 
+- [ ] `FFinder-<version>-windows-x64.msi` (per-machine installer)
+- [ ] `FFinder-<version>-windows-x64.zip` (portable), containing:
 - [ ] `bin/ffinder.exe` (single unified binary; no other executables)
 - [ ] `README.md`
 - [ ] `LICENSE`
@@ -42,6 +44,20 @@ Use this checklist before publishing any public alpha artifact.
 - [ ] Confirm service-unavailable messaging is actionable when no service is running.
 - [ ] Confirm GUI warning about local system-wide metadata visibility appears.
 - [ ] Confirm docs explain that portable mode does not install a service automatically and how `ffinder admin` configures startup.
+
+## MSI Smoke
+
+Run only on a disposable Windows VM or clean smoke machine (installing the
+service needs administrator rights).
+
+- [ ] Verify the MSI checksum against `SHA256SUMS.txt`.
+- [ ] Interactive install with all boxes ticked; confirm the configuration page shows the service, auto-start, tray-at-login, PATH, and shortcut checkboxes.
+- [ ] After install: `sc.exe qc FFinderService` shows `AUTO_START` and a binPath of `"...\ffinder.exe" service --windows-service`; the service is RUNNING.
+- [ ] The tray HKCU Run value `FFinderTray` exists for the installing user; the Start-menu shortcut launches the tray; a new terminal resolves `ffinder`.
+- [ ] The launch-on-exit checkbox starts the tray.
+- [ ] Silent install on a second clean VM: `msiexec /i FFinder-<version>-windows-x64.msi /qn INSTALL_SERVICE=1 SERVICE_AUTOSTART=0 ADD_TO_PATH=1`; confirm the service is demand-start and PATH is updated.
+- [ ] Uninstall (`msiexec /x ... /qn`): service removed, shortcut gone, PATH entry removed, installing-user Run value gone, `%ProgramData%\FFinder` retained.
+- [ ] Major-upgrade check: install version N, then version N+1; confirm N is removed and N+1 runs.
 
 ## Elevated SCM Smoke
 

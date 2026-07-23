@@ -36,7 +36,8 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - `crates/v1-regression/` - deterministic local V1 regression gate scaffold.
 - `crates/v2-advanced/` - Phase 11 capability/threat-model/opt-in gate foundation.
 - `.github/workflows/` - CI baseline.
-- `scripts/package-release.ps1` - portable ZIP release packaging script.
+- `installer/` - WiX v5 sources for the per-machine MSI installer.
+- `scripts/package-release.ps1` - portable ZIP + MSI release packaging script.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
 
 ## Build From Source

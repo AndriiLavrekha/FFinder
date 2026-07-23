@@ -13,7 +13,7 @@ This supersedes the earlier "MSI deferred until the broader project is complete"
 
 ## 2. Decisions (user-confirmed 2026-07-23)
 
-1. **Toolchain:** WiX v5/v6 through the single `wix` CLI (dotnet tool). Declarative `.wxs` sources live in the repository. The build machine needs the `wix` tool plus the UI and Util extensions; the packaging script fails with installation guidance when they are missing.
+1. **Toolchain:** WiX **v5** (pinned `5.0.2`) through the single `wix` CLI (dotnet tool). Declarative `.wxs` sources live in the repository. The build machine needs the `wix` tool plus the UI and Util extensions; the packaging script fails with installation guidance when they are missing. WiX v7 is intentionally avoided because it requires accepting the Open Source Maintenance Fee EULA (`WIX7015`); v5 has no such gate.
 2. **Install options (tick boxes):** background service install, automatic service start at boot, tray at login, add to PATH, start-menu shortcut, plus a launch-tray-now checkbox on the exit dialog.
 3. **Scope:** per-machine (Program Files, UAC). Required for the Windows service. The tray-at-login registration applies to the installing user; other users run `ffinder admin startup enable` themselves (documented).
 4. **Pipeline:** MSI is built by default; the existing `-NoMsi` switch skips it.

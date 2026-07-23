@@ -44,10 +44,57 @@ Current service gaps:
 - no MSI install/repair/uninstall behavior;
 - the unified-shell clean-VM smoke checklist has not been recorded yet.
 
+## MSI Installer
+
+The recommended install path is the per-machine MSI
+(`FFinder-<version>-windows-x64.msi`). It is built alongside the portable
+ZIP by `scripts/package-release.ps1` and requires administrator rights
+(UAC) because it can install the Windows service.
+
+Interactive install presents a configuration page with tick boxes:
+
+- Install the FFinder background service (`INSTALL_SERVICE`, default on);
+- Start the service automatically at boot (`SERVICE_AUTOSTART`, default on
+  — otherwise the service is demand-start);
+- Start the FFinder tray at login for the installing user
+  (`TRAY_STARTUP`, default on);
+- Add FFinder to the system PATH (`ADD_TO_PATH`, default off);
+- Create a Start-menu shortcut (`STARTMENU_SHORTCUT`, default on);
+- an exit-dialog checkbox launches the tray immediately.
+
+Silent / scripted install sets the same properties on the command line:
+
+```powershell
+# Full install: auto-start service, tray at login, PATH, shortcut.
+msiexec /i FFinder-<version>-windows-x64.msi /qn `
+  INSTALL_SERVICE=1 SERVICE_AUTOSTART=1 TRAY_STARTUP=1 ADD_TO_PATH=1 STARTMENU_SHORTCUT=1
+
+# Service only, demand-start, no per-user or PATH changes.
+msiexec /i FFinder-<version>-windows-x64.msi /qn `
+  INSTALL_SERVICE=1 SERVICE_AUTOSTART=0 TRAY_STARTUP=0 ADD_TO_PATH=0 STARTMENU_SHORTCUT=0
+
+# Uninstall.
+msiexec /x FFinder-<version>-windows-x64.msi /qn
+```
+
+The installed service is `FFinderService` running as LocalSystem with the
+command line `ffinder.exe service --windows-service`; the folder-root
+config path defaults to `%ProgramData%\FFinder\folder-roots.ffroots`.
+Upgrades are major upgrades: installing a newer MSI removes the older
+version first. Uninstall stops and removes the service, removes the
+shortcut and PATH entry, and removes the installing user's tray Run value;
+it retains `%ProgramData%\FFinder` and per-user profiles.
+
+Per-user caveat: the MSI registers the tray at login only for the user who
+runs the installer. Other users enable it themselves with
+`ffinder admin startup enable`. The MSI is unsigned, like the portable ZIP.
+
 ## Startup Registration
 
-- Service at boot: `ffinder admin service install --auto-start` from an
-  elevated prompt.
+- MSI: tick "Install the FFinder background service" + "Start automatically
+  at boot", and "Start the FFinder tray at login".
+- Service at boot without the MSI: `ffinder admin service install
+  --auto-start` from an elevated prompt.
 - Tray at login: `ffinder admin startup enable` (per-user HKCU Run value
   `FFinderTray`; no elevation). `disable` removes it; `status` reports it.
 

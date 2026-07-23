@@ -6,10 +6,11 @@ This document must be reviewed before publishing any release artifact.
 
 ## Packaging
 
-- Current artifacts are portable ZIP packages containing one primary executable, `bin/ffinder.exe`, plus the required MSVC runtime DLLs; they do not install a system-wide VC++ runtime.
-- MSI installer output is not built yet because the repository does not have an installer project.
-- Portable mode does not register a Windows service or add the CLI to PATH by itself; use `ffinder admin service install [--auto-start]` (elevated) and `ffinder admin startup enable` for startup registration, and `ffinder admin service uninstall` / `startup disable` to remove them. There is no bundled uninstaller beyond those commands.
-- Current preview artifacts are unsigned unless release metadata states otherwise. Windows may show warnings for unsigned binaries.
+- Release packaging produces a per-machine MSI (`FFinder-<version>-windows-x64.msi`) with tick-box configuration (service, auto-start, tray at login, PATH, shortcut) and a portable ZIP, both containing one primary executable, `bin/ffinder.exe`, plus the required MSVC runtime DLLs; neither installs a system-wide VC++ runtime.
+- The MSI and ZIP are unsigned; Windows may warn on unsigned binaries. Verify against `SHA256SUMS.txt`.
+- The MSI is per-machine only (no per-user scope) and registers the tray at login only for the installing user; other users run `ffinder admin startup enable`. There is no bootstrapper/bundle — a single MSI.
+- Portable ZIP mode does not register a service or add the CLI to PATH by itself; use `ffinder admin service install [--auto-start]` (elevated) and `ffinder admin startup enable`, and the matching `uninstall`/`disable` to remove them.
+- Building the MSI requires the WiX v5 CLI (`dotnet tool install --global wix --version 5.0.2` plus the UI and Util extensions) on the build machine; `package-release.ps1 -NoMsi` builds the ZIP only.
 
 ## Indexing And Freshness
 

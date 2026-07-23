@@ -39,22 +39,25 @@ Current Phase 09 packaging provides a repeatable portable ZIP path through:
 .\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi
 ```
 
-The package script emits `FFinder-<version>-windows-x64.zip`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt`. The portable ZIP places the MSVC runtime DLLs beside the Windows binaries so a clean machine does not need a separately installed VC++ runtime. The metadata file labels preview artifacts as unsigned, records `msvc-runtime=bundled-in-bin`, and records `msi=not-built` when MSI output is intentionally omitted.
+The package script emits `FFinder-<version>-windows-x64.zip`, `FFinder-<version>-windows-x64.msi`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt` (the MSI is skipped with `-NoMsi`). The portable ZIP places the MSVC runtime DLLs beside the Windows binaries so a clean machine does not need a separately installed VC++ runtime. The metadata file labels preview artifacts as unsigned, records `msvc-runtime=bundled-in-bin`, and records `msi=built` (or `msi=not-built` with `-NoMsi`).
 
 ## Installer Strategy
 
-MVP installer target: MSI built with WiX Toolset after the service and CLI paths stabilize.
+The installer is a per-machine MSI built with the WiX v5 Toolset from
+`installer/Package.wxs` and `installer/ConfigDlg.wxs`. The build machine
+needs the `wix` dotnet tool (pinned `5.0.2`) plus the UI and Util
+extensions; `package-release.ps1` builds the MSI by default and fails with
+installation guidance if the tool is missing (`-NoMsi` builds the ZIP
+only). The MSI database is validated in `scripts/test-release-packaging.ps1`.
 
-As of the Phase 09 portable packaging checkpoint, MSI output is blocked because there is no production Windows service executable or installer project. The package script fails clearly unless `-NoMsi` is provided.
+Installer responsibilities (all realized as MSI configuration checkboxes):
 
-Installer responsibilities:
-
-- install the FFinder service;
-- install the GUI and CLI;
-- add the CLI to PATH only with user consent;
-- create uninstall entries;
-- expose repair/uninstall behavior;
-- show the MVP system-wide metadata visibility warning;
+- install the FFinder service (auto-start or demand-start);
+- install the unified `ffinder.exe`;
+- add the CLI to the system PATH only when the user ticks the box;
+- register the tray at login for the installing user;
+- create a Start-menu shortcut and an optional launch-on-exit;
+- create standard uninstall entries (major-upgrade aware);
 - avoid collecting telemetry or enabling remote APIs.
 
 Portable ZIP responsibilities:

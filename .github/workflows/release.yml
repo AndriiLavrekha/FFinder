@@ -29,6 +29,13 @@ jobs:
         shell: pwsh
         run: .\scripts\verify-rust.ps1
 
+      - name: Install WiX (MSI toolchain)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+
       - name: Determine version
         id: version
         shell: pwsh
@@ -44,16 +51,17 @@ jobs:
         shell: pwsh
         run: .\scripts\test-release-packaging.ps1
 
-      - name: Build portable package
+      - name: Build portable package and MSI
         shell: pwsh
-        run: .\scripts\package-release.ps1 -Version "${{ steps.version.outputs.value }}" -NoMsi
+        run: .\scripts\package-release.ps1 -Version "${{ steps.version.outputs.value }}"
 
-      - name: Upload portable artifacts
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: FFinder-${{ steps.version.outputs.value }}-windows-x64
           path: |
             artifacts/release/FFinder-${{ steps.version.outputs.value }}-windows-x64.zip
+            artifacts/release/FFinder-${{ steps.version.outputs.value }}-windows-x64.msi
             artifacts/release/SHA256SUMS.txt
             artifacts/release/RELEASE-METADATA.txt
           if-no-files-found: error

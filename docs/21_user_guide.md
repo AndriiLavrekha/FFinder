@@ -4,9 +4,25 @@ Status: pre-alpha packaging guide
 
 FFinder is a local Windows file metadata search project. Current builds are preview artifacts for testing the CLI, GUI, IPC, and metadata-indexing boundaries. They are not production or enterprise releases.
 
+## MSI Installer (recommended)
+
+`FFinder-<version>-windows-x64.msi` is the recommended install. Double-click
+it (or run `msiexec /i FFinder-<version>-windows-x64.msi`), accept the UAC
+prompt, and use the configuration page to tick what you want:
+
+- install the background service and start it automatically at boot;
+- start the FFinder tray at login;
+- add FFinder to the system PATH;
+- create a Start-menu shortcut;
+- launch the tray immediately when setup finishes.
+
+Uninstall from Settings > Apps or `msiexec /x`. The MSI is unsigned, so
+Windows may warn; verify it against `SHA256SUMS.txt`. Admin/silent-install
+details are in `docs/22_admin_guide.md`.
+
 ## Portable ZIP
 
-The portable package contains:
+The portable package (no installer) contains:
 
 - `bin/ffinder.exe` — the single unified executable: CLI, tray + search window, and the background service role (see `docs/35_unified_app_shell.md`);
 - the required MSVC runtime DLLs beside the executable;

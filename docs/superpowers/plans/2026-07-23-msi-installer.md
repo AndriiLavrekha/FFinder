@@ -10,6 +10,8 @@
 
 ---
 
+> **Status: COMPLETE (local); interactive install VM-gated** (2026-07-23). Commits `da640b8` (WiX sources), `db1af4c` (packaging script + database-validation test + child-process validator), `332cd2b` (CI/release + docs). WiX pinned to v5.0.2 (v7 requires the OSMF EULA). Real `package-release.ps1 -Version 0.5.0-unified` produced a 3.7 MB MSI whose database was verified (all 5 config properties + defaults, both ServiceInstall variants, HKCU Run, system PATH, shortcut, upgrade rows); `test-release-packaging.ps1` and full `verify-rust.ps1` green. Remaining: interactive/silent `msiexec` install/uninstall/upgrade on the clean VM (checklist in `docs/24_alpha_release_checklist.md`), user-gated.
+
 ### Task 1: Build-machine tooling
 
 - [ ] `dotnet tool install --global wix` (SDK 9 already present); `wix extension add -g WixToolset.UI.wixext WixToolset.Util.wixext`; record versions.

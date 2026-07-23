@@ -67,10 +67,6 @@ if (-not $SkipBuild) {
     }
 }
 
-if (-not $NoMsi) {
-    throw "MSI packaging is not implemented yet because FFinder does not have an installer project or production Service Control Manager lifecycle. Pass -NoMsi for the portable alpha package."
-}
-
 $packageName = "FFinder-$Version-windows-x64"
 $stagingRoot = Join-Path $OutputDir "staging"
 $packageRoot = Join-Path $stagingRoot $packageName
@@ -126,15 +122,61 @@ foreach ($docFile in @(
 
 Copy-RequiredFile -Source (Join-Path $repoRoot "docs/release-notes-template.md") -Destination (Join-Path $packageRoot "RELEASE-NOTES-TEMPLATE.md")
 
+# ---- MSI installer (default; -NoMsi skips) ----
+# Built from the fully staged package root before the ZIP is compressed and
+# before the metadata file is written into the package.
+$msiPath = Join-Path $OutputDir "$packageName.msi"
+$msiBuilt = $false
+if (-not $NoMsi) {
+    $wix = Get-Command wix -ErrorAction SilentlyContinue
+    if ($null -eq $wix) {
+        throw @"
+The WiX CLI ('wix') was not found, so the MSI installer cannot be built.
+Install it and its extensions, then re-run:
+  dotnet tool install --global wix --version 5.0.2
+  wix extension add -g WixToolset.UI.wixext/5.0.2
+  wix extension add -g WixToolset.Util.wixext/5.0.2
+Pass -NoMsi to build the portable ZIP only.
+"@
+    }
+
+    # ProductVersion must be numeric x.y.z; strip any prerelease suffix
+    # (0.5.0-unified -> 0.5.0).
+    $numericVersion = ($Version -split '-', 2)[0]
+    if ($numericVersion -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Cannot derive a numeric MSI ProductVersion from '$Version'. Use a version whose leading segment is x.y.z."
+    }
+
+    if (Test-Path -LiteralPath $msiPath) {
+        Remove-Item -LiteralPath $msiPath -Force
+    }
+
+    $installerDir = Join-Path $repoRoot "installer"
+    & wix build `
+        (Join-Path $installerDir "Package.wxs") `
+        (Join-Path $installerDir "ConfigDlg.wxs") `
+        -arch x64 `
+        -d "Version=$numericVersion" `
+        -d "StagingDir=$packageRoot" `
+        -ext WixToolset.UI.wixext `
+        -ext WixToolset.Util.wixext `
+        -pdbtype none `
+        -o $msiPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "wix build failed with exit code $LASTEXITCODE"
+    }
+    $msiBuilt = $true
+}
+
 $metadata = @(
     "name=FFinder",
     "version=$Version",
     "target=windows-x64",
     "package=portable-zip",
     "signing=unsigned",
-    "msi=not-built",
+    "msi=$(if ($msiBuilt) { 'built' } else { 'not-built' })",
     "unified-binary=ffinder.exe",
-    "service-installer=not-included",
+    "service-installer=$(if ($msiBuilt) { 'msi' } else { 'not-included' })",
     "msvc-runtime=bundled-in-bin",
     "telemetry=none"
 )
@@ -142,8 +184,16 @@ Set-Content -LiteralPath (Join-Path $packageRoot "RELEASE-METADATA.txt") -Value 
 Set-Content -LiteralPath $metadataPath -Value ($metadata -join "`n") -NoNewline
 
 Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -Force
-Write-Sha256Sums -ArtifactPaths @($zipPath) -Destination $sumsPath
+
+$checksumArtifacts = @($zipPath)
+if ($msiBuilt) {
+    $checksumArtifacts += $msiPath
+}
+Write-Sha256Sums -ArtifactPaths $checksumArtifacts -Destination $sumsPath
 
 Write-Host "portable_zip=$zipPath"
+if ($msiBuilt) {
+    Write-Host "msi=$msiPath"
+}
 Write-Host "checksums=$sumsPath"
 Write-Host "metadata=$metadataPath"

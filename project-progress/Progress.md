@@ -4,7 +4,7 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
-updated: 2026-07-23
+updated: 2026-07-26
 last_milestone: Configurable MSI installer built and database-verified; unified shell awaiting VM smoke
 deployed: false
 deployment_url:
@@ -13,6 +13,10 @@ commit_progress: true
 ---
 
 # FFinder
+
+> 2026-07-26: `next-iteration` worktree created from the unified-app-shell baseline. The approved roadmap is recorded in `docs/superpowers/plans/2026-07-26-next-iteration.md`; Task 1 clean-VM evidence remains externally gated, and implementation begins with independent lifecycle recovery work.
+
+> 2026-07-26: Task 2 is complete and review-approved (`0598206`, `e1a16d4`). Administrative service operations now return typed lifecycle failures with safe remediation; tests pin access-denied exit `6`, other failures exit `1`, registration-only install/no-compensation behavior, auto-start plan propagation, and failed-start uninstall recovery. Focused suites and `scripts/verify-rust.ps1` passed. Next: Task 3 folder-root management UX; clean-VM evidence remains blocked on an elevated guest session.
 
 ## Resume Snapshot
 

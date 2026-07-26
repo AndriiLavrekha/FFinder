@@ -83,6 +83,9 @@ Run only from an elevated PowerShell on a disposable Windows VM or clean smoke m
 ```
 
 - [ ] Exercise the admin lifecycle from an elevated prompt: `ffinder admin service install --auto-start`, reboot, confirm the service is RUNNING and the tray reconnects, then `ffinder admin service uninstall`.
+- [ ] With an existing stopped service, run elevated `ffinder admin service start`; confirm it reaches RUNNING without a second registration.
+- [ ] Record one intentionally failed start on the disposable VM and confirm the command reports the lifecycle action, service name, SCM operation/Win32 code, and configuration/event-log recovery guidance.
+- [ ] After that failed start, run elevated `ffinder admin service uninstall`; confirm `sc.exe query FFinderService` reports `1060` and retained `%ProgramData%\FFinder` data follows the documented policy.
 - [ ] Confirm a non-elevated `ffinder admin shutdown` against the installed service is denied (exit 6) and the elevated path succeeds.
 
 Do not mark start/stop/reboot-start behavior as passed until the `-Execute` command has been run from an elevated shell on a clean Windows machine or VM and the recorded service status transitions show a successful lifecycle and cleanup.

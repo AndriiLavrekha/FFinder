@@ -24,6 +24,20 @@ Current service-related behavior:
   stop` manage the installed service through the SCM adapter (elevated).
   `--auto-start` registers automatic start at boot; the default is demand
   start.
+- Each `admin service` command performs exactly one SCM lifecycle action and
+  returns a structured action, service name, SCM operation/error, and safe
+  next step. Access denied directs the operator to an elevated prompt;
+  missing registrations direct the operator to install first; failed starts
+  direct the operator to inspect the executable, folder-root configuration,
+  and Windows event logs. The command line renders that structure as an
+  actionable error and preserves the documented exit code (`6` for access
+  denied, `1` for other lifecycle failures).
+- `service install` is registration-only: it does not start, stop, replace,
+  or remove an existing service. `CreateServiceW` either creates the new
+  registration or fails, so a failed install does not run compensating
+  cleanup that could delete an existing service. Start it explicitly with
+  `ffinder admin service start` or select automatic boot start with
+  `--auto-start`.
 - The IPC `Shutdown` request is authorized server-side: enabled
   BUILTIN\Administrators membership for the installed service, same-user
   SID for the portable service, deny by default. UAC-filtered tokens are
@@ -114,6 +128,26 @@ lifecycle result.
   -ServiceHostPath 'C:\Program Files\FFinder\bin\ffinder.exe' `
   -FolderRootConfigPath 'C:\ProgramData\FFinder\folder-roots.ffroots'
 ```
+
+## Lifecycle Recovery
+
+For an existing stopped `FFinderService`, use the elevated command below;
+it starts the registration in place and does not reinstall it:
+
+```powershell
+ffinder admin service start
+```
+
+If start fails, retain the rendered SCM operation and Win32 code, inspect the
+Windows Application/System event logs and the executable/configuration paths,
+then either correct the issue and retry or remove the registration:
+
+```powershell
+ffinder admin service uninstall
+```
+
+Uninstall remains valid after a failed start. It removes the registration;
+it does not remove `%ProgramData%\FFinder` data.
 
 Run this command only from an elevated PowerShell on a clean Windows
 machine or VM when you are ready to exercise SCM. The runner refuses to

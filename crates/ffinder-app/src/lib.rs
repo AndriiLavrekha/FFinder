@@ -250,8 +250,8 @@ fn run_service_lifecycle(
     start_mode: ffinder_service_host::ServiceStartMode,
 ) -> i32 {
     use ffinder_service_host::{
-        ServiceLifecycleAction, ServiceManager, ServiceManagerError, WindowsServiceManager,
-        default_folder_root_config_path, plan_service_lifecycle_action_with_start_mode,
+        ServiceManagerError, WindowsServiceManager, default_folder_root_config_path,
+        execute_service_lifecycle, plan_service_lifecycle_action_with_start_mode,
     };
 
     let Ok(exe) = std::env::current_exe() else {
@@ -271,25 +271,25 @@ fn run_service_lifecycle(
         }
     };
     let manager = WindowsServiceManager::new();
-    let outcome = match action {
-        ServiceLifecycleAction::Install => manager.install(&plan),
-        ServiceLifecycleAction::Start => manager.start(plan.service_name()),
-        ServiceLifecycleAction::Stop => manager.stop(plan.service_name()),
-        ServiceLifecycleAction::Uninstall => manager.uninstall(plan.service_name()),
-    };
-    match outcome {
+    match execute_service_lifecycle(&manager, &plan) {
         Ok(()) => {
             println!("ffinder admin: service {action:?} completed");
             0
         }
-        Err(ServiceManagerError::Win32 { operation, code }) if code == WIN32_ACCESS_DENIED => {
-            eprintln!(
-                "ffinder admin: {operation} was denied; run this command from an elevated prompt"
-            );
+        Err(failure)
+            if matches!(
+                &failure.error,
+                ServiceManagerError::Win32 {
+                    code: WIN32_ACCESS_DENIED,
+                    ..
+                }
+            ) =>
+        {
+            eprintln!("ffinder admin: {failure}");
             6
         }
-        Err(error) => {
-            eprintln!("ffinder admin: service {action:?} failed: {error}");
+        Err(failure) => {
+            eprintln!("ffinder admin: {failure}");
             1
         }
     }

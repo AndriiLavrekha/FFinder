@@ -577,6 +577,91 @@ impl fmt::Display for ServiceManagerError {
 
 impl Error for ServiceManagerError {}
 
+/// The next safe operator action after an administrative service lifecycle
+/// command fails. This is deliberately independent of presentation so the
+/// CLI, tray elevation helper, and future diagnostics can report the same
+/// actionable failure without parsing error text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceLifecycleRemediation {
+    /// Repeat the command from an elevated Administrator prompt.
+    RunElevated,
+    /// Install the service before attempting this lifecycle action.
+    InstallService,
+    /// Inspect the service executable, folder-root configuration, and event
+    /// logs before retrying the action.
+    InspectServiceConfiguration,
+}
+
+impl fmt::Display for ServiceLifecycleRemediation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RunElevated => write!(formatter, "run this command from an elevated prompt"),
+            Self::InstallService => write!(
+                formatter,
+                "install the service before retrying this command"
+            ),
+            Self::InspectServiceConfiguration => write!(
+                formatter,
+                "inspect the service executable, folder-root configuration, and Windows event logs before retrying"
+            ),
+        }
+    }
+}
+
+/// A structured failure from one administrative service lifecycle action.
+///
+/// The registration-only install action calls `CreateServiceW` once. Windows
+/// either creates the registration or reports an error, so an install error
+/// never triggers a compensating uninstall that could remove an existing
+/// service registration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLifecycleFailure {
+    pub action: ServiceLifecycleAction,
+    pub service_name: String,
+    pub error: ServiceManagerError,
+    pub remediation: ServiceLifecycleRemediation,
+}
+
+impl ServiceLifecycleFailure {
+    #[must_use]
+    pub fn from_manager_error(
+        action: ServiceLifecycleAction,
+        service_name: impl Into<String>,
+        error: ServiceManagerError,
+    ) -> Self {
+        let remediation = match &error {
+            ServiceManagerError::Win32 { code: 5, .. } => ServiceLifecycleRemediation::RunElevated,
+            ServiceManagerError::Win32 {
+                operation: "OpenServiceW",
+                code: 1060,
+            } => ServiceLifecycleRemediation::InstallService,
+            _ => ServiceLifecycleRemediation::InspectServiceConfiguration,
+        };
+        Self {
+            action,
+            service_name: service_name.into(),
+            error,
+            remediation,
+        }
+    }
+}
+
+impl fmt::Display for ServiceLifecycleFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "service {:?} failed for {}: {}; next: {}",
+            self.action, self.service_name, self.error, self.remediation
+        )
+    }
+}
+
+impl Error for ServiceLifecycleFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsServiceManager;
 
@@ -666,6 +751,26 @@ pub fn plan_service_lifecycle_action_with_start_mode(
         config_path,
         action,
         start_mode,
+    })
+}
+
+/// Executes exactly one lifecycle operation and returns a typed failure with
+/// a safe operator next step. Install remains registration-only: no implicit
+/// start or replacement occurs, preserving existing service registrations on
+/// failed install attempts.
+pub fn execute_service_lifecycle(
+    manager: &impl ServiceManager,
+    plan: &ServiceLifecyclePlan,
+) -> Result<(), ServiceLifecycleFailure> {
+    let action = plan.action();
+    let result = match action {
+        ServiceLifecycleAction::Install => manager.install(plan),
+        ServiceLifecycleAction::Start => manager.start(plan.service_name()),
+        ServiceLifecycleAction::Stop => manager.stop(plan.service_name()),
+        ServiceLifecycleAction::Uninstall => manager.uninstall(plan.service_name()),
+    };
+    result.map_err(|error| {
+        ServiceLifecycleFailure::from_manager_error(action, plan.service_name(), error)
     })
 }
 

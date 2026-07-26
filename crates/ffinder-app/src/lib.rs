@@ -242,16 +242,13 @@ pub fn run_admin_command(command: AdminCommand) -> i32 {
     }
 }
 
-/// Win32 ERROR_ACCESS_DENIED, mapped to the CLI permission-denied exit code.
-const WIN32_ACCESS_DENIED: u32 = 5;
-
 fn run_service_lifecycle(
     action: ffinder_service_host::ServiceLifecycleAction,
     start_mode: ffinder_service_host::ServiceStartMode,
 ) -> i32 {
     use ffinder_service_host::{
-        ServiceManagerError, WindowsServiceManager, default_folder_root_config_path,
-        execute_service_lifecycle, plan_service_lifecycle_action_with_start_mode,
+        WindowsServiceManager, default_folder_root_config_path, execute_service_lifecycle,
+        lifecycle_failure_exit_code, plan_service_lifecycle_action_with_start_mode,
     };
 
     let Ok(exe) = std::env::current_exe() else {
@@ -276,21 +273,9 @@ fn run_service_lifecycle(
             println!("ffinder admin: service {action:?} completed");
             0
         }
-        Err(failure)
-            if matches!(
-                &failure.error,
-                ServiceManagerError::Win32 {
-                    code: WIN32_ACCESS_DENIED,
-                    ..
-                }
-            ) =>
-        {
-            eprintln!("ffinder admin: {failure}");
-            6
-        }
         Err(failure) => {
             eprintln!("ffinder admin: {failure}");
-            1
+            lifecycle_failure_exit_code(&failure)
         }
     }
 }

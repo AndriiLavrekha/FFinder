@@ -662,6 +662,17 @@ impl Error for ServiceLifecycleFailure {
     }
 }
 
+/// Returns the stable process exit code for an administrative lifecycle
+/// failure. Only SCM access denied maps to the CLI permission-denied code;
+/// all other lifecycle failures remain generic command failures.
+#[must_use]
+pub const fn lifecycle_failure_exit_code(failure: &ServiceLifecycleFailure) -> i32 {
+    match failure.error {
+        ServiceManagerError::Win32 { code: 5, .. } => 6,
+        _ => 1,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsServiceManager;
 

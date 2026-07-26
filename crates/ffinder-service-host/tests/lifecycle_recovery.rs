@@ -2,12 +2,15 @@ use std::{cell::RefCell, path::PathBuf};
 
 use ffinder_service_host::{
     ServiceLifecycleAction, ServiceLifecycleFailure, ServiceLifecycleRemediation, ServiceManager,
-    ServiceManagerError, execute_service_lifecycle, plan_service_lifecycle_action_with_start_mode,
+    ServiceManagerError, ServiceStartMode, execute_service_lifecycle, lifecycle_failure_exit_code,
+    plan_service_lifecycle_action_with_start_mode,
 };
 
 #[derive(Default)]
 struct RecordingManager {
     calls: RefCell<Vec<ServiceLifecycleAction>>,
+    installed_start_modes: RefCell<Vec<ServiceStartMode>>,
+    install_error: Option<ServiceManagerError>,
     start_error: Option<ServiceManagerError>,
 }
 
@@ -15,24 +18,45 @@ impl RecordingManager {
     fn with_start_error(error: ServiceManagerError) -> Self {
         Self {
             calls: RefCell::new(Vec::new()),
+            installed_start_modes: RefCell::new(Vec::new()),
+            install_error: None,
             start_error: Some(error),
+        }
+    }
+
+    fn with_install_error(error: ServiceManagerError) -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            installed_start_modes: RefCell::new(Vec::new()),
+            install_error: Some(error),
+            start_error: None,
         }
     }
 
     fn calls(&self) -> Vec<ServiceLifecycleAction> {
         self.calls.borrow().clone()
     }
+
+    fn installed_start_modes(&self) -> Vec<ServiceStartMode> {
+        self.installed_start_modes.borrow().clone()
+    }
 }
 
 impl ServiceManager for RecordingManager {
     fn install(
         &self,
-        _plan: &ffinder_service_host::ServiceLifecyclePlan,
+        plan: &ffinder_service_host::ServiceLifecyclePlan,
     ) -> Result<(), ServiceManagerError> {
         self.calls
             .borrow_mut()
             .push(ServiceLifecycleAction::Install);
-        Ok(())
+        self.installed_start_modes
+            .borrow_mut()
+            .push(plan.start_mode());
+        match &self.install_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
     }
 
     fn start(&self, _service_name: &str) -> Result<(), ServiceManagerError> {
@@ -111,6 +135,50 @@ fn reports_a_failed_start_with_typed_diagnostics_and_recovery_guidance() {
 }
 
 #[test]
+fn maps_lifecycle_failures_to_stable_cli_exit_codes_and_actionable_text() {
+    let denied = ServiceLifecycleFailure::from_manager_error(
+        ServiceLifecycleAction::Install,
+        "FFinderService",
+        ServiceManagerError::Win32 {
+            operation: "CreateServiceW",
+            code: 5,
+        },
+    );
+    let failed_start = ServiceLifecycleFailure::from_manager_error(
+        ServiceLifecycleAction::Start,
+        "FFinderService",
+        ServiceManagerError::Win32 {
+            operation: "StartServiceW",
+            code: 1053,
+        },
+    );
+
+    assert_eq!(lifecycle_failure_exit_code(&denied), 6);
+    assert_eq!(lifecycle_failure_exit_code(&failed_start), 1);
+    assert!(
+        failed_start
+            .to_string()
+            .contains("inspect the service executable")
+    );
+}
+
+#[test]
+fn failed_registration_does_not_start_uninstall_or_replace_a_service() {
+    let manager = RecordingManager::with_install_error(ServiceManagerError::Win32 {
+        operation: "CreateServiceW",
+        code: 123,
+    });
+
+    execute_service_lifecycle(
+        &manager,
+        &plan(ServiceLifecycleAction::Install, ServiceStartMode::Demand),
+    )
+    .expect_err("failed registration is reported without compensation");
+
+    assert_eq!(manager.calls(), vec![ServiceLifecycleAction::Install]);
+}
+
+#[test]
 fn registers_auto_start_without_starting_the_service() {
     let manager = RecordingManager::default();
     let plan = plan(
@@ -125,6 +193,10 @@ fn registers_auto_start_without_starting_the_service() {
         ffinder_service_host::ServiceStartMode::Auto
     );
     assert_eq!(manager.calls(), vec![ServiceLifecycleAction::Install]);
+    assert_eq!(
+        manager.installed_start_modes(),
+        vec![ServiceStartMode::Auto]
+    );
 }
 
 #[test]

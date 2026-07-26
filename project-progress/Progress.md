@@ -204,6 +204,8 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
+Implement Task 3 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: complete the folder-root management GUI over the existing IPC boundary, with focused fake-client GUI tests first. Keep Task 1's clean-VM smoke as the final external release gate.
+
 Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. After VM evidence: merge `unified-app-shell` into `main`.
 
 Prior unified-shell smoke items still apply: portable tray/HUD/service lifecycle, file-detection, `ffinder admin service install --auto-start` + reboot auto-start, tray icon interaction, non-elevated shutdown denial (exit 6) plus elevated success, `invoke-scm-smoke.ps1 -Execute`, startup registration round-trip, and uninstall cleanup — record JSON/Markdown evidence under `artifacts/scm-smoke`. After evidence: merge `unified-app-shell` into `main` (finishing-a-development-branch flow), update Progress/Obsidian with the evidence, and close out. Prior gates unchanged: live network/removable checks, ReFS/hardware evidence, V2 runtime capabilities (the MSI installer is now implemented). Note: mid-implementation the API spend limit interrupted subagent execution; unified-shell Milestones 2.5 onward and the MSI installer were implemented inline with the same TDD and verification discipline.
@@ -459,6 +461,8 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 - [x] Pushed final Phase 04 IPC foundation checkpoint `20c32f1` to origin.
 
 ## Blockers
+
+The clean-VM portable/MSI smoke remains blocked on an elevated guest session. Task 2 is code-complete and review-approved; no source-level blocker prevents Task 3.
 
 The live SCM runner has a current implementation blocker: Windows PowerShell `Start-Process -ArgumentList` is not preserving the quoted `sc.exe create` binPath payload (guest reproduction returned exit `1639`), and failure evidence then stalls during `ConvertTo-Json`. The VM is preserved for rerun after an approved fix; its Guest Additions were not ready after the latest reboot, so no additional guest execution is claimed.
 

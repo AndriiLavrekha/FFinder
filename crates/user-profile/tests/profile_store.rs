@@ -1,6 +1,8 @@
 use ffinder_user_profile::{
-    Bookmark, FileListEntry, FileListExport, ProfilePathError, SavedFilter, UserProfile,
-    UserProfileSettings, default_profile_path,
+    Bookmark, FileListEntry, FileListExport, GuiPanelPreference, GuiPreferences, GuiResultColumn,
+    GuiResultColumnPreference, GuiSortColumnPreference, GuiSortPreference, ProfileFormatError,
+    ProfilePathError, SavedFilter, SortDirectionPreference, UserProfile, UserProfileSettings,
+    WindowGeometry, default_profile_path,
 };
 
 #[test]
@@ -33,12 +35,81 @@ fn bookmarks_and_saved_filters_roundtrip_project_owned_text() {
     profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
 
     let encoded = profile.to_project_text();
-    assert!(encoded.starts_with("FFINDER-USER-PROFILE\t1\n"));
+    assert!(encoded.starts_with("FFINDER-USER-PROFILE\t2\n"));
 
     let decoded = UserProfile::from_project_text(&encoded).expect("profile text should decode");
     assert_eq!(decoded.search_history(), &["kind:rs path:src"]);
     assert_eq!(decoded.saved_filters(), profile.saved_filters());
     assert_eq!(decoded.bookmarks(), profile.bookmarks());
+}
+
+#[test]
+fn version_one_profile_migrates_to_default_gui_preferences() {
+    let version_one = concat!(
+        "FFINDER-USER-PROFILE\t1\n",
+        "history_enabled\ttrue\n",
+        "history_limit\t10\n",
+        "search\trust sources\n",
+        "filter\tRust\text:rs\n",
+        "bookmark\tWorkspace\tD:/depot/FFinder\n",
+    );
+
+    let profile = UserProfile::from_project_text(version_one).expect("v1 profiles migrate");
+
+    assert_eq!(profile.search_history(), &["rust sources"]);
+    assert_eq!(profile.gui_preferences(), &GuiPreferences::default());
+    assert_eq!(
+        profile.to_project_text().lines().next(),
+        Some("FFINDER-USER-PROFILE\t2")
+    );
+}
+
+#[test]
+fn gui_preferences_roundtrip_in_version_two_profile() {
+    let mut profile = UserProfile::new(UserProfileSettings::history_disabled());
+    profile.set_gui_preferences(GuiPreferences::new(
+        GuiPanelPreference::Settings,
+        Some(WindowGeometry::new(-200, 120, 900, 600)),
+        Some(GuiSortPreference::new(
+            GuiSortColumnPreference::Path,
+            SortDirectionPreference::Descending,
+        )),
+        vec![
+            GuiResultColumnPreference::new(GuiResultColumn::Name, true, 230),
+            GuiResultColumnPreference::new(GuiResultColumn::Path, false, 320),
+        ],
+        true,
+    ));
+
+    let decoded = UserProfile::from_project_text(&profile.to_project_text())
+        .expect("v2 GUI preferences should decode");
+
+    assert_eq!(decoded.gui_preferences(), profile.gui_preferences());
+}
+
+#[test]
+fn version_two_rejects_invalid_gui_preference_values() {
+    let invalid_panel = concat!(
+        "FFINDER-USER-PROFILE\t2\n",
+        "history_enabled\tfalse\n",
+        "history_limit\t0\n",
+        "gui_panel\tlauncher\n",
+    );
+    let invalid_geometry = concat!(
+        "FFINDER-USER-PROFILE\t2\n",
+        "history_enabled\tfalse\n",
+        "history_limit\t0\n",
+        "window_geometry\t0\t0\t0\t600\n",
+    );
+
+    assert_eq!(
+        UserProfile::from_project_text(invalid_panel).unwrap_err(),
+        ProfileFormatError::InvalidField
+    );
+    assert_eq!(
+        UserProfile::from_project_text(invalid_geometry).unwrap_err(),
+        ProfileFormatError::InvalidField
+    );
 }
 
 #[test]

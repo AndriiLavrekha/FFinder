@@ -41,9 +41,9 @@ The Settings and Diagnostics views show indexed volumes, folder roots, service h
 
 ## Local Profile
 
-The Settings view includes an explicit local profile surface. Users can enter a profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path.
+The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, local sort choice, and result-column visibility/width.
 
-Profile files use the Phase 10 `FFINDER-USER-PROFILE` project-owned text format. These controls operate on caller-provided local files only. They do not contact IPC, do not query the service directly, and do not bypass service authorization.
+Profile files use the project-owned versioned `FFINDER-USER-PROFILE` text format. These controls operate on local files only. They do not contact IPC, do not query the service directly, and do not bypass service authorization. Saves occur after user preference changes through an atomic local-file replacement; search results, IPC responses, service status, and credentials are not profile data.
 
 ## Metadata Warning
 
@@ -58,6 +58,6 @@ This warning remains visible until accepted for the current process. Persistent 
 ## Current Limits
 
 - Production service installation is not part of Phase 07.
-- No automatic default GUI profile location is defined yet.
+- History capture remains disabled by default; the GUI does not automatically record searches or runs.
 - Shell extension and installer integration are deferred.
 - Content/property indexing and ACL-aware enterprise filtering are not MVP claims.

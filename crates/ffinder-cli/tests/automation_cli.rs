@@ -160,7 +160,7 @@ fn profile_commands_update_local_profile_without_ipc() {
     );
 
     let stored = std::fs::read_to_string(&profile_path).expect("profile text should be written");
-    assert!(stored.starts_with("FFINDER-USER-PROFILE\t1\n"));
+    assert!(stored.starts_with("FFINDER-USER-PROFILE\t2\n"));
     let _ = std::fs::remove_file(profile_path);
 }
 

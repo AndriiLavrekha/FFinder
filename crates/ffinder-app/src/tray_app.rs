@@ -107,10 +107,16 @@ pub fn run_tray_app() -> i32 {
         app
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_visible(false)
+        .with_title("FFinder");
+    if let Some(geometry) = app.gui.initial_window_geometry() {
+        viewport = viewport
+            .with_position([geometry.x() as f32, geometry.y() as f32])
+            .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_visible(false)
-            .with_title("FFinder"),
+        viewport,
         ..Default::default()
     };
     let creation_ctx = Arc::clone(&egui_ctx);

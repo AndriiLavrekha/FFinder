@@ -4,7 +4,8 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-const USER_PROFILE_HEADER: &str = "FFINDER-USER-PROFILE\t1";
+const USER_PROFILE_HEADER_V1: &str = "FFINDER-USER-PROFILE\t1";
+const USER_PROFILE_HEADER: &str = "FFINDER-USER-PROFILE\t2";
 const FILE_LIST_HEADER: &str = "FFINDER-FILE-LIST\t1";
 const DEFAULT_PROFILE_DIRECTORY: &str = "FFinder";
 const DEFAULT_PROFILE_FILE: &str = "profile.ffprofile";
@@ -70,6 +71,203 @@ impl UserProfileSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuiPanelPreference {
+    Search,
+    Settings,
+    Diagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowGeometry {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+impl WindowGeometry {
+    #[must_use]
+    pub const fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[must_use]
+    pub const fn x(&self) -> i32 {
+        self.x
+    }
+
+    #[must_use]
+    pub const fn y(&self) -> i32 {
+        self.y
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuiSortColumnPreference {
+    Name,
+    Path,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SortDirectionPreference {
+    Ascending,
+    Descending,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GuiSortPreference {
+    column: GuiSortColumnPreference,
+    direction: SortDirectionPreference,
+}
+
+impl GuiSortPreference {
+    #[must_use]
+    pub const fn new(column: GuiSortColumnPreference, direction: SortDirectionPreference) -> Self {
+        Self { column, direction }
+    }
+
+    #[must_use]
+    pub const fn column(&self) -> GuiSortColumnPreference {
+        self.column
+    }
+
+    #[must_use]
+    pub const fn direction(&self) -> SortDirectionPreference {
+        self.direction
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GuiResultColumn {
+    Name,
+    Path,
+    Size,
+    Modified,
+    Kind,
+    Source,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GuiResultColumnPreference {
+    column: GuiResultColumn,
+    visible: bool,
+    width: u32,
+}
+
+impl GuiResultColumnPreference {
+    #[must_use]
+    pub const fn new(column: GuiResultColumn, visible: bool, width: u32) -> Self {
+        Self {
+            column,
+            visible,
+            width,
+        }
+    }
+
+    #[must_use]
+    pub const fn column(&self) -> GuiResultColumn {
+        self.column
+    }
+
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuiPreferences {
+    panel: GuiPanelPreference,
+    window_geometry: Option<WindowGeometry>,
+    sort: Option<GuiSortPreference>,
+    result_columns: Vec<GuiResultColumnPreference>,
+    metadata_warning_accepted: bool,
+}
+
+impl Default for GuiPreferences {
+    fn default() -> Self {
+        Self {
+            panel: GuiPanelPreference::Search,
+            window_geometry: None,
+            sort: None,
+            result_columns: vec![
+                GuiResultColumnPreference::new(GuiResultColumn::Name, true, 180),
+                GuiResultColumnPreference::new(GuiResultColumn::Path, true, 320),
+                GuiResultColumnPreference::new(GuiResultColumn::Size, true, 80),
+                GuiResultColumnPreference::new(GuiResultColumn::Modified, true, 110),
+                GuiResultColumnPreference::new(GuiResultColumn::Kind, true, 80),
+                GuiResultColumnPreference::new(GuiResultColumn::Source, true, 120),
+            ],
+            metadata_warning_accepted: false,
+        }
+    }
+}
+
+impl GuiPreferences {
+    #[must_use]
+    pub fn new(
+        panel: GuiPanelPreference,
+        window_geometry: Option<WindowGeometry>,
+        sort: Option<GuiSortPreference>,
+        result_columns: Vec<GuiResultColumnPreference>,
+        metadata_warning_accepted: bool,
+    ) -> Self {
+        Self {
+            panel,
+            window_geometry,
+            sort,
+            result_columns,
+            metadata_warning_accepted,
+        }
+    }
+
+    #[must_use]
+    pub const fn panel(&self) -> GuiPanelPreference {
+        self.panel
+    }
+
+    #[must_use]
+    pub const fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.window_geometry
+    }
+
+    #[must_use]
+    pub const fn sort(&self) -> Option<GuiSortPreference> {
+        self.sort
+    }
+
+    #[must_use]
+    pub fn result_columns(&self) -> &[GuiResultColumnPreference] {
+        &self.result_columns
+    }
+
+    #[must_use]
+    pub const fn is_metadata_warning_accepted(&self) -> bool {
+        self.metadata_warning_accepted
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UserProfile {
     settings: UserProfileSettings,
@@ -77,6 +275,7 @@ pub struct UserProfile {
     run_history: Vec<String>,
     saved_filters: Vec<SavedFilter>,
     bookmarks: Vec<Bookmark>,
+    gui_preferences: GuiPreferences,
 }
 
 impl UserProfile {
@@ -88,6 +287,7 @@ impl UserProfile {
             run_history: Vec::new(),
             saved_filters: Vec::new(),
             bookmarks: Vec::new(),
+            gui_preferences: GuiPreferences::default(),
         }
     }
 
@@ -123,6 +323,10 @@ impl UserProfile {
         self.bookmarks.push(bookmark);
     }
 
+    pub fn set_gui_preferences(&mut self, preferences: GuiPreferences) {
+        self.gui_preferences = preferences;
+    }
+
     #[must_use]
     pub fn settings(&self) -> &UserProfileSettings {
         &self.settings
@@ -146,6 +350,11 @@ impl UserProfile {
     #[must_use]
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.bookmarks
+    }
+
+    #[must_use]
+    pub fn gui_preferences(&self) -> &GuiPreferences {
+        &self.gui_preferences
     }
 
     #[must_use]
@@ -188,6 +397,43 @@ impl UserProfile {
             output.push_str(&escape_field(&bookmark.path));
             output.push('\n');
         }
+        output.push_str("gui_panel\t");
+        output.push_str(gui_panel_to_text(self.gui_preferences.panel));
+        output.push('\n');
+        if let Some(geometry) = self.gui_preferences.window_geometry {
+            output.push_str("window_geometry\t");
+            output.push_str(&geometry.x.to_string());
+            output.push('\t');
+            output.push_str(&geometry.y.to_string());
+            output.push('\t');
+            output.push_str(&geometry.width.to_string());
+            output.push('\t');
+            output.push_str(&geometry.height.to_string());
+            output.push('\n');
+        }
+        if let Some(sort) = self.gui_preferences.sort {
+            output.push_str("gui_sort\t");
+            output.push_str(gui_sort_column_to_text(sort.column));
+            output.push('\t');
+            output.push_str(sort_direction_to_text(sort.direction));
+            output.push('\n');
+        }
+        for column in &self.gui_preferences.result_columns {
+            output.push_str("gui_column\t");
+            output.push_str(gui_result_column_to_text(column.column));
+            output.push('\t');
+            output.push_str(if column.visible { "true" } else { "false" });
+            output.push('\t');
+            output.push_str(&column.width.to_string());
+            output.push('\n');
+        }
+        output.push_str("metadata_warning_accepted\t");
+        output.push_str(if self.gui_preferences.metadata_warning_accepted {
+            "true"
+        } else {
+            "false"
+        });
+        output.push('\n');
 
         output
     }
@@ -195,11 +441,14 @@ impl UserProfile {
     pub fn from_project_text(input: &str) -> Result<Self, ProfileFormatError> {
         let mut lines = input.lines();
         let header = lines.next().ok_or(ProfileFormatError::MissingHeader)?;
-        if header != USER_PROFILE_HEADER {
-            return Err(ProfileFormatError::UnsupportedHeader);
-        }
+        let is_v2 = match header {
+            USER_PROFILE_HEADER => true,
+            USER_PROFILE_HEADER_V1 => false,
+            _ => return Err(ProfileFormatError::UnsupportedHeader),
+        };
 
         let mut profile = Self::new(UserProfileSettings::history_disabled());
+        let mut saw_gui_columns = false;
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -223,8 +472,56 @@ impl UserProfile {
                 ["bookmark", name, path] => profile
                     .bookmarks
                     .push(Bookmark::new(unescape_field(name)?, unescape_field(path)?)),
+                ["gui_panel", panel] if is_v2 => {
+                    profile.gui_preferences.panel = parse_gui_panel(panel)?;
+                }
+                ["window_geometry", x, y, width, height] if is_v2 => {
+                    profile.gui_preferences.window_geometry =
+                        Some(parse_window_geometry(x, y, width, height)?);
+                }
+                ["gui_sort", column, direction] if is_v2 => {
+                    profile.gui_preferences.sort = Some(GuiSortPreference::new(
+                        parse_gui_sort_column(column)?,
+                        parse_sort_direction(direction)?,
+                    ));
+                }
+                ["gui_column", column, visible, width] if is_v2 => {
+                    if !saw_gui_columns {
+                        profile.gui_preferences.result_columns.clear();
+                        saw_gui_columns = true;
+                    }
+                    let column = parse_gui_result_column(column)?;
+                    if profile
+                        .gui_preferences
+                        .result_columns
+                        .iter()
+                        .any(|existing| existing.column == column)
+                    {
+                        return Err(ProfileFormatError::InvalidField);
+                    }
+                    let width = width
+                        .parse::<u32>()
+                        .map_err(|_| ProfileFormatError::InvalidField)?;
+                    if width == 0 {
+                        return Err(ProfileFormatError::InvalidField);
+                    }
+                    profile
+                        .gui_preferences
+                        .result_columns
+                        .push(GuiResultColumnPreference::new(
+                            column,
+                            parse_bool(visible)?,
+                            width,
+                        ));
+                }
+                ["metadata_warning_accepted", value] if is_v2 => {
+                    profile.gui_preferences.metadata_warning_accepted = parse_bool(value)?;
+                }
                 _ => return Err(ProfileFormatError::InvalidField),
             }
+        }
+        if is_v2 && !saw_gui_columns {
+            profile.gui_preferences.result_columns = GuiPreferences::default().result_columns;
         }
         profile.trim_history();
         Ok(profile)
@@ -420,6 +717,100 @@ fn parse_bool(value: &str) -> Result<bool, ProfileFormatError> {
         "false" => Ok(false),
         _ => Err(ProfileFormatError::InvalidField),
     }
+}
+
+fn gui_panel_to_text(value: GuiPanelPreference) -> &'static str {
+    match value {
+        GuiPanelPreference::Search => "search",
+        GuiPanelPreference::Settings => "settings",
+        GuiPanelPreference::Diagnostics => "diagnostics",
+    }
+}
+
+fn parse_gui_panel(value: &str) -> Result<GuiPanelPreference, ProfileFormatError> {
+    match value {
+        "search" => Ok(GuiPanelPreference::Search),
+        "settings" => Ok(GuiPanelPreference::Settings),
+        "diagnostics" => Ok(GuiPanelPreference::Diagnostics),
+        _ => Err(ProfileFormatError::InvalidField),
+    }
+}
+
+fn gui_sort_column_to_text(value: GuiSortColumnPreference) -> &'static str {
+    match value {
+        GuiSortColumnPreference::Name => "name",
+        GuiSortColumnPreference::Path => "path",
+    }
+}
+
+fn parse_gui_sort_column(value: &str) -> Result<GuiSortColumnPreference, ProfileFormatError> {
+    match value {
+        "name" => Ok(GuiSortColumnPreference::Name),
+        "path" => Ok(GuiSortColumnPreference::Path),
+        _ => Err(ProfileFormatError::InvalidField),
+    }
+}
+
+fn sort_direction_to_text(value: SortDirectionPreference) -> &'static str {
+    match value {
+        SortDirectionPreference::Ascending => "ascending",
+        SortDirectionPreference::Descending => "descending",
+    }
+}
+
+fn parse_sort_direction(value: &str) -> Result<SortDirectionPreference, ProfileFormatError> {
+    match value {
+        "ascending" => Ok(SortDirectionPreference::Ascending),
+        "descending" => Ok(SortDirectionPreference::Descending),
+        _ => Err(ProfileFormatError::InvalidField),
+    }
+}
+
+fn gui_result_column_to_text(value: GuiResultColumn) -> &'static str {
+    match value {
+        GuiResultColumn::Name => "name",
+        GuiResultColumn::Path => "path",
+        GuiResultColumn::Size => "size",
+        GuiResultColumn::Modified => "modified",
+        GuiResultColumn::Kind => "kind",
+        GuiResultColumn::Source => "source",
+    }
+}
+
+fn parse_gui_result_column(value: &str) -> Result<GuiResultColumn, ProfileFormatError> {
+    match value {
+        "name" => Ok(GuiResultColumn::Name),
+        "path" => Ok(GuiResultColumn::Path),
+        "size" => Ok(GuiResultColumn::Size),
+        "modified" => Ok(GuiResultColumn::Modified),
+        "kind" => Ok(GuiResultColumn::Kind),
+        "source" => Ok(GuiResultColumn::Source),
+        _ => Err(ProfileFormatError::InvalidField),
+    }
+}
+
+fn parse_window_geometry(
+    x: &str,
+    y: &str,
+    width: &str,
+    height: &str,
+) -> Result<WindowGeometry, ProfileFormatError> {
+    let x = x
+        .parse::<i32>()
+        .map_err(|_| ProfileFormatError::InvalidField)?;
+    let y = y
+        .parse::<i32>()
+        .map_err(|_| ProfileFormatError::InvalidField)?;
+    let width = width
+        .parse::<u32>()
+        .map_err(|_| ProfileFormatError::InvalidField)?;
+    let height = height
+        .parse::<u32>()
+        .map_err(|_| ProfileFormatError::InvalidField)?;
+    if width == 0 || height == 0 {
+        return Err(ProfileFormatError::InvalidField);
+    }
+    Ok(WindowGeometry::new(x, y, width, height))
 }
 
 fn escape_field(value: &str) -> String {

@@ -1,7 +1,8 @@
 //! GUI state and eframe application boundary for FFinder.
 
-use std::{fs, path::Path, process::Command};
+use std::{fs, io::Write, path::Path, process::Command};
 
+use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use ffinder_core_model::SnapshotGeneration;
@@ -12,7 +13,11 @@ use ffinder_ipc::{
     VolumeStatus,
 };
 use ffinder_query_engine::SearchResultSource;
-use ffinder_user_profile::{Bookmark, SavedFilter, UserProfile, UserProfileSettings};
+use ffinder_user_profile::{
+    Bookmark, GuiPanelPreference, GuiPreferences, GuiResultColumn, GuiResultColumnPreference,
+    GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
+    UserProfileSettings, WindowGeometry, default_profile_path,
+};
 
 pub const DEFAULT_GUI_PIPE_SEGMENT: &str = "ffinder-service";
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
@@ -148,7 +153,7 @@ pub enum SortDirection {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GuiPanel {
+pub enum GuiPanel {
     Search,
     Settings,
     Diagnostics,
@@ -192,6 +197,8 @@ pub struct FFinderGuiState {
     profile_issue: Option<GuiProfileIssue>,
     saved_filters: Vec<GuiSavedFilter>,
     bookmarks: Vec<GuiBookmark>,
+    window_geometry: Option<WindowGeometry>,
+    result_columns: Vec<GuiResultColumnPreference>,
     connection_state: ConnectionState,
     retry_backoff: std::time::Duration,
 }
@@ -226,6 +233,8 @@ impl FFinderGuiState {
             profile_issue: None,
             saved_filters: Vec::new(),
             bookmarks: Vec::new(),
+            window_geometry: None,
+            result_columns: GuiPreferences::default().result_columns().to_vec(),
             connection_state: ConnectionState::Connecting,
             retry_backoff: RETRY_BACKOFF_INITIAL,
         }
@@ -701,15 +710,111 @@ impl FFinderGuiState {
 
     pub fn accept_metadata_warning(&mut self) {
         self.metadata_warning_accepted = true;
+        self.persist_gui_preferences();
     }
 
     pub fn set_sort(&mut self, column: GuiSortColumn, direction: SortDirection) {
         self.sort = Some((column, direction));
         self.apply_sort();
+        self.persist_gui_preferences();
+    }
+
+    pub fn set_panel(&mut self, panel: GuiPanel) {
+        self.panel = panel;
+        self.persist_gui_preferences();
+    }
+
+    #[must_use]
+    pub const fn panel(&self) -> GuiPanel {
+        self.panel
+    }
+
+    #[must_use]
+    pub const fn sort(&self) -> Option<(GuiSortColumn, SortDirection)> {
+        self.sort
+    }
+
+    #[must_use]
+    pub const fn is_metadata_warning_accepted(&self) -> bool {
+        self.metadata_warning_accepted
+    }
+
+    pub fn set_window_geometry(&mut self, geometry: Option<WindowGeometry>) {
+        self.window_geometry = geometry;
+        self.persist_gui_preferences();
+    }
+
+    #[must_use]
+    pub const fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.window_geometry
+    }
+
+    pub fn set_result_column_visible(&mut self, column: GuiResultColumn, visible: bool) {
+        if let Some(preference) = self
+            .result_columns
+            .iter_mut()
+            .find(|preference| preference.column() == column)
+        {
+            *preference = GuiResultColumnPreference::new(column, visible, preference.width());
+            self.persist_gui_preferences();
+        }
+    }
+
+    pub fn set_result_column_width(&mut self, column: GuiResultColumn, width: u32) {
+        if width == 0 {
+            return;
+        }
+        if let Some(preference) = self
+            .result_columns
+            .iter_mut()
+            .find(|preference| preference.column() == column)
+        {
+            *preference = GuiResultColumnPreference::new(column, preference.is_visible(), width);
+            self.persist_gui_preferences();
+        }
+    }
+
+    #[must_use]
+    pub fn result_column_is_visible(&self, column: GuiResultColumn) -> bool {
+        self.result_columns
+            .iter()
+            .find(|preference| preference.column() == column)
+            .is_some_and(GuiResultColumnPreference::is_visible)
+    }
+
+    #[must_use]
+    pub fn result_column_width(&self, column: GuiResultColumn) -> Option<u32> {
+        self.result_columns
+            .iter()
+            .find(|preference| preference.column() == column)
+            .map(GuiResultColumnPreference::width)
     }
 
     pub fn set_profile_path(&mut self, value: impl Into<String>) {
         self.profile_path = value.into();
+    }
+
+    pub fn load_default_profile_if_available(&mut self) {
+        if !self.profile_path.trim().is_empty() {
+            return;
+        }
+        let Some(local_app_data_root) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        self.load_default_profile_from(local_app_data_root);
+    }
+
+    pub fn load_default_profile_from(&mut self, local_app_data_root: impl AsRef<Path>) {
+        if !self.profile_path.trim().is_empty() {
+            return;
+        }
+        let Ok(path) = default_profile_path(local_app_data_root) else {
+            return;
+        };
+        self.profile_path = path.to_string_lossy().into_owned();
+        if path.is_file() {
+            self.load_profile();
+        }
     }
 
     #[must_use]
@@ -826,6 +931,34 @@ impl FFinderGuiState {
                 path: bookmark.path().to_owned(),
             })
             .collect();
+        let preferences = profile.gui_preferences();
+        self.panel = gui_panel_from_preference(preferences.panel());
+        self.window_geometry = preferences.window_geometry();
+        self.sort = preferences.sort().map(gui_sort_from_preference);
+        self.result_columns = preferences.result_columns().to_vec();
+        self.metadata_warning_accepted = preferences.is_metadata_warning_accepted();
+        self.apply_sort();
+    }
+
+    fn persist_gui_preferences(&mut self) {
+        if self.profile_path.trim().is_empty() {
+            return;
+        }
+        let Some(mut profile) = self.profile_for_write() else {
+            return;
+        };
+        profile.set_gui_preferences(self.gui_preferences());
+        self.write_and_apply_profile(&profile);
+    }
+
+    fn gui_preferences(&self) -> GuiPreferences {
+        GuiPreferences::new(
+            gui_panel_to_preference(self.panel),
+            self.window_geometry,
+            self.sort.map(gui_sort_to_preference),
+            self.result_columns.clone(),
+            self.metadata_warning_accepted,
+        )
     }
 
     fn next_cancellation_id(&mut self) -> String {
@@ -885,9 +1018,97 @@ fn write_gui_profile(path: &str, profile: &UserProfile) -> Result<(), GuiProfile
             })?;
         }
     }
-    fs::write(path, profile.to_project_text()).map_err(|error| GuiProfileIssue {
-        message: format!("write profile failed: {error}"),
-    })
+    AtomicFile::new(path, AllowOverwrite)
+        .write(|file| file.write_all(profile.to_project_text().as_bytes()))
+        .map_err(|error| GuiProfileIssue {
+            message: format!("atomically write profile failed: {error}"),
+        })
+}
+
+fn gui_panel_from_preference(preference: GuiPanelPreference) -> GuiPanel {
+    match preference {
+        GuiPanelPreference::Search => GuiPanel::Search,
+        GuiPanelPreference::Settings => GuiPanel::Settings,
+        GuiPanelPreference::Diagnostics => GuiPanel::Diagnostics,
+    }
+}
+
+fn gui_panel_to_preference(panel: GuiPanel) -> GuiPanelPreference {
+    match panel {
+        GuiPanel::Search => GuiPanelPreference::Search,
+        GuiPanel::Settings => GuiPanelPreference::Settings,
+        GuiPanel::Diagnostics => GuiPanelPreference::Diagnostics,
+    }
+}
+
+fn gui_sort_from_preference(preference: GuiSortPreference) -> (GuiSortColumn, SortDirection) {
+    (
+        match preference.column() {
+            GuiSortColumnPreference::Name => GuiSortColumn::Name,
+            GuiSortColumnPreference::Path => GuiSortColumn::Path,
+        },
+        match preference.direction() {
+            SortDirectionPreference::Ascending => SortDirection::Ascending,
+            SortDirectionPreference::Descending => SortDirection::Descending,
+        },
+    )
+}
+
+fn gui_sort_to_preference(
+    (column, direction): (GuiSortColumn, SortDirection),
+) -> GuiSortPreference {
+    GuiSortPreference::new(
+        match column {
+            GuiSortColumn::Name => GuiSortColumnPreference::Name,
+            GuiSortColumn::Path => GuiSortColumnPreference::Path,
+        },
+        match direction {
+            SortDirection::Ascending => SortDirectionPreference::Ascending,
+            SortDirection::Descending => SortDirectionPreference::Descending,
+        },
+    )
+}
+
+fn gui_result_column_label(column: GuiResultColumn) -> &'static str {
+    match column {
+        GuiResultColumn::Name => "Name",
+        GuiResultColumn::Path => "Path",
+        GuiResultColumn::Size => "Size",
+        GuiResultColumn::Modified => "Modified",
+        GuiResultColumn::Kind => "Kind",
+        GuiResultColumn::Source => "Source",
+    }
+}
+
+fn window_geometry_from_egui_rect(rect: egui::Rect) -> Option<WindowGeometry> {
+    if !rect.min.x.is_finite()
+        || !rect.min.y.is_finite()
+        || !rect.width().is_finite()
+        || !rect.height().is_finite()
+        || rect.width() < 1.0
+        || rect.height() < 1.0
+    {
+        return None;
+    }
+    let x = rect.min.x.round();
+    let y = rect.min.y.round();
+    let width = rect.width().round();
+    let height = rect.height().round();
+    if x < i32::MIN as f32
+        || x > i32::MAX as f32
+        || y < i32::MIN as f32
+        || y > i32::MAX as f32
+        || width > u32::MAX as f32
+        || height > u32::MAX as f32
+    {
+        return None;
+    }
+    Some(WindowGeometry::new(
+        x as i32,
+        y as i32,
+        width as u32,
+        height as u32,
+    ))
 }
 
 fn negotiate<C: GuiIpcClient + ?Sized>(client: &mut C) -> Result<(), IpcResponseOrServiceError> {
@@ -1072,13 +1293,17 @@ pub struct FFinderGuiApp {
     profile_bookmark_name: String,
     profile_bookmark_path: String,
     last_refresh_attempt: Option<std::time::Instant>,
+    observed_window_geometry: Option<WindowGeometry>,
 }
 
 impl FFinderGuiApp {
     #[must_use]
     pub fn new(client: Box<dyn GuiIpcClient>) -> Self {
+        let mut state = FFinderGuiState::new();
+        state.load_default_profile_if_available();
+        let observed_window_geometry = state.window_geometry();
         Self {
-            state: FFinderGuiState::new(),
+            state,
             client,
             folder_root_id: String::new(),
             folder_root_path: String::new(),
@@ -1086,7 +1311,13 @@ impl FFinderGuiApp {
             profile_bookmark_name: String::new(),
             profile_bookmark_path: String::new(),
             last_refresh_attempt: None,
+            observed_window_geometry,
         }
+    }
+
+    #[must_use]
+    pub const fn initial_window_geometry(&self) -> Option<WindowGeometry> {
+        self.state.window_geometry()
     }
 
     pub fn refresh_status(&mut self) {
@@ -1118,6 +1349,7 @@ impl FFinderGuiApp {
 
 impl eframe::App for FFinderGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.observe_window_geometry(ctx);
         self.drive_auto_retry();
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1127,19 +1359,19 @@ impl eframe::App for FFinderGuiApp {
                     .selectable_label(self.state.panel == GuiPanel::Search, "Search")
                     .clicked()
                 {
-                    self.state.panel = GuiPanel::Search;
+                    self.state.set_panel(GuiPanel::Search);
                 }
                 if ui
                     .selectable_label(self.state.panel == GuiPanel::Settings, "Settings")
                     .clicked()
                 {
-                    self.state.panel = GuiPanel::Settings;
+                    self.state.set_panel(GuiPanel::Settings);
                 }
                 if ui
                     .selectable_label(self.state.panel == GuiPanel::Diagnostics, "Diagnostics")
                     .clicked()
                 {
-                    self.state.panel = GuiPanel::Diagnostics;
+                    self.state.set_panel(GuiPanel::Diagnostics);
                 }
                 ui.separator();
                 if ui.button("Refresh").clicked() {
@@ -1167,6 +1399,23 @@ impl eframe::App for FFinderGuiApp {
 }
 
 impl FFinderGuiApp {
+    fn observe_window_geometry(&mut self, ctx: &egui::Context) {
+        let geometry = ctx
+            .input(|input| input.viewport().outer_rect)
+            .and_then(window_geometry_from_egui_rect);
+        let Some(geometry) = geometry else {
+            return;
+        };
+        match self.observed_window_geometry {
+            None => self.observed_window_geometry = Some(geometry),
+            Some(previous) if previous != geometry => {
+                self.observed_window_geometry = Some(geometry);
+                self.state.set_window_geometry(Some(geometry));
+            }
+            Some(_) => {}
+        }
+    }
+
     fn render_metadata_warning(&mut self, ui: &mut egui::Ui) {
         if !self.state.should_show_metadata_warning() {
             return;
@@ -1225,41 +1474,48 @@ impl FFinderGuiApp {
 
     fn render_result_table(&mut self, ui: &mut egui::Ui) {
         let row_height = 24.0;
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(true)
-            .column(Column::initial(180.0).at_least(120.0))
-            .column(Column::remainder().at_least(240.0))
-            .column(Column::initial(80.0).at_least(70.0))
-            .column(Column::initial(110.0).at_least(90.0))
-            .column(Column::initial(80.0).at_least(70.0))
-            .column(Column::initial(120.0).at_least(100.0))
-            .column(Column::initial(170.0).at_least(150.0))
+        let columns: Vec<_> = self
+            .state
+            .result_columns
+            .iter()
+            .copied()
+            .filter(GuiResultColumnPreference::is_visible)
+            .collect();
+        let mut table = TableBuilder::new(ui).striped(true).resizable(true);
+        for column in &columns {
+            table = table.column(Column::initial(column.width() as f32).at_least(70.0));
+        }
+        table = table.column(Column::initial(170.0).at_least(150.0));
+        table
             .header(row_height, |mut header| {
-                header.col(|ui| {
-                    if ui.button("Name").clicked() {
-                        self.state
-                            .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
-                    }
-                });
-                header.col(|ui| {
-                    if ui.button("Path").clicked() {
-                        self.state
-                            .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
-                    }
-                });
-                header.col(|ui| {
-                    ui.strong("Size");
-                });
-                header.col(|ui| {
-                    ui.strong("Modified");
-                });
-                header.col(|ui| {
-                    ui.strong("Kind");
-                });
-                header.col(|ui| {
-                    ui.strong("Source");
-                });
+                for column in &columns {
+                    header.col(|ui| match column.column() {
+                        GuiResultColumn::Name => {
+                            if ui.button("Name").clicked() {
+                                self.state
+                                    .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+                            }
+                        }
+                        GuiResultColumn::Path => {
+                            if ui.button("Path").clicked() {
+                                self.state
+                                    .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
+                            }
+                        }
+                        GuiResultColumn::Size => {
+                            ui.strong("Size");
+                        }
+                        GuiResultColumn::Modified => {
+                            ui.strong("Modified");
+                        }
+                        GuiResultColumn::Kind => {
+                            ui.strong("Kind");
+                        }
+                        GuiResultColumn::Source => {
+                            ui.strong("Source");
+                        }
+                    });
+                }
                 header.col(|ui| {
                     ui.strong("Actions");
                 });
@@ -1268,24 +1524,18 @@ impl FFinderGuiApp {
                 body.rows(row_height, self.state.search_results.len(), |mut row| {
                     let index = row.index();
                     let result = &self.state.search_results[index];
-                    row.col(|ui| {
-                        ui.label(&result.name);
-                    });
-                    row.col(|ui| {
-                        ui.label(&result.path);
-                    });
-                    row.col(|ui| {
-                        ui.label(&result.size_text);
-                    });
-                    row.col(|ui| {
-                        ui.label(&result.modified_text);
-                    });
-                    row.col(|ui| {
-                        ui.label(&result.kind_text);
-                    });
-                    row.col(|ui| {
-                        ui.label(&result.source_text);
-                    });
+                    for column in &columns {
+                        row.col(|ui| {
+                            match column.column() {
+                                GuiResultColumn::Name => ui.label(&result.name),
+                                GuiResultColumn::Path => ui.label(&result.path),
+                                GuiResultColumn::Size => ui.label(&result.size_text),
+                                GuiResultColumn::Modified => ui.label(&result.modified_text),
+                                GuiResultColumn::Kind => ui.label(&result.kind_text),
+                                GuiResultColumn::Source => ui.label(&result.source_text),
+                            };
+                        });
+                    }
                     let path = result.path.clone();
                     row.col(|ui| {
                         if ui.button("Open").clicked() {
@@ -1433,7 +1683,7 @@ impl FFinderGuiApp {
             ui.horizontal(|ui| {
                 if ui.button("Use").clicked() {
                     self.state.set_search_text(filter.query.clone());
-                    self.state.panel = GuiPanel::Search;
+                    self.state.set_panel(GuiPanel::Search);
                 }
                 ui.label(filter.name);
                 ui.label(filter.query);
@@ -1445,6 +1695,33 @@ impl FFinderGuiApp {
             ui.horizontal(|ui| {
                 ui.label(&bookmark.name);
                 ui.label(&bookmark.path);
+            });
+        }
+
+        ui.separator();
+        ui.heading("Result Columns");
+        let columns = self.state.result_columns.clone();
+        for preference in columns {
+            let column = preference.column();
+            let mut visible = preference.is_visible();
+            let mut width = preference.width();
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut visible, gui_result_column_label(column))
+                    .changed()
+                {
+                    self.state.set_result_column_visible(column, visible);
+                }
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut width)
+                            .range(70..=1_000)
+                            .prefix("width "),
+                    )
+                    .changed()
+                {
+                    self.state.set_result_column_width(column, width);
+                }
             });
         }
     }
@@ -1539,12 +1816,18 @@ pub fn run_gui_app() -> eframe::Result {
         Ok(client) => Box::new(client),
         Err(error) => Box::new(StartupErrorClient { error }),
     };
-    let options = eframe::NativeOptions::default();
-    eframe::run_native(
-        "FFinder",
-        options,
-        Box::new(move |_cc| Ok(Box::new(FFinderGuiApp::new(client)))),
-    )
+    let app = FFinderGuiApp::new(client);
+    let mut viewport = egui::ViewportBuilder::default();
+    if let Some(geometry) = app.initial_window_geometry() {
+        viewport = viewport
+            .with_position([geometry.x() as f32, geometry.y() as f32])
+            .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native("FFinder", options, Box::new(move |_cc| Ok(Box::new(app))))
 }
 
 struct StartupErrorClient {

@@ -130,7 +130,13 @@ File-list export/import uses a separate project-owned text format:
 .\bin\ffinder.exe file-list import .\files.fflist --output json
 ```
 
-These commands operate on explicit local files only. The GUI Settings view can also load a caller-provided profile file, save the current search as a filter, and save bookmarks. Automatic GUI profile persistence is not enabled yet.
+These commands operate on explicit local files only. The GUI Settings view also uses the same profile format. At startup, the tray/HUD and plain GUI resolve `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been chosen; if that file exists it is loaded. The visible Settings path remains editable for a different local profile.
+
+The GUI persists only local presentation preferences: selected HUD panel, accepted metadata notice, window placement and size after a user move/resize, result sort and column visibility/width, saved filters, and bookmarks. It preserves the existing history-disabled default and does not automatically record searches or runs. Search results, IPC replies, service state, and credentials are never written to the profile. Preference changes are written atomically after the user action, not while the interface merely repaints.
+
+Profiles written by current builds use `FFINDER-USER-PROFILE\t2`. Existing version 1 profiles load with deterministic GUI defaults (Search panel, default visible columns and widths, no saved sort or geometry, and history disabled unless the v1 profile enabled it); they are upgraded when next saved. Invalid or unsupported profiles are left unchanged and reported in Settings rather than replacing the active GUI preferences.
+
+To reset GUI preferences, exit the tray or plain GUI, delete `%LOCALAPPDATA%\FFinder\profile.ffprofile`, then start FFinder again. To recover a custom profile, select its path in Settings and use **Load** after correcting or restoring it. Resetting this local file does not stop the service, alter indexed roots, or delete the index.
 
 ## Alpha Issue Triage
 

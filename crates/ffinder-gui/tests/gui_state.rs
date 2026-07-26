@@ -1,7 +1,7 @@
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_gui::{
-    FFinderGuiState, GuiIpcClient, GuiSearchIssue, GuiServiceError, GuiServiceIssue, GuiSortColumn,
-    SYSTEM_WIDE_METADATA_WARNING, SortDirection,
+    FFinderGuiState, GuiIpcClient, GuiPanel, GuiSearchIssue, GuiServiceError, GuiServiceIssue,
+    GuiSortColumn, SYSTEM_WIDE_METADATA_WARNING, SortDirection,
 };
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, FolderRootFreshness, FolderRootStatus, IpcErrorCode,
@@ -9,7 +9,11 @@ use ffinder_ipc::{
     VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
-use ffinder_user_profile::{Bookmark, SavedFilter, UserProfile, UserProfileSettings};
+use ffinder_user_profile::{
+    Bookmark, GuiPanelPreference, GuiResultColumn, GuiSortColumnPreference, SavedFilter,
+    SortDirectionPreference, UserProfile, UserProfileSettings, WindowGeometry,
+    default_profile_path,
+};
 
 fn temp_gui_path(name: &str) -> std::path::PathBuf {
     let unique = format!(
@@ -720,6 +724,116 @@ fn saves_current_search_filter_and_bookmark_to_explicit_profile_file() {
     assert_eq!(decoded.bookmarks()[0].name(), "Workspace");
     assert_eq!(decoded.bookmarks()[0].path(), "D:/depot/FFinder");
     let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn user_driven_gui_preferences_save_to_the_configured_profile() {
+    let profile_path = temp_gui_path("user_driven_gui_preferences.profile");
+    let _ = std::fs::remove_file(&profile_path);
+    let mut state = FFinderGuiState::new();
+    state.set_profile_path(profile_path.to_string_lossy());
+
+    state.set_panel(GuiPanel::Settings);
+    state.set_sort(GuiSortColumn::Path, SortDirection::Descending);
+    state.set_result_column_visible(GuiResultColumn::Source, false);
+    state.set_window_geometry(Some(WindowGeometry::new(-20, 40, 880, 620)));
+    state.accept_metadata_warning();
+
+    let decoded = UserProfile::from_project_text(
+        &std::fs::read_to_string(&profile_path).expect("GUI preferences should persist"),
+    )
+    .expect("persisted GUI profile should decode");
+    let preferences = decoded.gui_preferences();
+    assert_eq!(preferences.panel(), GuiPanelPreference::Settings);
+    assert_eq!(
+        preferences.sort().expect("sort should persist").column(),
+        GuiSortColumnPreference::Path
+    );
+    assert_eq!(
+        preferences.sort().expect("sort should persist").direction(),
+        SortDirectionPreference::Descending
+    );
+    assert_eq!(
+        preferences.window_geometry(),
+        Some(WindowGeometry::new(-20, 40, 880, 620))
+    );
+    assert!(preferences.is_metadata_warning_accepted());
+    assert!(
+        preferences
+            .result_columns()
+            .iter()
+            .any(|column| column.column() == GuiResultColumn::Source && !column.is_visible())
+    );
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn loading_a_version_one_profile_applies_deterministic_gui_defaults() {
+    let profile_path = temp_gui_path("loads_v1_profile_gui_defaults.profile");
+    std::fs::write(
+        &profile_path,
+        "FFINDER-USER-PROFILE\t1\nhistory_enabled\tfalse\nhistory_limit\t0\n",
+    )
+    .expect("v1 profile writes");
+    let mut state = FFinderGuiState::new();
+    state.set_profile_path(profile_path.to_string_lossy());
+
+    state.load_profile();
+
+    assert_eq!(state.profile_issue(), None);
+    assert_eq!(state.panel(), GuiPanel::Search);
+    assert_eq!(state.sort(), None);
+    assert!(!state.is_metadata_warning_accepted());
+    assert!(state.result_column_is_visible(GuiResultColumn::Name));
+    assert_eq!(state.window_geometry(), None);
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn invalid_profile_does_not_replace_active_gui_preferences() {
+    let profile_path = temp_gui_path("invalid_gui_preferences.profile");
+    std::fs::write(
+        &profile_path,
+        "FFINDER-USER-PROFILE\t2\nhistory_enabled\tfalse\nhistory_limit\t0\ngui_panel\tinvalid\n",
+    )
+    .expect("invalid profile writes");
+    let mut state = FFinderGuiState::new();
+    state.set_panel(GuiPanel::Diagnostics);
+    state.set_profile_path(profile_path.to_string_lossy());
+
+    state.load_profile();
+
+    assert!(state.profile_issue().is_some());
+    assert_eq!(state.panel(), GuiPanel::Diagnostics);
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn startup_loads_existing_default_profile_without_creating_a_second_preferences_file() {
+    let local_app_data = temp_gui_path("default_profile_local_app_data");
+    let profile_path = default_profile_path(&local_app_data).expect("default profile path");
+    let mut profile = UserProfile::new(UserProfileSettings::history_disabled());
+    profile.set_gui_preferences(ffinder_user_profile::GuiPreferences::new(
+        GuiPanelPreference::Settings,
+        None,
+        None,
+        ffinder_user_profile::GuiPreferences::default()
+            .result_columns()
+            .to_vec(),
+        false,
+    ));
+    std::fs::create_dir_all(profile_path.parent().expect("profile directory"))
+        .expect("profile directory writes");
+    std::fs::write(&profile_path, profile.to_project_text()).expect("default profile writes");
+    let mut state = FFinderGuiState::new();
+
+    state.load_default_profile_from(&local_app_data);
+
+    assert_eq!(state.profile_path(), profile_path.to_string_lossy());
+    assert_eq!(state.panel(), GuiPanel::Settings);
+    assert_eq!(state.profile_issue(), None);
+    let _ = std::fs::remove_file(profile_path);
+    let _ = std::fs::remove_dir_all(local_app_data);
 }
 
 #[test]

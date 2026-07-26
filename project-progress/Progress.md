@@ -16,7 +16,7 @@ commit_progress: true
 
 > 2026-07-26: `next-iteration` worktree created from the unified-app-shell baseline. The approved roadmap is recorded in `docs/superpowers/plans/2026-07-26-next-iteration.md`; Task 1 clean-VM evidence remains externally gated, and implementation begins with independent lifecycle recovery work.
 
-> 2026-07-26: Task 2 is complete and review-approved (`0598206`, `e1a16d4`). Administrative service operations now return typed lifecycle failures with safe remediation; tests pin access-denied exit `6`, other failures exit `1`, registration-only install/no-compensation behavior, auto-start plan propagation, and failed-start uninstall recovery. Focused suites and `scripts/verify-rust.ps1` passed. Next: Task 3 folder-root management UX; clean-VM evidence remains blocked on an elevated guest session.
+> 2026-07-26: Tasks 2 and 3 are complete and review-approved (`0598206`, `e1a16d4`, `b8c7678`, `2f6419d`). Folder-root Settings uses only existing negotiated IPC requests with action gating and strict response/id correlation; GUI regressions cover disconnected refresh and mismatched replies. Focused suites and `scripts/verify-rust.ps1` passed. Next: Task 4 persisted user-facing preferences; clean-VM evidence remains blocked on an elevated guest session.
 
 ## Resume Snapshot
 
@@ -204,7 +204,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Implement Task 3 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: complete the folder-root management GUI over the existing IPC boundary, with focused fake-client GUI tests first. Keep Task 1's clean-VM smoke as the final external release gate.
+Implement Task 4 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: persist user-facing preferences through the existing versioned profile boundary, with migration and invalid-data tests first. Keep Task 1's clean-VM smoke as the final external release gate.
 
 Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. After VM evidence: merge `unified-app-shell` into `main`.
 

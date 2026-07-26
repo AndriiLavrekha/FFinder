@@ -34,13 +34,13 @@
 - [x] Keep `admin service install` registration-only; make explicit lifecycle commands return structured, actionable failures and leave no partially registered service after a failed registration path. Do not add update/replacement behavior in this task.
 - [x] Verify with focused Windows adapter tests and the full Rust verifier.
 
-### Task 3: Complete folder-root management UX
+### Task 3: Complete folder-root management UX [complete]
 
 **Files:** `crates/ffinder-gui/src/lib.rs`, GUI state tests, IPC contract tests, user/admin guides.
 
-- [ ] Add failing GUI-state tests for add, remove, forced rebuild, stale/offline display, response correlation, and retryable failure messages.
-- [ ] Wire existing `FolderRootAdd`, `FolderRootRemove`, `FolderRootRebuild`, and `FolderRoots` IPC requests into the GUI settings surface; do not bypass the service.
-- [ ] Verify GUI fake-client tests and service-core IPC tests.
+- [x] Add failing GUI-state tests for add, remove, forced rebuild, stale/offline display, response correlation, and retryable failure messages.
+- [x] Wire existing `FolderRootAdd`, `FolderRootRemove`, `FolderRootRebuild`, and `FolderRoots` IPC requests into the GUI settings surface; do not bypass the service.
+- [x] Verify GUI fake-client tests and service-core IPC tests.
 
 ### Task 4: Persist user-facing preferences
 

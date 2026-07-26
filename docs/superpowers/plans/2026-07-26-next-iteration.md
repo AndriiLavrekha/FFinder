@@ -38,7 +38,7 @@
 
 **Files:** `crates/ffinder-gui/src/lib.rs`, GUI state tests, IPC contract tests, user/admin guides.
 
-- [ ] Add failing GUI-state tests for add, remove, forced rebuild, stale/offline display, last successful reconcile, and retryable failure messages.
+- [ ] Add failing GUI-state tests for add, remove, forced rebuild, stale/offline display, response correlation, and retryable failure messages.
 - [ ] Wire existing `FolderRootAdd`, `FolderRootRemove`, `FolderRootRebuild`, and `FolderRoots` IPC requests into the GUI settings surface; do not bypass the service.
 - [ ] Verify GUI fake-client tests and service-core IPC tests.
 
@@ -79,6 +79,7 @@
 
 - [ ] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
 - [ ] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
+- [ ] Persist and expose the service-authoritative last-successful-reconcile timestamp for each folder root through that health timeline; do not infer it in the GUI.
 - [ ] Keep repair actions read-only until separately authorized and tested.
 
 ### Task 9: Provide bounded concurrent local IPC serving

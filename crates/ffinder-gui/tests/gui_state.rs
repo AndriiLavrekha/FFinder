@@ -224,6 +224,19 @@ fn connected_gui_state() -> FFinderGuiState {
 }
 
 #[test]
+fn combined_refresh_does_not_request_folder_roots_after_status_disconnects() {
+    let mut client = FakeGuiClient::new(vec![Err(GuiServiceError::service_unavailable(
+        "named pipe is not available",
+    ))]);
+    let mut state = FFinderGuiState::new();
+
+    state.refresh_status_and_folder_roots(&mut client);
+
+    assert_eq!(client.requests, vec![negotiate_request()]);
+    assert!(!state.actions_enabled());
+}
+
+#[test]
 fn adds_folder_root_through_the_service_and_retains_returned_status() {
     let mut client = FakeGuiClient::new(vec![
         negotiated_response(),
@@ -289,6 +302,69 @@ fn removes_folder_root_through_the_service_and_updates_the_settings_list() {
 }
 
 #[test]
+fn remove_rejects_a_changed_root_response_and_retains_local_root_state() {
+    let mut state = connected_gui_state();
+    let mut initial = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::fresh("docs", "D:/docs")],
+        }),
+    ]);
+    state.refresh_folder_roots(&mut initial);
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale("docs", "D:/docs", "unexpected response"),
+        }),
+    ]);
+
+    state.remove_folder_root(&mut client, "docs");
+
+    assert_eq!(
+        state.folder_roots(),
+        &[FolderRootStatus::fresh("docs", "D:/docs")]
+    );
+    assert_eq!(
+        state.folder_root_issue(),
+        Some(
+            "could not remove folder root: service returned an unexpected response; refresh the root list and retry"
+        )
+    );
+}
+
+#[test]
+fn remove_rejects_a_response_for_a_different_root_and_retains_local_root_state() {
+    let mut state = connected_gui_state();
+    let original_roots = vec![
+        FolderRootStatus::fresh("docs", "D:/docs"),
+        FolderRootStatus::offline("archive", "Z:/archive", "share unavailable"),
+    ];
+    let mut initial = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: original_roots.clone(),
+        }),
+    ]);
+    state.refresh_folder_roots(&mut initial);
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRemoved {
+            id: "archive".to_owned(),
+        }),
+    ]);
+
+    state.remove_folder_root(&mut client, "docs");
+
+    assert_eq!(state.folder_roots(), original_roots.as_slice());
+    assert_eq!(
+        state.folder_root_issue(),
+        Some(
+            "could not remove folder root: service responded for a different root; refresh the root list and retry"
+        )
+    );
+}
+
+#[test]
 fn force_rebuilds_folder_root_through_the_service_and_preserves_offline_detail() {
     let mut state = connected_gui_state();
     let mut client = FakeGuiClient::new(vec![
@@ -319,6 +395,37 @@ fn force_rebuilds_folder_root_through_the_service_and_preserves_offline_detail()
     assert_eq!(
         state.folder_roots()[0].detail.as_deref(),
         Some("share is unavailable")
+    );
+}
+
+#[test]
+fn rebuild_rejects_a_response_for_a_different_root_and_retains_local_root_state() {
+    let mut state = connected_gui_state();
+    let original = FolderRootStatus::fresh("docs", "D:/docs");
+    let mut initial = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![original.clone()],
+        }),
+    ]);
+    state.refresh_folder_roots(&mut initial);
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRebuilt {
+            root: FolderRootStatus::stale("archive", "Z:/archive", "wrong root"),
+            generation: SnapshotGeneration::new(9),
+            indexed_entries: 0,
+        }),
+    ]);
+
+    state.rebuild_folder_root(&mut client, "docs");
+
+    assert_eq!(state.folder_roots(), &[original]);
+    assert_eq!(
+        state.folder_root_issue(),
+        Some(
+            "could not rebuild folder root: service responded for a different root; refresh the root list and retry"
+        )
     );
 }
 

@@ -324,6 +324,15 @@ impl FFinderGuiState {
         }
     }
 
+    /// Refreshes service status, then retrieves folder roots only while the
+    /// just-refreshed connection state permits service-backed actions.
+    pub fn refresh_status_and_folder_roots<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        self.refresh_status(client);
+        if self.actions_enabled() {
+            self.refresh_folder_roots(client);
+        }
+    }
+
     pub fn refresh_folder_roots<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
         self.service_issue = None;
         if let Err(error) = negotiate(client) {
@@ -420,21 +429,45 @@ impl FFinderGuiState {
             return;
         }
 
-        match client.send(request) {
-            Ok(IpcResponse::FolderRootChanged { root }) => self.upsert_folder_root(root),
-            Ok(IpcResponse::FolderRootRemoved { id }) => {
+        let (request_kind, requested_id) = match &request {
+            IpcRequest::FolderRootAdd { id, .. } => (FolderRootActionKind::Add, id.clone()),
+            IpcRequest::FolderRootRemove { id } => (FolderRootActionKind::Remove, id.clone()),
+            IpcRequest::FolderRootRebuild { id, .. } => (FolderRootActionKind::Rebuild, id.clone()),
+            _ => unreachable!("folder root action must use a folder root request"),
+        };
+
+        match (request_kind, client.send(request)) {
+            (FolderRootActionKind::Add, Ok(IpcResponse::FolderRootChanged { root }))
+                if root.id == requested_id =>
+            {
+                self.upsert_folder_root(root)
+            }
+            (FolderRootActionKind::Remove, Ok(IpcResponse::FolderRootRemoved { id }))
+                if id == requested_id =>
+            {
                 self.folder_roots.retain(|root| root.id != id);
             }
-            Ok(IpcResponse::FolderRootRebuilt { root, .. }) => self.upsert_folder_root(root),
-            Ok(IpcResponse::Error { code, message }) => {
+            (FolderRootActionKind::Rebuild, Ok(IpcResponse::FolderRootRebuilt { root, .. }))
+                if root.id == requested_id =>
+            {
+                self.upsert_folder_root(root)
+            }
+            (FolderRootActionKind::Add, Ok(IpcResponse::FolderRootChanged { .. }))
+            | (FolderRootActionKind::Remove, Ok(IpcResponse::FolderRootRemoved { .. }))
+            | (FolderRootActionKind::Rebuild, Ok(IpcResponse::FolderRootRebuilt { .. })) => {
+                self.folder_root_issue = Some(format!(
+                    "could not {action} folder root: service responded for a different root; refresh the root list and retry"
+                ));
+            }
+            (_, Ok(IpcResponse::Error { code, message })) => {
                 self.folder_root_issue = Some(folder_root_ipc_error(action, code, message));
             }
-            Ok(_) => {
+            (_, Ok(_)) => {
                 self.folder_root_issue = Some(format!(
                     "could not {action} folder root: service returned an unexpected response; refresh the root list and retry"
                 ));
             }
-            Err(error) => {
+            (_, Err(error)) => {
                 self.folder_root_issue = Some(folder_root_service_error(action, error));
                 self.record_connection_failure();
             }
@@ -818,6 +851,13 @@ impl FFinderGuiState {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FolderRootActionKind {
+    Add,
+    Remove,
+    Rebuild,
+}
+
 fn read_gui_profile(path: &str) -> Result<UserProfile, GuiProfileIssue> {
     if path.trim().is_empty() {
         return Err(GuiProfileIssue {
@@ -1051,7 +1091,8 @@ impl FFinderGuiApp {
 
     pub fn refresh_status(&mut self) {
         self.last_refresh_attempt = Some(std::time::Instant::now());
-        self.state.refresh_status(self.client.as_mut());
+        self.state
+            .refresh_status_and_folder_roots(self.client.as_mut());
     }
 
     /// Auto-retry: while the service is unavailable (or never contacted),
@@ -1063,11 +1104,7 @@ impl FFinderGuiApp {
             Some(last) => !self.state.actions_enabled() && self.state.retry_due(last.elapsed()),
         };
         if due {
-            self.last_refresh_attempt = Some(std::time::Instant::now());
-            self.state.refresh_status(self.client.as_mut());
-            if self.state.actions_enabled() {
-                self.state.refresh_folder_roots(self.client.as_mut());
-            }
+            self.refresh_status();
         }
     }
 
@@ -1106,8 +1143,7 @@ impl eframe::App for FFinderGuiApp {
                 }
                 ui.separator();
                 if ui.button("Refresh").clicked() {
-                    self.state.refresh_status(self.client.as_mut());
-                    self.state.refresh_folder_roots(self.client.as_mut());
+                    self.refresh_status();
                 }
             });
         });

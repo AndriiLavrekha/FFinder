@@ -76,3 +76,40 @@ Read-only review identified the disconnected-state and stale-feedback issues
 above. Both were fixed test-first and reverified. No protocol-version/payload
 change, GUI filesystem mutation, borrow-safety issue, or documentation
 inaccuracy remained in the final diff.
+
+## Post-Commit Review Fixes
+
+Follow-up review added three correctness requirements. Each received a new
+fake-client test before implementation:
+
+- a combined status/root refresh sends no `FolderRoots` request when the
+  status negotiation disconnects the client;
+- a remove action rejects an unexpected `FolderRootChanged` response and
+  preserves its local root list;
+- remove and rebuild reject responses carrying a different root ID and
+  preserve their local root list.
+
+The global Refresh path now uses `refresh_status_and_folder_roots`, which
+checks the connection state after the status response before requesting roots.
+Folder-root mutations correlate the response variant and root ID to the
+request; any mismatch is an actionable error with no local-state mutation.
+
+The execution plan now removes last-successful-reconcile time from Task 3 and
+places it in Task 8 as a persisted, service-authoritative value in the health
+timeline.
+
+### Post-Commit RED/GREEN Evidence
+
+The new combined-refresh test initially failed to compile because the combined
+refresh method was absent (`E0599`). The strict-response tests then specified
+the required state-retention behavior before the action dispatcher changed.
+
+After implementation:
+
+```text
+rustup run stable cargo test -p ffinder-gui --test gui_state
+28 passed; 0 failed
+
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1
+exit 0
+```

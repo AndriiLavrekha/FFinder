@@ -187,6 +187,7 @@ pub struct FFinderGuiState {
     panel: GuiPanel,
     sort: Option<(GuiSortColumn, SortDirection)>,
     last_action_issue: Option<String>,
+    folder_root_issue: Option<String>,
     profile_path: String,
     profile_issue: Option<GuiProfileIssue>,
     saved_filters: Vec<GuiSavedFilter>,
@@ -220,6 +221,7 @@ impl FFinderGuiState {
             panel: GuiPanel::Search,
             sort: None,
             last_action_issue: None,
+            folder_root_issue: None,
             profile_path: String::new(),
             profile_issue: None,
             saved_filters: Vec::new(),
@@ -324,15 +326,20 @@ impl FFinderGuiState {
 
     pub fn refresh_folder_roots<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
         self.service_issue = None;
-        if let Err(issue) = negotiate(client).map_err(service_issue_from_error_response) {
-            self.service_issue = Some(issue);
+        if let Err(error) = negotiate(client) {
+            let connection_failed = matches!(&error, IpcResponseOrServiceError::Service(_));
+            self.service_issue = Some(service_issue_from_error_response(error));
             self.folder_roots.clear();
+            if connection_failed {
+                self.record_connection_failure();
+            }
             return;
         }
 
         match client.send(IpcRequest::FolderRoots) {
             Ok(IpcResponse::FolderRoots { roots }) => {
                 self.folder_roots = roots;
+                self.folder_root_issue = None;
             }
             Ok(IpcResponse::Error { code, message }) => {
                 self.service_issue = Some(service_issue_from_ipc_error(code, message));
@@ -345,7 +352,104 @@ impl FFinderGuiState {
             Err(error) => {
                 self.service_issue = Some(service_issue_from_service_error(error));
                 self.folder_roots.clear();
+                self.record_connection_failure();
             }
+        }
+    }
+
+    /// Adds a configured folder root through the service. The GUI never
+    /// writes the service configuration directly.
+    pub fn add_folder_root<C: GuiIpcClient + ?Sized>(
+        &mut self,
+        client: &mut C,
+        id: impl Into<String>,
+        path: impl Into<String>,
+    ) {
+        let id = id.into();
+        let path = path.into();
+        self.run_folder_root_action(client, "add", IpcRequest::FolderRootAdd { id, path });
+    }
+
+    /// Removes a configured folder root through the service.
+    pub fn remove_folder_root<C: GuiIpcClient + ?Sized>(
+        &mut self,
+        client: &mut C,
+        id: impl Into<String>,
+    ) {
+        self.run_folder_root_action(
+            client,
+            "remove",
+            IpcRequest::FolderRootRemove { id: id.into() },
+        );
+    }
+
+    /// Requests an explicit forced rescan of one configured folder root.
+    pub fn rebuild_folder_root<C: GuiIpcClient + ?Sized>(
+        &mut self,
+        client: &mut C,
+        id: impl Into<String>,
+    ) {
+        self.run_folder_root_action(
+            client,
+            "rebuild",
+            IpcRequest::FolderRootRebuild {
+                id: id.into(),
+                force: true,
+            },
+        );
+    }
+
+    fn run_folder_root_action<C: GuiIpcClient + ?Sized>(
+        &mut self,
+        client: &mut C,
+        action: &str,
+        request: IpcRequest,
+    ) {
+        self.folder_root_issue = None;
+        if !self.actions_enabled() {
+            self.folder_root_issue =
+                Some("service is not connected; reconnect before managing folder roots".to_owned());
+            return;
+        }
+        if let Err(error) = negotiate(client) {
+            let connection_failed = matches!(&error, IpcResponseOrServiceError::Service(_));
+            self.folder_root_issue = Some(folder_root_action_error(action, error));
+            if connection_failed {
+                self.record_connection_failure();
+            }
+            return;
+        }
+
+        match client.send(request) {
+            Ok(IpcResponse::FolderRootChanged { root }) => self.upsert_folder_root(root),
+            Ok(IpcResponse::FolderRootRemoved { id }) => {
+                self.folder_roots.retain(|root| root.id != id);
+            }
+            Ok(IpcResponse::FolderRootRebuilt { root, .. }) => self.upsert_folder_root(root),
+            Ok(IpcResponse::Error { code, message }) => {
+                self.folder_root_issue = Some(folder_root_ipc_error(action, code, message));
+            }
+            Ok(_) => {
+                self.folder_root_issue = Some(format!(
+                    "could not {action} folder root: service returned an unexpected response; refresh the root list and retry"
+                ));
+            }
+            Err(error) => {
+                self.folder_root_issue = Some(folder_root_service_error(action, error));
+                self.record_connection_failure();
+            }
+        }
+    }
+
+    fn upsert_folder_root(&mut self, root: FolderRootStatus) {
+        if let Some(existing) = self
+            .folder_roots
+            .iter_mut()
+            .find(|existing| existing.id == root.id)
+        {
+            *existing = root;
+        } else {
+            self.folder_roots.push(root);
         }
     }
 
@@ -525,6 +629,11 @@ impl FFinderGuiState {
     #[must_use]
     pub fn folder_roots(&self) -> &[FolderRootStatus] {
         &self.folder_roots
+    }
+
+    #[must_use]
+    pub fn folder_root_issue(&self) -> Option<&str> {
+        self.folder_root_issue.as_deref()
     }
 
     #[must_use]
@@ -794,6 +903,50 @@ fn service_issue_from_service_error(error: GuiServiceError) -> GuiServiceIssue {
     }
 }
 
+fn folder_root_action_error(action: &str, error: IpcResponseOrServiceError) -> String {
+    match error {
+        IpcResponseOrServiceError::Response(IpcResponse::Error { code, message }) => {
+            folder_root_ipc_error(action, code, message)
+        }
+        IpcResponseOrServiceError::Response(_) => format!(
+            "could not {action} folder root: service negotiation failed; reconnect, refresh the root list, and retry"
+        ),
+        IpcResponseOrServiceError::Service(error) => folder_root_service_error(action, error),
+    }
+}
+
+fn folder_root_ipc_error(action: &str, code: IpcErrorCode, message: String) -> String {
+    match code {
+        IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound | IpcErrorCode::InvalidQuery => {
+            format!(
+                "could not {action} folder root: {message}; refresh the root list, correct the input, and retry"
+            )
+        }
+        IpcErrorCode::PermissionDenied => {
+            format!(
+                "could not {action} folder root: {message}; verify service permissions and retry"
+            )
+        }
+        _ => {
+            format!("could not {action} folder root: {message}; reconnect to the service and retry")
+        }
+    }
+}
+
+fn folder_root_service_error(action: &str, error: GuiServiceError) -> String {
+    match error {
+        GuiServiceError::ServiceUnavailable { message } => format!(
+            "could not {action} folder root: service unavailable: {message}; reconnect and retry"
+        ),
+        GuiServiceError::Transport { message } => {
+            format!("could not {action} folder root: {message}; reconnect and retry")
+        }
+        GuiServiceError::TimedOut { .. } => {
+            format!("could not {action} folder root: request timed out; reconnect and retry")
+        }
+    }
+}
+
 fn search_issue_from_error_response(error: IpcResponseOrServiceError) -> GuiSearchIssue {
     match error {
         IpcResponseOrServiceError::Response(IpcResponse::Error { code, message }) => {
@@ -873,6 +1026,8 @@ fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
 pub struct FFinderGuiApp {
     state: FFinderGuiState,
     client: Box<dyn GuiIpcClient>,
+    folder_root_id: String,
+    folder_root_path: String,
     profile_filter_name: String,
     profile_bookmark_name: String,
     profile_bookmark_path: String,
@@ -885,6 +1040,8 @@ impl FFinderGuiApp {
         Self {
             state: FFinderGuiState::new(),
             client,
+            folder_root_id: String::new(),
+            folder_root_path: String::new(),
             profile_filter_name: String::new(),
             profile_bookmark_name: String::new(),
             profile_bookmark_path: String::new(),
@@ -1129,19 +1286,62 @@ impl FFinderGuiApp {
         }
         ui.separator();
         ui.heading("Folder Roots");
-        if ui.button("Refresh Folder Roots").clicked() {
+        ui.label("Manage configured roots through the connected FFinder service.");
+        let actions_enabled = self.state.actions_enabled();
+        if ui
+            .add_enabled(actions_enabled, egui::Button::new("Refresh Folder Roots"))
+            .clicked()
+        {
             self.state.refresh_folder_roots(self.client.as_mut());
+        }
+        ui.add_enabled_ui(actions_enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Root ID");
+                ui.add(egui::TextEdit::singleline(&mut self.folder_root_id).desired_width(130.0));
+                ui.label("Folder path");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.folder_root_path)
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.button("Add Folder Root").clicked() {
+                    self.state.add_folder_root(
+                        self.client.as_mut(),
+                        self.folder_root_id.clone(),
+                        self.folder_root_path.clone(),
+                    );
+                }
+            });
+        });
+        if !actions_enabled {
+            ui.label("Reconnect to the service before managing folder roots.");
+        }
+        if let Some(issue) = self.state.folder_root_issue() {
+            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), issue);
         }
         if self.state.folder_roots.is_empty() {
             ui.label("No folder roots reported by the service.");
         }
-        for root in &self.state.folder_roots {
+        for root in self.state.folder_roots.clone() {
             ui.horizontal(|ui| {
                 ui.label(&root.id);
                 ui.label(&root.path);
                 ui.label(format!("{:?}", root.freshness));
                 if let Some(detail) = &root.detail {
                     ui.label(detail);
+                }
+                if ui
+                    .add_enabled(actions_enabled, egui::Button::new("Rebuild Root"))
+                    .clicked()
+                {
+                    self.state
+                        .rebuild_folder_root(self.client.as_mut(), root.id.clone());
+                }
+                if ui
+                    .add_enabled(actions_enabled, egui::Button::new("Remove Root"))
+                    .clicked()
+                {
+                    self.state
+                        .remove_folder_root(self.client.as_mut(), root.id.clone());
                 }
             });
         }

@@ -64,7 +64,18 @@ Folder fallback state can be inspected with:
 .\bin\ffinder.exe folders --output human
 ```
 
-The current Phase 08 foundation lists service-reported folder roots and supports service-backed add/remove/rebuild contracts. Folder roots can still report `stale` because production watcher hosting and scheduler wiring are not packaged yet.
+The Settings view can add a root (choose a unique root ID and folder path),
+remove a root, refresh the service-reported list, and explicitly rebuild one
+root. These controls only send the existing local-service IPC requests; they
+do not edit configuration or scan folders from the GUI process. Root actions
+are unavailable while the service is disconnected, and errors explain whether
+to reconnect, refresh/correct the input, or verify permissions before retrying.
+
+The service returns each root's `freshness` and optional detail text. `stale`
+and `offline` are retained verbatim so a reason such as a watcher overflow or
+an unavailable share remains visible. The service does not yet persist a last
+successful-reconcile timestamp, so the GUI intentionally does not invent one;
+a service-authoritative health timeline is scheduled for the diagnostics work.
 
 ## Diagnostics
 

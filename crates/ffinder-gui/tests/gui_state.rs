@@ -193,8 +193,219 @@ fn loads_folder_roots_for_settings_surface() {
         FolderRootFreshness::Stale
     );
     assert_eq!(
+        state.folder_roots()[0].detail.as_deref(),
+        Some("recursive scan")
+    );
+    assert_eq!(
         state.folder_roots()[1].freshness,
         FolderRootFreshness::Offline
+    );
+    assert_eq!(
+        state.folder_roots()[1].detail.as_deref(),
+        Some("folder root is not available")
+    );
+}
+
+fn connected_gui_state() -> FFinderGuiState {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(1)),
+            volumes: vec![],
+            volume_statuses: vec![],
+            client_sid: "S-1-5-21-gui".to_owned(),
+        })),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.refresh_status(&mut client);
+    assert!(state.actions_enabled());
+    state
+}
+
+#[test]
+fn adds_folder_root_through_the_service_and_retains_returned_status() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale("docs", "D:/docs", "configured; scan required"),
+        }),
+    ]);
+    let mut state = connected_gui_state();
+
+    state.add_folder_root(&mut client, "docs", "D:/docs");
+
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootAdd {
+                id: "docs".to_owned(),
+                path: "D:/docs".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(
+        state.folder_roots()[0].freshness,
+        FolderRootFreshness::Stale
+    );
+    assert_eq!(
+        state.folder_roots()[0].detail.as_deref(),
+        Some("configured; scan required")
+    );
+    assert_eq!(state.folder_root_issue(), None);
+}
+
+#[test]
+fn removes_folder_root_through_the_service_and_updates_the_settings_list() {
+    let mut state = connected_gui_state();
+    let mut initial = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::fresh("docs", "D:/docs")],
+        }),
+    ]);
+    state.refresh_folder_roots(&mut initial);
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRemoved {
+            id: "docs".to_owned(),
+        }),
+    ]);
+
+    state.remove_folder_root(&mut client, "docs");
+
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootRemove {
+                id: "docs".to_owned(),
+            },
+        ]
+    );
+    assert!(state.folder_roots().is_empty());
+    assert_eq!(state.folder_root_issue(), None);
+}
+
+#[test]
+fn force_rebuilds_folder_root_through_the_service_and_preserves_offline_detail() {
+    let mut state = connected_gui_state();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRebuilt {
+            root: FolderRootStatus::offline("archive", "Z:/archive", "share is unavailable"),
+            generation: SnapshotGeneration::new(9),
+            indexed_entries: 0,
+        }),
+    ]);
+
+    state.rebuild_folder_root(&mut client, "archive");
+
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::FolderRootRebuild {
+                id: "archive".to_owned(),
+                force: true,
+            },
+        ]
+    );
+    assert_eq!(
+        state.folder_roots()[0].freshness,
+        FolderRootFreshness::Offline
+    );
+    assert_eq!(
+        state.folder_roots()[0].detail.as_deref(),
+        Some("share is unavailable")
+    );
+}
+
+#[test]
+fn folder_root_action_failure_has_a_safe_retry_message() {
+    let mut state = connected_gui_state();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::AlreadyExists,
+            message: "folder root id already exists".to_owned(),
+        }),
+    ]);
+
+    state.add_folder_root(&mut client, "docs", "D:/docs");
+
+    assert_eq!(
+        state.folder_root_issue(),
+        Some(
+            "could not add folder root: folder root id already exists; refresh the root list, correct the input, and retry"
+        )
+    );
+}
+
+#[test]
+fn folder_root_actions_do_not_send_requests_while_service_actions_are_disabled() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::default();
+
+    state.add_folder_root(&mut client, "docs", "D:/docs");
+
+    assert!(client.requests.is_empty());
+    assert_eq!(
+        state.folder_root_issue(),
+        Some("service is not connected; reconnect before managing folder roots")
+    );
+}
+
+#[test]
+fn folder_root_transport_failure_disconnects_and_gates_later_actions() {
+    let mut state = connected_gui_state();
+    let mut failing = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Err(GuiServiceError::service_unavailable(
+            "named pipe is not available",
+        )),
+    ]);
+
+    state.add_folder_root(&mut failing, "docs", "D:/docs");
+
+    assert!(!state.actions_enabled());
+    assert_eq!(
+        state.folder_root_issue(),
+        Some(
+            "could not add folder root: service unavailable: named pipe is not available; reconnect and retry"
+        )
+    );
+
+    let mut later_action = FakeGuiClient::default();
+    state.remove_folder_root(&mut later_action, "docs");
+    assert!(later_action.requests.is_empty());
+}
+
+#[test]
+fn refreshing_folder_roots_clears_a_resolved_action_error() {
+    let mut state = connected_gui_state();
+    let mut failing = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::AlreadyExists,
+            message: "folder root id already exists".to_owned(),
+        }),
+    ]);
+    state.add_folder_root(&mut failing, "docs", "D:/docs");
+    let mut refresh = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::fresh("docs", "D:/docs")],
+        }),
+    ]);
+
+    state.refresh_folder_roots(&mut refresh);
+
+    assert_eq!(state.folder_root_issue(), None);
+    assert_eq!(
+        state.folder_roots()[0].freshness,
+        FolderRootFreshness::Fresh
     );
 }
 

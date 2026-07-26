@@ -114,6 +114,19 @@ runs the installer. Other users enable it themselves with
 
 Neither registration requires the UI to remain open.
 
+## Folder-Root Management
+
+The tray/HUD Settings view is an unprivileged client of the same service
+operations used by the CLI. When connected, it can add a configured root,
+remove a root, refresh root state, or request an explicit forced rebuild.
+It does not write the folder-root configuration file or scan folders directly.
+
+The service remains authoritative for root freshness and its optional detail
+text; `stale` and `offline` should be investigated using the displayed reason
+and the troubleshooting guide. No last-successful-reconcile timestamp is
+persisted today, so the GUI does not display an inferred timestamp. That data
+will be introduced with the planned service-authoritative diagnostics timeline.
+
 ## SCM Smoke Evidence
 
 Use the runner from a repository checkout to capture a non-mutating

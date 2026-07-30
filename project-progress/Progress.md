@@ -4,8 +4,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
-updated: 2026-07-26
-last_milestone: Configurable MSI installer built and database-verified; unified shell awaiting VM smoke
+updated: 2026-07-30
+last_milestone: All branches merged and pushed to main; worktrees and merged branches pruned
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -17,6 +17,8 @@ commit_progress: true
 > 2026-07-26: `next-iteration` worktree created from the unified-app-shell baseline. The approved roadmap is recorded in `docs/superpowers/plans/2026-07-26-next-iteration.md`; Task 1 clean-VM evidence remains externally gated, and implementation begins with independent lifecycle recovery work.
 
 > 2026-07-26: Tasks 2 and 3 are complete and review-approved (`0598206`, `e1a16d4`, `b8c7678`, `2f6419d`). Folder-root Settings uses only existing negotiated IPC requests with action gating and strict response/id correlation; GUI regressions cover disconnected refresh and mismatched replies. Focused suites and `scripts/verify-rust.ps1` passed. Next: Task 4 persisted user-facing preferences; clean-VM evidence remains blocked on an elevated guest session.
+
+> 2026-07-30: All branch work is consolidated on `main`. `main` was fast-forwarded to `next-iteration` (46 commits, no merge commit needed) and pushed to `origin/main` (`74073ce..2dc76d3`). `CLAUDE.md` repository guidance was added as `2dc76d3`. Full `scripts/verify-rust.ps1` is green at that head. All feature worktrees and merged local branches were pruned; `main` is the only branch and the only worktree. Development now proceeds directly from `main`. Note: the clean-VM smoke that was previously listed as a merge gate is now a release gate — the merge happened ahead of it at the user's direction.
 
 ## Resume Snapshot
 
@@ -204,11 +206,13 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Implement Task 4 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: persist user-facing preferences through the existing versioned profile boundary, with migration and invalid-data tests first. Keep Task 1's clean-VM smoke as the final external release gate.
+Delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is already done; this push was blocked by the agent permission classifier and needs a user-run command.
 
-Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. After VM evidence: merge `unified-app-shell` into `main`.
+Then pick the next work item and branch from `main`. Task 4 of `docs/superpowers/plans/2026-07-26-next-iteration.md` (persisted user-facing preferences) is complete and merged as `4a1b74e`; the remaining items in that plan and the release gates below are the open scope.
 
-Prior unified-shell smoke items still apply: portable tray/HUD/service lifecycle, file-detection, `ffinder admin service install --auto-start` + reboot auto-start, tray icon interaction, non-elevated shutdown denial (exit 6) plus elevated success, `invoke-scm-smoke.ps1 -Execute`, startup registration round-trip, and uninstall cleanup — record JSON/Markdown evidence under `artifacts/scm-smoke`. After evidence: merge `unified-app-shell` into `main` (finishing-a-development-branch flow), update Progress/Obsidian with the evidence, and close out. Prior gates unchanged: live network/removable checks, ReFS/hardware evidence, V2 runtime capabilities (the MSI installer is now implemented). Note: mid-implementation the API spend limit interrupted subagent execution; unified-shell Milestones 2.5 onward and the MSI installer were implemented inline with the same TDD and verification discipline.
+Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. This is now a release gate rather than a merge gate.
+
+Prior unified-shell smoke items still apply: portable tray/HUD/service lifecycle, file-detection, `ffinder admin service install --auto-start` + reboot auto-start, tray icon interaction, non-elevated shutdown denial (exit 6) plus elevated success, `invoke-scm-smoke.ps1 -Execute`, startup registration round-trip, and uninstall cleanup — record JSON/Markdown evidence under `artifacts/scm-smoke`. After evidence: update Progress/Obsidian with the evidence and close out the release gate. Prior gates unchanged: live network/removable checks, ReFS/hardware evidence, V2 runtime capabilities (the MSI installer is now implemented). Note: mid-implementation the API spend limit interrupted subagent execution; unified-shell Milestones 2.5 onward and the MSI installer were implemented inline with the same TDD and verification discipline.
 
 The merged and hardened SCM smoke runner’s dry-run evidence is verified. The approved fix was implemented and merged as `a8f4a57`: native PowerShell argument passing replaced lossy `Start-Process -ArgumentList`, command output is bounded, Windows PowerShell evidence uses `JavaScriptSerializer`, and portable ZIPs bundle the six required MSVC runtime DLLs. Fresh focused tests, release packaging, full Rust verification, and the exact documented `-Execute` command passed in the preserved Windows 11 VM. A malformed-service-name execute run also produced failed JSON/Markdown evidence without hanging. The VM is preserved and powered off; the nonblocking watcher implementation, live network/removable checks, ReFS/hardware evidence, MSI workflow, shell runtime, and V2 runtime capabilities remain explicitly gated.
 
@@ -462,7 +466,9 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-The clean-VM portable/MSI smoke remains blocked on an elevated guest session. Task 2 is code-complete and review-approved; no source-level blocker prevents Task 3.
+Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
+
+The clean-VM portable/MSI smoke remains blocked on an elevated guest session. No source-level blocker is open; `main` is green under full `scripts/verify-rust.ps1`.
 
 The live SCM runner has a current implementation blocker: Windows PowerShell `Start-Process -ArgumentList` is not preserving the quoted `sc.exe create` binPath payload (guest reproduction returned exit `1639`), and failure evidence then stalls during `ConvertTo-Json`. The VM is preserved for rerun after an approved fix; its Guest Additions were not ready after the latest reboot, so no additional guest execution is claimed.
 

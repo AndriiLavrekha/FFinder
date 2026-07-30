@@ -75,13 +75,15 @@
 
 > Delivered on `main`. Selection state lives in `FFinderGuiState` (`selected_result`, next/previous with clamping rather than wrapping, cleared on a new search, retained across paging). A `GuiShell` trait abstracts the Explorer/clipboard boundary so selection and error feedback are testable against a fake shell; `PlatformGuiShell` is the real implementation and the row buttons now select-then-activate through the same path as the keyboard. Bindings: arrows move, `Enter` opens, `Ctrl+Enter` reveals, `Ctrl+C` copies, with activating keys suppressed while the search box has focus so `Enter` there still searches. `on_hud_shown`/`take_search_focus_request` restore caret focus once per reopen while results and highlight persist. Writing the sort test caught a real defect: `apply_sort` reordered rows while the highlight stayed on its old index, so sorting silently moved the selection to a different file — the highlight now follows the selected path. Full `scripts/verify-rust.ps1` green — 436 tests, 0 failures.
 
-### Task 7: Batch watcher changes with safe reconciliation fallback
+### Task 7: Batch watcher changes with safe reconciliation fallback [complete]
 
 **Files:** `crates/daemon/`, `crates/ffinder-service-host/`, watcher/runtime tests, known limitations.
 
-- [ ] Add red tests that coalesce duplicate watcher events per root and force full reconciliation on overflow, watcher errors, rename ambiguity, or missed-event recovery.
-- [ ] Add targeted create/remove/rename update handling only when the affected path can be validated against the configured root; otherwise retain full-root reconciliation.
-- [ ] Preserve startup forced reconciliation and offline-root backoff.
+- [x] Add red tests that coalesce duplicate watcher events per root and force full reconciliation on overflow, watcher errors, rename ambiguity, or missed-event recovery.
+- [x] Add targeted create/remove/rename update handling only when the affected path can be validated against the configured root; otherwise retain full-root reconciliation.
+- [x] Preserve startup forced reconciliation and offline-root backoff.
+
+> Delivered on `main`. `coalesce_folder_watch_events` is a pure function over a poll's events plus the configured root paths, returning one `RootWatchOutcome` per root in first-seen order: `Targeted` with changes deduplicated by kind and path, or `FullReconcile` with a `FullReconcileReason`. Escalation is per root and never leaks across roots — `Overflow`, `Offline`, `Online`, `RenameAmbiguity` (Windows reports a rename's old and new name under one action kind, so the pair is unresolvable from the stream), `PathOutsideRoot`, `UnknownRoot`, `MissedEvents`. `dispatch_folder_watcher_poll_once` now routes through it, so a 25-event burst on one path costs one service request instead of 25. Reasons map back onto the existing watch-event vocabulary (`Overflow` is already the service's "reconciliation required" signal), so no second status protocol was added. `ServiceCore::folder_root_paths` was added for path validation. Behavior change: an over-limit poll previously returned `EventLimitExceeded` and left affected roots marked `Fresh` — claiming a freshness the service could not back up after dropping events — and now marks each affected root stale for rescan; a zero limit is still a configuration error. Startup forced reconciliation and offline-root backoff are untouched. Full `scripts/verify-rust.ps1` green — 450 tests, 0 failures.
 
 ### Task 8: Improve operational diagnostics and recovery visibility
 
@@ -109,4 +111,4 @@
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2, 3, 4, 5, and 6 are complete; Task 7 is the current work.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 7 are complete; Task 8 is the current work.

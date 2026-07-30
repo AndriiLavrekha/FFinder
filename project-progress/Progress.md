@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
 updated: 2026-07-30
-last_milestone: Task 6 complete - keyboard-first HUD result actions
+last_milestone: Task 7 complete - coalesced watcher events with per-root reconcile fallback
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -22,7 +22,9 @@ commit_progress: true
 
 > 2026-07-30: Task 1 (clean-VM evidence) is postponed at the user's direction; it stays a release gate. Task 4 was found already delivered by `4a1b74e` with only its plan checkboxes unticked. Task 5 (actionable tray/HUD service-state UX) is complete on `main`: a two-layer model separates connection-scoped states from per-root advisories, so one offline root no longer reads as a degraded service. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures.
 
-> 2026-07-30: Task 6 (keyboard-first HUD actions) is complete on `main`. Result selection lives in `FFinderGuiState` with clamping (no wrap), cleared on a new search and retained across paging; a `GuiShell` trait abstracts the Explorer/clipboard boundary so actions and their error feedback are testable, and the row buttons select-then-activate through the same path as the keyboard. Arrows move, `Enter` opens, `Ctrl+Enter` reveals, `Ctrl+C` copies; activating keys are suppressed while the search box has focus. Reopening the HUD restores caret focus once while results and highlight persist. The sort test caught a real defect — `apply_sort` moved rows while the highlight kept its old index, silently selecting a different file — now the highlight follows the selected path. Full `scripts/verify-rust.ps1` green — 436 tests, 0 failures. Next: Task 7, batched watcher changes with safe reconciliation fallback.
+> 2026-07-30: Task 6 (keyboard-first HUD actions) is complete on `main`. Result selection lives in `FFinderGuiState` with clamping (no wrap), cleared on a new search and retained across paging; a `GuiShell` trait abstracts the Explorer/clipboard boundary so actions and their error feedback are testable, and the row buttons select-then-activate through the same path as the keyboard. Arrows move, `Enter` opens, `Ctrl+Enter` reveals, `Ctrl+C` copies; activating keys are suppressed while the search box has focus. Reopening the HUD restores caret focus once while results and highlight persist. The sort test caught a real defect — `apply_sort` moved rows while the highlight kept its old index, silently selecting a different file — now the highlight follows the selected path. Full `scripts/verify-rust.ps1` green — 436 tests, 0 failures.
+
+> 2026-07-30: Task 7 (batched watcher changes with safe reconciliation fallback) is complete on `main`. `coalesce_folder_watch_events` collapses a poll into one `RootWatchOutcome` per root — `Targeted` with changes deduplicated by kind and path, or `FullReconcile` with a reason — so a 25-event burst on one path now costs one service request instead of 25. Escalation is strictly per root: overflow, offline/online transitions, ambiguous renames, paths outside the configured root, unknown root ids, and dropped events each force a rescan of that root alone. Reasons reuse the existing watch-event vocabulary, so no second status protocol was added; `ServiceCore::folder_root_paths` was added for path validation. Behavior change worth knowing: an over-limit poll used to return `EventLimitExceeded` and leave affected roots `Fresh`, which claimed freshness the service could not back up after dropping events — it now marks them stale for rescan, while a zero limit remains a configuration error. Startup forced reconciliation and offline-root backoff are unchanged. Full `scripts/verify-rust.ps1` green — 450 tests, 0 failures. Next: Task 8, operational diagnostics and recovery visibility.
 
 ## Resume Snapshot
 
@@ -210,7 +212,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Implement Task 7 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: batch watcher changes with a safe reconciliation fallback — red tests first that coalesce duplicate watcher events per root and force full reconciliation on overflow, watcher errors, rename ambiguity, or missed-event recovery; targeted create/remove/rename handling only when the affected path validates against the configured root, otherwise full-root reconciliation; preserve startup forced reconciliation and offline-root backoff.
+Implement Task 8 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: operational diagnostics and recovery visibility — privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart; extend the explicit diagnostics export with a health timeline and repair recommendations without auto-collecting logs, search results, or profile data; persist and expose the service-authoritative last-successful-reconcile timestamp per folder root through that timeline rather than inferring it in the GUI; keep repair actions read-only until separately authorized and tested.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 

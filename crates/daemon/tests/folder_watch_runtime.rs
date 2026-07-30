@@ -39,20 +39,11 @@ fn folder_watcher_runtime_dispatches_polled_events_through_service_core() {
     .expect("watcher poll dispatches");
 
     assert_eq!(report.events_polled(), 2);
-    assert_eq!(report.events_applied(), 2);
-    assert_eq!(report.responses().len(), 2);
+    // The root went offline in this batch, so the earlier targeted change is
+    // superseded by a single full reconcile.
+    assert_eq!(report.events_applied(), 1);
     assert_eq!(
         report.responses()[0],
-        IpcResponse::FolderRootChanged {
-            root: FolderRootStatus::stale(
-                "docs-root",
-                "D:/docs",
-                "watch event observed; reconciliation required",
-            ),
-        }
-    );
-    assert_eq!(
-        report.responses()[1],
         IpcResponse::FolderRootChanged {
             root: FolderRootStatus::offline(
                 "docs-root",
@@ -71,7 +62,7 @@ fn folder_watcher_runtime_dispatches_polled_events_through_service_core() {
 }
 
 #[test]
-fn folder_watcher_runtime_rejects_oversized_poll_without_mutating_service_state() {
+fn an_oversized_poll_marks_affected_roots_stale_because_events_were_dropped() {
     let service = ServiceCore::new(
         ServiceState::ready(SnapshotGeneration::new(41), vec![r"C:\".to_owned()], vec![])
             .with_folder_roots(vec![FolderRootStatus::fresh("docs-root", "D:/docs")]),
@@ -89,27 +80,130 @@ fn folder_watcher_runtime_rejects_oversized_poll_without_mutating_service_state(
         ),
     ]]);
 
-    let error = dispatch_folder_watcher_poll_once(
+    let report = dispatch_folder_watcher_poll_once(
         &mut runtime,
         &service,
         ClientIdentity::service(),
         FolderWatcherPollLimits::new(1),
     )
-    .expect_err("oversized poll is rejected");
+    .expect("an oversized poll recovers rather than failing");
 
-    assert_eq!(
-        error,
-        FolderWatcherPollError::EventLimitExceeded {
-            max_events_per_poll: 1,
-            events_polled: 2,
-        }
-    );
+    // Exactly one request per affected root, not one per dropped event.
+    assert_eq!(report.events_polled(), 2);
+    assert_eq!(report.events_applied(), 1);
 
     let roots = service.handle_request(ClientIdentity::service(), IpcRequest::FolderRoots);
     let IpcResponse::FolderRoots { roots } = roots else {
         panic!("expected folder roots response");
     };
-    assert_eq!(roots[0].freshness, FolderRootFreshness::Fresh);
+    // Leaving the root Fresh would claim freshness we cannot back up: the
+    // events beyond the limit were never seen.
+    assert_eq!(roots[0].freshness, FolderRootFreshness::Stale);
+}
+
+#[test]
+fn a_zero_event_limit_is_still_rejected_as_a_configuration_error() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(41),
+        vec![r"C:\".to_owned()],
+        vec![],
+    ));
+    let mut runtime = ScriptedFolderWatcherRuntime::new(vec![vec![]]);
+
+    let error = dispatch_folder_watcher_poll_once(
+        &mut runtime,
+        &service,
+        ClientIdentity::service(),
+        FolderWatcherPollLimits::new(0),
+    )
+    .expect_err("a zero limit is a configuration error");
+
+    assert_eq!(
+        error,
+        FolderWatcherPollError::InvalidLimit {
+            name: "max_events_per_poll",
+            value: 0,
+        }
+    );
+}
+
+#[test]
+fn repeated_events_for_one_path_cost_a_single_service_request() {
+    let service = ServiceCore::new(
+        ServiceState::ready(SnapshotGeneration::new(42), vec![r"C:\".to_owned()], vec![])
+            .with_folder_roots(vec![FolderRootStatus::fresh("docs-root", "D:/docs")]),
+    );
+    let burst: Vec<_> = (0..25)
+        .map(|_| {
+            FolderWatcherEvent::new(
+                "docs-root",
+                FolderRootWatchEventKind::Modified,
+                PathBuf::from("D:/docs/busy.log"),
+            )
+        })
+        .collect();
+    let mut runtime = ScriptedFolderWatcherRuntime::new(vec![burst]);
+
+    let report = dispatch_folder_watcher_poll_once(
+        &mut runtime,
+        &service,
+        ClientIdentity::service(),
+        FolderWatcherPollLimits::new(64),
+    )
+    .expect("watcher poll dispatches");
+
+    assert_eq!(report.events_polled(), 25);
+    assert_eq!(report.events_applied(), 1);
+}
+
+#[test]
+fn an_overflow_supersedes_targeted_changes_for_that_root_only() {
+    let service = ServiceCore::new(
+        ServiceState::ready(SnapshotGeneration::new(43), vec![r"C:\".to_owned()], vec![])
+            .with_folder_roots(vec![
+                FolderRootStatus::fresh("docs-root", "D:/docs"),
+                FolderRootStatus::fresh("media-root", "E:/media"),
+            ]),
+    );
+    let mut runtime = ScriptedFolderWatcherRuntime::new(vec![vec![
+        FolderWatcherEvent::new(
+            "docs-root",
+            FolderRootWatchEventKind::Created,
+            PathBuf::from("D:/docs/a.txt"),
+        ),
+        FolderWatcherEvent::new(
+            "docs-root",
+            FolderRootWatchEventKind::Overflow,
+            PathBuf::from("D:/docs"),
+        ),
+        FolderWatcherEvent::new(
+            "media-root",
+            FolderRootWatchEventKind::Created,
+            PathBuf::from("E:/media/clip.mp4"),
+        ),
+    ]]);
+
+    let report = dispatch_folder_watcher_poll_once(
+        &mut runtime,
+        &service,
+        ClientIdentity::service(),
+        FolderWatcherPollLimits::new(16),
+    )
+    .expect("watcher poll dispatches");
+
+    // One request for the overflowed root, one for the healthy root.
+    assert_eq!(report.events_polled(), 3);
+    assert_eq!(report.events_applied(), 2);
+    assert_eq!(
+        report.responses()[0],
+        IpcResponse::FolderRootChanged {
+            root: FolderRootStatus::stale(
+                "docs-root",
+                "D:/docs",
+                "watcher overflow; reconciliation required",
+            ),
+        }
+    );
 }
 
 #[test]

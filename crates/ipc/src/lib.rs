@@ -1,7 +1,7 @@
 //! IPC protocol and service-core boundaries for FFinder.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
@@ -1046,6 +1046,32 @@ impl ServiceCore {
         let generation = self.next_generation();
         self.rebuild_query_engine(generation);
         Ok((root, generation, indexed_entries))
+    }
+
+    /// Configured root paths by id, for callers that must validate watcher
+    /// event paths against the root they claim to belong to.
+    #[must_use]
+    pub fn folder_root_paths(&self) -> BTreeMap<String, PathBuf> {
+        if let Some(config) = &self.folder_root_config {
+            let config = config.borrow();
+            return config
+                .store
+                .roots()
+                .iter()
+                .map(|root| {
+                    (
+                        root.id().as_str().to_owned(),
+                        root.root_path().to_path_buf(),
+                    )
+                })
+                .collect();
+        }
+
+        self.folder_roots
+            .borrow()
+            .iter()
+            .map(|root| (root.id.clone(), PathBuf::from(root.path.clone())))
+            .collect()
     }
 
     fn folder_root_config_for_id(&self, id: &str) -> Option<FolderRootConfig> {

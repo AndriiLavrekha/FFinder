@@ -1,6 +1,6 @@
 //! Service-hosted live replay orchestration for FFinder.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::fmt;
@@ -722,6 +722,174 @@ impl FolderWatcherPollReport {
     }
 }
 
+/// Why a root's whole tree must be re-scanned instead of applying the
+/// individual paths the watcher reported.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullReconcileReason {
+    /// The watcher's buffer overflowed, so an unknown number of changes were
+    /// never delivered.
+    Overflow,
+    /// The root became unreachable; anything could have changed while it was
+    /// away.
+    Offline,
+    /// The root came back; its contents may have moved on without us.
+    Online,
+    /// Windows reports the old and new name of a rename as the same action
+    /// kind, so a rename cannot be resolved from the event stream alone.
+    RenameAmbiguity,
+    /// A reported path did not lie under the configured root, so the batch
+    /// cannot be trusted to describe this root.
+    PathOutsideRoot,
+    /// No configured path is known for the root, so nothing can be validated.
+    UnknownRoot,
+    /// More events arrived than the poll may carry, so some were dropped.
+    MissedEvents,
+}
+
+impl FullReconcileReason {
+    /// Detail text recorded against the root, explaining the reconcile.
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::Overflow => "watcher overflow; reconciliation required",
+            Self::Offline => "watcher reported folder root unavailable",
+            Self::Online => "watcher reported root online; reconciliation required",
+            Self::RenameAmbiguity => "rename observed; reconciliation required",
+            Self::PathOutsideRoot => {
+                "watch event path outside configured root; reconciliation required"
+            }
+            Self::UnknownRoot => "watch event for unconfigured root; reconciliation required",
+            Self::MissedEvents => "watch events were dropped; reconciliation required",
+        }
+    }
+}
+
+/// One validated change inside a configured root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetedChange {
+    kind: FolderRootWatchEventKind,
+    path: PathBuf,
+}
+
+impl TargetedChange {
+    #[must_use]
+    pub const fn kind(&self) -> FolderRootWatchEventKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+/// What a poll's worth of watcher events implies for a single root.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RootWatchOutcome {
+    /// Every event validated against the root, deduplicated by kind and path.
+    Targeted {
+        root_id: String,
+        changes: Vec<TargetedChange>,
+    },
+    /// The batch cannot be applied safely; re-scan the whole root.
+    FullReconcile {
+        root_id: String,
+        reason: FullReconcileReason,
+    },
+}
+
+impl RootWatchOutcome {
+    #[must_use]
+    pub fn root_id(&self) -> &str {
+        match self {
+            Self::Targeted { root_id, .. } | Self::FullReconcile { root_id, .. } => root_id,
+        }
+    }
+}
+
+/// Collapses a poll's watcher events into one outcome per root.
+///
+/// Duplicate events for the same path collapse to a single change, so a burst
+/// of writes to one file no longer costs one service round-trip per event.
+/// Anything that makes the batch untrustworthy — an overflow, an offline or
+/// online transition, an ambiguous rename, or a path that does not lie under
+/// the configured root — escalates that one root to a full reconcile without
+/// affecting any other root.
+#[must_use]
+pub fn coalesce_folder_watch_events(
+    events: Vec<FolderWatcherEvent>,
+    root_paths: &BTreeMap<String, PathBuf>,
+) -> Vec<RootWatchOutcome> {
+    // Roots are reported in the order they first appear so the result is
+    // deterministic without imposing an unrelated sort.
+    let mut order: Vec<String> = Vec::new();
+    let mut escalations: BTreeMap<String, FullReconcileReason> = BTreeMap::new();
+    let mut targeted: BTreeMap<String, Vec<TargetedChange>> = BTreeMap::new();
+
+    for event in events {
+        let root_id = event.root_id().to_owned();
+        if !order.iter().any(|seen| seen == &root_id) {
+            order.push(root_id.clone());
+        }
+        if escalations.contains_key(&root_id) {
+            // Already escalated: further events cannot narrow the scope.
+            continue;
+        }
+
+        if let Some(reason) = escalating_reason(event.kind()) {
+            escalations.insert(root_id.clone(), reason);
+            targeted.remove(&root_id);
+            continue;
+        }
+
+        let Some(root_path) = root_paths.get(&root_id) else {
+            escalations.insert(root_id.clone(), FullReconcileReason::UnknownRoot);
+            targeted.remove(&root_id);
+            continue;
+        };
+        if !event.path().starts_with(root_path) {
+            escalations.insert(root_id.clone(), FullReconcileReason::PathOutsideRoot);
+            targeted.remove(&root_id);
+            continue;
+        }
+
+        let change = TargetedChange {
+            kind: event.kind(),
+            path: event.path().clone(),
+        };
+        let changes = targeted.entry(root_id).or_default();
+        if !changes.contains(&change) {
+            changes.push(change);
+        }
+    }
+
+    order
+        .into_iter()
+        .map(|root_id| match escalations.get(&root_id) {
+            Some(reason) => RootWatchOutcome::FullReconcile {
+                root_id,
+                reason: *reason,
+            },
+            None => {
+                let changes = targeted.remove(&root_id).unwrap_or_default();
+                RootWatchOutcome::Targeted { root_id, changes }
+            }
+        })
+        .collect()
+}
+
+const fn escalating_reason(kind: FolderRootWatchEventKind) -> Option<FullReconcileReason> {
+    match kind {
+        FolderRootWatchEventKind::Overflow => Some(FullReconcileReason::Overflow),
+        FolderRootWatchEventKind::Offline => Some(FullReconcileReason::Offline),
+        FolderRootWatchEventKind::Online => Some(FullReconcileReason::Online),
+        FolderRootWatchEventKind::Renamed => Some(FullReconcileReason::RenameAmbiguity),
+        FolderRootWatchEventKind::Created
+        | FolderRootWatchEventKind::Modified
+        | FolderRootWatchEventKind::Removed => None,
+    }
+}
+
 pub fn dispatch_folder_watcher_poll_once<R>(
     runtime: &mut R,
     service: &ServiceCore,
@@ -740,31 +908,92 @@ where
 
     let events = runtime.poll_once();
     let events_polled = events.len();
-    if events_polled > limits.max_events_per_poll() {
-        return Err(FolderWatcherPollError::EventLimitExceeded {
-            max_events_per_poll: limits.max_events_per_poll(),
-            events_polled,
-        });
-    }
+    let root_paths = service.folder_root_paths();
 
-    let responses = events
+    // Beyond the limit the batch is truncated, so we know changes were lost.
+    // Recover by re-scanning each affected root rather than reporting an
+    // error and leaving those roots claiming to be fresh.
+    let outcomes = if events_polled > limits.max_events_per_poll() {
+        missed_event_outcomes(&events)
+    } else {
+        coalesce_folder_watch_events(events, &root_paths)
+    };
+
+    let responses = outcomes
         .into_iter()
-        .map(|event| {
-            service.handle_request(
-                identity.clone(),
-                IpcRequest::FolderRootWatchEvent {
-                    id: event.root_id,
-                    kind: event.kind,
-                    path: event.path.to_string_lossy().to_string(),
-                },
-            )
-        })
+        .flat_map(|outcome| dispatch_root_outcome(service, &identity, outcome))
         .collect();
 
     Ok(FolderWatcherPollReport {
         events_polled,
         responses,
     })
+}
+
+/// One full reconcile per distinct root in the dropped batch, in first-seen
+/// order.
+fn missed_event_outcomes(events: &[FolderWatcherEvent]) -> Vec<RootWatchOutcome> {
+    let mut order: Vec<String> = Vec::new();
+    for event in events {
+        if !order.iter().any(|seen| seen == event.root_id()) {
+            order.push(event.root_id().to_owned());
+        }
+    }
+    order
+        .into_iter()
+        .map(|root_id| RootWatchOutcome::FullReconcile {
+            root_id,
+            reason: FullReconcileReason::MissedEvents,
+        })
+        .collect()
+}
+
+fn dispatch_root_outcome(
+    service: &ServiceCore,
+    identity: &ClientIdentity,
+    outcome: RootWatchOutcome,
+) -> Vec<IpcResponse> {
+    match outcome {
+        RootWatchOutcome::Targeted { root_id, changes } => changes
+            .into_iter()
+            .map(|change| {
+                service.handle_request(
+                    identity.clone(),
+                    IpcRequest::FolderRootWatchEvent {
+                        id: root_id.clone(),
+                        kind: change.kind(),
+                        path: change.path().to_string_lossy().to_string(),
+                    },
+                )
+            })
+            .collect(),
+        RootWatchOutcome::FullReconcile { root_id, reason } => {
+            vec![service.handle_request(
+                identity.clone(),
+                IpcRequest::FolderRootWatchEvent {
+                    id: root_id,
+                    kind: full_reconcile_event_kind(reason),
+                    path: String::new(),
+                },
+            )]
+        }
+    }
+}
+
+/// Maps a reconcile reason onto the existing watch-event vocabulary. No new
+/// status channel is introduced: `Overflow` is already the service's
+/// "reconciliation required" signal, so every untrustworthy-batch reason
+/// reuses it.
+const fn full_reconcile_event_kind(reason: FullReconcileReason) -> FolderRootWatchEventKind {
+    match reason {
+        FullReconcileReason::Offline => FolderRootWatchEventKind::Offline,
+        FullReconcileReason::Online => FolderRootWatchEventKind::Online,
+        FullReconcileReason::Overflow
+        | FullReconcileReason::RenameAmbiguity
+        | FullReconcileReason::PathOutsideRoot
+        | FullReconcileReason::UnknownRoot
+        | FullReconcileReason::MissedEvents => FolderRootWatchEventKind::Overflow,
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

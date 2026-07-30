@@ -14,7 +14,8 @@ This document must be reviewed before publishing any release artifact.
 
 ## Indexing And Freshness
 
-- The service role watches configured folder roots with thread-hosted watchers and incorporates changes through scheduled reconciliation; rename/delete handling is coarse (a changed root is rescanned rather than patched per event).
+- The service role watches configured folder roots with thread-hosted watchers and incorporates changes through scheduled reconciliation. A poll's events are coalesced per root before dispatch: repeated events for one path collapse to a single change, so a burst of writes to one file no longer costs one service round-trip per event. Renames still force a full-root rescan rather than being patched per event, because Windows reports a rename's old and new name under the same action kind and the pair cannot be resolved from the event stream alone.
+- A watcher batch that cannot be trusted escalates that one root — and only that root — to a full rescan: buffer overflow, an offline or online transition, an ambiguous rename, a path that does not lie under the configured root, an unconfigured root id, or a poll that exceeded the per-poll event limit. The last case previously returned an error and left the root marked fresh, which claimed a freshness the service could not back up once events had been dropped.
 - The unified-shell clean-VM smoke (service startup, tray connect, HUD lifecycle, file-detection, authorized shutdown, restart recovery) has not been recorded yet; treat lifecycle claims as locally tested until that evidence exists.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
 - Offline folder roots are retried with backoff; while a root is offline its results go stale until reconciliation after recovery.

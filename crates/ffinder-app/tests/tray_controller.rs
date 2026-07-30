@@ -107,3 +107,45 @@ fn start_service_routes_by_mode() {
         vec![TrayAction::SpawnServiceAfter(Duration::ZERO)]
     );
 }
+
+#[test]
+fn starting_service_offers_no_lifecycle_commands() {
+    let mut controller = TrayController::new();
+    controller.observe_service_state(ServiceState::Starting);
+
+    let menu = controller.menu();
+    assert!(!menu.contains(&TrayMenuItem::StartService));
+    assert!(!menu.contains(&TrayMenuItem::RestartService));
+    assert!(!menu.contains(&TrayMenuItem::ShutDownServer));
+    assert!(menu.contains(&TrayMenuItem::RefreshReconnect));
+    assert_eq!(controller.status_label(), "Service starting");
+}
+
+#[test]
+fn permission_denied_service_offers_only_recovery_commands() {
+    let mut controller = TrayController::new_installed();
+    controller.observe_service_state(ServiceState::PermissionDenied);
+
+    let menu = controller.menu();
+    assert!(menu.contains(&TrayMenuItem::RefreshReconnect));
+    assert!(!menu.contains(&TrayMenuItem::ShutDownServer));
+    assert!(!menu.contains(&TrayMenuItem::RestartService));
+    assert_eq!(
+        controller.status_label(),
+        "Service denied this client; restart the tray from an account allowed to use FFinder"
+    );
+}
+
+#[test]
+fn starting_service_does_not_reset_restart_backoff() {
+    let mut controller = TrayController::new_portable();
+    controller.handle_event(TrayEvent::ChildServiceExited);
+    // Second exit must still double: a not-yet-running service is no evidence
+    // of recovery.
+    controller.observe_service_state(ServiceState::Starting);
+    let actions = controller.handle_event(TrayEvent::ChildServiceExited);
+    assert_eq!(
+        actions,
+        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(2))]
+    );
+}

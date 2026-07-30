@@ -18,7 +18,9 @@
 
 ---
 
-### Task 1: Record clean-VM release evidence
+### Task 1: Record clean-VM release evidence [postponed]
+
+> 2026-07-30: Postponed at the user's direction to keep code iteration moving. It stays a release gate, not a merge gate.
 
 **Files:** `docs/24_alpha_release_checklist.md`, `artifacts/scm-smoke/`, `project-progress/Progress.md`, Obsidian session notes.
 
@@ -42,21 +44,27 @@
 - [x] Wire existing `FolderRootAdd`, `FolderRootRemove`, `FolderRootRebuild`, and `FolderRoots` IPC requests into the GUI settings surface; do not bypass the service.
 - [x] Verify GUI fake-client tests and service-core IPC tests.
 
-### Task 4: Persist user-facing preferences
+### Task 4: Persist user-facing preferences [complete]
 
 **Files:** `crates/user-profile/`, `crates/ffinder-gui/`, profile tests, user guide.
 
-- [ ] Define a versioned GUI preference record for HUD visibility-independent state, window geometry, sort/column choices, saved filters, and recent-search settings.
-- [ ] Add migration/invalid-data tests before wiring load-on-start and atomic save-on-explicit-state-change.
-- [ ] Do not persist search results, service responses, or credentials.
+- [x] Define a versioned GUI preference record for HUD visibility-independent state, window geometry, sort/column choices, saved filters, and recent-search settings.
+- [x] Add migration/invalid-data tests before wiring load-on-start and atomic save-on-explicit-state-change.
+- [x] Do not persist search results, service responses, or credentials.
 
-### Task 5: Add actionable tray/HUD service-state UX
+> Delivered as `4a1b74e`: profile format `FFINDER-USER-PROFILE\t2` with v1 migration, strict decoding, and atomic saves through `atomicwrites`; typed panel/geometry/sort/column/notice preferences applied to both plain-GUI and tray/HUD startup.
+
+### Task 5: Add actionable tray/HUD service-state UX [complete]
 
 **Files:** `crates/ffinder-gui/src/lib.rs`, `crates/ffinder-app/src/tray.rs`, tray/GUI tests, user guide.
 
-- [ ] Add tests first for distinct connection states: connecting, starting, rebuilding, stale root, offline root, permission denied, shutting down, and disconnected.
-- [ ] Derive the states from existing `ServiceHealth`, `FolderRootStatus`, IPC error codes, and tray supervision events; do not add a duplicate service-status protocol.
-- [ ] Display each state with its safe next action and disable operations that cannot succeed.
+> 2026-07-30 design decision: model this in two layers rather than one flat enum. Stale and offline are per-root facts, so folding them into `ConnectionState` would report a healthy connection as degraded whenever any single root is offline. `ConnectionState` therefore covers the connection-scoped states only (`Connecting`, `Starting`, `Connected`, `Rebuilding`, `ShuttingDown`, `Disconnected`, `PermissionDenied`), and a derived per-root advisory carries stale/offline with its own safe next action. Both layers are derived from the existing `ServiceHealth`, `FolderRootStatus`, and `IpcErrorCode` values; no new protocol.
+
+- [x] Add tests first for distinct connection states: connecting, starting, rebuilding, shutting down, disconnected, and permission denied, plus per-root stale and offline advisories.
+- [x] Derive the states from existing `ServiceHealth`, `FolderRootStatus`, IPC error codes, and tray supervision events; do not add a duplicate service-status protocol.
+- [x] Display each state with its safe next action and disable operations that cannot succeed.
+
+> Delivered on `main`. `ConnectionState` gained `Starting` and `PermissionDenied` with a `next_action()` per state; `ServiceHealth::Starting` no longer collapses into `Connected`, and `IpcErrorCode::PermissionDenied` no longer flattens into `GuiServiceIssue::Transport`. Per-root `GuiRootAdvisory`/`GuiRootAdvisoryKind` carry stale/offline with their own next action, so a healthy connection with one offline root stays `Connected`. Tray `ServiceState` gained `Starting` and `PermissionDenied`, both of which withhold lifecycle menu commands that cannot succeed, and `Starting` deliberately does not reset the restart backoff. Wiring the UI exposed a defect in the first cut: `PermissionDenied` disables actions, so auto-retry polled a refusing service every second; a regression test pinned it and denials now share the doubling backoff capped at 30s. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures.
 
 ### Task 6: Finish keyboard-first HUD actions
 
@@ -99,4 +107,4 @@
 
 ## Execution Order
 
-Task 1 is an external release gate. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 after code changes that affect lifecycle, tray, watcher, or packaging behavior.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2, 3, and 4 are complete; Task 5 is the current work.

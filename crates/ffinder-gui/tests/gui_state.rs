@@ -923,3 +923,234 @@ fn actions_are_disabled_while_disconnected() {
     assert!(!state.actions_enabled());
     assert!(state.connection_banner().is_some());
 }
+
+fn status_response(health: ServiceHealth) -> Result<IpcResponse, GuiServiceError> {
+    Ok(IpcResponse::Status(StatusResponse {
+        health,
+        generation: Some(SnapshotGeneration::new(3)),
+        volumes: vec![],
+        volume_statuses: vec![],
+        client_sid: "S-1-5-21-gui".to_owned(),
+    }))
+}
+
+fn folder_root(id: &str, path: &str, freshness: FolderRootFreshness) -> FolderRootStatus {
+    FolderRootStatus {
+        id: id.to_owned(),
+        path: path.to_owned(),
+        freshness,
+        detail: None,
+    }
+}
+
+#[test]
+fn starting_health_maps_to_starting_state_distinct_from_connected() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Starting),
+    ]);
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Starting
+    );
+    assert!(state.connection_banner().is_some());
+    assert!(state.connection_next_action().is_some());
+    // The service answers, so service-backed actions stay available.
+    assert!(state.actions_enabled());
+}
+
+#[test]
+fn permission_denied_status_disables_actions_and_reports_permission_issue() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "client is not authorized".to_owned(),
+        }),
+    ]);
+
+    state.refresh_status(&mut client);
+
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::PermissionDenied
+    );
+    assert_eq!(
+        state.service_issue(),
+        Some(&GuiServiceIssue::PermissionDenied {
+            message: "client is not authorized".to_owned(),
+        })
+    );
+    assert!(!state.actions_enabled());
+    assert!(state.connection_next_action().is_some());
+}
+
+#[test]
+fn repeated_permission_denials_back_off_instead_of_retrying_every_second() {
+    let mut state = FFinderGuiState::new();
+    let denial = || {
+        FakeGuiClient::new(vec![
+            negotiated_response(),
+            Ok(IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "client is not authorized".to_owned(),
+            }),
+        ])
+    };
+
+    state.refresh_status(&mut denial());
+    assert!(state.retry_due(std::time::Duration::from_secs(3)));
+
+    // A service that keeps refusing must not be polled at the initial rate.
+    state.refresh_status(&mut denial());
+    assert!(!state.retry_due(std::time::Duration::from_secs(1)));
+    assert!(state.retry_due(std::time::Duration::from_secs(2)));
+}
+
+#[test]
+fn regaining_permission_resets_the_backoff() {
+    let mut state = FFinderGuiState::new();
+    let mut denied = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "client is not authorized".to_owned(),
+        }),
+    ]);
+    state.refresh_status(&mut denied);
+    state.refresh_status(&mut FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "client is not authorized".to_owned(),
+        }),
+    ]));
+
+    let mut allowed = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+    ]);
+    state.refresh_status(&mut allowed);
+
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Connected
+    );
+    assert!(state.retry_due(std::time::Duration::from_secs(1)));
+}
+
+#[test]
+fn every_connection_state_has_a_distinct_next_action() {
+    use ffinder_gui::ConnectionState;
+
+    let states = [
+        ConnectionState::Connecting,
+        ConnectionState::Starting,
+        ConnectionState::Rebuilding,
+        ConnectionState::ShuttingDown,
+        ConnectionState::Disconnected,
+        ConnectionState::PermissionDenied,
+    ];
+    let actions: Vec<&'static str> = states
+        .iter()
+        .map(|state| {
+            state
+                .next_action()
+                .expect("non-nominal state advises action")
+        })
+        .collect();
+
+    let mut unique = actions.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), actions.len(), "next actions must be distinct");
+    assert_eq!(ConnectionState::Connected.next_action(), None);
+}
+
+#[test]
+fn offline_root_is_flagged_without_degrading_the_connection() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![
+                folder_root("root-c", "C:\\Projects", FolderRootFreshness::Fresh),
+                folder_root("root-e", "E:\\Archive", FolderRootFreshness::Offline),
+            ],
+        }),
+    ]);
+
+    state.refresh_status_and_folder_roots(&mut client);
+
+    // The connection itself is healthy; only the one root is degraded.
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Connected
+    );
+    assert!(state.connection_banner().is_none());
+    assert!(state.actions_enabled());
+
+    let advisories = state.root_advisories();
+    assert_eq!(advisories.len(), 1);
+    assert_eq!(advisories[0].id, "root-e");
+    assert_eq!(advisories[0].path, "E:\\Archive");
+    assert_eq!(
+        advisories[0].kind,
+        ffinder_gui::GuiRootAdvisoryKind::Offline
+    );
+    assert!(!advisories[0].next_action.is_empty());
+}
+
+#[test]
+fn stale_root_advises_a_rebuild_distinct_from_offline() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![folder_root(
+                "root-d",
+                "D:\\Media",
+                FolderRootFreshness::Stale,
+            )],
+        }),
+    ]);
+
+    state.refresh_status_and_folder_roots(&mut client);
+
+    let advisories = state.root_advisories();
+    assert_eq!(advisories.len(), 1);
+    assert_eq!(advisories[0].kind, ffinder_gui::GuiRootAdvisoryKind::Stale);
+    assert_ne!(
+        ffinder_gui::GuiRootAdvisoryKind::Stale.next_action(),
+        ffinder_gui::GuiRootAdvisoryKind::Offline.next_action()
+    );
+}
+
+#[test]
+fn fresh_roots_produce_no_advisories() {
+    let mut state = FFinderGuiState::new();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![
+                folder_root("root-c", "C:\\Projects", FolderRootFreshness::Fresh),
+                folder_root("root-d", "D:\\Media", FolderRootFreshness::Fresh),
+            ],
+        }),
+    ]);
+
+    state.refresh_status_and_folder_roots(&mut client);
+
+    assert!(state.root_advisories().is_empty());
+}

@@ -7,10 +7,10 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootStatus, IpcErrorCode,
-    IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec, PipeTransportError,
-    PipeTransportErrorCode, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness,
-    VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
+    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
+    PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth, StatusResponse,
+    VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchResultSource;
 use ffinder_user_profile::{
@@ -122,6 +122,7 @@ pub enum GuiServiceIssue {
     StaleIndex { message: String },
     UnsupportedVersion { message: String },
     UnexpectedResponse { message: String },
+    PermissionDenied { message: String },
     Transport { message: String },
 }
 
@@ -165,12 +166,68 @@ pub enum GuiPanel {
 pub enum ConnectionState {
     /// Status has never been fetched in this session.
     Connecting,
+    /// The service answers but is still bringing the index up.
+    Starting,
     Connected,
     Disconnected,
     /// Connected, but the service reports an index rebuild is required.
     Rebuilding,
     /// The service accepted a shutdown and is stopping.
     ShuttingDown,
+    /// The service refused this client.
+    PermissionDenied,
+}
+
+impl ConnectionState {
+    /// The safe next action for this state, or `None` when nothing is wrong.
+    #[must_use]
+    pub const fn next_action(self) -> Option<&'static str> {
+        match self {
+            Self::Connected => None,
+            Self::Connecting => {
+                Some("Wait for the first status reply, or use Refresh to retry now")
+            }
+            Self::Starting => {
+                Some("Wait for the service to finish starting; results may be incomplete")
+            }
+            Self::Disconnected => Some("Start the FFinder service, then use Refresh to reconnect"),
+            Self::Rebuilding => Some("Wait for the rebuild to finish; results may be incomplete"),
+            Self::ShuttingDown => Some("Wait for the service to stop, then start it again"),
+            Self::PermissionDenied => {
+                Some("Sign in as an account allowed to use FFinder, then use Refresh")
+            }
+        }
+    }
+}
+
+/// Why a single folder root is degraded while the connection itself is fine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuiRootAdvisoryKind {
+    /// Indexed, but the service has not reconciled recent changes.
+    Stale,
+    /// The root's storage is not currently reachable.
+    Offline,
+}
+
+impl GuiRootAdvisoryKind {
+    /// The safe next action for this root.
+    #[must_use]
+    pub const fn next_action(self) -> &'static str {
+        match self {
+            Self::Stale => "Rebuild this root to pick up missed changes",
+            Self::Offline => "Reconnect the drive or share, or remove this root",
+        }
+    }
+}
+
+/// A per-root advisory: one degraded root, not a degraded connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuiRootAdvisory {
+    pub id: String,
+    pub path: String,
+    pub kind: GuiRootAdvisoryKind,
+    pub message: String,
+    pub next_action: &'static str,
 }
 
 const RETRY_BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -253,12 +310,13 @@ impl FFinderGuiState {
     }
 
     /// Whether service-backed actions (search, rebuild, folder mutations)
-    /// should be enabled.
+    /// should be enabled. The service answers while starting and rebuilding,
+    /// so those stay usable; the remaining states cannot succeed.
     #[must_use]
     pub const fn actions_enabled(&self) -> bool {
         matches!(
             self.connection_state,
-            ConnectionState::Connected | ConnectionState::Rebuilding
+            ConnectionState::Connected | ConnectionState::Rebuilding | ConnectionState::Starting
         )
     }
 
@@ -268,6 +326,9 @@ impl FFinderGuiState {
         match self.connection_state {
             ConnectionState::Connected => None,
             ConnectionState::Connecting => Some("Connecting to the FFinder service...".to_owned()),
+            ConnectionState::Starting => {
+                Some("Service is starting; results may be incomplete".to_owned())
+            }
             ConnectionState::Disconnected => Some(
                 "Service unavailable - retrying automatically; results may be stale".to_owned(),
             ),
@@ -275,7 +336,44 @@ impl FFinderGuiState {
                 Some("Service is rebuilding the index; results may be incomplete".to_owned())
             }
             ConnectionState::ShuttingDown => Some("Service is shutting down".to_owned()),
+            ConnectionState::PermissionDenied => Some("Service refused this client".to_owned()),
         }
+    }
+
+    /// The safe next action for the current connection state.
+    #[must_use]
+    pub const fn connection_next_action(&self) -> Option<&'static str> {
+        self.connection_state.next_action()
+    }
+
+    /// Per-root advisories for roots the service reports as degraded. These
+    /// are independent of [`Self::connection_state`]: a healthy connection can
+    /// still carry an offline root.
+    #[must_use]
+    pub fn root_advisories(&self) -> Vec<GuiRootAdvisory> {
+        self.folder_roots
+            .iter()
+            .filter_map(|root| {
+                let kind = match root.freshness {
+                    FolderRootFreshness::Fresh => return None,
+                    FolderRootFreshness::Stale => GuiRootAdvisoryKind::Stale,
+                    FolderRootFreshness::Offline => GuiRootAdvisoryKind::Offline,
+                };
+                let message = root.detail.clone().unwrap_or_else(|| match kind {
+                    GuiRootAdvisoryKind::Stale => {
+                        format!("{} has unreconciled changes", root.path)
+                    }
+                    GuiRootAdvisoryKind::Offline => format!("{} is not reachable", root.path),
+                });
+                Some(GuiRootAdvisory {
+                    id: root.id.clone(),
+                    path: root.path.clone(),
+                    kind,
+                    message,
+                    next_action: kind.next_action(),
+                })
+            })
+            .collect()
     }
 
     /// Marks the connection as shutting down (set when a shutdown request
@@ -299,8 +397,21 @@ impl FFinderGuiState {
         self.retry_backoff = RETRY_BACKOFF_INITIAL;
         self.connection_state = match health {
             ServiceHealth::RebuildRequired => ConnectionState::Rebuilding,
-            ServiceHealth::Starting | ServiceHealth::Ready => ConnectionState::Connected,
+            ServiceHealth::Starting => ConnectionState::Starting,
+            ServiceHealth::Ready => ConnectionState::Connected,
         };
+    }
+
+    /// A reachable service that refuses this client. Auto-retry still runs
+    /// (permission can be regained), so consecutive denials must back off the
+    /// same way transport failures do rather than polling every second.
+    fn record_permission_denied(&mut self) {
+        self.retry_backoff = if self.connection_state == ConnectionState::PermissionDenied {
+            (self.retry_backoff * 2).min(RETRY_BACKOFF_CAP)
+        } else {
+            RETRY_BACKOFF_INITIAL
+        };
+        self.connection_state = ConnectionState::PermissionDenied;
     }
 
     pub fn refresh_status<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
@@ -319,6 +430,10 @@ impl FFinderGuiState {
             }
             Ok(IpcResponse::Error { code, message }) => {
                 self.service_issue = Some(service_issue_from_ipc_error(code, message));
+                if code == IpcErrorCode::PermissionDenied {
+                    self.status = None;
+                    self.record_permission_denied();
+                }
             }
             Ok(_) => {
                 self.service_issue = Some(GuiServiceIssue::UnexpectedResponse {
@@ -1147,7 +1262,7 @@ fn service_issue_from_error_response(error: IpcResponseOrServiceError) -> GuiSer
 fn service_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiServiceIssue {
     match code {
         IpcErrorCode::UnsupportedVersion => GuiServiceIssue::UnsupportedVersion { message },
-        IpcErrorCode::PermissionDenied => GuiServiceIssue::Transport { message },
+        IpcErrorCode::PermissionDenied => GuiServiceIssue::PermissionDenied { message },
         _ => GuiServiceIssue::UnexpectedResponse { message },
     }
 }
@@ -1342,8 +1457,28 @@ impl FFinderGuiApp {
     fn render_connection_banner(&self, ui: &mut egui::Ui) {
         if let Some(banner) = self.state.connection_banner() {
             ui.colored_label(egui::Color32::from_rgb(0xC0, 0x60, 0x20), banner);
+            if let Some(action) = self.state.connection_next_action() {
+                ui.label(action);
+            }
             ui.add_space(4.0);
         }
+    }
+
+    /// Degraded roots are reported separately from the connection so a single
+    /// offline root does not read as a failed service.
+    fn render_root_advisories(&self, ui: &mut egui::Ui) {
+        let advisories = self.state.root_advisories();
+        if advisories.is_empty() {
+            return;
+        }
+        for advisory in advisories {
+            ui.colored_label(
+                egui::Color32::from_rgb(0xC0, 0x60, 0x20),
+                format!("{}: {}", advisory.path, advisory.message),
+            );
+            ui.label(advisory.next_action);
+        }
+        ui.add_space(4.0);
     }
 }
 
@@ -1382,6 +1517,7 @@ impl eframe::App for FFinderGuiApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             self.render_connection_banner(ui);
+            self.render_root_advisories(ui);
             self.render_metadata_warning(ui);
             match self.state.panel {
                 GuiPanel::Search => self.render_search(ui),
@@ -1763,6 +1899,7 @@ fn service_issue_text(issue: &GuiServiceIssue) -> &str {
         | GuiServiceIssue::StaleIndex { message }
         | GuiServiceIssue::UnsupportedVersion { message }
         | GuiServiceIssue::UnexpectedResponse { message }
+        | GuiServiceIssue::PermissionDenied { message }
         | GuiServiceIssue::Transport { message } => message,
     }
 }

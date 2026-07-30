@@ -10,10 +10,16 @@ const RESTART_BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// Observed state of the background service, as seen by the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceState {
-    Running { generation: u64 },
+    Running {
+        generation: u64,
+    },
     Unavailable,
+    /// Reachable but still coming up; not yet evidence of a healthy service.
+    Starting,
     Restarting,
     ShuttingDown,
+    /// Reachable, but the service refused this client.
+    PermissionDenied,
 }
 
 /// How the tray manages the background service lifecycle.
@@ -133,7 +139,12 @@ impl TrayController {
             ServiceState::Unavailable => {
                 menu.push(TrayMenuItem::StartService);
             }
-            ServiceState::Restarting | ServiceState::ShuttingDown => {}
+            // Starting and shutting down are transitional; permission denied
+            // cannot be repaired by a lifecycle command from this account.
+            ServiceState::Starting
+            | ServiceState::Restarting
+            | ServiceState::ShuttingDown
+            | ServiceState::PermissionDenied => {}
         }
         menu.push(TrayMenuItem::ExitTray);
         menu
@@ -147,8 +158,13 @@ impl TrayController {
                 format!("Service running (generation {generation})")
             }
             ServiceState::Unavailable => "Service unavailable".to_string(),
+            ServiceState::Starting => "Service starting".to_string(),
             ServiceState::Restarting => "Service restarting".to_string(),
             ServiceState::ShuttingDown => "Service shutting down".to_string(),
+            ServiceState::PermissionDenied => {
+                "Service denied this client; restart the tray from an account allowed to use FFinder"
+                    .to_string()
+            }
         }
     }
 

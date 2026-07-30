@@ -39,6 +39,26 @@ The Settings and Diagnostics views show indexed volumes, folder roots, service h
 
 `rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
 
+## Connection State And Root Advisories
+
+Service condition is reported in two independent layers, because a single degraded folder root does not mean the service is degraded.
+
+The **connection state** covers the client's relationship with the service. Each non-nominal state shows a banner and one safe next action:
+
+| State | Meaning | Actions enabled |
+| --- | --- | --- |
+| `Connecting` | No status reply yet this session | No |
+| `Starting` | Service answers; index still coming up | Yes |
+| `Connected` | Nominal; no banner shown | Yes |
+| `Rebuilding` | Service reports a rebuild is required | Yes |
+| `ShuttingDown` | A shutdown was accepted | No |
+| `Disconnected` | Transport failure; auto-retry is running | No |
+| `PermissionDenied` | Service refused this client | No |
+
+`Starting` and `Rebuilding` keep actions enabled because the service does answer requests; results may be incomplete and the banner says so. `Disconnected` and `PermissionDenied` both auto-retry on a doubling backoff capped at 30 seconds — permission can be regained, so denial is retried, but never at the initial one-second rate.
+
+**Root advisories** are separate and per-root, derived from each root's reported freshness. A `stale` root advises a rebuild; an `offline` root advises reconnecting the drive or share, or removing the root. A connection with one offline root stays `Connected`, and only that root is flagged. Both layers are derived from the existing status, folder-root, and IPC error values; there is no second status protocol.
+
 ## Local Profile
 
 The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, local sort choice, and result-column visibility/width.

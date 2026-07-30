@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
 updated: 2026-07-30
-last_milestone: All branches merged and pushed to main; worktrees and merged branches pruned
+last_milestone: Task 5 complete - two-layer connection state and per-root advisories
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -19,6 +19,8 @@ commit_progress: true
 > 2026-07-26: Tasks 2 and 3 are complete and review-approved (`0598206`, `e1a16d4`, `b8c7678`, `2f6419d`). Folder-root Settings uses only existing negotiated IPC requests with action gating and strict response/id correlation; GUI regressions cover disconnected refresh and mismatched replies. Focused suites and `scripts/verify-rust.ps1` passed. Next: Task 4 persisted user-facing preferences; clean-VM evidence remains blocked on an elevated guest session.
 
 > 2026-07-30: All branch work is consolidated on `main`. `main` was fast-forwarded to `next-iteration` (46 commits, no merge commit needed) and pushed to `origin/main` (`74073ce..2dc76d3`). `CLAUDE.md` repository guidance was added as `2dc76d3`. Full `scripts/verify-rust.ps1` is green at that head. All feature worktrees and merged local branches were pruned; `main` is the only branch and the only worktree. Development now proceeds directly from `main`. Note: the clean-VM smoke that was previously listed as a merge gate is now a release gate — the merge happened ahead of it at the user's direction.
+
+> 2026-07-30: Task 1 (clean-VM evidence) is postponed at the user's direction; it stays a release gate. Task 4 was found already delivered by `4a1b74e` with only its plan checkboxes unticked. Task 5 (actionable tray/HUD service-state UX) is complete on `main`: a two-layer model separates connection-scoped states from per-root advisories, so one offline root no longer reads as a degraded service. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures. Next: Task 6, keyboard-first HUD actions.
 
 ## Resume Snapshot
 
@@ -206,9 +208,9 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is already done; this push was blocked by the agent permission classifier and needs a user-run command.
+Implement Task 6 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: keyboard-first HUD actions — keyboard result selection, enter-to-open, open-containing-folder, copy-path, focus restoration, and HUD reopen after hide, tests first, actions routed through the existing Win32/shell boundaries with error feedback and close-to-hide preserved.
 
-Then pick the next work item and branch from `main`. Task 4 of `docs/superpowers/plans/2026-07-26-next-iteration.md` (persisted user-facing preferences) is complete and merged as `4a1b74e`; the remaining items in that plan and the release gates below are the open scope.
+Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
 Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. This is now a release gate rather than a merge gate.
 
@@ -468,7 +470,7 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
 
-The clean-VM portable/MSI smoke remains blocked on an elevated guest session. No source-level blocker is open; `main` is green under full `scripts/verify-rust.ps1`.
+The clean-VM portable/MSI smoke is postponed by user direction as of 2026-07-30 and also remains blocked on an elevated guest session. It is a release gate, not a merge or iteration gate. No source-level blocker is open; `main` is green under full `scripts/verify-rust.ps1`.
 
 The live SCM runner has a current implementation blocker: Windows PowerShell `Start-Process -ArgumentList` is not preserving the quoted `sc.exe create` binPath payload (guest reproduction returned exit `1639`), and failure evidence then stalls during `ConvertTo-Json`. The VM is preserved for rerun after an approved fix; its Guest Additions were not ready after the latest reboot, so no additional guest execution is claimed.
 

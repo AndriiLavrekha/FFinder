@@ -77,6 +77,12 @@ an unavailable share remains visible. The service does not yet persist a last
 successful-reconcile timestamp, so the GUI intentionally does not invent one;
 a service-authoritative health timeline is scheduled for the diagnostics work.
 
+A `stale` or `offline` root raises a per-root advisory naming that root and its
+safe next action — rebuild the root, or reconnect the drive/share or remove the
+root. Advisories are separate from the connection banner: one offline root does
+not put the whole session into a disconnected state, and search over the other
+roots keeps working.
+
 ## Diagnostics
 
 Use the CLI diagnostics command for a combined read-only service-health snapshot:

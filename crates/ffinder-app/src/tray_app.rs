@@ -211,9 +211,13 @@ impl TrayHudApp {
             TrayAction::ShowHud => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                // Put the caret back in the search box so a reopened HUD is
+                // immediately typeable; results and selection are retained.
+                self.gui.on_hud_shown();
             }
             TrayAction::HideHud => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.gui.on_hud_hidden();
             }
             TrayAction::PollStatus => {
                 self.next_status_poll = Instant::now() + STATUS_POLL_INTERVAL;

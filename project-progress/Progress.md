@@ -5,7 +5,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
 updated: 2026-07-30
-last_milestone: Task 5 complete - two-layer connection state and per-root advisories
+last_milestone: Task 6 complete - keyboard-first HUD result actions
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -20,7 +20,9 @@ commit_progress: true
 
 > 2026-07-30: All branch work is consolidated on `main`. `main` was fast-forwarded to `next-iteration` (46 commits, no merge commit needed) and pushed to `origin/main` (`74073ce..2dc76d3`). `CLAUDE.md` repository guidance was added as `2dc76d3`. Full `scripts/verify-rust.ps1` is green at that head. All feature worktrees and merged local branches were pruned; `main` is the only branch and the only worktree. Development now proceeds directly from `main`. Note: the clean-VM smoke that was previously listed as a merge gate is now a release gate — the merge happened ahead of it at the user's direction.
 
-> 2026-07-30: Task 1 (clean-VM evidence) is postponed at the user's direction; it stays a release gate. Task 4 was found already delivered by `4a1b74e` with only its plan checkboxes unticked. Task 5 (actionable tray/HUD service-state UX) is complete on `main`: a two-layer model separates connection-scoped states from per-root advisories, so one offline root no longer reads as a degraded service. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures. Next: Task 6, keyboard-first HUD actions.
+> 2026-07-30: Task 1 (clean-VM evidence) is postponed at the user's direction; it stays a release gate. Task 4 was found already delivered by `4a1b74e` with only its plan checkboxes unticked. Task 5 (actionable tray/HUD service-state UX) is complete on `main`: a two-layer model separates connection-scoped states from per-root advisories, so one offline root no longer reads as a degraded service. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures.
+
+> 2026-07-30: Task 6 (keyboard-first HUD actions) is complete on `main`. Result selection lives in `FFinderGuiState` with clamping (no wrap), cleared on a new search and retained across paging; a `GuiShell` trait abstracts the Explorer/clipboard boundary so actions and their error feedback are testable, and the row buttons select-then-activate through the same path as the keyboard. Arrows move, `Enter` opens, `Ctrl+Enter` reveals, `Ctrl+C` copies; activating keys are suppressed while the search box has focus. Reopening the HUD restores caret focus once while results and highlight persist. The sort test caught a real defect — `apply_sort` moved rows while the highlight kept its old index, silently selecting a different file — now the highlight follows the selected path. Full `scripts/verify-rust.ps1` green — 436 tests, 0 failures. Next: Task 7, batched watcher changes with safe reconciliation fallback.
 
 ## Resume Snapshot
 
@@ -208,7 +210,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Implement Task 6 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: keyboard-first HUD actions — keyboard result selection, enter-to-open, open-containing-folder, copy-path, focus restoration, and HUD reopen after hide, tests first, actions routed through the existing Win32/shell boundaries with error feedback and close-to-hide preserved.
+Implement Task 7 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: batch watcher changes with a safe reconciliation fallback — red tests first that coalesce duplicate watcher events per root and force full reconciliation on overflow, watcher errors, rename ambiguity, or missed-event recovery; targeted create/remove/rename handling only when the affected path validates against the configured root, otherwise full-root reconciliation; preserve startup forced reconciliation and offline-root backoff.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 

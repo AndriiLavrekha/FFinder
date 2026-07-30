@@ -59,6 +59,25 @@ The **connection state** covers the client's relationship with the service. Each
 
 **Root advisories** are separate and per-root, derived from each root's reported freshness. A `stale` root advises a rebuild; an `offline` root advises reconnecting the drive or share, or removing the root. A connection with one offline root stays `Connected`, and only that root is flagged. Both layers are derived from the existing status, folder-root, and IPC error values; there is no second status protocol.
 
+## Keyboard-First Result Actions
+
+Results can be driven entirely from the keyboard:
+
+| Key | Action |
+| --- | --- |
+| `Down` / `Up` | Move the highlight; clamps at the ends rather than wrapping |
+| `Enter` | Open the highlighted result |
+| `Ctrl+Enter` | Open the containing folder |
+| `Ctrl+C` | Copy the highlighted path |
+
+Selection starts empty, so the first `Down` lands on the first row. `Enter` while the search box has focus still runs the search — the activating keys apply only once focus has left the box. The `Open`, `Folder`, and `Copy` row buttons select the row and then run the identical action, so mouse and keyboard share one path.
+
+Sorting moves rows, so the highlight follows the selected *file* rather than its old row index. Loading another page keeps the current highlight; running a new search clears it.
+
+Actions run through the existing Explorer and clipboard boundaries. A failure — an access denial, a deleted file — is reported as actionable feedback beneath the table instead of failing silently.
+
+Reopening the HUD after hiding it restores focus to the search box and retains the previous results and highlight, so a hidden HUD resumes where it left off. Closing the window continues to hide rather than exit.
+
 ## Local Profile
 
 The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, local sort choice, and result-column visibility/width.

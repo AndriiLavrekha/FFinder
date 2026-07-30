@@ -220,6 +220,34 @@ impl GuiRootAdvisoryKind {
     }
 }
 
+/// A keyboard-invocable action on the selected result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuiResultAction {
+    Open,
+    OpenContainingFolder,
+    CopyPath,
+}
+
+impl GuiResultAction {
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::OpenContainingFolder => "open the containing folder for",
+            Self::CopyPath => "copy the path for",
+        }
+    }
+}
+
+/// The shell boundary result actions run through. Keeping it behind a trait
+/// lets the selection and error-feedback logic be tested without launching a
+/// real Explorer window or touching the clipboard.
+pub trait GuiShell {
+    /// Errors carry the reason so the GUI can show actionable feedback.
+    fn open_file(&mut self, path: &str) -> Result<(), String>;
+    fn open_containing_folder(&mut self, path: &str) -> Result<(), String>;
+    fn copy_text(&mut self, text: &str) -> Result<(), String>;
+}
+
 /// A per-root advisory: one degraded root, not a degraded connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuiRootAdvisory {
@@ -258,6 +286,8 @@ pub struct FFinderGuiState {
     result_columns: Vec<GuiResultColumnPreference>,
     connection_state: ConnectionState,
     retry_backoff: std::time::Duration,
+    selected_result: Option<usize>,
+    search_focus_requested: bool,
 }
 
 impl Default for FFinderGuiState {
@@ -294,6 +324,111 @@ impl FFinderGuiState {
             result_columns: GuiPreferences::default().result_columns().to_vec(),
             connection_state: ConnectionState::Connecting,
             retry_backoff: RETRY_BACKOFF_INITIAL,
+            selected_result: None,
+            search_focus_requested: true,
+        }
+    }
+
+    /// The highlighted result row, if any. Selection starts empty so the
+    /// first arrow keypress lands on the first row.
+    #[must_use]
+    pub const fn selected_result(&self) -> Option<usize> {
+        self.selected_result
+    }
+
+    /// Moves the highlight down one row, clamping at the last result rather
+    /// than wrapping.
+    pub fn select_next_result(&mut self) {
+        if self.search_results.is_empty() {
+            self.selected_result = None;
+            return;
+        }
+        let last = self.search_results.len() - 1;
+        self.selected_result = Some(match self.selected_result {
+            None => 0,
+            Some(current) => current.saturating_add(1).min(last),
+        });
+    }
+
+    /// Moves the highlight up one row, clamping at the first result.
+    pub fn select_previous_result(&mut self) {
+        if self.search_results.is_empty() {
+            self.selected_result = None;
+            return;
+        }
+        self.selected_result = Some(match self.selected_result {
+            None => 0,
+            Some(current) => current.saturating_sub(1),
+        });
+    }
+
+    /// Highlights a specific row, ignoring out-of-range indices.
+    pub fn select_result(&mut self, index: usize) {
+        if index < self.search_results.len() {
+            self.selected_result = Some(index);
+        }
+    }
+
+    /// Path of the highlighted result.
+    #[must_use]
+    pub fn selected_result_path(&self) -> Option<&str> {
+        self.selected_result
+            .and_then(|index| self.search_results.get(index))
+            .map(|result| result.path.as_str())
+    }
+
+    #[must_use]
+    pub fn last_action_issue(&self) -> Option<&str> {
+        self.last_action_issue.as_deref()
+    }
+
+    /// Runs `action` against the highlighted result. Does nothing when there
+    /// is no selection; a shell failure becomes actionable feedback.
+    pub fn activate_selected_result<S: GuiShell + ?Sized>(
+        &mut self,
+        shell: &mut S,
+        action: GuiResultAction,
+    ) {
+        let Some(path) = self.selected_result_path().map(ToOwned::to_owned) else {
+            return;
+        };
+        let outcome = match action {
+            GuiResultAction::Open => shell.open_file(&path),
+            GuiResultAction::OpenContainingFolder => shell.open_containing_folder(&path),
+            GuiResultAction::CopyPath => shell.copy_text(&path),
+        };
+        self.last_action_issue = outcome
+            .err()
+            .map(|error| format!("could not {} {path}: {error}", action.verb()));
+    }
+
+    /// The HUD became visible again: put the caret back in the search box so
+    /// typing works immediately after a reopen.
+    pub const fn on_hud_shown(&mut self) {
+        self.search_focus_requested = true;
+    }
+
+    /// The HUD was hidden. Results and selection are deliberately retained so
+    /// reopening resumes where the user left off.
+    pub const fn on_hud_hidden(&mut self) {}
+
+    /// Consumes a pending focus request; returns true at most once per request
+    /// so the search box is not re-focused on every frame.
+    pub const fn take_search_focus_request(&mut self) -> bool {
+        let requested = self.search_focus_requested;
+        self.search_focus_requested = false;
+        requested
+    }
+
+    /// Keeps the highlight valid after the result list changes.
+    fn clamp_selection(&mut self) {
+        match self.search_results.len() {
+            0 => self.selected_result = None,
+            len => {
+                if let Some(current) = self.selected_result {
+                    self.selected_result = Some(current.min(len - 1));
+                }
+            }
         }
     }
 
@@ -645,6 +780,7 @@ impl FFinderGuiState {
                 message: "enter a search query".to_owned(),
             });
             self.search_results.clear();
+            self.selected_result = None;
             return;
         }
 
@@ -655,6 +791,7 @@ impl FFinderGuiState {
         if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
             self.search_issue = Some(issue);
             self.search_results.clear();
+            self.selected_result = None;
             return;
         }
 
@@ -707,6 +844,8 @@ impl FFinderGuiState {
                 self.apply_sort();
                 self.next_offset = next_offset;
                 self.search_issue = None;
+                // Appending a page must not move the user's highlight.
+                self.clamp_selection();
             }
             response => {
                 self.search_results.truncate(previous_len);
@@ -726,6 +865,8 @@ impl FFinderGuiState {
                 self.apply_sort();
                 self.next_offset = next_offset;
                 self.search_issue = None;
+                // A fresh result set invalidates the old highlight.
+                self.selected_result = None;
             }
             Ok(IpcResponse::Cancelled) => {
                 self.search_issue = Some(GuiSearchIssue::Cancelled);
@@ -733,6 +874,7 @@ impl FFinderGuiState {
             Ok(IpcResponse::Error { code, message }) => {
                 self.search_issue = Some(search_issue_from_ipc_error(code, message));
                 self.search_results.clear();
+                self.selected_result = None;
                 self.next_offset = None;
             }
             Ok(_) => {
@@ -740,6 +882,7 @@ impl FFinderGuiState {
                     message: "service returned an unexpected search response".to_owned(),
                 });
                 self.search_results.clear();
+                self.selected_result = None;
                 self.next_offset = None;
             }
             Err(GuiServiceError::TimedOut { cancellation_id }) => {
@@ -749,6 +892,7 @@ impl FFinderGuiState {
             Err(error) => {
                 self.search_issue = Some(search_issue_from_service_error(error));
                 self.search_results.clear();
+                self.selected_result = None;
                 self.next_offset = None;
             }
         }
@@ -1086,6 +1230,9 @@ impl FFinderGuiState {
         let Some((column, direction)) = self.sort else {
             return;
         };
+        // Sorting moves rows, so the highlight has to follow the selected
+        // file rather than staying on its old row index.
+        let selected_path = self.selected_result_path().map(ToOwned::to_owned);
         self.search_results.sort_by(|left, right| {
             let ordering = match column {
                 GuiSortColumn::Name => left.name.cmp(&right.name),
@@ -1096,6 +1243,12 @@ impl FFinderGuiState {
                 SortDirection::Descending => ordering.reverse(),
             }
         });
+        if let Some(path) = selected_path {
+            self.selected_result = self
+                .search_results
+                .iter()
+                .position(|result| result.path == path);
+        }
     }
 }
 
@@ -1435,6 +1588,16 @@ impl FFinderGuiApp {
         self.state.window_geometry()
     }
 
+    /// The tray made the HUD visible again.
+    pub const fn on_hud_shown(&mut self) {
+        self.state.on_hud_shown();
+    }
+
+    /// The tray hid the HUD; state is retained for the next reopen.
+    pub const fn on_hud_hidden(&mut self) {
+        self.state.on_hud_hidden();
+    }
+
     pub fn refresh_status(&mut self) {
         self.last_refresh_attempt = Some(std::time::Instant::now());
         self.state
@@ -1566,11 +1729,16 @@ impl FFinderGuiApp {
     }
 
     fn render_search(&mut self, ui: &mut egui::Ui) {
+        let mut search_box_focused = false;
         ui.horizontal(|ui| {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.state.search_text)
                     .desired_width(f32::INFINITY),
             );
+            if self.state.take_search_focus_request() {
+                response.request_focus();
+            }
+            search_box_focused = response.has_focus();
             let pressed_enter =
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ui.button("Search").clicked() || pressed_enter {
@@ -1580,6 +1748,8 @@ impl FFinderGuiApp {
                 self.state.cancel_search(self.client.as_mut());
             }
         });
+
+        self.handle_result_keyboard(ui, search_box_focused);
 
         if let Some(issue) = &self.state.search_issue {
             ui.colored_label(
@@ -1606,6 +1776,43 @@ impl FFinderGuiApp {
 
         ui.separator();
         self.render_result_table(ui);
+    }
+
+    /// Keyboard-first result actions. Arrow keys always move the highlight;
+    /// the activating keys are ignored while the search box has focus so
+    /// Enter there still runs the search.
+    fn handle_result_keyboard(&mut self, ui: &egui::Ui, search_box_focused: bool) {
+        let (down, up, enter, ctrl_enter, ctrl_c) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Enter) && input.modifiers.command,
+                input.key_pressed(egui::Key::C) && input.modifiers.command,
+            )
+        });
+        if down {
+            self.state.select_next_result();
+        }
+        if up {
+            self.state.select_previous_result();
+        }
+        if search_box_focused {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut shell = PlatformGuiShell { ctx: &ctx };
+        if ctrl_enter {
+            self.state
+                .activate_selected_result(&mut shell, GuiResultAction::OpenContainingFolder);
+        } else if enter {
+            self.state
+                .activate_selected_result(&mut shell, GuiResultAction::Open);
+        }
+        if ctrl_c {
+            self.state
+                .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
+        }
     }
 
     fn render_result_table(&mut self, ui: &mut egui::Ui) {
@@ -1659,6 +1866,7 @@ impl FFinderGuiApp {
             .body(|body| {
                 body.rows(row_height, self.state.search_results.len(), |mut row| {
                     let index = row.index();
+                    row.set_selected(self.state.selected_result() == Some(index));
                     let result = &self.state.search_results[index];
                     for column in &columns {
                         row.col(|ui| {
@@ -1672,17 +1880,27 @@ impl FFinderGuiApp {
                             };
                         });
                     }
-                    let path = result.path.clone();
                     row.col(|ui| {
+                        // Mouse actions select the row first, so they run
+                        // through exactly the same path as the keyboard.
+                        let ctx = ui.ctx().clone();
+                        let mut shell = PlatformGuiShell { ctx: &ctx };
                         if ui.button("Open").clicked() {
-                            self.state.last_action_issue = platform_open_file(&path).err();
+                            self.state.select_result(index);
+                            self.state
+                                .activate_selected_result(&mut shell, GuiResultAction::Open);
                         }
                         if ui.button("Folder").clicked() {
-                            self.state.last_action_issue =
-                                platform_open_containing_folder(&path).err();
+                            self.state.select_result(index);
+                            self.state.activate_selected_result(
+                                &mut shell,
+                                GuiResultAction::OpenContainingFolder,
+                            );
                         }
                         if ui.button("Copy").clicked() {
-                            ui.ctx().copy_text(path.clone());
+                            self.state.select_result(index);
+                            self.state
+                                .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
                         }
                     });
                 });
@@ -1889,6 +2107,28 @@ impl FFinderGuiApp {
             "Configured roots: {}",
             self.state.folder_roots.len()
         ));
+    }
+}
+
+/// The real shell boundary: Explorer for open/reveal, the egui clipboard for
+/// copy. Errors are returned so the GUI can show them instead of failing
+/// silently.
+struct PlatformGuiShell<'a> {
+    ctx: &'a egui::Context,
+}
+
+impl GuiShell for PlatformGuiShell<'_> {
+    fn open_file(&mut self, path: &str) -> Result<(), String> {
+        platform_open_file(path)
+    }
+
+    fn open_containing_folder(&mut self, path: &str) -> Result<(), String> {
+        platform_open_containing_folder(path)
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        self.ctx.copy_text(text.to_owned());
+        Ok(())
     }
 }
 

@@ -66,12 +66,14 @@
 
 > Delivered on `main`. `ConnectionState` gained `Starting` and `PermissionDenied` with a `next_action()` per state; `ServiceHealth::Starting` no longer collapses into `Connected`, and `IpcErrorCode::PermissionDenied` no longer flattens into `GuiServiceIssue::Transport`. Per-root `GuiRootAdvisory`/`GuiRootAdvisoryKind` carry stale/offline with their own next action, so a healthy connection with one offline root stays `Connected`. Tray `ServiceState` gained `Starting` and `PermissionDenied`, both of which withhold lifecycle menu commands that cannot succeed, and `Starting` deliberately does not reset the restart backoff. Wiring the UI exposed a defect in the first cut: `PermissionDenied` disables actions, so auto-retry polled a refusing service every second; a regression test pinned it and denials now share the doubling backoff capped at 30s. Full `scripts/verify-rust.ps1` green — 424 tests, 0 failures.
 
-### Task 6: Finish keyboard-first HUD actions
+### Task 6: Finish keyboard-first HUD actions [complete]
 
 **Files:** `crates/ffinder-gui/src/lib.rs`, GUI tests, user guide.
 
-- [ ] Add tests for keyboard result selection, enter-to-open, open-containing-folder, copy-path, focus restoration, and HUD reopen after hide.
-- [ ] Implement actions through original Win32/shell boundaries with error feedback; preserve the close-to-hide behavior.
+- [x] Add tests for keyboard result selection, enter-to-open, open-containing-folder, copy-path, focus restoration, and HUD reopen after hide.
+- [x] Implement actions through original Win32/shell boundaries with error feedback; preserve the close-to-hide behavior.
+
+> Delivered on `main`. Selection state lives in `FFinderGuiState` (`selected_result`, next/previous with clamping rather than wrapping, cleared on a new search, retained across paging). A `GuiShell` trait abstracts the Explorer/clipboard boundary so selection and error feedback are testable against a fake shell; `PlatformGuiShell` is the real implementation and the row buttons now select-then-activate through the same path as the keyboard. Bindings: arrows move, `Enter` opens, `Ctrl+Enter` reveals, `Ctrl+C` copies, with activating keys suppressed while the search box has focus so `Enter` there still searches. `on_hud_shown`/`take_search_focus_request` restore caret focus once per reopen while results and highlight persist. Writing the sort test caught a real defect: `apply_sort` reordered rows while the highlight stayed on its old index, so sorting silently moved the selection to a different file — the highlight now follows the selected path. Full `scripts/verify-rust.ps1` green — 436 tests, 0 failures.
 
 ### Task 7: Batch watcher changes with safe reconciliation fallback
 
@@ -107,4 +109,4 @@
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2, 3, and 4 are complete; Task 5 is the current work.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2, 3, 4, 5, and 6 are complete; Task 7 is the current work.

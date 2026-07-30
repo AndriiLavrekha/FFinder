@@ -149,3 +149,17 @@ fn starting_service_does_not_reset_restart_backoff() {
         vec![TrayAction::SpawnServiceAfter(Duration::from_secs(2))]
     );
 }
+
+#[test]
+fn hiding_then_clicking_the_icon_reopens_the_hud() {
+    let mut controller = TrayController::new();
+    assert_eq!(
+        controller.handle_event(TrayEvent::HudCloseRequested),
+        vec![TrayAction::HideHud]
+    );
+    // Close-to-hide must leave the tray able to bring the HUD back.
+    assert_eq!(
+        controller.handle_event(TrayEvent::IconClicked),
+        vec![TrayAction::ShowHud]
+    );
+}

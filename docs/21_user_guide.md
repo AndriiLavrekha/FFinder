@@ -56,6 +56,16 @@ Regex matching is available for filename/path metadata through an explicit `rege
 
 Regex patterns are capped at 128 bytes, parsed before evaluation, and remain cancellable through timeout or Ctrl+C. Regex mode does not search file contents.
 
+### Keyboard Shortcuts
+
+In the results list: `Down`/`Up` move the highlight, `Enter` opens the
+highlighted file, `Ctrl+Enter` opens its containing folder, and `Ctrl+C`
+copies its path. `Enter` while typing in the search box still starts the
+search. Failures are shown beneath the results rather than failing silently.
+
+Hiding the search window keeps your results and highlight; reopening it from
+the tray puts the caret back in the search box.
+
 ## Folder Roots
 
 Folder fallback state can be inspected with:

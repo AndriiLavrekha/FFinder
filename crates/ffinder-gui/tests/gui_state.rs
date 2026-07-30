@@ -1154,3 +1154,249 @@ fn fresh_roots_produce_no_advisories() {
 
     assert!(state.root_advisories().is_empty());
 }
+
+#[derive(Default)]
+struct FakeShell {
+    opened: Vec<String>,
+    folders: Vec<String>,
+    copied: Vec<String>,
+    fail_with: Option<String>,
+}
+
+impl ffinder_gui::GuiShell for FakeShell {
+    fn open_file(&mut self, path: &str) -> Result<(), String> {
+        if let Some(error) = &self.fail_with {
+            return Err(error.clone());
+        }
+        self.opened.push(path.to_owned());
+        Ok(())
+    }
+
+    fn open_containing_folder(&mut self, path: &str) -> Result<(), String> {
+        if let Some(error) = &self.fail_with {
+            return Err(error.clone());
+        }
+        self.folders.push(path.to_owned());
+        Ok(())
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<(), String> {
+        if let Some(error) = &self.fail_with {
+            return Err(error.clone());
+        }
+        self.copied.push(text.to_owned());
+        Ok(())
+    }
+}
+
+fn searched_gui_state() -> FFinderGuiState {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/alpha.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/src/beta.rs"),
+                SearchResultRow::new(ItemId::new(3), "C:/src/gamma.rs"),
+            ],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("src");
+    state.run_search(&mut client);
+    assert_eq!(state.search_results().len(), 3);
+    state
+}
+
+#[test]
+fn results_start_unselected_and_first_keypress_selects_the_first_row() {
+    let mut state = searched_gui_state();
+    assert_eq!(state.selected_result(), None);
+
+    state.select_next_result();
+
+    assert_eq!(state.selected_result(), Some(0));
+    assert_eq!(state.selected_result_path(), Some("C:/src/alpha.rs"));
+}
+
+#[test]
+fn keyboard_selection_clamps_at_both_ends_without_wrapping() {
+    let mut state = searched_gui_state();
+
+    state.select_next_result();
+    state.select_next_result();
+    state.select_next_result();
+    assert_eq!(state.selected_result(), Some(2));
+    // Already on the last row: stay there rather than wrapping to the top.
+    state.select_next_result();
+    assert_eq!(state.selected_result(), Some(2));
+
+    state.select_previous_result();
+    state.select_previous_result();
+    assert_eq!(state.selected_result(), Some(0));
+    state.select_previous_result();
+    assert_eq!(state.selected_result(), Some(0));
+}
+
+#[test]
+fn a_new_search_clears_the_previous_selection() {
+    let mut state = searched_gui_state();
+    state.select_next_result();
+    assert_eq!(state.selected_result(), Some(0));
+
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![SearchResultRow::new(ItemId::new(9), "C:/other/thing.rs")],
+            next_offset: None,
+        }),
+    ]);
+    state.set_search_text("other");
+    state.run_search(&mut client);
+
+    assert_eq!(state.selected_result(), None);
+}
+
+#[test]
+fn paging_more_results_keeps_the_current_selection() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/alpha.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/src/beta.rs"),
+            ],
+            next_offset: Some(2),
+        }),
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![SearchResultRow::new(ItemId::new(3), "C:/src/gamma.rs")],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("src");
+    state.run_search(&mut client);
+    state.select_next_result();
+    state.select_next_result();
+    assert_eq!(state.selected_result(), Some(1));
+
+    state.load_next_page(&mut client);
+
+    assert_eq!(state.selected_result(), Some(1));
+    assert_eq!(state.selected_result_path(), Some("C:/src/beta.rs"));
+}
+
+#[test]
+fn enter_opens_the_selected_result_through_the_shell() {
+    let mut state = searched_gui_state();
+    let mut shell = FakeShell::default();
+    state.select_next_result();
+    state.select_next_result();
+
+    state.activate_selected_result(&mut shell, ffinder_gui::GuiResultAction::Open);
+
+    assert_eq!(shell.opened, vec!["C:/src/beta.rs".to_owned()]);
+    assert_eq!(state.last_action_issue(), None);
+}
+
+#[test]
+fn open_containing_folder_and_copy_path_act_on_the_selected_result() {
+    let mut state = searched_gui_state();
+    let mut shell = FakeShell::default();
+    state.select_next_result();
+
+    state.activate_selected_result(
+        &mut shell,
+        ffinder_gui::GuiResultAction::OpenContainingFolder,
+    );
+    state.activate_selected_result(&mut shell, ffinder_gui::GuiResultAction::CopyPath);
+
+    assert_eq!(shell.folders, vec!["C:/src/alpha.rs".to_owned()]);
+    assert_eq!(shell.copied, vec!["C:/src/alpha.rs".to_owned()]);
+}
+
+#[test]
+fn activating_without_a_selection_does_nothing() {
+    let mut state = searched_gui_state();
+    let mut shell = FakeShell::default();
+
+    state.activate_selected_result(&mut shell, ffinder_gui::GuiResultAction::Open);
+
+    assert!(shell.opened.is_empty());
+    assert_eq!(state.last_action_issue(), None);
+}
+
+#[test]
+fn a_failing_shell_action_reports_actionable_feedback() {
+    let mut state = searched_gui_state();
+    let mut shell = FakeShell {
+        fail_with: Some("access is denied".to_owned()),
+        ..FakeShell::default()
+    };
+    state.select_next_result();
+
+    state.activate_selected_result(&mut shell, ffinder_gui::GuiResultAction::Open);
+
+    let issue = state.last_action_issue().expect("failure is reported");
+    assert!(
+        issue.contains("access is denied"),
+        "unexpected issue: {issue}"
+    );
+}
+
+#[test]
+fn reopening_the_hud_restores_focus_to_the_search_box_once() {
+    let mut state = searched_gui_state();
+    // Startup already consumed its focus request.
+    let _ = state.take_search_focus_request();
+
+    state.on_hud_shown();
+
+    assert!(state.take_search_focus_request());
+    // One-shot: the next frame must not steal focus again.
+    assert!(!state.take_search_focus_request());
+}
+
+#[test]
+fn hiding_and_reopening_the_hud_keeps_results_and_selection() {
+    let mut state = searched_gui_state();
+    state.select_next_result();
+    state.select_next_result();
+
+    state.on_hud_hidden();
+    state.on_hud_shown();
+
+    assert_eq!(state.search_results().len(), 3);
+    assert_eq!(state.selected_result(), Some(1));
+}
+
+#[test]
+fn sorting_keeps_the_highlight_on_the_same_file() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(7),
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/zeta.rs"),
+                SearchResultRow::new(ItemId::new(2), "C:/src/alpha.rs"),
+            ],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("src");
+    state.run_search(&mut client);
+    state.select_next_result();
+    assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
+
+    state.set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+
+    // The row moved, but the highlight must follow the file, not the index.
+    assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
+    assert_eq!(state.selected_result(), Some(1));
+}

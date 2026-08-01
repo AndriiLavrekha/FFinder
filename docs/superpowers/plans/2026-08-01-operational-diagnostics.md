@@ -20,7 +20,7 @@
 
 ---
 
-### Task 1: Create the bounded persistent diagnostics model
+### Task 1: Create the bounded persistent diagnostics model [complete]
 
 **Files:**
 - Create: `crates/diagnostics/Cargo.toml`
@@ -34,7 +34,7 @@
 - `HealthTimeline::mark_reconcile_succeeded(root_id, timestamp_ms)` records the authoritative timestamp and a successful reconciliation event.
 - `HealthTimelineStore::load(path)` and `save_atomic(path, timeline)` use the versioned `FFINDER-HEALTH-TIMELINE\t1` format.
 
-- [ ] **Step 1: Write failing model/store tests**
+- [x] **Step 1: Write failing model/store tests**
 
 ```rust
 #[test]
@@ -58,13 +58,13 @@ fn restart_load_preserves_events_and_successful_root_timestamp() {
 }
 ```
 
-- [ ] **Step 2: Run tests red**
+- [x] **Step 2: Run tests red**
 
 Run: `rtk cargo test -p ffinder-diagnostics --test timeline_store`
 
 Expected: FAIL because `ffinder-diagnostics` and the stated types do not exist.
 
-- [ ] **Step 3: Implement the minimal model and atomic store**
+- [x] **Step 3: Implement the minimal model and atomic store**
 
 ```rust
 pub const MAX_HEALTH_EVENTS: usize = 256;
@@ -82,13 +82,13 @@ impl HealthTimeline {
 
 Use strict decode and a temporary sibling file followed by platform-safe replacement. Treat a missing file as `HealthTimeline::new()`; return malformed/unreadable-store errors to the host boundary so it can continue with an empty in-memory timeline.
 
-- [ ] **Step 4: Run model/store tests green**
+- [x] **Step 4: Run model/store tests green**
 
 Run: `rtk cargo test -p ffinder-diagnostics --test timeline_store`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit the model/store slice**
+- [x] **Step 5: Commit the model/store slice**
 
 ```powershell
 git add Cargo.toml crates/diagnostics

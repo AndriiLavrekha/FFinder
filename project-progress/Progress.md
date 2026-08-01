@@ -214,7 +214,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Execute `docs/superpowers/plans/2026-08-01-operational-diagnostics.md` inline. First create an isolated worktree as required by the execution workflow, then implement Task 8 test-first: privacy-safe lifecycle events; a persisted service-authoritative per-root last-successful-reconcile timestamp; and explicit read-only diagnostics timeline/export recommendations. Do not collect logs, search results, or profile data automatically.
+Execute Task 2 of `docs/superpowers/plans/2026-08-01-operational-diagnostics.md` on `main` as explicitly directed by the user. Task 1 is complete and review-approved (`a6b0239`, `5cb8379`, `b7e604f`): the dependency-free diagnostics model has a 256-event persisted timeline with strict decoding, atomic replacement, named-only valid events, and numeric assigned root IDs so arbitrary private text cannot enter the model. Next, add typed timeline IPC and authoritative service recording test-first. Do not collect logs, search results, or profile data automatically.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 

@@ -224,7 +224,7 @@ git add crates/ffinder-service-host crates/ffinder-app
 git commit -m "feat: persist lifecycle recovery diagnostics"
 ```
 
-### Task 4: Export the explicit timeline and retain read-only repair behavior
+### Task 4: Export the explicit timeline and retain read-only repair behavior [complete]
 
 **Files:**
 - Modify: `crates/ffinder-cli/src/lib.rs`
@@ -237,7 +237,7 @@ git commit -m "feat: persist lifecycle recovery diagnostics"
 - `collect_diagnostics_state` returns `(StatusResponse, Vec<FolderRootStatus>, HealthTimeline)`.
 - `write_diagnostics_bundle` writes `health-timeline.json` and lists it in `FFINDER-DIAGNOSTICS.txt`.
 
-- [ ] **Step 1: Write failing CLI/privacy tests**
+- [x] **Step 1: Write failing CLI/privacy tests**
 
 ```rust
 #[test]
@@ -257,13 +257,13 @@ fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
 }
 ```
 
-- [ ] **Step 2: Run tests red**
+- [x] **Step 2: Run tests red**
 
 Run: `rtk cargo test -p ffinder-cli --test automation_cli diagnostics_`
 
 Expected: FAIL because collection does not fetch/render a timeline and bundles contain no timeline file.
 
-- [ ] **Step 3: Implement explicit timeline output and docs**
+- [x] **Step 3: Implement explicit timeline output and docs**
 
 ```rust
 let timeline = match client.send(IpcRequest::DiagnosticsTimeline) {
@@ -275,13 +275,13 @@ let timeline = match client.send(IpcRequest::DiagnosticsTimeline) {
 
 Render only event timestamp/kind/safe subject/reason and authoritative per-root timestamp. Add `health_timeline\thealth-timeline.json` to the bundle manifest. Update security and troubleshooting documentation with the explicit-export, retention, and no-auto-repair guarantees.
 
-- [ ] **Step 4: Run CLI tests green**
+- [x] **Step 4: Run CLI tests green**
 
 Run: `rtk cargo test -p ffinder-cli --test automation_cli diagnostics_`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit CLI/docs slice**
+- [x] **Step 5: Commit CLI/docs slice**
 
 ```powershell
 git add crates/ffinder-cli docs/07_security_privacy_legal.md docs/23_troubleshooting.md

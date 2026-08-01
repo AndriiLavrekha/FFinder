@@ -214,7 +214,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Execute Task 4 of `docs/superpowers/plans/2026-08-01-operational-diagnostics.md` on `main` as explicitly directed by the user. Tasks 1–3 are complete and review-approved (`a6b0239`, `5cb8379`, `b7e604f`, `572ef5f`, `a20b209`, `2cd2dd8`, `53fc65c`, `9061940`): diagnostics now persists at core/host boundaries, lifecycle/watcher/reconcile/denial/portable-restart events are privacy safe, root mapping stays private, and portable notification is negotiated and nonblocking. Next, extend the explicit CLI diagnostics collection, repair-plan, bundle export, and operator docs with health timeline data while retaining read-only behavior and privacy exclusions.
+Run Task 5 of `docs/superpowers/plans/2026-08-01-operational-diagnostics.md`: full focused cross-crate and repository verification, then record Task 8 and prioritized backlog items 1–7 complete only with fresh evidence. Tasks 1–4 are review-approved (`a6b0239`, `5cb8379`, `b7e604f`, `572ef5f`, `a20b209`, `2cd2dd8`, `53fc65c`, `9061940`, `fa446ae`, `cc6164a`): diagnostics now has privacy-safe persisted lifecycle/recovery data, negotiated nonblocking portable notification, explicit collection/bundle export, and read-only failure-tolerant repair recommendations.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 

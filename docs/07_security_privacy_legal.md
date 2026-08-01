@@ -63,6 +63,7 @@ Default posture:
 - Search history opt-in.
 - Run history configurable.
 - Diagnostic bundle requires explicit user action.
+- The bounded health timeline retains the most recent 256 fixed-shape events; it is exported only by an explicit diagnostics bundle request.
 
 Sensitive data:
 
@@ -70,6 +71,12 @@ Sensitive data:
 - Paths can reveal usernames, project names, clients, medical/legal/financial files, secrets, and internal code names.
 - Content indexing greatly increases sensitivity.
 - Remote query logs can become sensitive records.
+
+### Diagnostics bundle privacy boundary
+
+`ffinder diagnostics bundle <output-dir>` writes `health-timeline.json` only after an explicit operator request. That file contains only event timestamps, fixed event kinds, fixed reasons, safe subject kinds with numeric folder-root slots, and authoritative per-root successful-reconcile timestamps. It does not include paths, queries or search results, profiles, SIDs, raw errors, command lines, or log content.
+
+Logs remain opt-in: a bundle copies a log only when the operator supplies `--include-log <log-file>`. Timeline failures are diagnostic evidence only; `diagnostics repair-plan` remains read-only and never starts a rebuild, scan, repair, or other mutation.
 
 ## Service privilege model
 

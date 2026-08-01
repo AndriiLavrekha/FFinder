@@ -20,8 +20,10 @@ Actions:
 - Use `ffinder status --output human` to check whether the CLI can connect.
 - Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
 - Use `ffinder diagnostics repair-plan --output json` to convert dirty/stale state into recommended operator actions. This command is read-only and does not execute repairs.
-- Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest and service-state snapshot.
+- Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest, service-state snapshot, and explicit bounded health timeline.
+- `health-timeline.json` retains the most recent 256 fixed-shape events and exports only timestamps, fixed kinds/reasons, safe numeric root identifiers, and successful-reconcile timestamps. It contains no paths, queries/results, profiles, SIDs, raw errors, command lines, or logs.
 - Add `--include-log <log-file>` only for explicit local logs you choose to share. Included logs are copied under `logs/` and each log file is capped at 1 MiB.
+- A failed timeline event does not repair anything automatically. Use `diagnostics repair-plan` for recommendations, then choose any rebuild or rescan command explicitly.
 - Do not expect the portable ZIP to install a production service by itself; use `ffinder admin service install --auto-start` (elevated) for an installed service.
 
 ## Tray Icon Or Shutdown Problems
@@ -79,7 +81,7 @@ Actions:
 - For network shares, confirm the same Windows user context that runs the service can access the share; mapped drive letters may not exist for a service account.
 - Run `ffinder folders rebuild <id> --force --output human` after reconnecting a root when you want an explicit rescan.
 - Use `ffinder diagnostics collect --output json` to view volume freshness and folder-root state together.
-- Use `ffinder diagnostics bundle <output-dir>` to save that state for later review. Add `--include-log <log-file>` only when a specific log file is needed.
+- Use `ffinder diagnostics bundle <output-dir>` to save that state and the privacy-safe bounded health timeline for later review. Add `--include-log <log-file>` only when a specific log file is needed.
 - Treat `stale` as an honest limitation for folder fallback roots. Watcher events and reconciliation can recover indexed rows, but pre-alpha builds do not claim journal-like freshness for network or removable locations.
 
 ## Invalid Query

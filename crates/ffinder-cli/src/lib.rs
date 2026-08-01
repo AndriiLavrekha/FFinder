@@ -6,6 +6,9 @@ use std::{env, fs, path::Path};
 
 use ffinder_alpha_triage::{AlphaIssue, AlphaIssueCategory, AlphaIssueSeverity, AlphaTriageReport};
 use ffinder_core_model::{FileKey, SnapshotGeneration};
+use ffinder_diagnostics::{
+    DiagnosticEventKind, DiagnosticReason, DiagnosticSubject, HealthTimeline,
+};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
     IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
@@ -1024,7 +1027,7 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
         return outcome;
     }
 
-    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots, _) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
@@ -1041,7 +1044,7 @@ fn run_diagnostics_repair_plan<C: CliIpcClient>(client: &mut C, output: OutputMo
         return outcome;
     }
 
-    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots, _) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
@@ -1064,12 +1067,12 @@ fn run_diagnostics_bundle<C: CliIpcClient>(
         return outcome;
     }
 
-    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots, timeline) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
 
-    match write_diagnostics_bundle(output_dir, &status, &folder_roots, include_logs) {
+    match write_diagnostics_bundle(output_dir, &status, &folder_roots, &timeline, include_logs) {
         Ok(files) => CliOutcome {
             exit_code: EXIT_SUCCESS,
             stdout: render_diagnostics_bundle(output_dir, files, output),
@@ -1082,7 +1085,7 @@ fn run_diagnostics_bundle<C: CliIpcClient>(
 fn collect_diagnostics_state<C: CliIpcClient>(
     client: &mut C,
     output: OutputMode,
-) -> Result<(StatusResponse, Vec<FolderRootStatus>), CliOutcome> {
+) -> Result<(StatusResponse, Vec<FolderRootStatus>, HealthTimeline), CliOutcome> {
     let status = match client.send(IpcRequest::Status) {
         Ok(IpcResponse::Status(status)) => status,
         Ok(response) => return Err(ipc_response_outcome(response, output)),
@@ -1095,7 +1098,13 @@ fn collect_diagnostics_state<C: CliIpcClient>(
         Err(error) => return Err(service_error_outcome(error, output)),
     };
 
-    Ok((status, folder_roots))
+    let timeline = match client.send(IpcRequest::DiagnosticsTimeline) {
+        Ok(IpcResponse::DiagnosticsTimeline { timeline }) => timeline,
+        Ok(response) => return Err(ipc_response_outcome(response, output)),
+        Err(error) => return Err(service_error_outcome(error, output)),
+    };
+
+    Ok((status, folder_roots, timeline))
 }
 
 fn run_search<C: CliIpcClient>(
@@ -2012,6 +2021,7 @@ fn write_diagnostics_bundle(
     output_dir: &str,
     status: &StatusResponse,
     roots: &[FolderRootStatus],
+    timeline: &HealthTimeline,
     include_logs: &[String],
 ) -> Result<usize, CliError> {
     let output_dir = Path::new(output_dir);
@@ -2029,12 +2039,17 @@ fn write_diagnostics_bundle(
         CliError::internal(format!("write diagnostics service state failed: {error}"))
     })?;
 
+    let health_timeline_path = output_dir.join("health-timeline.json");
+    fs::write(health_timeline_path, render_health_timeline(timeline)).map_err(|error| {
+        CliError::internal(format!("write diagnostics health timeline failed: {error}"))
+    })?;
+
     let copied_logs = copy_diagnostic_logs(output_dir, include_logs)?;
     fs::write(manifest_path, diagnostics_bundle_manifest(&copied_logs)).map_err(|error| {
         CliError::internal(format!("write diagnostics manifest failed: {error}"))
     })?;
 
-    Ok(2 + copied_logs.len())
+    Ok(3 + copied_logs.len())
 }
 
 fn copy_diagnostic_logs(
@@ -2112,11 +2127,75 @@ fn diagnostics_bundle_manifest(log_files: &[String]) -> String {
         "includes_profile\tfalse\n",
         "telemetry\tnone\n",
         "service_state\tservice-state.json\n",
+        "health_timeline\thealth-timeline.json\n",
     ));
     for log_file in log_files {
         manifest.push_str(&format!("log_file\t{log_file}\n"));
     }
     manifest
+}
+
+fn render_health_timeline(timeline: &HealthTimeline) -> String {
+    let events = timeline
+        .events()
+        .iter()
+        .map(|event| {
+            format!(
+                "{{\"timestamp_ms\":{},\"kind\":{},\"subject\":{},\"reason\":{}}}",
+                event.timestamp_ms(),
+                json_string(diagnostic_event_kind_text(event.kind())),
+                json_diagnostic_subject(event.subject()),
+                json_string(diagnostic_reason_text(event.reason())),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let successful_reconciles = timeline
+        .successful_reconciles()
+        .iter()
+        .map(|(root_id, timestamp_ms)| {
+            format!(
+                "{{\"root_id\":{},\"timestamp_ms\":{timestamp_ms}}}",
+                root_id.slot()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"events\":[{events}],\"successful_reconciles\":[{successful_reconciles}]}}\n")
+}
+
+fn diagnostic_event_kind_text(kind: DiagnosticEventKind) -> &'static str {
+    match kind {
+        DiagnosticEventKind::ServiceStarted => "service_started",
+        DiagnosticEventKind::ServiceStopped => "service_stopped",
+        DiagnosticEventKind::IpcDenied => "ipc_denied",
+        DiagnosticEventKind::WatcherFailed => "watcher_failed",
+        DiagnosticEventKind::ReconciliationSucceeded => "reconciliation_succeeded",
+        DiagnosticEventKind::ReconciliationFailed => "reconciliation_failed",
+        DiagnosticEventKind::PortableChildRestarted => "portable_child_restarted",
+    }
+}
+
+fn json_diagnostic_subject(subject: &DiagnosticSubject) -> String {
+    match subject {
+        DiagnosticSubject::Service => "{\"kind\":\"service\"}".to_owned(),
+        DiagnosticSubject::FolderRoot(root_id) => {
+            format!(
+                "{{\"kind\":\"folder_root\",\"root_id\":{}}}",
+                root_id.slot()
+            )
+        }
+        DiagnosticSubject::PortableChild => "{\"kind\":\"portable_child\"}".to_owned(),
+    }
+}
+
+fn diagnostic_reason_text(reason: DiagnosticReason) -> &'static str {
+    match reason {
+        DiagnosticReason::None => "none",
+        DiagnosticReason::AccessDenied => "access_denied",
+        DiagnosticReason::WatcherUnavailable => "watcher_unavailable",
+        DiagnosticReason::ReconciliationFailed => "reconciliation_failed",
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

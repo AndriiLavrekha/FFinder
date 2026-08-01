@@ -2,6 +2,7 @@
 members = [
     "crates/alpha-triage",
     "crates/core-model",
+    "crates/diagnostics",
     "crates/daemon",
     "crates/ffinder-cli",
     "crates/ffinder-app",

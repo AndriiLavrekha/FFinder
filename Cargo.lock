@@ -680,6 +680,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffinder-diagnostics"
+version = "0.0.0"
+
+[[package]]
 name = "ffinder-folder-index"
 version = "0.0.0"
 dependencies = [

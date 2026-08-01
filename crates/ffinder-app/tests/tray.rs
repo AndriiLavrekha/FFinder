@@ -14,7 +14,9 @@ impl GuiIpcClient for FakeClient {
             Some(IpcRequest::Negotiate { .. }) => Ok(IpcResponse::Negotiated {
                 version: ffinder_ipc::CURRENT_PROTOCOL_VERSION,
             }),
-            Some(IpcRequest::PortableChildRestarted) => Ok(IpcResponse::ShutdownAccepted),
+            Some(IpcRequest::PortableChildRestarted) => {
+                Ok(IpcResponse::PortableChildRestartedAccepted)
+            }
             other => panic!("unexpected request: {other:?}"),
         }
     }

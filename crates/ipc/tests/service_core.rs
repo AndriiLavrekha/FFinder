@@ -259,6 +259,112 @@ fn service_core_persists_folder_root_mutations_to_config_file_without_scanning()
 }
 
 #[test]
+fn malformed_diagnostic_registry_never_blocks_service_core_startup() {
+    let config_path = temp_ipc_path("malformed_diagnostic_registry.config");
+    let registry_path = config_path.with_extension("diagnostic-roots");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&registry_path);
+    std::fs::write(
+        &config_path,
+        "ffinder-folder-roots-v1\nroot\tdocs\tD:/docs\nend\n",
+    )
+    .unwrap();
+    std::fs::write(&registry_path, "not a diagnostic registry\n").unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(17), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("diagnostic registry load failure is best-effort");
+    service.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 18);
+
+    assert_eq!(
+        service.folder_root_paths().get("docs"),
+        Some(&std::path::PathBuf::from("D:/docs"))
+    );
+    assert_eq!(service.diagnostics_timeline().events().len(), 1);
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_file(registry_path);
+}
+
+#[test]
+fn diagnostic_registry_write_failure_never_blocks_folder_root_add() {
+    let config_path = temp_ipc_path("diagnostic_registry_write_failure.config");
+    let registry_path = config_path.with_extension("diagnostic-roots");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&registry_path);
+    let _ = std::fs::remove_dir_all(&registry_path);
+    std::fs::create_dir(&registry_path).unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(18), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("diagnostic registry read failure is best-effort");
+    let response = service.handle_request(
+        ClientIdentity::service(),
+        IpcRequest::FolderRootAdd {
+            id: "docs".to_owned(),
+            path: "D:/docs".to_owned(),
+        },
+    );
+
+    assert!(matches!(response, IpcResponse::FolderRootChanged { .. }));
+    assert_eq!(
+        service.folder_root_paths().get("docs"),
+        Some(&std::path::PathBuf::from("D:/docs"))
+    );
+    let stored = FolderRootConfigStore::from_text(&std::fs::read_to_string(&config_path).unwrap())
+        .expect("authoritative folder-root config remains valid");
+    assert_eq!(stored.roots().len(), 1);
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_dir_all(registry_path);
+}
+
+#[test]
+fn diagnostic_registry_assignment_failure_never_blocks_folder_root_add() {
+    let config_path = temp_ipc_path("diagnostic_registry_assignment_failure.config");
+    let registry_path = config_path.with_extension("diagnostic-roots");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&registry_path);
+    std::fs::write(
+        &registry_path,
+        "FFINDER-DIAGNOSTIC-ROOT-REGISTRY\t1\nnext\t18446744073709551615\n",
+    )
+    .unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(19), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service initializes");
+    let response = service.handle_request(
+        ClientIdentity::service(),
+        IpcRequest::FolderRootAdd {
+            id: "docs".to_owned(),
+            path: "D:/docs".to_owned(),
+        },
+    );
+
+    assert!(matches!(response, IpcResponse::FolderRootChanged { .. }));
+    assert_eq!(
+        service.folder_root_paths().get("docs"),
+        Some(&std::path::PathBuf::from("D:/docs"))
+    );
+    let stored = FolderRootConfigStore::from_text(&std::fs::read_to_string(&config_path).unwrap())
+        .expect("authoritative folder-root config remains valid");
+    assert_eq!(stored.roots().len(), 1);
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_file(registry_path);
+}
+
+#[test]
 fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshness() {
     let root_dir = temp_ipc_path("service_core_rebuilds_folder_root");
     let config_path = temp_ipc_path("service_core_rebuilds_folder_root.config");
@@ -505,9 +611,7 @@ fn service_core_records_typed_lifecycle_denial_and_portable_restart_events() {
             ClientIdentity::local_user("S-1-5-21-test"),
             IpcRequest::PortableChildRestarted,
         ),
-        IpcResponse::DiagnosticsTimeline {
-            timeline: service.diagnostics_timeline(),
-        }
+        IpcResponse::PortableChildRestartedAccepted
     );
 
     let timeline = service.diagnostics_timeline();
@@ -620,6 +724,7 @@ fn successful_reconcile_updates_authoritative_timestamp_but_failed_reconcile_doe
             .error_code(),
         Some(IpcErrorCode::PermissionDenied)
     );
+    assert!(service.diagnostics_timeline().events().is_empty());
     assert!(
         service
             .diagnostics_timeline()
@@ -644,6 +749,148 @@ fn successful_reconcile_updates_authoritative_timestamp_but_failed_reconcile_doe
 
     let _ = std::fs::remove_file(config_path);
     let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn removing_root_clears_its_successful_reconcile_timestamp_but_keeps_history() {
+    let root_dir = temp_ipc_path("diagnostics_removed_root");
+    let config_path = temp_ipc_path("diagnostics_removed_root.config");
+    let timeline_path = temp_ipc_path("diagnostics_removed_root.timeline");
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&timeline_path);
+    std::fs::create_dir_all(&root_dir).unwrap();
+    std::fs::write(root_dir.join("report.txt"), "report").unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(37), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    service.enable_persisted_diagnostics(HealthTimeline::new(), timeline_path.clone());
+    let identity = ClientIdentity::service();
+    assert!(matches!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootAdd {
+                id: "docs".to_owned(),
+                path: root_dir.to_string_lossy().to_string(),
+            },
+        ),
+        IpcResponse::FolderRootChanged { .. }
+    ));
+    assert!(matches!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootReconcile {
+                id: "docs".to_owned(),
+                force: true,
+            },
+        ),
+        IpcResponse::FolderRootReconciled { .. }
+    ));
+    let before_remove = service.diagnostics_timeline();
+    assert_eq!(before_remove.successful_reconciles().len(), 1);
+    let diagnostic_root_id = *before_remove.successful_reconciles().keys().next().unwrap();
+
+    assert_eq!(
+        service.handle_request(
+            identity,
+            IpcRequest::FolderRootRemove {
+                id: "docs".to_owned(),
+            },
+        ),
+        IpcResponse::FolderRootRemoved {
+            id: "docs".to_owned(),
+        }
+    );
+
+    let after_remove = service.diagnostics_timeline();
+    assert_eq!(
+        after_remove.last_successful_reconcile_ms(&diagnostic_root_id),
+        None
+    );
+    assert!(
+        after_remove
+            .events()
+            .iter()
+            .any(|event| { event.kind() == DiagnosticEventKind::ReconciliationSucceeded })
+    );
+    let persisted = HealthTimelineStore::load(&timeline_path).unwrap();
+    assert_eq!(
+        persisted.last_successful_reconcile_ms(&diagnostic_root_id),
+        None
+    );
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_file(timeline_path);
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn failed_reconcile_event_is_recorded_only_after_a_forced_attempt_runs() {
+    let root_dir = temp_ipc_path("diagnostics_failed_reconcile_root");
+    let config_path = temp_ipc_path("diagnostics_failed_reconcile.config");
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(38), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::service();
+    assert!(matches!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootAdd {
+                id: "offline".to_owned(),
+                path: root_dir.to_string_lossy().to_string(),
+            },
+        ),
+        IpcResponse::FolderRootChanged { .. }
+    ));
+    assert!(matches!(
+        service.handle_request(
+            identity.clone(),
+            IpcRequest::FolderRootRemove {
+                id: "offline".to_owned(),
+            },
+        ),
+        IpcResponse::FolderRootRemoved { .. }
+    ));
+
+    assert_eq!(
+        service
+            .handle_request(
+                identity.clone(),
+                IpcRequest::FolderRootReconcile {
+                    id: "offline".to_owned(),
+                    force: false,
+                },
+            )
+            .error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+    assert!(service.diagnostics_timeline().events().is_empty());
+
+    assert!(matches!(
+        service.handle_request(
+            identity,
+            IpcRequest::FolderRootReconcile {
+                id: "offline".to_owned(),
+                force: true,
+            },
+        ),
+        IpcResponse::Error { .. }
+    ));
+    let events = service.diagnostics_timeline().events().to_vec();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind(), DiagnosticEventKind::ReconciliationFailed);
+
+    let _ = std::fs::remove_file(config_path);
 }
 
 #[test]

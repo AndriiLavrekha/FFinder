@@ -331,6 +331,10 @@ impl HealthTimeline {
         self.successful_reconciles.insert(root_id, timestamp_ms);
     }
 
+    pub fn clear_successful_reconcile(&mut self, root_id: &DiagnosticRootId) {
+        self.successful_reconciles.remove(root_id);
+    }
+
     #[must_use]
     pub fn events(&self) -> &[DiagnosticEvent] {
         &self.events

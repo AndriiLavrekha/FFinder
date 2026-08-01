@@ -274,6 +274,7 @@ pub enum IpcResponse {
     DiagnosticsTimeline {
         timeline: HealthTimeline,
     },
+    PortableChildRestartedAccepted,
     Cancelled,
     Error {
         code: IpcErrorCode,
@@ -618,18 +619,21 @@ struct ServiceFolderRootConfig {
 
 const DIAGNOSTIC_ROOT_REGISTRY_HEADER: &str = "FFINDER-DIAGNOSTIC-ROOT-REGISTRY\t1";
 
-#[derive(Default)]
 struct DiagnosticRootRegistry {
     roots: BTreeMap<String, DiagnosticRootId>,
     next_slot: u64,
 }
 
 impl DiagnosticRootRegistry {
-    fn for_root_ids<'a>(root_ids: impl Iterator<Item = &'a str>) -> Result<Self, String> {
-        let mut registry = Self {
+    fn new() -> Self {
+        Self {
             roots: BTreeMap::new(),
             next_slot: 1,
-        };
+        }
+    }
+
+    fn for_root_ids<'a>(root_ids: impl Iterator<Item = &'a str>) -> Result<Self, String> {
+        let mut registry = Self::new();
         for root_id in root_ids {
             registry.assign(root_id)?;
         }
@@ -714,20 +718,16 @@ impl ServiceCore {
         let folder_roots = folder_root_statuses_from_config_store(&store);
         let diagnostic_root_registry_path = diagnostic_root_registry_path(&config_path);
         let mut diagnostic_root_registry =
-            read_diagnostic_root_registry_file(&diagnostic_root_registry_path)?;
+            read_diagnostic_root_registry_file(&diagnostic_root_registry_path)
+                .unwrap_or_else(|_| DiagnosticRootRegistry::new());
         if diagnostic_root_registry
-            .ensure_root_ids(store.roots().iter().map(|root| root.id().as_str()))?
+            .ensure_root_ids(store.roots().iter().map(|root| root.id().as_str()))
+            .unwrap_or(false)
         {
-            write_diagnostic_root_registry_file(
+            let _ = write_diagnostic_root_registry_file(
                 &diagnostic_root_registry_path,
                 &diagnostic_root_registry,
-            )
-            .map_err(|error| {
-                IpcError::new(
-                    IpcErrorCode::PermissionDenied,
-                    format!("diagnostic root registry write failed: {error}"),
-                )
-            })?;
+            );
         }
         let generation = state.generation;
         let indexed_documents = state.documents.clone();
@@ -877,9 +877,7 @@ impl ServiceCore {
                         current_timestamp_ms(),
                     ));
                 });
-                IpcResponse::DiagnosticsTimeline {
-                    timeline: self.diagnostics_timeline(),
-                }
+                IpcResponse::PortableChildRestartedAccepted
             }
             IpcRequest::Shutdown => {
                 if self
@@ -996,10 +994,8 @@ impl ServiceCore {
         }
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
-        if let Err(response) = self.ensure_diagnostic_root_id(&root.id) {
-            return response;
-        }
         folder_roots.push(root.clone());
+        let _ = self.ensure_diagnostic_root_id(&root.id);
         IpcResponse::FolderRootChanged { root }
     }
 
@@ -1017,7 +1013,9 @@ impl ServiceCore {
         };
 
         folder_roots.remove(index);
+        drop(folder_roots);
         self.remove_folder_root_documents(&id);
+        self.clear_successful_reconcile(&id);
         IpcResponse::FolderRootRemoved { id }
     }
 
@@ -1063,10 +1061,8 @@ impl ServiceCore {
         drop(config);
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
-        if let Err(response) = self.ensure_diagnostic_root_id(&root.id) {
-            return response;
-        }
         self.folder_roots.borrow_mut().push(root.clone());
+        let _ = self.ensure_diagnostic_root_id(&root.id);
         IpcResponse::FolderRootChanged { root }
     }
 
@@ -1097,8 +1093,10 @@ impl ServiceCore {
                 message: format!("folder root config write failed: {error}"),
             };
         }
+        drop(config);
         self.folder_roots.borrow_mut().retain(|root| root.id != id);
         self.remove_folder_root_documents(&id);
+        self.clear_successful_reconcile(&id);
         IpcResponse::FolderRootRemoved { id }
     }
 
@@ -1161,7 +1159,6 @@ impl ServiceCore {
 
     fn handle_folder_root_reconcile(&self, id: String, force: bool) -> IpcResponse {
         if !force {
-            self.record_reconciliation_failed(&id, current_timestamp_ms());
             return IpcResponse::Error {
                 code: IpcErrorCode::PermissionDenied,
                 message: "folder root reconciliation requires explicit force confirmation"
@@ -1279,26 +1276,15 @@ impl ServiceCore {
         }
     }
 
-    fn ensure_diagnostic_root_id(&self, root_id: &str) -> Result<DiagnosticRootId, IpcResponse> {
+    fn ensure_diagnostic_root_id(&self, root_id: &str) -> Option<DiagnosticRootId> {
         let mut registry = self.diagnostic_root_registry.borrow_mut();
-        let (diagnostic_root_id, created) =
-            registry
-                .assign(root_id)
-                .map_err(|error| IpcResponse::Error {
-                    code: IpcErrorCode::PermissionDenied,
-                    message: error,
-                })?;
+        let (diagnostic_root_id, created) = registry.assign(root_id).ok()?;
         if created {
             if let Some(path) = &self.diagnostic_root_registry_path {
-                write_diagnostic_root_registry_file(path, &registry).map_err(|error| {
-                    IpcResponse::Error {
-                        code: IpcErrorCode::PermissionDenied,
-                        message: format!("diagnostic root registry write failed: {error}"),
-                    }
-                })?;
+                let _ = write_diagnostic_root_registry_file(path, &registry);
             }
         }
-        Ok(diagnostic_root_id)
+        Some(diagnostic_root_id)
     }
 
     fn diagnostic_root_id(&self, root_id: &str) -> Option<DiagnosticRootId> {
@@ -1320,6 +1306,14 @@ impl ServiceCore {
                     diagnostic_root_id,
                     timestamp_ms,
                 ));
+            });
+        }
+    }
+
+    fn clear_successful_reconcile(&self, root_id: &str) {
+        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
+            self.update_diagnostics(|timeline| {
+                timeline.clear_successful_reconcile(&diagnostic_root_id);
             });
         }
     }
@@ -1827,6 +1821,7 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(113);
             write_health_timeline(output, timeline);
         }
+        IpcPayload::Response(IpcResponse::PortableChildRestartedAccepted) => output.push(114),
         IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
     }
 }
@@ -1939,6 +1934,9 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         113 => Ok(IpcPayload::Response(IpcResponse::DiagnosticsTimeline {
             timeline: cursor.read_health_timeline()?,
         })),
+        114 => Ok(IpcPayload::Response(
+            IpcResponse::PortableChildRestartedAccepted,
+        )),
         _ => Err(malformed("unknown IPC payload tag")),
     }
 }

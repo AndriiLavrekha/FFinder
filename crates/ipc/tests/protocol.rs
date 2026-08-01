@@ -483,6 +483,15 @@ fn portable_child_restarted_request_roundtrips_without_caller_supplied_data() {
     );
 
     assert_eq!(IpcEnvelope::decode(&envelope.encode()).unwrap(), envelope);
+
+    let acknowledgement = IpcEnvelope::response(
+        RequestId::new(22),
+        IpcResponse::PortableChildRestartedAccepted,
+    );
+    assert_eq!(
+        IpcEnvelope::decode(&acknowledgement.encode()).unwrap(),
+        acknowledgement
+    );
 }
 
 #[test]

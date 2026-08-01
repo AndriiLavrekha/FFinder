@@ -185,7 +185,9 @@ impl eframe::App for TrayHudApp {
             && Instant::now() >= due
         {
             self.pending_spawn = None;
-            self.spawn_portable_service();
+            if self.spawn_portable_service() {
+                self.dispatch(TrayEvent::PortableServiceSpawned, ctx);
+            }
         }
 
         if Instant::now() >= self.next_status_poll {
@@ -265,21 +267,24 @@ impl TrayHudApp {
         }
     }
 
-    fn spawn_portable_service(&mut self) {
+    fn spawn_portable_service(&mut self) -> bool {
         if self.controller.mode() != TrayServiceMode::Portable || self.child.is_some() {
-            return;
+            return false;
         }
         match std::env::current_exe()
             .map(|exe| std::process::Command::new(exe).arg("service").spawn())
         {
             Ok(Ok(child)) => {
                 self.child = Some(child);
+                true
             }
             Ok(Err(error)) => {
                 eprintln!("ffinder tray: service spawn failed: {error}");
+                false
             }
             Err(error) => {
                 eprintln!("ffinder tray: current_exe failed: {error}");
+                false
             }
         }
     }

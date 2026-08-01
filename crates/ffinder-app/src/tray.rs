@@ -53,6 +53,7 @@ pub enum TrayEvent {
     MenuSelected(TrayMenuItem),
     HudCloseRequested,
     ChildServiceExited,
+    PortableServiceSpawned,
     StatusPollCompleted(ServiceState),
 }
 
@@ -76,6 +77,8 @@ pub struct TrayController {
     mode: TrayServiceMode,
     service_state: ServiceState,
     next_restart_backoff: Duration,
+    restart_notification_pending: bool,
+    replacement_spawned: bool,
 }
 
 impl TrayController {
@@ -101,6 +104,8 @@ impl TrayController {
             mode,
             service_state: ServiceState::Unavailable,
             next_restart_backoff: RESTART_BACKOFF_INITIAL,
+            restart_notification_pending: false,
+            replacement_spawned: false,
         }
     }
 
@@ -180,14 +185,27 @@ impl TrayController {
                 self.next_restart_backoff =
                     (self.next_restart_backoff * 2).min(RESTART_BACKOFF_CAP);
                 self.service_state = ServiceState::Unavailable;
-                vec![
-                    TrayAction::SpawnServiceAfter(delay),
-                    TrayAction::NotifyPortableChildRestart,
-                ]
+                self.restart_notification_pending = true;
+                self.replacement_spawned = false;
+                vec![TrayAction::SpawnServiceAfter(delay)]
+            }
+            TrayEvent::PortableServiceSpawned => {
+                self.replacement_spawned = true;
+                vec![TrayAction::PollStatus]
             }
             TrayEvent::StatusPollCompleted(state) => {
                 self.observe_service_state(state);
-                Vec::new()
+                if self.mode == TrayServiceMode::Portable
+                    && self.restart_notification_pending
+                    && self.replacement_spawned
+                    && matches!(state, ServiceState::Running { .. })
+                {
+                    self.restart_notification_pending = false;
+                    self.replacement_spawned = false;
+                    vec![TrayAction::NotifyPortableChildRestart]
+                } else {
+                    Vec::new()
+                }
             }
         }
     }
@@ -208,11 +226,14 @@ impl TrayController {
                     TrayAction::RunElevatedAdminShutdown,
                     TrayAction::RunElevatedServiceStart,
                 ],
-                TrayServiceMode::Portable => vec![
-                    TrayAction::SendIpcShutdown,
-                    TrayAction::SpawnServiceAfter(RESTART_BACKOFF_INITIAL),
-                    TrayAction::NotifyPortableChildRestart,
-                ],
+                TrayServiceMode::Portable => {
+                    self.restart_notification_pending = true;
+                    self.replacement_spawned = false;
+                    vec![
+                        TrayAction::SendIpcShutdown,
+                        TrayAction::SpawnServiceAfter(RESTART_BACKOFF_INITIAL),
+                    ]
+                }
             },
             TrayMenuItem::ShutDownServer => match self.mode {
                 TrayServiceMode::Installed => vec![TrayAction::RunElevatedAdminShutdown],

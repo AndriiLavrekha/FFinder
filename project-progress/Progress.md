@@ -214,7 +214,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Have the user review `docs/superpowers/specs/2026-08-01-operational-diagnostics-design.md`. After approval, write the detailed Task 8 implementation plan and implement prioritized items 1–7 test-first: privacy-safe lifecycle events; a service-authoritative per-root last-successful-reconcile timestamp; and explicit read-only diagnostics timeline/export recommendations. Do not collect logs, search results, or profile data automatically.
+Execute `docs/superpowers/plans/2026-08-01-operational-diagnostics.md` inline. First create an isolated worktree as required by the execution workflow, then implement Task 8 test-first: privacy-safe lifecycle events; a persisted service-authoritative per-root last-successful-reconcile timestamp; and explicit read-only diagnostics timeline/export recommendations. Do not collect logs, search results, or profile data automatically.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
@@ -474,7 +474,7 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-Task 8 implementation is pending user review of the written diagnostics design. This is a design-review gate, not an external/environmental blocker.
+No Task 8 source-level blocker is open. The user approved the written diagnostics design and implementation plan; the next action is execution in an isolated worktree.
 
 Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
 

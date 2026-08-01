@@ -136,6 +136,42 @@ fn autonomous_host_records_watcher_start_failure_at_the_host_boundary() {
 
 #[cfg(windows)]
 #[test]
+fn autonomous_host_lifecycle_continues_when_the_timeline_target_is_unwritable() {
+    let unique = format!(
+        "ffinder-unwritable-timeline-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let state_dir = std::env::temp_dir().join(&unique);
+    let config_path = state_dir.join("folder-roots.ffroots");
+    let timeline_path = state_dir.join("health-timeline.ffdiag");
+    let root_dir = state_dir.join("root");
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&root_dir).expect("temporary root creates");
+    std::fs::create_dir(&timeline_path).expect("timeline target directory creates");
+    std::fs::write(
+        &config_path,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tdiagnostics-root\t{}\nend\n",
+            root_dir.to_string_lossy()
+        ),
+    )
+    .expect("folder-root config writes");
+
+    run_autonomous_host_once(&unique, &config_path);
+
+    assert!(
+        timeline_path.is_dir(),
+        "failed diagnostics writes do not alter the target"
+    );
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[cfg(windows)]
+#[test]
 fn autonomous_service_indexes_newly_created_files_and_recovers_on_restart() {
     let unique = format!(
         "ffinder-autonomous-test-{}-{}",

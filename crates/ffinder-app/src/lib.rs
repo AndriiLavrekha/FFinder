@@ -14,7 +14,10 @@ pub mod tray_shell;
 pub fn notify_portable_restart<C: ffinder_gui::GuiIpcClient + ?Sized>(
     client: &mut C,
 ) -> Result<ffinder_ipc::IpcRequest, ffinder_gui::GuiServiceError> {
-    client.send(ffinder_ipc::IpcRequest::PortableChildRestarted)?;
+    ffinder_gui::send_request_after_negotiation(
+        client,
+        ffinder_ipc::IpcRequest::PortableChildRestarted,
+    )?;
     Ok(ffinder_ipc::IpcRequest::PortableChildRestarted)
 }
 

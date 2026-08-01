@@ -1390,6 +1390,20 @@ fn negotiate<C: GuiIpcClient + ?Sized>(client: &mut C) -> Result<(), IpcResponse
     }
 }
 
+/// Sends a request only after the GUI protocol negotiation succeeds.
+pub fn send_request_after_negotiation<C: GuiIpcClient + ?Sized>(
+    client: &mut C,
+    request: IpcRequest,
+) -> Result<IpcResponse, GuiServiceError> {
+    match negotiate(client) {
+        Ok(()) => client.send(request),
+        Err(IpcResponseOrServiceError::Service(error)) => Err(error),
+        Err(IpcResponseOrServiceError::Response(_)) => Err(GuiServiceError::transport(
+            "service rejected protocol negotiation",
+        )),
+    }
+}
+
 enum IpcResponseOrServiceError {
     Response(IpcResponse),
     Service(GuiServiceError),
@@ -1581,12 +1595,6 @@ impl FFinderGuiApp {
             last_refresh_attempt: None,
             observed_window_geometry,
         }
-    }
-
-    /// Gives the tray shell access to the same established IPC client for a
-    /// fixed shell-side diagnostic request.
-    pub fn ipc_client_mut(&mut self) -> &mut dyn GuiIpcClient {
-        self.client.as_mut()
     }
 
     #[must_use]

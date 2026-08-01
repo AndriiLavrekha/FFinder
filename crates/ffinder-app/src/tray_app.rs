@@ -227,9 +227,18 @@ impl TrayHudApp {
                 self.pending_spawn = Some(Instant::now() + delay);
             }
             TrayAction::NotifyPortableChildRestart => {
-                if let Err(error) = crate::notify_portable_restart(self.gui.ipc_client_mut()) {
-                    eprintln!("ffinder tray: portable restart notification failed: {error:?}");
-                }
+                std::thread::spawn(|| match RealGuiIpcClient::default_local_service() {
+                    Ok(mut client) => {
+                        if let Err(error) = crate::notify_portable_restart(&mut client) {
+                            eprintln!(
+                                "ffinder tray: portable restart notification failed: {error:?}"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("ffinder tray: portable restart client setup failed: {error:?}");
+                    }
+                });
             }
             TrayAction::SendIpcShutdown => {
                 let ctx = ctx.clone();

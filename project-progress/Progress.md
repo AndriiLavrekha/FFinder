@@ -28,6 +28,8 @@ commit_progress: true
 
 ## Resume Snapshot
 
+Operational Diagnostics Task 8 is complete on `main`. The bounded privacy-safe health timeline, typed IPC and private numeric root registry, service-host lifecycle/recovery recording, asynchronous negotiated portable-restart event, explicit CLI collection/bundle export, and read-only repair recommendations are all review-approved. Fresh MSVC-pinned integration verification passed: six focused cross-crate suites, `scripts/verify-rust.ps1`, `cargo fmt --check`, and `git diff --check`. The next implementation task is Task 9's bounded concurrent local IPC serving; the clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
+
 On 2026-08-01, the user approved adding the prioritized next-ten work breakdown to `docs/superpowers/plans/2026-07-26-next-iteration.md`; it is also recorded in the FFinder Obsidian vault. Items 1–7 refine Task 8, items 8–9 refine Task 9, and item 10 refines Task 10. The Task 8 design is written at `docs/superpowers/specs/2026-08-01-operational-diagnostics-design.md`: a service-owned, atomically persisted, 256-event privacy-safe health timeline survives restarts and records a service-authoritative per-root successful-reconcile timestamp. Existing diagnostics commands remain explicit and read-only; no automatic collection of logs, searches, or profile data is introduced.
 
 A configurable MSI installer was added on branch `unified-app-shell` (spec `docs/superpowers/specs/2026-07-23-msi-installer-design.md`, plan `docs/superpowers/plans/2026-07-23-msi-installer.md`; commits `da640b8`, `db1af4c`, `332cd2b`). WiX v5 sources in `installer/` (`Package.wxs` + custom checkbox `ConfigDlg.wxs`) build a per-machine x64 MSI carrying the unified `ffinder.exe`, MSVC runtime, and docs, with tick-box options: install service, auto-start at boot, tray at login (HKCU Run), add to PATH, Start-menu shortcut, and launch-tray-on-exit. `package-release.ps1` now builds the MSI by default (existing `-NoMsi` skips it; missing `wix` fails with install guidance), adds it to `SHA256SUMS`, and records `msi=built`. `test-release-packaging.ps1` validates the MSI database (ProductName/Version, all five properties + defaults, both ServiceInstall variants, HKCU Run, PATH Environment, shortcut, Upgrade table) through a child-process validator (`scripts/inspect-msi-database.ps1`) that releases COM handles before cleanup, and skips cleanly when `wix` is absent. CI/release workflows install the WiX tool; docs (admin/user/known-limitations/release-distribution/checklist/README) cover install/uninstall/upgrade and silent `msiexec`. WiX pinned to `5.0.2` because v7 requires the OSMF EULA. A real build produced a verified 3.7 MB MSI; `test-release-packaging.ps1`, `test-scm-smoke.ps1`, and full `verify-rust.ps1` are green. Remaining for the MSI: interactive/silent install/uninstall/upgrade on the clean VM (user-gated), tracked in `docs/24_alpha_release_checklist.md`.
@@ -214,7 +216,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Run Task 5 of `docs/superpowers/plans/2026-08-01-operational-diagnostics.md`: full focused cross-crate and repository verification, then record Task 8 and prioritized backlog items 1–7 complete only with fresh evidence. Tasks 1–4 are review-approved (`a6b0239`, `5cb8379`, `b7e604f`, `572ef5f`, `a20b209`, `2cd2dd8`, `53fc65c`, `9061940`, `fa446ae`, `cc6164a`): diagnostics now has privacy-safe persisted lifecycle/recovery data, negotiated nonblocking portable notification, explicit collection/bundle export, and read-only failure-tolerant repair recommendations.
+Start Task 9 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: bounded concurrent local IPC serving with a worker/connection limit and overload response, followed by its concurrent/slow-client/cancellation/shutdown/stop-race coverage. Task 8 verification completed with fresh MSVC evidence on 2026-08-01.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
@@ -474,7 +476,7 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-No Task 8 source-level blocker is open. The user approved the written diagnostics design and implementation plan; the next action is execution in an isolated worktree.
+No Task 8 source-level blocker is open; Task 8 is complete. The Task 9 design and implementation scope require their own kickoff before code changes.
 
 Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
 

@@ -89,10 +89,12 @@
 
 **Files:** diagnostics/profile crates, service/tray runtime, diagnostics tests, troubleshooting/security docs.
 
-- [ ] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
-- [ ] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
-- [ ] Persist and expose the service-authoritative last-successful-reconcile timestamp for each folder root through that health timeline; do not infer it in the GUI.
-- [ ] Keep repair actions read-only until separately authorized and tested.
+> Completed 2026-08-01. Fresh MSVC-pinned focused cross-crate tests, `scripts/verify-rust.ps1`, formatting, and whitespace verification passed.
+
+- [x] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
+- [x] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
+- [x] Persist and expose the service-authoritative last-successful-reconcile timestamp for each folder root through that health timeline; do not infer it in the GUI.
+- [x] Keep repair actions read-only until separately authorized and tested.
 
 #### Prioritized execution backlog (2026-08-01)
 
@@ -100,13 +102,13 @@ The following breakdown is the canonical next-ten work list. Items 1–7 deliver
 Task 8; items 8–9 deliver Task 9; item 10 delivers Task 10. Task 1's clean-VM
 smoke remains a postponed release gate and is not displaced by this list.
 
-- [ ] 1. Add a privacy-safe structured event for service start and stop.
-- [ ] 2. Add a privacy-safe structured event for IPC authorization denial.
-- [ ] 3. Add privacy-safe structured events for watcher failure and reconciliation outcome.
-- [ ] 4. Add a privacy-safe structured event for portable child restart.
-- [ ] 5. Persist the service-authoritative last-successful-reconcile timestamp for every folder root.
-- [ ] 6. Export the health timeline and read-only repair recommendations explicitly, without logs, search results, or profile data.
-- [ ] 7. Verify that every diagnostic repair action remains read-only unless separately authorized and tested.
+- [x] 1. Add a privacy-safe structured event for service start and stop.
+- [x] 2. Add a privacy-safe structured event for IPC authorization denial.
+- [x] 3. Add privacy-safe structured events for watcher failure and reconciliation outcome.
+- [x] 4. Add a privacy-safe structured event for portable child restart.
+- [x] 5. Persist the service-authoritative last-successful-reconcile timestamp for every folder root.
+- [x] 6. Export the health timeline and read-only repair recommendations explicitly, without logs, search results, or profile data.
+- [x] 7. Verify that every diagnostic repair action remains read-only unless separately authorized and tested.
 - [ ] 8. Add bounded concurrent local IPC serving with a worker/connection limit and an overload response.
 - [ ] 9. Cover concurrent GUI/CLI requests, slow or malformed clients, cancellation, authorized shutdown, and service-stop races.
 - [ ] 10. Record named-hardware startup, query-latency, memory, indexing, and reconciliation baselines; then define deterministic gates and document the ReFS, network-share, removable-root, and large-folder gaps.

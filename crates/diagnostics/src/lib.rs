@@ -48,27 +48,54 @@ impl DiagnosticEventKind {
     }
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DiagnosticRootId(String);
+
+impl DiagnosticRootId {
+    pub fn new(value: impl Into<String>) -> Result<Self, DiagnosticRootIdError> {
+        let value = value.into();
+        if value.is_empty()
+            || value.chars().any(|character| {
+                character.is_whitespace() || matches!(character, '/' | '\\' | ':' | '\0')
+            })
+        {
+            return Err(DiagnosticRootIdError::InvalidRootId);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiagnosticRootIdError {
+    InvalidRootId,
+}
+
+impl fmt::Display for DiagnosticRootIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid diagnostic root identifier")
+    }
+}
+
+impl Error for DiagnosticRootIdError {}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticSubject {
     Service,
-    FolderRoot(String),
+    FolderRoot(DiagnosticRootId),
     PortableChild,
 }
 
 impl DiagnosticSubject {
-    #[must_use]
-    pub fn folder_root(root_id: impl Into<String>) -> Self {
-        Self::FolderRoot(root_id.into())
-    }
-
-    fn to_fields(&self) -> Result<(&'static str, String), HealthTimelineStoreError> {
+    fn to_fields(&self) -> (&'static str, String) {
         match self {
-            Self::Service => Ok(("service", String::new())),
-            Self::FolderRoot(root_id) => {
-                validate_root_id(root_id)?;
-                Ok(("folder_root", escape_field(root_id)))
-            }
-            Self::PortableChild => Ok(("portable_child", String::new())),
+            Self::Service => ("service", String::new()),
+            Self::FolderRoot(root_id) => ("folder_root", escape_field(root_id.as_str())),
+            Self::PortableChild => ("portable_child", String::new()),
         }
     }
 
@@ -77,8 +104,7 @@ impl DiagnosticSubject {
             "service" if value.is_empty() => Ok(Self::Service),
             "folder_root" => {
                 let root_id = unescape_field(value)?;
-                validate_root_id(&root_id)?;
-                Ok(Self::FolderRoot(root_id))
+                Ok(Self::FolderRoot(parse_root_id(root_id)?))
             }
             "portable_child" if value.is_empty() => Ok(Self::PortableChild),
             _ => Err(HealthTimelineStoreError::InvalidRecord),
@@ -155,40 +181,32 @@ impl DiagnosticEvent {
     }
 
     #[must_use]
-    pub fn watcher_failed(
-        root_id: impl Into<String>,
-        reason: DiagnosticReason,
-        timestamp_ms: u64,
-    ) -> Self {
+    pub fn watcher_failed(root_id: DiagnosticRootId, timestamp_ms: u64) -> Self {
         Self::new(
             timestamp_ms,
             DiagnosticEventKind::WatcherFailed,
-            DiagnosticSubject::folder_root(root_id),
-            reason,
+            DiagnosticSubject::FolderRoot(root_id),
+            DiagnosticReason::WatcherUnavailable,
         )
     }
 
     #[must_use]
-    pub fn reconciliation_succeeded(root_id: impl Into<String>, timestamp_ms: u64) -> Self {
+    pub fn reconciliation_succeeded(root_id: DiagnosticRootId, timestamp_ms: u64) -> Self {
         Self::new(
             timestamp_ms,
             DiagnosticEventKind::ReconciliationSucceeded,
-            DiagnosticSubject::folder_root(root_id),
+            DiagnosticSubject::FolderRoot(root_id),
             DiagnosticReason::None,
         )
     }
 
     #[must_use]
-    pub fn reconciliation_failed(
-        root_id: impl Into<String>,
-        reason: DiagnosticReason,
-        timestamp_ms: u64,
-    ) -> Self {
+    pub fn reconciliation_failed(root_id: DiagnosticRootId, timestamp_ms: u64) -> Self {
         Self::new(
             timestamp_ms,
             DiagnosticEventKind::ReconciliationFailed,
-            DiagnosticSubject::folder_root(root_id),
-            reason,
+            DiagnosticSubject::FolderRoot(root_id),
+            DiagnosticReason::ReconciliationFailed,
         )
     }
 
@@ -203,7 +221,7 @@ impl DiagnosticEvent {
     }
 
     #[must_use]
-    pub const fn new(
+    const fn new(
         timestamp_ms: u64,
         kind: DiagnosticEventKind,
         subject: DiagnosticSubject,
@@ -215,6 +233,55 @@ impl DiagnosticEvent {
             subject,
             reason,
         }
+    }
+
+    fn from_parts(
+        timestamp_ms: u64,
+        kind: DiagnosticEventKind,
+        subject: DiagnosticSubject,
+        reason: DiagnosticReason,
+    ) -> Result<Self, HealthTimelineStoreError> {
+        let event = Self::new(timestamp_ms, kind, subject, reason);
+        if event.has_valid_shape() {
+            Ok(event)
+        } else {
+            Err(HealthTimelineStoreError::InvalidRecord)
+        }
+    }
+
+    const fn has_valid_shape(&self) -> bool {
+        matches!(
+            (self.kind, &self.subject, self.reason),
+            (
+                DiagnosticEventKind::ServiceStarted,
+                DiagnosticSubject::Service,
+                DiagnosticReason::None
+            ) | (
+                DiagnosticEventKind::ServiceStopped,
+                DiagnosticSubject::Service,
+                DiagnosticReason::None
+            ) | (
+                DiagnosticEventKind::IpcDenied,
+                DiagnosticSubject::Service,
+                DiagnosticReason::AccessDenied
+            ) | (
+                DiagnosticEventKind::WatcherFailed,
+                DiagnosticSubject::FolderRoot(_),
+                DiagnosticReason::WatcherUnavailable
+            ) | (
+                DiagnosticEventKind::ReconciliationSucceeded,
+                DiagnosticSubject::FolderRoot(_),
+                DiagnosticReason::None
+            ) | (
+                DiagnosticEventKind::ReconciliationFailed,
+                DiagnosticSubject::FolderRoot(_),
+                DiagnosticReason::ReconciliationFailed
+            ) | (
+                DiagnosticEventKind::PortableChildRestarted,
+                DiagnosticSubject::PortableChild,
+                DiagnosticReason::None
+            )
+        )
     }
 
     #[must_use]
@@ -251,7 +318,7 @@ impl DiagnosticEvent {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HealthTimeline {
     events: Vec<DiagnosticEvent>,
-    successful_reconciles: BTreeMap<String, u64>,
+    successful_reconciles: BTreeMap<DiagnosticRootId, u64>,
 }
 
 impl HealthTimeline {
@@ -266,8 +333,7 @@ impl HealthTimeline {
         self.events.drain(..overflow);
     }
 
-    pub fn mark_reconcile_succeeded(&mut self, root_id: impl Into<String>, timestamp_ms: u64) {
-        let root_id = root_id.into();
+    pub fn mark_reconcile_succeeded(&mut self, root_id: DiagnosticRootId, timestamp_ms: u64) {
         self.record(DiagnosticEvent::reconciliation_succeeded(
             root_id.clone(),
             timestamp_ms,
@@ -281,12 +347,12 @@ impl HealthTimeline {
     }
 
     #[must_use]
-    pub fn last_successful_reconcile_ms(&self, root_id: &str) -> Option<u64> {
+    pub fn last_successful_reconcile_ms(&self, root_id: &DiagnosticRootId) -> Option<u64> {
         self.successful_reconciles.get(root_id).copied()
     }
 
     #[must_use]
-    pub fn successful_reconciles(&self) -> &BTreeMap<String, u64> {
+    pub fn successful_reconciles(&self) -> &BTreeMap<DiagnosticRootId, u64> {
         &self.successful_reconciles
     }
 }
@@ -363,7 +429,7 @@ fn encode_timeline(timeline: &HealthTimeline) -> Result<String, HealthTimelineSt
     let mut output = String::from(HEALTH_TIMELINE_HEADER);
     output.push('\n');
     for event in timeline.events() {
-        let (subject_kind, subject_value) = event.subject.to_fields()?;
+        let (subject_kind, subject_value) = event.subject.to_fields();
         output.push_str("event\t");
         output.push_str(&event.timestamp_ms.to_string());
         output.push('\t');
@@ -377,9 +443,8 @@ fn encode_timeline(timeline: &HealthTimeline) -> Result<String, HealthTimelineSt
         output.push('\n');
     }
     for (root_id, timestamp_ms) in timeline.successful_reconciles() {
-        validate_root_id(root_id)?;
         output.push_str("reconcile\t");
-        output.push_str(&escape_field(root_id));
+        output.push_str(&escape_field(root_id.as_str()));
         output.push('\t');
         output.push_str(&timestamp_ms.to_string());
         output.push('\n');
@@ -388,6 +453,9 @@ fn encode_timeline(timeline: &HealthTimeline) -> Result<String, HealthTimelineSt
 }
 
 fn decode_timeline(input: &str) -> Result<HealthTimeline, HealthTimelineStoreError> {
+    if input.contains('\r') || !input.ends_with('\n') {
+        return Err(HealthTimelineStoreError::InvalidRecord);
+    }
     let mut lines = input.lines();
     match lines.next() {
         None => return Err(HealthTimelineStoreError::MissingHeader),
@@ -410,18 +478,17 @@ fn decode_timeline(input: &str) -> Result<HealthTimeline, HealthTimelineStoreErr
                 if timeline.events.len() == MAX_HEALTH_EVENTS {
                     return Err(HealthTimelineStoreError::InvalidRecord);
                 }
-                timeline.record(DiagnosticEvent::new(
+                timeline.record(DiagnosticEvent::from_parts(
                     timestamp_ms
                         .parse::<u64>()
                         .map_err(|_| HealthTimelineStoreError::InvalidRecord)?,
                     DiagnosticEventKind::from_text(kind)?,
                     DiagnosticSubject::from_fields(subject_kind, subject_value)?,
                     DiagnosticReason::from_text(reason)?,
-                ));
+                )?);
             }
             ["reconcile", root_id, timestamp_ms] => {
-                let root_id = unescape_field(root_id)?;
-                validate_root_id(&root_id)?;
+                let root_id = parse_root_id(unescape_field(root_id)?)?;
                 if timeline
                     .successful_reconciles
                     .insert(
@@ -441,15 +508,8 @@ fn decode_timeline(input: &str) -> Result<HealthTimeline, HealthTimelineStoreErr
     Ok(timeline)
 }
 
-fn validate_root_id(root_id: &str) -> Result<(), HealthTimelineStoreError> {
-    if root_id.is_empty()
-        || root_id.chars().any(|character| {
-            character.is_whitespace() || matches!(character, '/' | '\\' | ':' | '\0')
-        })
-    {
-        return Err(HealthTimelineStoreError::InvalidRootId);
-    }
-    Ok(())
+fn parse_root_id(value: String) -> Result<DiagnosticRootId, HealthTimelineStoreError> {
+    DiagnosticRootId::new(value).map_err(|_| HealthTimelineStoreError::InvalidRootId)
 }
 
 fn escape_field(value: &str) -> String {

@@ -160,7 +160,7 @@ git add crates/ipc crates/daemon
 git commit -m "feat: record service diagnostics through IPC"
 ```
 
-### Task 3: Persist service-host lifecycle diagnostics and notify from portable tray
+### Task 3: Persist service-host lifecycle diagnostics and notify from portable tray [complete]
 
 **Files:**
 - Modify: `crates/ffinder-service-host/Cargo.toml`
@@ -176,7 +176,7 @@ git commit -m "feat: record service diagnostics through IPC"
 - Host records `ServiceStarted` before autonomous serving and `ServiceStopped` after a clean stop attempt.
 - Tray shell sends `IpcRequest::PortableChildRestarted` only after its controller schedules a portable restart.
 
-- [ ] **Step 1: Write failing lifecycle/tray tests**
+- [x] **Step 1: Write failing lifecycle/tray tests**
 
 ```rust
 #[test]
@@ -195,13 +195,13 @@ fn portable_restart_notifies_service_with_fixed_event_request() {
 }
 ```
 
-- [ ] **Step 2: Run tests red**
+- [x] **Step 2: Run tests red**
 
 Run: `rtk cargo test -p ffinder-service-host --test autonomous_runtime; rtk cargo test -p ffinder-app --test tray`
 
 Expected: FAIL because lifecycle persistence and the fixed restart notification do not exist.
 
-- [ ] **Step 3: Implement host/tray wiring**
+- [x] **Step 3: Implement host/tray wiring**
 
 ```rust
 pub fn default_health_timeline_path() -> PathBuf {
@@ -211,13 +211,13 @@ pub fn default_health_timeline_path() -> PathBuf {
 
 Load the timeline before host startup; on load error start an empty timeline and retain an actionable safe startup condition. Save after each recorded event with atomic replacement. Keep all tray controller state pure; only the shell-side action executor sends the fixed notification through its existing negotiated IPC client.
 
-- [ ] **Step 4: Run lifecycle/tray tests green**
+- [x] **Step 4: Run lifecycle/tray tests green**
 
 Run: `rtk cargo test -p ffinder-service-host --test autonomous_runtime; rtk cargo test -p ffinder-app --test tray`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit host/tray slice**
+- [x] **Step 5: Commit host/tray slice**
 
 ```powershell
 git add crates/ffinder-service-host crates/ffinder-app

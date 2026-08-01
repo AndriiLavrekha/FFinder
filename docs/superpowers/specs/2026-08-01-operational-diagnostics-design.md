@@ -23,6 +23,13 @@ The service also persists the last successful reconciliation time per configured
 folder-root ID. GUI and CLI render that supplied state; neither derives it from
 watcher events, current freshness, or local clocks.
 
+To avoid exporting a user-chosen folder-root identifier, the service maintains a
+private persisted registry that maps its configured root IDs to monotonically
+assigned numeric diagnostic IDs. The mapping is service data only; the timeline
+and every diagnostics export contain the numeric diagnostic ID, never the
+configured root ID or root path. The registry preserves an assignment across a
+service restart and allocates a new ID only for a newly configured root.
+
 ## Data model and privacy boundary
 
 Introduce a small diagnostics store with a versioned project-owned text or

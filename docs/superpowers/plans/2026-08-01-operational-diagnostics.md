@@ -33,6 +33,7 @@
 - `HealthTimeline::record(event)` retains the most recent 256 events.
 - `HealthTimeline::mark_reconcile_succeeded(root_id, timestamp_ms)` records the authoritative timestamp and a successful reconciliation event.
 - `HealthTimelineStore::load(path)` and `save_atomic(path, timeline)` use the versioned `FFINDER-HEALTH-TIMELINE\t1` format.
+- A service-private `DiagnosticRootRegistry` maps configured root IDs to assigned numeric `DiagnosticRootId` values; it is never part of timeline export.
 
 - [x] **Step 1: Write failing model/store tests**
 
@@ -112,6 +113,7 @@ git commit -m "feat: add persistent health timeline model"
 - Adds `IpcResponse::DiagnosticsTimeline { timeline: HealthTimeline }`.
 - Adds `ServiceCore::record_service_started(timestamp_ms)`, `record_service_stopped(timestamp_ms)`, and `record_watcher_failure(root_id, reason, timestamp_ms)`.
 - `ServiceCore::handle_folder_root_reconcile` records outcome and updates the root timestamp only on success.
+- `ServiceCore` resolves configured root IDs through a service-private `DiagnosticRootRegistry`; timeline IPC contains only numeric diagnostic IDs.
 
 - [ ] **Step 1: Write failing IPC and service-core tests**
 
@@ -143,7 +145,7 @@ pub enum IpcRequest { /* existing variants */, DiagnosticsTimeline, PortableChil
 pub enum IpcResponse { /* existing variants */, DiagnosticsTimeline { timeline: HealthTimeline } }
 ```
 
-Increment `CURRENT_PROTOCOL_VERSION` once, encode/decode every nested diagnostics type with fixed tags, and preserve fail-closed handling of unknown tags. Make `PortableChildRestarted` record a fixed event only; it accepts no caller-provided text, path, or identity. Record an IPC-denial event on the existing refusal branch without including the captured client identity.
+Increment `CURRENT_PROTOCOL_VERSION` once, encode/decode every nested diagnostics type with fixed tags, and preserve fail-closed handling of unknown tags. Make `PortableChildRestarted` record a fixed event only; it accepts no caller-provided text, path, or identity. Record an IPC-denial event on the existing refusal branch without including the captured client identity. Add a strictly persisted private root-ID registry with stable assignments across restart; do not add configured root strings to the timeline model or timeline IPC.
 
 - [ ] **Step 4: Run IPC/daemon tests green**
 

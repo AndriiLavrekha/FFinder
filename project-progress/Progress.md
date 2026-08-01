@@ -28,7 +28,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Operational Diagnostics Task 8 is complete on `main`. The bounded privacy-safe health timeline, typed IPC and private numeric root registry, service-host lifecycle/recovery recording, asynchronous negotiated portable-restart event, explicit CLI collection/bundle export, and read-only repair recommendations are all review-approved. Fresh MSVC-pinned integration verification passed: six focused cross-crate suites, `scripts/verify-rust.ps1`, `cargo fmt --check`, and `git diff --check`. The next implementation task is Task 9's bounded concurrent local IPC serving; the clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
+Task 8's focused and full verification passed on `main`, but its whole-feature review found Important correctness defects that must be fixed before completion: diagnostics-registry failures must never block service/root configuration; portable restart notification must be delivered only after the replacement service is reachable; that notification must receive a fixed acknowledgement rather than the whole timeline; and rejected non-forced reconciliation must not be recorded as a failed reconciliation. Clear per-root reconcile timestamps on root removal. The clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
 
 On 2026-08-01, the user approved adding the prioritized next-ten work breakdown to `docs/superpowers/plans/2026-07-26-next-iteration.md`; it is also recorded in the FFinder Obsidian vault. Items 1–7 refine Task 8, items 8–9 refine Task 9, and item 10 refines Task 10. The Task 8 design is written at `docs/superpowers/specs/2026-08-01-operational-diagnostics-design.md`: a service-owned, atomically persisted, 256-event privacy-safe health timeline survives restarts and records a service-authoritative per-root successful-reconcile timestamp. Existing diagnostics commands remain explicit and read-only; no automatic collection of logs, searches, or profile data is introduced.
 
@@ -216,7 +216,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Start Task 9 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: bounded concurrent local IPC serving with a worker/connection limit and overload response, followed by its concurrent/slow-client/cancellation/shutdown/stop-race coverage. Task 8 verification completed with fresh MSVC evidence on 2026-08-01.
+Fix and re-verify the whole-feature review findings for Task 8, then update the Task 8 completion record only after fresh focused and full verification plus a clean final review. Do not start Task 9 until Task 8 is genuinely complete.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
@@ -475,6 +475,8 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 - [x] Pushed final Phase 04 IPC foundation checkpoint `20c32f1` to origin.
 
 ## Blockers
+
+Task 8 whole-feature review found Important defects in failure isolation and portable restart notification delivery. They are source-level work in progress, not external blockers.
 
 No Task 8 source-level blocker is open; Task 8 is complete. The Task 9 design and implementation scope require their own kickoff before code changes.
 

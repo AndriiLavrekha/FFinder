@@ -96,7 +96,7 @@ git add Cargo.toml crates/diagnostics
 git commit -m "feat: add persistent health timeline model"
 ```
 
-### Task 2: Add typed diagnostics IPC and authoritative service recording
+### Task 2: Add typed diagnostics IPC and authoritative service recording [complete]
 
 **Files:**
 - Modify: `crates/ipc/Cargo.toml`
@@ -115,7 +115,7 @@ git commit -m "feat: add persistent health timeline model"
 - `ServiceCore::handle_folder_root_reconcile` records outcome and updates the root timestamp only on success.
 - `ServiceCore` resolves configured root IDs through a service-private `DiagnosticRootRegistry`; timeline IPC contains only numeric diagnostic IDs.
 
-- [ ] **Step 1: Write failing IPC and service-core tests**
+- [x] **Step 1: Write failing IPC and service-core tests**
 
 ```rust
 #[test]
@@ -132,13 +132,13 @@ fn successful_reconcile_updates_authoritative_timestamp_but_failed_reconcile_doe
 }
 ```
 
-- [ ] **Step 2: Run tests red**
+- [x] **Step 2: Run tests red**
 
 Run: `rtk cargo test -p ffinder-ipc --test protocol --test service_core`
 
 Expected: FAIL because the request/response variants and recorder APIs do not exist.
 
-- [ ] **Step 3: Implement protocol v3 and recorder integration**
+- [x] **Step 3: Implement protocol v3 and recorder integration**
 
 ```rust
 pub enum IpcRequest { /* existing variants */, DiagnosticsTimeline, PortableChildRestarted }
@@ -147,13 +147,13 @@ pub enum IpcResponse { /* existing variants */, DiagnosticsTimeline { timeline: 
 
 Increment `CURRENT_PROTOCOL_VERSION` once, encode/decode every nested diagnostics type with fixed tags, and preserve fail-closed handling of unknown tags. Make `PortableChildRestarted` record a fixed event only; it accepts no caller-provided text, path, or identity. Record an IPC-denial event on the existing refusal branch without including the captured client identity. Add a strictly persisted private root-ID registry with stable assignments across restart; do not add configured root strings to the timeline model or timeline IPC.
 
-- [ ] **Step 4: Run IPC/daemon tests green**
+- [x] **Step 4: Run IPC/daemon tests green**
 
 Run: `rtk cargo test -p ffinder-ipc --test protocol --test service_core; rtk cargo test -p ffinder-daemon --test folder_watch_runtime`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit the IPC/service slice**
+- [x] **Step 5: Commit the IPC/service slice**
 
 ```powershell
 git add crates/ipc crates/daemon

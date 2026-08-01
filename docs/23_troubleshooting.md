@@ -18,7 +18,7 @@ Actions:
 - Confirm a compatible FFinder service is running: `ffinder tray` supervises a portable service automatically, `ffinder service` runs one in the foreground, and `sc.exe query FFinderService` checks an installed service.
 - The HUD shows a "Service unavailable" banner and retries automatically with backoff; it reconnects on its own once the service is back.
 - Use `ffinder status --output human` to check whether the CLI can connect.
-- Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
+- Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear. Its `health_timeline` field shows the privacy-safe bounded event history and authoritative successful-reconcile timestamps.
 - Use `ffinder diagnostics repair-plan --output json` to convert dirty/stale state into recommended operator actions. This command is read-only and does not execute repairs.
 - Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest, service-state snapshot, and explicit bounded health timeline.
 - `health-timeline.json` retains the most recent 256 fixed-shape events and exports only timestamps, fixed kinds/reasons, safe numeric root identifiers, and successful-reconcile timestamps. It contains no paths, queries/results, profiles, SIDs, raw errors, command lines, or logs.

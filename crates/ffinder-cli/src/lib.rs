@@ -1027,14 +1027,14 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
         return outcome;
     }
 
-    let (status, folder_roots, _) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots, timeline) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
 
     CliOutcome {
         exit_code: EXIT_SUCCESS,
-        stdout: render_diagnostics_collect(&status, &folder_roots, output),
+        stdout: render_diagnostics_collect(&status, &folder_roots, &timeline, output),
         stderr: String::new(),
     }
 }
@@ -1044,10 +1044,12 @@ fn run_diagnostics_repair_plan<C: CliIpcClient>(client: &mut C, output: OutputMo
         return outcome;
     }
 
-    let (status, folder_roots, _) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots) = match collect_diagnostics_base_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
+
+    let _ = collect_diagnostics_timeline(client, output);
 
     let actions = repair_actions_for_state(&status, &folder_roots);
     CliOutcome {
@@ -1086,6 +1088,16 @@ fn collect_diagnostics_state<C: CliIpcClient>(
     client: &mut C,
     output: OutputMode,
 ) -> Result<(StatusResponse, Vec<FolderRootStatus>, HealthTimeline), CliOutcome> {
+    let (status, folder_roots) = collect_diagnostics_base_state(client, output)?;
+    let timeline = collect_diagnostics_timeline(client, output)?;
+
+    Ok((status, folder_roots, timeline))
+}
+
+fn collect_diagnostics_base_state<C: CliIpcClient>(
+    client: &mut C,
+    output: OutputMode,
+) -> Result<(StatusResponse, Vec<FolderRootStatus>), CliOutcome> {
     let status = match client.send(IpcRequest::Status) {
         Ok(IpcResponse::Status(status)) => status,
         Ok(response) => return Err(ipc_response_outcome(response, output)),
@@ -1098,13 +1110,18 @@ fn collect_diagnostics_state<C: CliIpcClient>(
         Err(error) => return Err(service_error_outcome(error, output)),
     };
 
-    let timeline = match client.send(IpcRequest::DiagnosticsTimeline) {
-        Ok(IpcResponse::DiagnosticsTimeline { timeline }) => timeline,
-        Ok(response) => return Err(ipc_response_outcome(response, output)),
-        Err(error) => return Err(service_error_outcome(error, output)),
-    };
+    Ok((status, folder_roots))
+}
 
-    Ok((status, folder_roots, timeline))
+fn collect_diagnostics_timeline<C: CliIpcClient>(
+    client: &mut C,
+    output: OutputMode,
+) -> Result<HealthTimeline, CliOutcome> {
+    match client.send(IpcRequest::DiagnosticsTimeline) {
+        Ok(IpcResponse::DiagnosticsTimeline { timeline }) => Ok(timeline),
+        Ok(response) => Err(ipc_response_outcome(response, output)),
+        Err(error) => Err(service_error_outcome(error, output)),
+    }
 }
 
 fn run_search<C: CliIpcClient>(
@@ -1658,36 +1675,11 @@ fn render_folder_rebuilt(
 fn render_diagnostics_collect(
     status: &StatusResponse,
     roots: &[FolderRootStatus],
+    timeline: &HealthTimeline,
     output: OutputMode,
 ) -> String {
     match output {
-        OutputMode::Human => format!(
-            concat!(
-                "status=ok\n",
-                "command=diagnostics collect\n",
-                "health={health}\n",
-                "generation={generation}\n",
-                "volumes={volumes}\n",
-                "folder_roots={folder_roots}\n",
-                "dirty_volumes={dirty_volumes}\n",
-                "stale_folder_roots={stale_folder_roots}\n",
-                "client_sid={client_sid}\n"
-            ),
-            health = health_text(status.health),
-            generation = optional_generation_text(status.generation),
-            volumes = status.volume_statuses.len(),
-            folder_roots = roots.len(),
-            dirty_volumes = status
-                .volume_statuses
-                .iter()
-                .filter(|volume| volume.dirty_reason.is_some())
-                .count(),
-            stale_folder_roots = roots
-                .iter()
-                .filter(|root| root.freshness != FolderRootFreshness::Fresh)
-                .count(),
-            client_sid = status.client_sid,
-        ),
+        OutputMode::Human => render_diagnostics_collect_human(status, roots, timeline),
         OutputMode::Json => {
             let volumes = status
                 .volume_statuses
@@ -1705,20 +1697,22 @@ fn render_diagnostics_collect(
                     "{{\"status\":\"ok\",\"command\":\"diagnostics collect\",",
                     "\"health\":\"{health}\",\"generation\":{generation},",
                     "\"volumes\":[{volumes}],\"folder_roots\":[{folder_roots}],",
-                    "\"client_sid\":{client_sid}}}\n"
+                    "\"client_sid\":{client_sid},\"health_timeline\":{health_timeline}}}\n"
                 ),
                 health = health_text(status.health),
                 generation = optional_generation_json(status.generation),
                 volumes = volumes,
                 folder_roots = folder_roots,
                 client_sid = json_string(&status.client_sid),
+                health_timeline = json_health_timeline(timeline),
             )
         }
         OutputMode::Csv => {
-            let mut output = "kind,name,freshness,detail\n".to_owned();
+            let mut output =
+                "kind,name,freshness,detail,timestamp_ms,subject,reason,root_id\n".to_owned();
             for volume in &status.volume_statuses {
                 output.push_str(&format!(
-                    "volume,{},{},{}\n",
+                    "volume,{},{},{},,,,\n",
                     csv_field(&volume.root),
                     freshness_text(volume.freshness),
                     csv_field(volume.dirty_reason.as_deref().unwrap_or(""))
@@ -1726,16 +1720,90 @@ fn render_diagnostics_collect(
             }
             for root in roots {
                 output.push_str(&format!(
-                    "folder_root,{},{},{}\n",
+                    "folder_root,{},{},{},,,,\n",
                     csv_field(&root.id),
                     folder_freshness_text(root.freshness),
                     csv_field(root.detail.as_deref().unwrap_or(""))
+                ));
+            }
+            for event in timeline.events() {
+                let (subject, root_id) = diagnostic_subject_fields(event.subject());
+                output.push_str(&format!(
+                    "timeline_event,{},{},,{},{},{},{}\n",
+                    diagnostic_event_kind_text(event.kind()),
+                    "",
+                    event.timestamp_ms(),
+                    subject,
+                    diagnostic_reason_text(event.reason()),
+                    root_id.map_or_else(String::new, |root_id| root_id.to_string()),
+                ));
+            }
+            for (root_id, timestamp_ms) in timeline.successful_reconciles() {
+                output.push_str(&format!(
+                    "successful_reconcile,,,,{timestamp_ms},folder_root,,{}\n",
+                    root_id.slot()
                 ));
             }
             output
         }
         OutputMode::Paths => String::new(),
     }
+}
+
+fn render_diagnostics_collect_human(
+    status: &StatusResponse,
+    roots: &[FolderRootStatus],
+    timeline: &HealthTimeline,
+) -> String {
+    let mut rendered = format!(
+        concat!(
+            "status=ok\n",
+            "command=diagnostics collect\n",
+            "health={health}\n",
+            "generation={generation}\n",
+            "volumes={volumes}\n",
+            "folder_roots={folder_roots}\n",
+            "dirty_volumes={dirty_volumes}\n",
+            "stale_folder_roots={stale_folder_roots}\n",
+            "client_sid={client_sid}\n",
+            "health_events={health_events}\n",
+            "successful_reconciles={successful_reconciles}\n"
+        ),
+        health = health_text(status.health),
+        generation = optional_generation_text(status.generation),
+        volumes = status.volume_statuses.len(),
+        folder_roots = roots.len(),
+        dirty_volumes = status
+            .volume_statuses
+            .iter()
+            .filter(|volume| volume.dirty_reason.is_some())
+            .count(),
+        stale_folder_roots = roots
+            .iter()
+            .filter(|root| root.freshness != FolderRootFreshness::Fresh)
+            .count(),
+        client_sid = status.client_sid,
+        health_events = timeline.events().len(),
+        successful_reconciles = timeline.successful_reconciles().len(),
+    );
+    for event in timeline.events() {
+        let (subject, root_id) = diagnostic_subject_fields(event.subject());
+        rendered.push_str(&format!(
+            "health_event timestamp_ms={} kind={} subject={} root_id={} reason={}\n",
+            event.timestamp_ms(),
+            diagnostic_event_kind_text(event.kind()),
+            subject,
+            root_id.map_or_else(String::new, |root_id| root_id.to_string()),
+            diagnostic_reason_text(event.reason()),
+        ));
+    }
+    for (root_id, timestamp_ms) in timeline.successful_reconciles() {
+        rendered.push_str(&format!(
+            "successful_reconcile root_id={} timestamp_ms={timestamp_ms}\n",
+            root_id.slot()
+        ));
+    }
+    rendered
 }
 
 fn render_diagnostics_bundle(output_dir: &str, files: usize, output: OutputMode) -> String {
@@ -2033,7 +2101,7 @@ fn write_diagnostics_bundle(
     let service_state_path = output_dir.join("service-state.json");
     fs::write(
         service_state_path,
-        render_diagnostics_collect(status, roots, OutputMode::Json),
+        render_diagnostics_collect(status, roots, timeline, OutputMode::Json),
     )
     .map_err(|error| {
         CliError::internal(format!("write diagnostics service state failed: {error}"))
@@ -2136,6 +2204,10 @@ fn diagnostics_bundle_manifest(log_files: &[String]) -> String {
 }
 
 fn render_health_timeline(timeline: &HealthTimeline) -> String {
+    format!("{}\n", json_health_timeline(timeline))
+}
+
+fn json_health_timeline(timeline: &HealthTimeline) -> String {
     let events = timeline
         .events()
         .iter()
@@ -2161,7 +2233,7 @@ fn render_health_timeline(timeline: &HealthTimeline) -> String {
         })
         .collect::<Vec<_>>()
         .join(",");
-    format!("{{\"events\":[{events}],\"successful_reconciles\":[{successful_reconciles}]}}\n")
+    format!("{{\"events\":[{events}],\"successful_reconciles\":[{successful_reconciles}]}}")
 }
 
 fn diagnostic_event_kind_text(kind: DiagnosticEventKind) -> &'static str {
@@ -2186,6 +2258,14 @@ fn json_diagnostic_subject(subject: &DiagnosticSubject) -> String {
             )
         }
         DiagnosticSubject::PortableChild => "{\"kind\":\"portable_child\"}".to_owned(),
+    }
+}
+
+fn diagnostic_subject_fields(subject: &DiagnosticSubject) -> (&'static str, Option<u64>) {
+    match subject {
+        DiagnosticSubject::Service => ("service", None),
+        DiagnosticSubject::FolderRoot(root_id) => ("folder_root", Some(root_id.slot())),
+        DiagnosticSubject::PortableChild => ("portable_child", None),
     }
 }
 

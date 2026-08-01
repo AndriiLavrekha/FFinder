@@ -641,7 +641,7 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
             )],
         }),
         Ok(IpcResponse::DiagnosticsTimeline {
-            timeline: HealthTimeline::new(),
+            timeline: timeline_with_reconciliation(7),
         }),
     ]);
 
@@ -675,6 +675,9 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
     );
     assert!(outcome.stdout.contains("\"folder-root-1\""));
     assert!(outcome.stdout.contains("\"freshness\":\"stale\""));
+    assert!(outcome
+        .stdout
+        .contains("\"health_timeline\":{\"events\":[{\"timestamp_ms\":1700000000000,\"kind\":\"reconciliation_succeeded\",\"subject\":{\"kind\":\"folder_root\",\"root_id\":7},\"reason\":\"none\"}],\"successful_reconciles\":[{\"root_id\":7,\"timestamp_ms\":1700000000000}]}"));
 }
 
 #[test]
@@ -738,6 +741,55 @@ fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
     assert!(outcome.stdout.contains("\"reason\":\"journal-wrap\""));
     assert!(outcome.stdout.contains("\"kind\":\"rescan_folder\""));
     assert!(outcome.stdout.contains("\"target\":\"folder-root-1\""));
+}
+
+#[test]
+fn diagnostics_repair_plan_continues_read_only_when_timeline_transport_fails() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Status(StatusResponse {
+            health: ServiceHealth::RebuildRequired,
+            generation: Some(SnapshotGeneration::new(32)),
+            volumes: vec!["C:\\".to_owned()],
+            volume_statuses: vec![VolumeStatus::dirty(
+                "C:\\",
+                VolumeFreshness::RebuildRequired,
+                "journal-wrap",
+            )],
+            client_sid: "S-1-5-21-cli".to_owned(),
+        })),
+        Ok(IpcResponse::FolderRoots {
+            roots: vec![FolderRootStatus::stale(
+                "folder-root-1",
+                "D:/shared",
+                "manual scan required",
+            )],
+        }),
+        Err(CliServiceError::Transport {
+            message: "timeline transport failed".to_owned(),
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "diagnostics", "repair-plan", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, 0);
+    assert!(outcome.stderr.is_empty());
+    assert!(outcome.stdout.contains("\"actions\":2"));
+    assert!(outcome.stdout.contains("\"kind\":\"rebuild_volume\""));
+    assert!(outcome.stdout.contains("\"kind\":\"rescan_folder\""));
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Status,
+            IpcRequest::FolderRoots,
+            IpcRequest::DiagnosticsTimeline,
+        ]
+    );
 }
 
 #[test]

@@ -1583,6 +1583,12 @@ impl FFinderGuiApp {
         }
     }
 
+    /// Gives the tray shell access to the same established IPC client for a
+    /// fixed shell-side diagnostic request.
+    pub fn ipc_client_mut(&mut self) -> &mut dyn GuiIpcClient {
+        self.client.as_mut()
+    }
+
     #[must_use]
     pub const fn initial_window_geometry(&self) -> Option<WindowGeometry> {
         self.state.window_geometry()

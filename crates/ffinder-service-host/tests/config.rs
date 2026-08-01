@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use ffinder_service_host::{
     ServiceHostConfig, ServiceHostConfigError, default_folder_root_config_path,
+    default_health_timeline_path,
 };
 
 #[test]
@@ -41,6 +42,13 @@ fn default_folder_root_config_path_uses_project_owned_file_name() {
     let path = default_folder_root_config_path();
 
     assert!(path.ends_with(PathBuf::from("FFinder").join("folder-roots.ffroots")));
+}
+
+#[test]
+fn default_health_timeline_path_uses_the_service_data_root() {
+    let path = default_health_timeline_path();
+
+    assert!(path.ends_with(PathBuf::from("FFinder").join("health-timeline.ffdiag")));
 }
 
 #[test]

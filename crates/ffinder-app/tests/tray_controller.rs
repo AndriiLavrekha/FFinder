@@ -28,12 +28,18 @@ fn supervision_restarts_portable_child_with_bounded_backoff() {
     let first = controller.handle_event(TrayEvent::ChildServiceExited);
     assert_eq!(
         first,
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
+        vec![
+            TrayAction::SpawnServiceAfter(Duration::from_secs(1)),
+            TrayAction::NotifyPortableChildRestart,
+        ]
     );
     let second = controller.handle_event(TrayEvent::ChildServiceExited);
     assert_eq!(
         second,
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(2))]
+        vec![
+            TrayAction::SpawnServiceAfter(Duration::from_secs(2)),
+            TrayAction::NotifyPortableChildRestart,
+        ]
     );
     for _ in 0..10 {
         controller.handle_event(TrayEvent::ChildServiceExited);
@@ -41,7 +47,10 @@ fn supervision_restarts_portable_child_with_bounded_backoff() {
     let capped = controller.handle_event(TrayEvent::ChildServiceExited);
     assert_eq!(
         capped,
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(60))]
+        vec![
+            TrayAction::SpawnServiceAfter(Duration::from_secs(60)),
+            TrayAction::NotifyPortableChildRestart,
+        ]
     );
 
     // A successful status poll resets the backoff.
@@ -51,7 +60,10 @@ fn supervision_restarts_portable_child_with_bounded_backoff() {
     let reset = controller.handle_event(TrayEvent::ChildServiceExited);
     assert_eq!(
         reset,
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
+        vec![
+            TrayAction::SpawnServiceAfter(Duration::from_secs(1)),
+            TrayAction::NotifyPortableChildRestart,
+        ]
     );
 }
 
@@ -146,7 +158,10 @@ fn starting_service_does_not_reset_restart_backoff() {
     let actions = controller.handle_event(TrayEvent::ChildServiceExited);
     assert_eq!(
         actions,
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(2))]
+        vec![
+            TrayAction::SpawnServiceAfter(Duration::from_secs(2)),
+            TrayAction::NotifyPortableChildRestart,
+        ]
     );
 }
 

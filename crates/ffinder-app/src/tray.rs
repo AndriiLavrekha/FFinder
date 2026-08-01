@@ -63,6 +63,7 @@ pub enum TrayAction {
     HideHud,
     PollStatus,
     SpawnServiceAfter(Duration),
+    NotifyPortableChildRestart,
     RunElevatedAdminShutdown,
     RunElevatedServiceStart,
     SendIpcShutdown,
@@ -179,7 +180,10 @@ impl TrayController {
                 self.next_restart_backoff =
                     (self.next_restart_backoff * 2).min(RESTART_BACKOFF_CAP);
                 self.service_state = ServiceState::Unavailable;
-                vec![TrayAction::SpawnServiceAfter(delay)]
+                vec![
+                    TrayAction::SpawnServiceAfter(delay),
+                    TrayAction::NotifyPortableChildRestart,
+                ]
             }
             TrayEvent::StatusPollCompleted(state) => {
                 self.observe_service_state(state);
@@ -207,6 +211,7 @@ impl TrayController {
                 TrayServiceMode::Portable => vec![
                     TrayAction::SendIpcShutdown,
                     TrayAction::SpawnServiceAfter(RESTART_BACKOFF_INITIAL),
+                    TrayAction::NotifyPortableChildRestart,
                 ],
             },
             TrayMenuItem::ShutDownServer => match self.mode {

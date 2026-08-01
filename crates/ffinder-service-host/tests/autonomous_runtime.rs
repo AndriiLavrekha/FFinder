@@ -1,10 +1,138 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ffinder_diagnostics::{DiagnosticEvent, HealthTimelineStore};
 use ffinder_ipc::{
     ClientIdentity, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
     SearchRequest, ShutdownPolicy, StopSignal, current_process_user_sid,
 };
 use ffinder_service_host::{AutonomousLimits, ServiceHostConfig, run_service_host_autonomous};
+
+#[cfg(windows)]
+#[test]
+fn autonomous_host_persists_start_and_stop_events_across_restart() {
+    let unique = format!(
+        "ffinder-health-timeline-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let state_dir = std::env::temp_dir().join(&unique);
+    let config_path = state_dir.join("folder-roots.ffroots");
+    let timeline_path = config_path.with_file_name("health-timeline.ffdiag");
+    let root_dir = state_dir.join("root");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&timeline_path);
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&root_dir).expect("temporary root creates");
+    std::fs::write(
+        &config_path,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tdiagnostics-root\t{}\nend\n",
+            root_dir.to_string_lossy()
+        ),
+    )
+    .expect("folder-root config writes");
+
+    run_autonomous_host_once(&unique, &config_path);
+    let first_run = HealthTimelineStore::load(&timeline_path).expect("first timeline loads");
+    assert!(
+        first_run
+            .events()
+            .iter()
+            .any(DiagnosticEvent::is_service_started)
+    );
+    assert!(
+        first_run
+            .events()
+            .iter()
+            .any(DiagnosticEvent::is_service_stopped)
+    );
+
+    run_autonomous_host_once(&unique, &config_path);
+    let second_run = HealthTimelineStore::load(&timeline_path).expect("second timeline loads");
+    assert!(
+        second_run
+            .events()
+            .iter()
+            .filter(|event| event.is_service_started())
+            .count()
+            >= 2,
+        "a second host lifetime retains the first lifecycle history"
+    );
+
+    let _ = std::fs::remove_file(&timeline_path);
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[cfg(windows)]
+fn run_autonomous_host_once(pipe_name: &str, config_path: &std::path::Path) {
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        pipe_name,
+        "--folder-root-config",
+        config_path.to_str().expect("UTF-8 temporary config path"),
+    ])
+    .expect("service config parses");
+    let stop = StopSignal::new().expect("stop signal");
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(
+            config,
+            ShutdownPolicy::Deny,
+            &server_stop,
+            AutonomousLimits::for_tests(),
+        )
+        .expect("autonomous host runs")
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    stop.signal();
+    server.join().expect("host thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn autonomous_host_records_watcher_start_failure_at_the_host_boundary() {
+    let unique = format!(
+        "ffinder-watcher-start-failure-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let state_dir = std::env::temp_dir().join(&unique);
+    let config_path = state_dir.join("folder-roots.ffroots");
+    let timeline_path = config_path.with_file_name("health-timeline.ffdiag");
+    let unavailable_root = state_dir.join("missing");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&timeline_path);
+    let _ = std::fs::remove_dir_all(&state_dir);
+    std::fs::create_dir_all(&state_dir).expect("temporary state directory creates");
+    std::fs::write(
+        &config_path,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tmissing-root\t{}\nend\n",
+            unavailable_root.to_string_lossy()
+        ),
+    )
+    .expect("folder-root config writes");
+
+    run_autonomous_host_once(&unique, &config_path);
+    let timeline = HealthTimelineStore::load(&timeline_path).expect("timeline loads");
+    assert!(
+        timeline.events().iter().any(|event| {
+            event.kind() == ffinder_diagnostics::DiagnosticEventKind::WatcherFailed
+        })
+    );
+
+    let _ = std::fs::remove_file(&timeline_path);
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
 
 #[cfg(windows)]
 #[test]

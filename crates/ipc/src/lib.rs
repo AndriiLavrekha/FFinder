@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_diagnostics::{
     DiagnosticEvent, DiagnosticEventKind, DiagnosticReason, DiagnosticRootId, DiagnosticSubject,
-    HealthTimeline, MAX_HEALTH_EVENTS,
+    HealthTimeline, HealthTimelineStore, MAX_HEALTH_EVENTS,
 };
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
@@ -606,6 +606,7 @@ pub struct ServiceCore {
     diagnostic_root_registry: RefCell<DiagnosticRootRegistry>,
     diagnostic_root_registry_path: Option<PathBuf>,
     diagnostics_timeline: RefCell<HealthTimeline>,
+    diagnostics_store_path: RefCell<Option<PathBuf>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
     shutdown_requested: Cell<bool>,
 }
@@ -697,6 +698,7 @@ impl ServiceCore {
             diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
             diagnostic_root_registry_path: None,
             diagnostics_timeline: RefCell::new(HealthTimeline::new()),
+            diagnostics_store_path: RefCell::new(None),
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
         }
@@ -747,6 +749,7 @@ impl ServiceCore {
             diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
             diagnostic_root_registry_path: Some(diagnostic_root_registry_path),
             diagnostics_timeline: RefCell::new(HealthTimeline::new()),
+            diagnostics_store_path: RefCell::new(None),
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
         })
@@ -770,16 +773,28 @@ impl ServiceCore {
         self.diagnostics_timeline.borrow().clone()
     }
 
+    /// Seeds diagnostics recovered by the service host and persistently records
+    /// subsequent diagnostic updates. Store failures are intentionally ignored:
+    /// diagnostics must never alter indexing, watcher, or lifecycle behavior.
+    pub fn enable_persisted_diagnostics(
+        &self,
+        timeline: HealthTimeline,
+        store_path: impl Into<PathBuf>,
+    ) {
+        *self.diagnostics_timeline.borrow_mut() = timeline;
+        *self.diagnostics_store_path.borrow_mut() = Some(store_path.into());
+    }
+
     pub fn record_service_started(&self, timestamp_ms: u64) {
-        self.diagnostics_timeline
-            .borrow_mut()
-            .record(DiagnosticEvent::service_started(timestamp_ms));
+        self.update_diagnostics(|timeline| {
+            timeline.record(DiagnosticEvent::service_started(timestamp_ms));
+        });
     }
 
     pub fn record_service_stopped(&self, timestamp_ms: u64) {
-        self.diagnostics_timeline
-            .borrow_mut()
-            .record(DiagnosticEvent::service_stopped(timestamp_ms));
+        self.update_diagnostics(|timeline| {
+            timeline.record(DiagnosticEvent::service_stopped(timestamp_ms));
+        });
     }
 
     pub fn record_watcher_failure(
@@ -792,12 +807,12 @@ impl ServiceCore {
             return;
         }
         if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.diagnostics_timeline
-                .borrow_mut()
-                .record(DiagnosticEvent::watcher_failed(
+            self.update_diagnostics(|timeline| {
+                timeline.record(DiagnosticEvent::watcher_failed(
                     diagnostic_root_id,
                     timestamp_ms,
                 ));
+            });
         }
     }
 
@@ -857,9 +872,11 @@ impl ServiceCore {
                 timeline: self.diagnostics_timeline(),
             },
             IpcRequest::PortableChildRestarted => {
-                self.diagnostics_timeline.borrow_mut().record(
-                    DiagnosticEvent::portable_child_restarted(current_timestamp_ms()),
-                );
+                self.update_diagnostics(|timeline| {
+                    timeline.record(DiagnosticEvent::portable_child_restarted(
+                        current_timestamp_ms(),
+                    ));
+                });
                 IpcResponse::DiagnosticsTimeline {
                     timeline: self.diagnostics_timeline(),
                 }
@@ -873,9 +890,9 @@ impl ServiceCore {
                     self.shutdown_requested.set(true);
                     IpcResponse::ShutdownAccepted
                 } else {
-                    self.diagnostics_timeline
-                        .borrow_mut()
-                        .record(DiagnosticEvent::ipc_denied(current_timestamp_ms()));
+                    self.update_diagnostics(|timeline| {
+                        timeline.record(DiagnosticEvent::ipc_denied(current_timestamp_ms()));
+                    });
                     IpcResponse::Error {
                         code: IpcErrorCode::PermissionDenied,
                         message: "shutdown requires authorization".to_owned(),
@@ -1290,21 +1307,37 @@ impl ServiceCore {
 
     fn record_reconciliation_succeeded(&self, root_id: &str, timestamp_ms: u64) {
         if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.diagnostics_timeline
-                .borrow_mut()
-                .mark_reconcile_succeeded(diagnostic_root_id, timestamp_ms);
+            self.update_diagnostics(|timeline| {
+                timeline.mark_reconcile_succeeded(diagnostic_root_id, timestamp_ms);
+            });
         }
     }
 
     fn record_reconciliation_failed(&self, root_id: &str, timestamp_ms: u64) {
         if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.diagnostics_timeline
-                .borrow_mut()
-                .record(DiagnosticEvent::reconciliation_failed(
+            self.update_diagnostics(|timeline| {
+                timeline.record(DiagnosticEvent::reconciliation_failed(
                     diagnostic_root_id,
                     timestamp_ms,
                 ));
+            });
         }
+    }
+
+    fn update_diagnostics(&self, update: impl FnOnce(&mut HealthTimeline)) {
+        {
+            let mut timeline = self.diagnostics_timeline.borrow_mut();
+            update(&mut timeline);
+        }
+        self.persist_diagnostics_best_effort();
+    }
+
+    fn persist_diagnostics_best_effort(&self) {
+        let Some(path) = self.diagnostics_store_path.borrow().clone() else {
+            return;
+        };
+        let timeline = self.diagnostics_timeline();
+        let _ = HealthTimelineStore::save_atomic(path, &timeline);
     }
 
     fn replace_folder_root_documents(&self, id: &str, documents: Vec<SearchDocument>) {

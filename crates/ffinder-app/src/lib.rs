@@ -8,6 +8,16 @@ pub mod tray_app;
 #[cfg(windows)]
 pub mod tray_shell;
 
+/// Sends the fixed portable-child restart diagnostic through the tray's
+/// established service client. The tray controller remains pure and only the
+/// shell action executor invokes this function.
+pub fn notify_portable_restart<C: ffinder_gui::GuiIpcClient + ?Sized>(
+    client: &mut C,
+) -> Result<ffinder_ipc::IpcRequest, ffinder_gui::GuiServiceError> {
+    client.send(ffinder_ipc::IpcRequest::PortableChildRestarted)?;
+    Ok(ffinder_ipc::IpcRequest::PortableChildRestarted)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {
     /// Background service role; payload is the argument list after `service`.

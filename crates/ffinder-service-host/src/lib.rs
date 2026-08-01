@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 #[cfg(windows)]
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
@@ -22,6 +22,7 @@ use ffinder_daemon::{
     FolderWatcherPollReport, FolderWatcherRuntime, ThreadedFolderWatcherRuntime,
     dispatch_folder_watcher_poll_once,
 };
+use ffinder_diagnostics::{DiagnosticReason, HealthTimeline, HealthTimelineStore};
 use ffinder_ipc::{
     ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
     NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError, ServiceCore,
@@ -31,6 +32,7 @@ use ffinder_ipc::{
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
 pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
+const HEALTH_TIMELINE_FILE_NAME: &str = "health-timeline.ffdiag";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceHostConfig {
@@ -1166,13 +1168,18 @@ pub fn run_service_host_autonomous(
 ) -> Result<ServiceHostReport, ServiceHostError> {
     let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
     let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+    let health_timeline_path =
+        health_timeline_path_for_folder_root_config(&folder_root_config_path);
+    let health_timeline = load_health_timeline_for_startup(&health_timeline_path);
     let service = ServiceCore::with_folder_root_config_file(
         ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
         ServiceLimits::default(),
         folder_root_config_path.clone(),
     )
     .map_err(ServiceHostError::ServiceCore)?;
+    service.enable_persisted_diagnostics(health_timeline, health_timeline_path);
     service.set_shutdown_policy(policy);
+    service.record_service_started(current_timestamp_ms());
 
     // Discover configured roots through the same IPC contract clients use.
     let roots = match service.handle_request(ClientIdentity::service(), IpcRequest::FolderRoots) {
@@ -1202,6 +1209,11 @@ pub fn run_service_host_autonomous(
         )]) {
             Ok(watcher) => watchers.push(watcher),
             Err(_) => {
+                service.record_watcher_failure(
+                    &root.id,
+                    DiagnosticReason::WatcherUnavailable,
+                    current_timestamp_ms(),
+                );
                 let _ = service.handle_request(
                     ClientIdentity::service(),
                     IpcRequest::FolderRootWatchEvent {
@@ -1259,18 +1271,20 @@ pub fn run_service_host_autonomous(
         tick_index = tick_index.wrapping_add(1);
     };
 
-    let requests_served = NamedPipeDevServer::serve_until_stopped_with_tick(
+    let serving_result = NamedPipeDevServer::serve_until_stopped_with_tick(
         &pipe_name,
         &service,
         stop,
         limits.tick_interval(),
         &mut tick,
-    )
-    .map_err(ServiceHostError::Transport)?;
+    );
 
     for mut watcher in watchers {
         watcher.stop();
     }
+
+    let requests_served = serving_result.map_err(ServiceHostError::Transport)?;
+    service.record_service_stopped(current_timestamp_ms());
 
     Ok(ServiceHostReport {
         requests_served,
@@ -1539,6 +1553,36 @@ pub fn default_folder_root_config_path() -> PathBuf {
         .or_else(|| env_path(["LOCALAPPDATA", "LocalAppData"]))
         .unwrap_or_else(env::temp_dir);
     base.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME)
+}
+
+/// Default persistent diagnostics store in the same service data directory as
+/// the folder-root configuration.
+#[must_use]
+pub fn default_health_timeline_path() -> PathBuf {
+    health_timeline_path_for_folder_root_config(&default_folder_root_config_path())
+}
+
+fn health_timeline_path_for_folder_root_config(folder_root_config_path: &Path) -> PathBuf {
+    folder_root_config_path.with_file_name(HEALTH_TIMELINE_FILE_NAME)
+}
+
+fn load_health_timeline_for_startup(path: &Path) -> HealthTimeline {
+    match HealthTimelineStore::load(path) {
+        Ok(timeline) => timeline,
+        Err(_) => {
+            eprintln!(
+                "ffinder service diagnostics history is unavailable; starting with an empty timeline; inspect the service data directory before retrying"
+            );
+            HealthTimeline::new()
+        }
+    }
+}
+
+fn current_timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 fn env_path<const N: usize>(names: [&str; N]) -> Option<PathBuf> {

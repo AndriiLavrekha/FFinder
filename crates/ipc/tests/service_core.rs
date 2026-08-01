@@ -1,5 +1,7 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
-use ffinder_diagnostics::{DiagnosticEventKind, DiagnosticReason, DiagnosticSubject};
+use ffinder_diagnostics::{
+    DiagnosticEventKind, DiagnosticReason, DiagnosticSubject, HealthTimeline, HealthTimelineStore,
+};
 use ffinder_folder_index::FolderRootConfigStore;
 use ffinder_ipc::{
     CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind,
@@ -528,6 +530,58 @@ fn service_core_records_typed_lifecycle_denial_and_portable_restart_events() {
             .iter()
             .all(|event| !matches!(event.subject(), DiagnosticSubject::FolderRoot(_)))
     );
+}
+
+#[test]
+fn persisted_diagnostics_recorder_retains_events_across_restart() {
+    let config_path = temp_ipc_path("persisted_diagnostics_recorder.config");
+    let timeline_path = temp_ipc_path("persisted_diagnostics_recorder.timeline");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&timeline_path);
+    std::fs::write(
+        &config_path,
+        "ffinder-folder-roots-v1\nroot\tdocs\tD:/docs\nend\n",
+    )
+    .expect("folder-root config writes");
+
+    let state = ServiceState::ready(SnapshotGeneration::new(46), vec![], vec![]);
+    let first = ServiceCore::with_folder_root_config_file(
+        state.clone(),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("first service initializes");
+    first.enable_persisted_diagnostics(HealthTimeline::new(), timeline_path.clone());
+    first.record_service_started(10);
+    first.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 11);
+    let first_timeline = HealthTimelineStore::load(&timeline_path).expect("first timeline saves");
+    assert_eq!(first_timeline.events().len(), 2);
+
+    let restarted = ServiceCore::with_folder_root_config_file(
+        state,
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("restarted service initializes");
+    restarted.enable_persisted_diagnostics(first_timeline, timeline_path.clone());
+    restarted.record_service_stopped(12);
+    let persisted = HealthTimelineStore::load(&timeline_path).expect("restarted timeline saves");
+    assert_eq!(
+        persisted
+            .events()
+            .iter()
+            .map(|event| event.kind())
+            .collect::<Vec<_>>(),
+        vec![
+            DiagnosticEventKind::ServiceStarted,
+            DiagnosticEventKind::WatcherFailed,
+            DiagnosticEventKind::ServiceStopped,
+        ]
+    );
+
+    let _ = std::fs::remove_file(&timeline_path);
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(config_path.with_extension("diagnostic-roots"));
 }
 
 #[test]

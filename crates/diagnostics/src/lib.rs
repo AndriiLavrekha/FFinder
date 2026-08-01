@@ -48,40 +48,20 @@ impl DiagnosticEventKind {
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct DiagnosticRootId(String);
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct DiagnosticRootId(u64);
 
 impl DiagnosticRootId {
-    pub fn new(value: impl Into<String>) -> Result<Self, DiagnosticRootIdError> {
-        let value = value.into();
-        if value.is_empty()
-            || value.chars().any(|character| {
-                character.is_whitespace() || matches!(character, '/' | '\\' | ':' | '\0')
-            })
-        {
-            return Err(DiagnosticRootIdError::InvalidRootId);
-        }
-        Ok(Self(value))
+    #[must_use]
+    pub const fn assigned(slot: u64) -> Self {
+        Self(slot)
     }
 
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn slot(&self) -> u64 {
+        self.0
     }
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DiagnosticRootIdError {
-    InvalidRootId,
-}
-
-impl fmt::Display for DiagnosticRootIdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "invalid diagnostic root identifier")
-    }
-}
-
-impl Error for DiagnosticRootIdError {}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiagnosticSubject {
@@ -94,7 +74,7 @@ impl DiagnosticSubject {
     fn to_fields(&self) -> (&'static str, String) {
         match self {
             Self::Service => ("service", String::new()),
-            Self::FolderRoot(root_id) => ("folder_root", escape_field(root_id.as_str())),
+            Self::FolderRoot(root_id) => ("folder_root", root_id.slot().to_string()),
             Self::PortableChild => ("portable_child", String::new()),
         }
     }
@@ -102,10 +82,7 @@ impl DiagnosticSubject {
     fn from_fields(kind: &str, value: &str) -> Result<Self, HealthTimelineStoreError> {
         match kind {
             "service" if value.is_empty() => Ok(Self::Service),
-            "folder_root" => {
-                let root_id = unescape_field(value)?;
-                Ok(Self::FolderRoot(parse_root_id(root_id)?))
-            }
+            "folder_root" => Ok(Self::FolderRoot(parse_root_id(value)?)),
             "portable_child" if value.is_empty() => Ok(Self::PortableChild),
             _ => Err(HealthTimelineStoreError::InvalidRecord),
         }
@@ -444,7 +421,7 @@ fn encode_timeline(timeline: &HealthTimeline) -> Result<String, HealthTimelineSt
     }
     for (root_id, timestamp_ms) in timeline.successful_reconciles() {
         output.push_str("reconcile\t");
-        output.push_str(&escape_field(root_id.as_str()));
+        output.push_str(&root_id.slot().to_string());
         output.push('\t');
         output.push_str(&timestamp_ms.to_string());
         output.push('\n');
@@ -488,7 +465,7 @@ fn decode_timeline(input: &str) -> Result<HealthTimeline, HealthTimelineStoreErr
                 )?);
             }
             ["reconcile", root_id, timestamp_ms] => {
-                let root_id = parse_root_id(unescape_field(root_id)?)?;
+                let root_id = parse_root_id(root_id)?;
                 if timeline
                     .successful_reconciles
                     .insert(
@@ -508,41 +485,11 @@ fn decode_timeline(input: &str) -> Result<HealthTimeline, HealthTimelineStoreErr
     Ok(timeline)
 }
 
-fn parse_root_id(value: String) -> Result<DiagnosticRootId, HealthTimelineStoreError> {
-    DiagnosticRootId::new(value).map_err(|_| HealthTimelineStoreError::InvalidRootId)
-}
-
-fn escape_field(value: &str) -> String {
+fn parse_root_id(value: &str) -> Result<DiagnosticRootId, HealthTimelineStoreError> {
     value
-        .replace('%', "%25")
-        .replace('\t', "%09")
-        .replace('\n', "%0A")
-        .replace('\r', "%0D")
-}
-
-fn unescape_field(value: &str) -> Result<String, HealthTimelineStoreError> {
-    let mut output = String::new();
-    let mut characters = value.chars();
-    while let Some(character) = characters.next() {
-        if character != '%' {
-            output.push(character);
-            continue;
-        }
-        let high = characters
-            .next()
-            .ok_or(HealthTimelineStoreError::InvalidEscape)?;
-        let low = characters
-            .next()
-            .ok_or(HealthTimelineStoreError::InvalidEscape)?;
-        match (high, low) {
-            ('2', '5') => output.push('%'),
-            ('0', '9') => output.push('\t'),
-            ('0', 'A') => output.push('\n'),
-            ('0', 'D') => output.push('\r'),
-            _ => return Err(HealthTimelineStoreError::InvalidEscape),
-        }
-    }
-    Ok(output)
+        .parse::<u64>()
+        .map(DiagnosticRootId::assigned)
+        .map_err(|_| HealthTimelineStoreError::InvalidRootId)
 }
 
 fn temporary_sibling_path(path: &Path) -> Result<PathBuf, HealthTimelineStoreError> {

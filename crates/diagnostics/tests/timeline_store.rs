@@ -3,9 +3,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ffinder_diagnostics::{
-    DiagnosticEvent, DiagnosticEventKind, DiagnosticReason, DiagnosticRootId,
-    DiagnosticRootIdError, DiagnosticSubject, HealthTimeline, HealthTimelineStore,
-    MAX_HEALTH_EVENTS,
+    DiagnosticEvent, DiagnosticEventKind, DiagnosticReason, DiagnosticRootId, DiagnosticSubject,
+    HealthTimeline, HealthTimelineStore, MAX_HEALTH_EVENTS,
 };
 
 fn temp_path(name: &str) -> PathBuf {
@@ -16,8 +15,8 @@ fn temp_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("ffinder-diagnostics-{name}-{unique}.ffdiag"))
 }
 
-fn root_id(value: &str) -> DiagnosticRootId {
-    DiagnosticRootId::new(value).expect("test root identifier is safe")
+fn root_id(slot: u64) -> DiagnosticRootId {
+    DiagnosticRootId::assigned(slot)
 }
 
 #[test]
@@ -35,16 +34,13 @@ fn timeline_evicts_oldest_event_after_256_entries() {
 fn restart_load_preserves_events_and_successful_root_timestamp() {
     let path = temp_path("timeline");
     let mut timeline = HealthTimeline::new();
-    timeline.mark_reconcile_succeeded(root_id("docs"), 42);
+    timeline.mark_reconcile_succeeded(root_id(1), 42);
 
     HealthTimelineStore::save_atomic(&path, &timeline).expect("timeline saves");
     let restored = HealthTimelineStore::load(&path).expect("timeline loads");
 
     assert_eq!(restored.events(), timeline.events());
-    assert_eq!(
-        restored.last_successful_reconcile_ms(&root_id("docs")),
-        Some(42)
-    );
+    assert_eq!(restored.last_successful_reconcile_ms(&root_id(1)), Some(42));
     fs::remove_file(path).expect("test timeline is removed");
 }
 
@@ -55,33 +51,24 @@ fn missing_store_loads_an_empty_timeline() {
     let timeline = HealthTimelineStore::load(&path).expect("missing store is empty");
 
     assert!(timeline.events().is_empty());
-    assert_eq!(
-        timeline.last_successful_reconcile_ms(&root_id("docs")),
-        None
-    );
+    assert_eq!(timeline.last_successful_reconcile_ms(&root_id(1)), None);
 }
 
 #[test]
 fn failed_reconciliation_does_not_update_authoritative_timestamp() {
     let mut timeline = HealthTimeline::new();
-    timeline.mark_reconcile_succeeded(root_id("docs"), 42);
-    timeline.record(DiagnosticEvent::reconciliation_failed(root_id("docs"), 43));
+    timeline.mark_reconcile_succeeded(root_id(1), 42);
+    timeline.record(DiagnosticEvent::reconciliation_failed(root_id(1), 43));
 
-    assert_eq!(
-        timeline.last_successful_reconcile_ms(&root_id("docs")),
-        Some(42)
-    );
+    assert_eq!(timeline.last_successful_reconcile_ms(&root_id(1)), Some(42));
 }
 
 #[test]
 fn persisted_events_expose_only_fixed_safe_fields() {
-    let event = DiagnosticEvent::watcher_failed(root_id("docs"), 7);
+    let event = DiagnosticEvent::watcher_failed(root_id(1), 7);
 
     assert_eq!(event.kind(), DiagnosticEventKind::WatcherFailed);
-    assert_eq!(
-        event.subject(),
-        &DiagnosticSubject::FolderRoot(root_id("docs"))
-    );
+    assert_eq!(event.subject(), &DiagnosticSubject::FolderRoot(root_id(1)));
     assert_eq!(event.reason(), DiagnosticReason::WatcherUnavailable);
     assert_eq!(event.timestamp_ms(), 7);
 }
@@ -115,18 +102,32 @@ fn atomic_save_replaces_existing_timeline() {
 }
 
 #[test]
-fn diagnostic_root_id_rejects_prohibited_private_data() {
+fn diagnostic_root_id_is_project_assigned_slot() {
+    assert_eq!(root_id(9).slot(), 9);
+}
+
+#[test]
+fn store_rejects_prohibited_text_as_folder_root_identifier() {
     for prohibited in [
-        "",
-        "C:\\private",
-        "folder/name",
-        "folder\\name",
-        "folder name",
+        "S-1-5-21-123456789-123456789-123456789-1001",
+        "Alice",
+        "name:report AND ext:pdf",
+        "C:\\private\\result.txt",
+        "Access denied (0x80070005)",
+        "ffinder diagnostics collect --verbose",
+        "INFO service started",
     ] {
-        assert_eq!(
-            DiagnosticRootId::new(prohibited),
-            Err(DiagnosticRootIdError::InvalidRootId)
-        );
+        let path = temp_path("prohibited-root-text");
+        fs::write(
+            &path,
+            format!(
+                "FFINDER-HEALTH-TIMELINE\t1\nevent\t7\twatcher_failed\tfolder_root\t{prohibited}\twatcher_unavailable\n"
+            ),
+        )
+        .expect("prohibited-root test store writes");
+
+        assert!(HealthTimelineStore::load(&path).is_err(), "{prohibited}");
+        fs::remove_file(path).expect("test timeline is removed");
     }
 }
 

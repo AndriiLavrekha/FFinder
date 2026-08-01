@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
@@ -1403,6 +1403,7 @@ fn diagnostic_root_registry_path(config_path: &Path) -> PathBuf {
 }
 
 fn read_diagnostic_root_registry_file(path: &Path) -> Result<DiagnosticRootRegistry, IpcError> {
+    remove_stale_diagnostic_root_registry_temporaries(path)?;
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1519,7 +1520,91 @@ fn write_diagnostic_root_registry_file(
         text.push_str(&encode_registry_root_id(root_id));
         text.push('\n');
     }
-    fs::write(path, text)
+    let temporary = diagnostic_root_registry_temporary_path(path)?;
+    let write_result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn diagnostic_root_registry_temporary_path(path: &Path) -> io::Result<PathBuf> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid registry path"))?;
+    for attempt in 0..128 {
+        let temporary = parent.join(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            attempt
+        ));
+        if !temporary.exists() {
+            return Ok(temporary);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "unable to allocate diagnostic root registry temporary file",
+    ))
+}
+
+fn remove_stale_diagnostic_root_registry_temporaries(path: &Path) -> Result<(), IpcError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry path",
+            )
+        })?;
+    let prefix = format!(".{file_name}.");
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(IpcError::new(
+                IpcErrorCode::PermissionDenied,
+                format!("diagnostic root registry recovery failed: {error}"),
+            ));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            IpcError::new(
+                IpcErrorCode::PermissionDenied,
+                format!("diagnostic root registry recovery failed: {error}"),
+            )
+        })?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(&prefix) && name.ends_with(".tmp") {
+            fs::remove_file(entry.path()).map_err(|error| {
+                IpcError::new(
+                    IpcErrorCode::PermissionDenied,
+                    format!("diagnostic root registry recovery failed: {error}"),
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn encode_registry_root_id(root_id: &str) -> String {
@@ -2036,9 +2121,6 @@ impl<'a> ByteCursor<'a> {
 
     fn read_health_timeline(&mut self) -> Result<HealthTimeline, IpcError> {
         let successful_count = self.read_usize()?;
-        if successful_count > MAX_HEALTH_EVENTS {
-            return Err(malformed("too many diagnostic reconciliation timestamps"));
-        }
         let mut reconciles = BTreeMap::new();
         for _ in 0..successful_count {
             let root_id = DiagnosticRootId::assigned(self.read_u64()?);
@@ -2051,29 +2133,22 @@ impl<'a> ByteCursor<'a> {
         if event_count > MAX_HEALTH_EVENTS {
             return Err(malformed("too many diagnostic events"));
         }
-        let mut timeline = HealthTimeline::new();
+        let mut events = Vec::with_capacity(event_count);
         for _ in 0..event_count {
             let timestamp_ms = self.read_u64()?;
             let kind = decode_diagnostic_event_kind(self.read_u8()?)?;
             let subject = self.read_diagnostic_subject()?;
             let reason = decode_diagnostic_reason(self.read_u8()?)?;
-            let event = diagnostic_event_from_parts(timestamp_ms, kind, subject.clone(), reason)?;
-            if let DiagnosticSubject::FolderRoot(root_id) = subject {
-                if kind == DiagnosticEventKind::ReconciliationSucceeded
-                    && reconciles.remove(&root_id) == Some(timestamp_ms)
-                {
-                    timeline.mark_reconcile_succeeded(root_id, timestamp_ms);
-                    continue;
-                }
-            }
-            timeline.record(event);
+            events.push(diagnostic_event_from_parts(
+                timestamp_ms,
+                kind,
+                subject,
+                reason,
+            )?);
         }
-        if !reconciles.is_empty() {
-            return Err(malformed(
-                "diagnostic reconciliation timestamp lacks success event",
-            ));
-        }
-        Ok(timeline)
+        Ok(HealthTimeline::from_events_and_successful_reconciles(
+            events, reconciles,
+        ))
     }
 
     fn read_diagnostic_subject(&mut self) -> Result<DiagnosticSubject, IpcError> {

@@ -439,6 +439,42 @@ fn diagnostics_timeline_roundtrips_without_configured_root_text() {
 }
 
 #[test]
+fn diagnostics_timeline_roundtrip_retains_reconcile_timestamp_after_event_eviction() {
+    let root_id = DiagnosticRootId::assigned(1);
+    let mut timeline = HealthTimeline::new();
+    timeline.mark_reconcile_succeeded(root_id, 1);
+    for timestamp_ms in 2..=257 {
+        timeline.record(DiagnosticEvent::service_started(timestamp_ms));
+    }
+    assert_eq!(timeline.events().len(), 256);
+    assert_eq!(timeline.successful_reconciles().len(), 1);
+
+    let envelope = IpcEnvelope::response(
+        RequestId::new(24),
+        IpcResponse::DiagnosticsTimeline { timeline },
+    );
+
+    assert_eq!(IpcEnvelope::decode(&envelope.encode()).unwrap(), envelope);
+}
+
+#[test]
+fn diagnostics_timeline_roundtrip_supports_more_than_256_reconcile_timestamps() {
+    let mut timeline = HealthTimeline::new();
+    for slot in 1..=257 {
+        timeline.mark_reconcile_succeeded(DiagnosticRootId::assigned(slot), slot);
+    }
+    assert_eq!(timeline.events().len(), 256);
+    assert_eq!(timeline.successful_reconciles().len(), 257);
+
+    let envelope = IpcEnvelope::response(
+        RequestId::new(25),
+        IpcResponse::DiagnosticsTimeline { timeline },
+    );
+
+    assert_eq!(IpcEnvelope::decode(&envelope.encode()).unwrap(), envelope);
+}
+
+#[test]
 fn portable_child_restarted_request_roundtrips_without_caller_supplied_data() {
     let envelope = IpcEnvelope::request(
         RequestId::new(22),

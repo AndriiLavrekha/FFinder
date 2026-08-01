@@ -304,6 +304,19 @@ impl HealthTimeline {
         Self::default()
     }
 
+    #[must_use]
+    pub fn from_events_and_successful_reconciles(
+        mut events: Vec<DiagnosticEvent>,
+        successful_reconciles: BTreeMap<DiagnosticRootId, u64>,
+    ) -> Self {
+        let overflow = events.len().saturating_sub(MAX_HEALTH_EVENTS);
+        events.drain(..overflow);
+        Self {
+            events,
+            successful_reconciles,
+        }
+    }
+
     pub fn record(&mut self, event: DiagnosticEvent) {
         self.events.push(event);
         let overflow = self.events.len().saturating_sub(MAX_HEALTH_EVENTS);
@@ -312,7 +325,7 @@ impl HealthTimeline {
 
     pub fn mark_reconcile_succeeded(&mut self, root_id: DiagnosticRootId, timestamp_ms: u64) {
         self.record(DiagnosticEvent::reconciliation_succeeded(
-            root_id.clone(),
+            root_id,
             timestamp_ms,
         ));
         self.successful_reconciles.insert(root_id, timestamp_ms);

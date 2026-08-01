@@ -649,6 +649,59 @@ fn diagnostic_root_registry_preserves_slots_across_restart_and_assigns_new_roots
 }
 
 #[test]
+fn diagnostic_root_registry_recovers_from_interrupted_atomic_replacement() {
+    let config_path = temp_ipc_path("diagnostic_root_registry_atomic.config");
+    let registry_path = config_path.with_extension("diagnostic-roots");
+    let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(&registry_path);
+    let state = ServiceState::ready(SnapshotGeneration::new(38), vec!["C:\\".to_owned()], vec![]);
+    let service = ServiceCore::with_folder_root_config_file(
+        state.clone(),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    service.handle_request(
+        ClientIdentity::service(),
+        IpcRequest::FolderRootAdd {
+            id: "docs".to_owned(),
+            path: "D:/docs".to_owned(),
+        },
+    );
+    service.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 30);
+    let initial_timeline = service.diagnostics_timeline();
+    let docs_slot = match initial_timeline.events()[0].subject() {
+        DiagnosticSubject::FolderRoot(root_id) => root_id,
+        other => panic!("expected numeric folder-root subject, got {other:?}"),
+    };
+
+    let temporary = registry_path.parent().unwrap().join(format!(
+        ".{}.{}.0.tmp",
+        registry_path.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
+    std::fs::write(&temporary, "interrupted replacement").unwrap();
+
+    let reloaded = ServiceCore::with_folder_root_config_file(
+        state,
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service recovers from interrupted registry replacement");
+    assert!(!temporary.exists());
+    reloaded.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 31);
+    let reloaded_timeline = reloaded.diagnostics_timeline();
+    let reloaded_slot = match reloaded_timeline.events()[0].subject() {
+        DiagnosticSubject::FolderRoot(root_id) => root_id,
+        other => panic!("expected numeric folder-root subject, got {other:?}"),
+    };
+    assert_eq!(reloaded_slot, docs_slot);
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_file(registry_path);
+}
+
+#[test]
 fn service_core_runs_search_against_phase03_query_engine() {
     let service = ServiceCore::new(ServiceState::ready(
         SnapshotGeneration::new(5),

@@ -4,7 +4,7 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
-updated: 2026-07-30
+updated: 2026-08-01
 last_milestone: Task 7 complete - coalesced watcher events with per-root reconcile fallback
 deployed: false
 deployment_url:
@@ -27,6 +27,8 @@ commit_progress: true
 > 2026-07-30: Task 7 (batched watcher changes with safe reconciliation fallback) is complete on `main`. `coalesce_folder_watch_events` collapses a poll into one `RootWatchOutcome` per root — `Targeted` with changes deduplicated by kind and path, or `FullReconcile` with a reason — so a 25-event burst on one path now costs one service request instead of 25. Escalation is strictly per root: overflow, offline/online transitions, ambiguous renames, paths outside the configured root, unknown root ids, and dropped events each force a rescan of that root alone. Reasons reuse the existing watch-event vocabulary, so no second status protocol was added; `ServiceCore::folder_root_paths` was added for path validation. Behavior change worth knowing: an over-limit poll used to return `EventLimitExceeded` and leave affected roots `Fresh`, which claimed freshness the service could not back up after dropping events — it now marks them stale for rescan, while a zero limit remains a configuration error. Startup forced reconciliation and offline-root backoff are unchanged. Full `scripts/verify-rust.ps1` green — 450 tests, 0 failures. Next: Task 8, operational diagnostics and recovery visibility.
 
 ## Resume Snapshot
+
+On 2026-08-01, the user approved adding the prioritized next-ten work breakdown to `docs/superpowers/plans/2026-07-26-next-iteration.md`; it is also recorded in the FFinder Obsidian vault. Items 1–7 refine Task 8, items 8–9 refine Task 9, and item 10 refines Task 10. The Task 8 design is written at `docs/superpowers/specs/2026-08-01-operational-diagnostics-design.md`: a service-owned, atomically persisted, 256-event privacy-safe health timeline survives restarts and records a service-authoritative per-root successful-reconcile timestamp. Existing diagnostics commands remain explicit and read-only; no automatic collection of logs, searches, or profile data is introduced.
 
 A configurable MSI installer was added on branch `unified-app-shell` (spec `docs/superpowers/specs/2026-07-23-msi-installer-design.md`, plan `docs/superpowers/plans/2026-07-23-msi-installer.md`; commits `da640b8`, `db1af4c`, `332cd2b`). WiX v5 sources in `installer/` (`Package.wxs` + custom checkbox `ConfigDlg.wxs`) build a per-machine x64 MSI carrying the unified `ffinder.exe`, MSVC runtime, and docs, with tick-box options: install service, auto-start at boot, tray at login (HKCU Run), add to PATH, Start-menu shortcut, and launch-tray-on-exit. `package-release.ps1` now builds the MSI by default (existing `-NoMsi` skips it; missing `wix` fails with install guidance), adds it to `SHA256SUMS`, and records `msi=built`. `test-release-packaging.ps1` validates the MSI database (ProductName/Version, all five properties + defaults, both ServiceInstall variants, HKCU Run, PATH Environment, shortcut, Upgrade table) through a child-process validator (`scripts/inspect-msi-database.ps1`) that releases COM handles before cleanup, and skips cleanly when `wix` is absent. CI/release workflows install the WiX tool; docs (admin/user/known-limitations/release-distribution/checklist/README) cover install/uninstall/upgrade and silent `msiexec`. WiX pinned to `5.0.2` because v7 requires the OSMF EULA. A real build produced a verified 3.7 MB MSI; `test-release-packaging.ps1`, `test-scm-smoke.ps1`, and full `verify-rust.ps1` are green. Remaining for the MSI: interactive/silent install/uninstall/upgrade on the clean VM (user-gated), tracked in `docs/24_alpha_release_checklist.md`.
 
@@ -212,7 +214,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Implement Task 8 from `docs/superpowers/plans/2026-07-26-next-iteration.md`: operational diagnostics and recovery visibility — privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart; extend the explicit diagnostics export with a health timeline and repair recommendations without auto-collecting logs, search results, or profile data; persist and expose the service-authoritative last-successful-reconcile timestamp per folder root through that timeline rather than inferring it in the GUI; keep repair actions read-only until separately authorized and tested.
+Have the user review `docs/superpowers/specs/2026-08-01-operational-diagnostics-design.md`. After approval, write the detailed Task 8 implementation plan and implement prioritized items 1–7 test-first: privacy-safe lifecycle events; a service-authoritative per-root last-successful-reconcile timestamp; and explicit read-only diagnostics timeline/export recommendations. Do not collect logs, search results, or profile data automatically.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
@@ -471,6 +473,8 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 - [x] Pushed final Phase 04 IPC foundation checkpoint `20c32f1` to origin.
 
 ## Blockers
+
+Task 8 implementation is pending user review of the written diagnostics design. This is a design-review gate, not an external/environmental blocker.
 
 Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
 

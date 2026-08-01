@@ -151,6 +151,8 @@ fn autonomous_host_lifecycle_continues_when_the_timeline_target_is_unwritable() 
     let root_dir = state_dir.join("root");
     let _ = std::fs::remove_dir_all(&state_dir);
     std::fs::create_dir_all(&root_dir).expect("temporary root creates");
+    std::fs::write(root_dir.join("timeline-target-indexed.txt"), b"indexed")
+        .expect("indexed root file writes");
     std::fs::create_dir(&timeline_path).expect("timeline target directory creates");
     std::fs::write(
         &config_path,
@@ -161,7 +163,59 @@ fn autonomous_host_lifecycle_continues_when_the_timeline_target_is_unwritable() 
     )
     .expect("folder-root config writes");
 
-    run_autonomous_host_once(&unique, &config_path);
+    let pipe = NamedPipeName::new(&unique).expect("pipe name");
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        &unique,
+        "--folder-root-config",
+        config_path.to_str().expect("UTF-8 temporary config path"),
+    ])
+    .expect("service config parses");
+    let stop = StopSignal::new().expect("stop signal");
+    let server_stop = stop.clone();
+    let limits = AutonomousLimits::new(
+        Duration::from_millis(100),
+        ffinder_service_host::FolderRuntimeTickLimits::new(
+            ffinder_daemon::FolderWatcherPollLimits::new(8),
+            ffinder_daemon::FolderReconciliationTickLimits::new(8),
+        ),
+        10_000,
+    );
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(config, ShutdownPolicy::Deny, &server_stop, limits)
+            .expect("autonomous host runs")
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut indexed = false;
+    while Instant::now() < deadline {
+        let response = NamedPipeTransport::send_request(
+            &pipe,
+            ClientIdentity::local_user("S-1-5-21-test"),
+            IpcRequest::Search(SearchRequest {
+                query: "timeline-target-indexed".to_owned(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 10,
+                },
+                cancellation_id: None,
+            }),
+        );
+        if let Ok(IpcResponse::Search { rows, .. }) = response
+            && !rows.is_empty()
+        {
+            indexed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        indexed,
+        "configured-root indexing continues when diagnostics persistence is unavailable"
+    );
+    stop.signal();
+    server.join().expect("host thread joins");
 
     assert!(
         timeline_path.is_dir(),

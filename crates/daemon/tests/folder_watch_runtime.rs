@@ -6,6 +6,7 @@ use ffinder_daemon::{
     ScriptedFolderWatcherRuntime, WindowsFolderWatcherConfig, WindowsFolderWatcherError,
     WindowsFolderWatcherRuntime, dispatch_folder_watcher_poll_once, parse_file_notify_information,
 };
+use ffinder_diagnostics::DiagnosticEventKind;
 use ffinder_ipc::{
     ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind, IpcRequest,
     IpcResponse, ServiceCore, ServiceState,
@@ -59,6 +60,15 @@ fn folder_watcher_runtime_dispatches_polled_events_through_service_core() {
     };
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].freshness, FolderRootFreshness::Offline);
+    assert_eq!(
+        service
+            .diagnostics_timeline()
+            .events()
+            .iter()
+            .map(|event| event.kind())
+            .collect::<Vec<_>>(),
+        vec![DiagnosticEventKind::WatcherFailed]
+    );
 }
 
 #[test]

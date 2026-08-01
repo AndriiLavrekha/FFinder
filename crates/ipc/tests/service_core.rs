@@ -1,4 +1,5 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_diagnostics::{DiagnosticEventKind, DiagnosticReason, DiagnosticSubject};
 use ffinder_folder_index::FolderRootConfigStore;
 use ffinder_ipc::{
     CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind,
@@ -475,6 +476,176 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
 
     let _ = std::fs::remove_file(config_path);
     let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn service_core_records_typed_lifecycle_denial_and_portable_restart_events() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(35),
+        vec!["C:\\".to_owned()],
+        vec![],
+    ));
+
+    service.record_service_started(10);
+    service.record_service_stopped(11);
+    assert_eq!(
+        service.handle_request(
+            ClientIdentity::local_user("S-1-5-21-private-client"),
+            IpcRequest::Shutdown,
+        ),
+        IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "shutdown requires authorization".to_owned(),
+        }
+    );
+    assert_eq!(
+        service.handle_request(
+            ClientIdentity::local_user("S-1-5-21-test"),
+            IpcRequest::PortableChildRestarted,
+        ),
+        IpcResponse::DiagnosticsTimeline {
+            timeline: service.diagnostics_timeline(),
+        }
+    );
+
+    let timeline = service.diagnostics_timeline();
+    assert_eq!(
+        timeline
+            .events()
+            .iter()
+            .map(|event| event.kind())
+            .collect::<Vec<_>>(),
+        vec![
+            DiagnosticEventKind::ServiceStarted,
+            DiagnosticEventKind::ServiceStopped,
+            DiagnosticEventKind::IpcDenied,
+            DiagnosticEventKind::PortableChildRestarted,
+        ]
+    );
+    assert!(
+        timeline
+            .events()
+            .iter()
+            .all(|event| !matches!(event.subject(), DiagnosticSubject::FolderRoot(_)))
+    );
+}
+
+#[test]
+fn successful_reconcile_updates_authoritative_timestamp_but_failed_reconcile_does_not() {
+    let root_dir = temp_ipc_path("diagnostics_reconcile_root");
+    let config_path = temp_ipc_path("diagnostics_reconcile.config");
+    let _ = std::fs::remove_dir_all(&root_dir);
+    let _ = std::fs::remove_file(&config_path);
+    std::fs::create_dir_all(&root_dir).unwrap();
+    std::fs::write(root_dir.join("report.txt"), "report").unwrap();
+
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(36), vec!["C:\\".to_owned()], vec![]),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::service();
+    service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs".to_owned(),
+            path: root_dir.to_string_lossy().to_string(),
+        },
+    );
+
+    assert_eq!(
+        service
+            .handle_request(
+                identity.clone(),
+                IpcRequest::FolderRootReconcile {
+                    id: "docs".to_owned(),
+                    force: false,
+                },
+            )
+            .error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+    assert!(
+        service
+            .diagnostics_timeline()
+            .successful_reconciles()
+            .is_empty()
+    );
+
+    let success = service.handle_request(
+        identity,
+        IpcRequest::FolderRootReconcile {
+            id: "docs".to_owned(),
+            force: true,
+        },
+    );
+    assert!(matches!(success, IpcResponse::FolderRootReconciled { .. }));
+    let timeline = service.diagnostics_timeline();
+    assert_eq!(timeline.successful_reconciles().len(), 1);
+    assert!(timeline.events().iter().any(|event| {
+        event.kind() == DiagnosticEventKind::ReconciliationSucceeded
+            && matches!(event.subject(), DiagnosticSubject::FolderRoot(_))
+    }));
+
+    let _ = std::fs::remove_file(config_path);
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn diagnostic_root_registry_preserves_slots_across_restart_and_assigns_new_roots() {
+    let config_path = temp_ipc_path("diagnostic_root_registry.config");
+    let _ = std::fs::remove_file(&config_path);
+    let state = ServiceState::ready(SnapshotGeneration::new(37), vec!["C:\\".to_owned()], vec![]);
+    let service = ServiceCore::with_folder_root_config_file(
+        state.clone(),
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config loads");
+    let identity = ClientIdentity::service();
+    service.handle_request(
+        identity.clone(),
+        IpcRequest::FolderRootAdd {
+            id: "docs".to_owned(),
+            path: "D:/docs".to_owned(),
+        },
+    );
+    service.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 20);
+    let initial_timeline = service.diagnostics_timeline();
+    let first_slot = match initial_timeline.events()[0].subject() {
+        DiagnosticSubject::FolderRoot(root_id) => root_id,
+        other => panic!("expected numeric folder-root subject, got {other:?}"),
+    };
+
+    let reloaded = ServiceCore::with_folder_root_config_file(
+        state,
+        ServiceLimits::default(),
+        config_path.clone(),
+    )
+    .expect("service config reloads");
+    reloaded.record_watcher_failure("docs", DiagnosticReason::WatcherUnavailable, 21);
+    reloaded.handle_request(
+        identity,
+        IpcRequest::FolderRootAdd {
+            id: "media".to_owned(),
+            path: "E:/media".to_owned(),
+        },
+    );
+    reloaded.record_watcher_failure("media", DiagnosticReason::WatcherUnavailable, 22);
+    let events = reloaded.diagnostics_timeline().events().to_vec();
+    let reloaded_docs_slot = match events[0].subject() {
+        DiagnosticSubject::FolderRoot(root_id) => root_id,
+        other => panic!("expected numeric folder-root subject, got {other:?}"),
+    };
+    let media_slot = match events[1].subject() {
+        DiagnosticSubject::FolderRoot(root_id) => root_id,
+        other => panic!("expected numeric folder-root subject, got {other:?}"),
+    };
+    assert_eq!(reloaded_docs_slot, first_slot);
+    assert!(media_slot.slot() > first_slot.slot());
+
+    let _ = std::fs::remove_file(config_path);
 }
 
 #[test]

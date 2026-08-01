@@ -673,6 +673,7 @@ name = "ffinder-daemon"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "ffinder-diagnostics",
  "ffinder-index-store",
  "ffinder-ipc",
  "ffinder-query-engine",
@@ -716,6 +717,7 @@ name = "ffinder-ipc"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "ffinder-diagnostics",
  "ffinder-folder-index",
  "ffinder-query-engine",
 ]

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ffinder_core_model::{
     CurrentJournalState, DirtyVolumeReason, DirtyVolumeState, JournalCheckpoint,
@@ -21,6 +21,7 @@ use ffinder_core_model::{
     JournalReplayStartDecision, SnapshotGeneration, SnapshotManifest, SnapshotManifestSegment,
     SnapshotSchemaVersion, SnapshotSegmentDescriptor, plan_journal_replay_from_checkpoint,
 };
+use ffinder_diagnostics::DiagnosticReason;
 use ffinder_index_store::{SnapshotStore, SnapshotStoreError};
 use ffinder_ipc::{
     ClientIdentity, FolderRootWatchEventKind, IpcRequest, IpcResponse, ServiceCore, ServiceHealth,
@@ -968,6 +969,13 @@ fn dispatch_root_outcome(
             })
             .collect(),
         RootWatchOutcome::FullReconcile { root_id, reason } => {
+            if reason == FullReconcileReason::Offline {
+                service.record_watcher_failure(
+                    &root_id,
+                    DiagnosticReason::WatcherUnavailable,
+                    current_timestamp_ms(),
+                );
+            }
             vec![service.handle_request(
                 identity.clone(),
                 IpcRequest::FolderRootWatchEvent {
@@ -978,6 +986,13 @@ fn dispatch_root_outcome(
             )]
         }
     }
+}
+
+fn current_timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Maps a reconcile reason onto the existing watch-event vocabulary. No new

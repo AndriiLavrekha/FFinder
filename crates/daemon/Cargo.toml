@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 ffinder-core-model = { path = "../core-model" }
+ffinder-diagnostics = { path = "../diagnostics" }
 ffinder-index-store = { path = "../index-store" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }

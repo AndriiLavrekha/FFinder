@@ -17,8 +17,13 @@ use std::thread;
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_diagnostics::{
+    DiagnosticEvent, DiagnosticEventKind, DiagnosticReason, DiagnosticRootId, DiagnosticSubject,
+    HealthTimeline, MAX_HEALTH_EVENTS,
+};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderScanCancellation, FolderScanOptions,
@@ -29,7 +34,7 @@ use ffinder_query_engine::{
     SearchResultSource, evaluate_query, parse_query,
 };
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 2;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 3;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -204,6 +209,8 @@ pub enum IpcRequest {
         id: String,
         force: bool,
     },
+    DiagnosticsTimeline,
+    PortableChildRestarted,
     Shutdown,
 }
 
@@ -263,6 +270,9 @@ pub enum IpcResponse {
         root: FolderRootStatus,
         generation: SnapshotGeneration,
         indexed_entries: usize,
+    },
+    DiagnosticsTimeline {
+        timeline: HealthTimeline,
     },
     Cancelled,
     Error {
@@ -593,6 +603,9 @@ pub struct ServiceCore {
     cancellation_ids: RefCell<BTreeSet<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
+    diagnostic_root_registry: RefCell<DiagnosticRootRegistry>,
+    diagnostic_root_registry_path: Option<PathBuf>,
+    diagnostics_timeline: RefCell<HealthTimeline>,
     shutdown_policy: RefCell<ShutdownPolicy>,
     shutdown_requested: Cell<bool>,
 }
@@ -600,6 +613,59 @@ pub struct ServiceCore {
 struct ServiceFolderRootConfig {
     path: PathBuf,
     store: FolderRootConfigStore,
+}
+
+const DIAGNOSTIC_ROOT_REGISTRY_HEADER: &str = "FFINDER-DIAGNOSTIC-ROOT-REGISTRY\t1";
+
+#[derive(Default)]
+struct DiagnosticRootRegistry {
+    roots: BTreeMap<String, DiagnosticRootId>,
+    next_slot: u64,
+}
+
+impl DiagnosticRootRegistry {
+    fn for_root_ids<'a>(root_ids: impl Iterator<Item = &'a str>) -> Result<Self, String> {
+        let mut registry = Self {
+            roots: BTreeMap::new(),
+            next_slot: 1,
+        };
+        for root_id in root_ids {
+            registry.assign(root_id)?;
+        }
+        Ok(registry)
+    }
+
+    fn ensure_root_ids<'a>(
+        &mut self,
+        root_ids: impl Iterator<Item = &'a str>,
+    ) -> Result<bool, IpcError> {
+        let mut changed = false;
+        for root_id in root_ids {
+            let (_, assigned) = self
+                .assign(root_id)
+                .map_err(|message| IpcError::new(IpcErrorCode::MalformedMessage, message))?;
+            changed |= assigned;
+        }
+        Ok(changed)
+    }
+
+    fn assign(&mut self, root_id: &str) -> Result<(DiagnosticRootId, bool), String> {
+        if let Some(root_id) = self.roots.get(root_id) {
+            return Ok((*root_id, false));
+        }
+        let slot = self.next_slot;
+        self.next_slot = self
+            .next_slot
+            .checked_add(1)
+            .ok_or_else(|| "diagnostic root registry exhausted numeric slots".to_owned())?;
+        let diagnostic_root_id = DiagnosticRootId::assigned(slot);
+        self.roots.insert(root_id.to_owned(), diagnostic_root_id);
+        Ok((diagnostic_root_id, true))
+    }
+
+    fn get(&self, root_id: &str) -> Option<DiagnosticRootId> {
+        self.roots.get(root_id).copied()
+    }
 }
 
 impl ServiceCore {
@@ -612,6 +678,10 @@ impl ServiceCore {
     pub fn with_limits(state: ServiceState, limits: ServiceLimits) -> Self {
         let generation = state.generation;
         let indexed_documents = state.documents.clone();
+        let diagnostic_root_registry = DiagnosticRootRegistry::for_root_ids(
+            state.folder_roots.iter().map(|root| root.id.as_str()),
+        )
+        .expect("in-memory diagnostic root registry slots are available");
         let query_engine = state
             .generation
             .map(|generation| QueryEngine::build(generation, indexed_documents.clone()));
@@ -624,6 +694,9 @@ impl ServiceCore {
             query_engine: RefCell::new(query_engine),
             cancellation_ids: RefCell::new(BTreeSet::new()),
             folder_root_config: None,
+            diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
+            diagnostic_root_registry_path: None,
+            diagnostics_timeline: RefCell::new(HealthTimeline::new()),
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
         }
@@ -637,6 +710,23 @@ impl ServiceCore {
         let config_path = config_path.into();
         let store = read_folder_root_config_file(&config_path)?;
         let folder_roots = folder_root_statuses_from_config_store(&store);
+        let diagnostic_root_registry_path = diagnostic_root_registry_path(&config_path);
+        let mut diagnostic_root_registry =
+            read_diagnostic_root_registry_file(&diagnostic_root_registry_path)?;
+        if diagnostic_root_registry
+            .ensure_root_ids(store.roots().iter().map(|root| root.id().as_str()))?
+        {
+            write_diagnostic_root_registry_file(
+                &diagnostic_root_registry_path,
+                &diagnostic_root_registry,
+            )
+            .map_err(|error| {
+                IpcError::new(
+                    IpcErrorCode::PermissionDenied,
+                    format!("diagnostic root registry write failed: {error}"),
+                )
+            })?;
+        }
         let generation = state.generation;
         let indexed_documents = state.documents.clone();
         let query_engine = state
@@ -654,6 +744,9 @@ impl ServiceCore {
                 path: config_path,
                 store,
             })),
+            diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
+            diagnostic_root_registry_path: Some(diagnostic_root_registry_path),
+            diagnostics_timeline: RefCell::new(HealthTimeline::new()),
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
         })
@@ -670,6 +763,42 @@ impl ServiceCore {
     #[must_use]
     pub fn shutdown_requested(&self) -> bool {
         self.shutdown_requested.get()
+    }
+
+    #[must_use]
+    pub fn diagnostics_timeline(&self) -> HealthTimeline {
+        self.diagnostics_timeline.borrow().clone()
+    }
+
+    pub fn record_service_started(&self, timestamp_ms: u64) {
+        self.diagnostics_timeline
+            .borrow_mut()
+            .record(DiagnosticEvent::service_started(timestamp_ms));
+    }
+
+    pub fn record_service_stopped(&self, timestamp_ms: u64) {
+        self.diagnostics_timeline
+            .borrow_mut()
+            .record(DiagnosticEvent::service_stopped(timestamp_ms));
+    }
+
+    pub fn record_watcher_failure(
+        &self,
+        root_id: &str,
+        reason: DiagnosticReason,
+        timestamp_ms: u64,
+    ) {
+        if reason != DiagnosticReason::WatcherUnavailable {
+            return;
+        }
+        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
+            self.diagnostics_timeline
+                .borrow_mut()
+                .record(DiagnosticEvent::watcher_failed(
+                    diagnostic_root_id,
+                    timestamp_ms,
+                ));
+        }
     }
 
     pub fn handle_request(&self, identity: ClientIdentity, request: IpcRequest) -> IpcResponse {
@@ -724,6 +853,17 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
+            IpcRequest::DiagnosticsTimeline => IpcResponse::DiagnosticsTimeline {
+                timeline: self.diagnostics_timeline(),
+            },
+            IpcRequest::PortableChildRestarted => {
+                self.diagnostics_timeline.borrow_mut().record(
+                    DiagnosticEvent::portable_child_restarted(current_timestamp_ms()),
+                );
+                IpcResponse::DiagnosticsTimeline {
+                    timeline: self.diagnostics_timeline(),
+                }
+            }
             IpcRequest::Shutdown => {
                 if self
                     .shutdown_policy
@@ -733,6 +873,9 @@ impl ServiceCore {
                     self.shutdown_requested.set(true);
                     IpcResponse::ShutdownAccepted
                 } else {
+                    self.diagnostics_timeline
+                        .borrow_mut()
+                        .record(DiagnosticEvent::ipc_denied(current_timestamp_ms()));
                     IpcResponse::Error {
                         code: IpcErrorCode::PermissionDenied,
                         message: "shutdown requires authorization".to_owned(),
@@ -836,6 +979,9 @@ impl ServiceCore {
         }
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
+        if let Err(response) = self.ensure_diagnostic_root_id(&root.id) {
+            return response;
+        }
         folder_roots.push(root.clone());
         IpcResponse::FolderRootChanged { root }
     }
@@ -897,8 +1043,12 @@ impl ServiceCore {
                 message: format!("folder root config write failed: {error}"),
             };
         }
+        drop(config);
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
+        if let Err(response) = self.ensure_diagnostic_root_id(&root.id) {
+            return response;
+        }
         self.folder_roots.borrow_mut().push(root.clone());
         IpcResponse::FolderRootChanged { root }
     }
@@ -994,6 +1144,7 @@ impl ServiceCore {
 
     fn handle_folder_root_reconcile(&self, id: String, force: bool) -> IpcResponse {
         if !force {
+            self.record_reconciliation_failed(&id, current_timestamp_ms());
             return IpcResponse::Error {
                 code: IpcErrorCode::PermissionDenied,
                 message: "folder root reconciliation requires explicit force confirmation"
@@ -1005,12 +1156,18 @@ impl ServiceCore {
             "reconciliation completed; stale until watcher baseline is active",
             "reconciliation limit reached; stale until watcher baseline is active",
         ) {
-            Ok((root, generation, indexed_entries)) => IpcResponse::FolderRootReconciled {
-                root,
-                generation,
-                indexed_entries,
-            },
-            Err(response) => response,
+            Ok((root, generation, indexed_entries)) => {
+                self.record_reconciliation_succeeded(&id, current_timestamp_ms());
+                IpcResponse::FolderRootReconciled {
+                    root,
+                    generation,
+                    indexed_entries,
+                }
+            }
+            Err(response) => {
+                self.record_reconciliation_failed(&id, current_timestamp_ms());
+                response
+            }
         }
     }
 
@@ -1105,6 +1262,51 @@ impl ServiceCore {
         }
     }
 
+    fn ensure_diagnostic_root_id(&self, root_id: &str) -> Result<DiagnosticRootId, IpcResponse> {
+        let mut registry = self.diagnostic_root_registry.borrow_mut();
+        let (diagnostic_root_id, created) =
+            registry
+                .assign(root_id)
+                .map_err(|error| IpcResponse::Error {
+                    code: IpcErrorCode::PermissionDenied,
+                    message: error,
+                })?;
+        if created {
+            if let Some(path) = &self.diagnostic_root_registry_path {
+                write_diagnostic_root_registry_file(path, &registry).map_err(|error| {
+                    IpcResponse::Error {
+                        code: IpcErrorCode::PermissionDenied,
+                        message: format!("diagnostic root registry write failed: {error}"),
+                    }
+                })?;
+            }
+        }
+        Ok(diagnostic_root_id)
+    }
+
+    fn diagnostic_root_id(&self, root_id: &str) -> Option<DiagnosticRootId> {
+        self.diagnostic_root_registry.borrow().get(root_id)
+    }
+
+    fn record_reconciliation_succeeded(&self, root_id: &str, timestamp_ms: u64) {
+        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
+            self.diagnostics_timeline
+                .borrow_mut()
+                .mark_reconcile_succeeded(diagnostic_root_id, timestamp_ms);
+        }
+    }
+
+    fn record_reconciliation_failed(&self, root_id: &str, timestamp_ms: u64) {
+        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
+            self.diagnostics_timeline
+                .borrow_mut()
+                .record(DiagnosticEvent::reconciliation_failed(
+                    diagnostic_root_id,
+                    timestamp_ms,
+                ));
+        }
+    }
+
     fn replace_folder_root_documents(&self, id: &str, documents: Vec<SearchDocument>) {
         let mut indexed_documents = self.indexed_documents.borrow_mut();
         indexed_documents.retain(|document| !document_is_from_folder_root(document, id));
@@ -1196,6 +1398,161 @@ fn write_folder_root_config_file(path: &Path, store: &FolderRootConfigStore) -> 
     fs::write(path, store.to_text())
 }
 
+fn diagnostic_root_registry_path(config_path: &Path) -> PathBuf {
+    config_path.with_extension("diagnostic-roots")
+}
+
+fn read_diagnostic_root_registry_file(path: &Path) -> Result<DiagnosticRootRegistry, IpcError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DiagnosticRootRegistry {
+                roots: BTreeMap::new(),
+                next_slot: 1,
+            });
+        }
+        Err(error) => {
+            return Err(IpcError::new(
+                IpcErrorCode::PermissionDenied,
+                format!("diagnostic root registry read failed: {error}"),
+            ));
+        }
+    };
+    if text.contains('\r') || !text.ends_with('\n') {
+        return Err(IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "invalid diagnostic root registry format",
+        ));
+    }
+    let mut lines = text.lines();
+    if lines.next() != Some(DIAGNOSTIC_ROOT_REGISTRY_HEADER) {
+        return Err(IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "unsupported diagnostic root registry format",
+        ));
+    }
+    let Some(next_line) = lines.next() else {
+        return Err(IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "missing diagnostic root registry next slot",
+        ));
+    };
+    let Some(next_slot) = next_line.strip_prefix("next\t") else {
+        return Err(IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "invalid diagnostic root registry next slot",
+        ));
+    };
+    let next_slot = next_slot.parse::<u64>().map_err(|_| {
+        IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "invalid diagnostic root registry next slot",
+        )
+    })?;
+    if next_slot == 0 {
+        return Err(IpcError::new(
+            IpcErrorCode::MalformedMessage,
+            "invalid diagnostic root registry next slot",
+        ));
+    }
+    let mut roots = BTreeMap::new();
+    let mut seen_slots = BTreeSet::new();
+    for line in lines {
+        let Some(record) = line.strip_prefix("root\t") else {
+            return Err(IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry record",
+            ));
+        };
+        let Some((slot, root_id)) = record.split_once('\t') else {
+            return Err(IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry record",
+            ));
+        };
+        let slot = slot.parse::<u64>().map_err(|_| {
+            IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry slot",
+            )
+        })?;
+        if slot == 0 || slot >= next_slot || !seen_slots.insert(slot) {
+            return Err(IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry slot",
+            ));
+        }
+        let root_id = decode_registry_root_id(root_id).ok_or_else(|| {
+            IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "invalid diagnostic root registry identifier",
+            )
+        })?;
+        if roots
+            .insert(root_id, DiagnosticRootId::assigned(slot))
+            .is_some()
+        {
+            return Err(IpcError::new(
+                IpcErrorCode::MalformedMessage,
+                "duplicate diagnostic root registry identifier",
+            ));
+        }
+    }
+    Ok(DiagnosticRootRegistry { roots, next_slot })
+}
+
+fn write_diagnostic_root_registry_file(
+    path: &Path,
+    registry: &DiagnosticRootRegistry,
+) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut text = format!(
+        "{DIAGNOSTIC_ROOT_REGISTRY_HEADER}\nnext\t{}\n",
+        registry.next_slot
+    );
+    for (root_id, diagnostic_root_id) in &registry.roots {
+        text.push_str("root\t");
+        text.push_str(&diagnostic_root_id.slot().to_string());
+        text.push('\t');
+        text.push_str(&encode_registry_root_id(root_id));
+        text.push('\n');
+    }
+    fs::write(path, text)
+}
+
+fn encode_registry_root_id(root_id: &str) -> String {
+    root_id
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn decode_registry_root_id(encoded: &str) -> Option<String> {
+    if encoded.is_empty() || encoded.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = encoded
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|chunk| {
+            std::str::from_utf8(chunk)
+                .ok()
+                .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn current_timestamp_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 fn folder_root_statuses_from_config_store(store: &FolderRootConfigStore) -> Vec<FolderRootStatus> {
     store
         .roots()
@@ -1271,6 +1628,8 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(u8::from(*force));
         }
         IpcPayload::Request(IpcRequest::Shutdown) => output.push(12),
+        IpcPayload::Request(IpcRequest::DiagnosticsTimeline) => output.push(13),
+        IpcPayload::Request(IpcRequest::PortableChildRestarted) => output.push(14),
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -1346,6 +1705,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_u64(output, generation.get());
             write_u64(output, *indexed_entries as u64);
         }
+        IpcPayload::Response(IpcResponse::DiagnosticsTimeline { timeline }) => {
+            output.push(113);
+            write_health_timeline(output, timeline);
+        }
         IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
     }
 }
@@ -1394,6 +1757,8 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             force: decode_bool(cursor.read_u8()?)?,
         })),
         12 => Ok(IpcPayload::Request(IpcRequest::Shutdown)),
+        13 => Ok(IpcPayload::Request(IpcRequest::DiagnosticsTimeline)),
+        14 => Ok(IpcPayload::Request(IpcRequest::PortableChildRestarted)),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -1453,6 +1818,9 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             indexed_entries: cursor.read_usize()?,
         })),
         112 => Ok(IpcPayload::Response(IpcResponse::ShutdownAccepted)),
+        113 => Ok(IpcPayload::Response(IpcResponse::DiagnosticsTimeline {
+            timeline: cursor.read_health_timeline()?,
+        })),
         _ => Err(malformed("unknown IPC payload tag")),
     }
 }
@@ -1508,6 +1876,32 @@ fn write_folder_root_status(output: &mut Vec<u8>, value: &FolderRootStatus) {
     write_string(output, &value.path);
     output.push(encode_folder_root_freshness(value.freshness));
     write_optional_string(output, value.detail.as_deref());
+}
+
+fn write_health_timeline(output: &mut Vec<u8>, timeline: &HealthTimeline) {
+    write_u64(output, timeline.successful_reconciles().len() as u64);
+    for (root_id, timestamp_ms) in timeline.successful_reconciles() {
+        write_u64(output, root_id.slot());
+        write_u64(output, *timestamp_ms);
+    }
+    write_u64(output, timeline.events().len() as u64);
+    for event in timeline.events() {
+        write_u64(output, event.timestamp_ms());
+        output.push(encode_diagnostic_event_kind(event.kind()));
+        write_diagnostic_subject(output, event.subject());
+        output.push(encode_diagnostic_reason(event.reason()));
+    }
+}
+
+fn write_diagnostic_subject(output: &mut Vec<u8>, subject: &DiagnosticSubject) {
+    match subject {
+        DiagnosticSubject::Service => output.push(1),
+        DiagnosticSubject::FolderRoot(root_id) => {
+            output.push(2);
+            write_u64(output, root_id.slot());
+        }
+        DiagnosticSubject::PortableChild => output.push(3),
+    }
 }
 
 fn write_search_result_source(output: &mut Vec<u8>, source: &SearchResultSource) {
@@ -1640,6 +2034,59 @@ impl<'a> ByteCursor<'a> {
         })
     }
 
+    fn read_health_timeline(&mut self) -> Result<HealthTimeline, IpcError> {
+        let successful_count = self.read_usize()?;
+        if successful_count > MAX_HEALTH_EVENTS {
+            return Err(malformed("too many diagnostic reconciliation timestamps"));
+        }
+        let mut reconciles = BTreeMap::new();
+        for _ in 0..successful_count {
+            let root_id = DiagnosticRootId::assigned(self.read_u64()?);
+            let timestamp_ms = self.read_u64()?;
+            if reconciles.insert(root_id, timestamp_ms).is_some() {
+                return Err(malformed("duplicate diagnostic reconciliation timestamp"));
+            }
+        }
+        let event_count = self.read_usize()?;
+        if event_count > MAX_HEALTH_EVENTS {
+            return Err(malformed("too many diagnostic events"));
+        }
+        let mut timeline = HealthTimeline::new();
+        for _ in 0..event_count {
+            let timestamp_ms = self.read_u64()?;
+            let kind = decode_diagnostic_event_kind(self.read_u8()?)?;
+            let subject = self.read_diagnostic_subject()?;
+            let reason = decode_diagnostic_reason(self.read_u8()?)?;
+            let event = diagnostic_event_from_parts(timestamp_ms, kind, subject.clone(), reason)?;
+            if let DiagnosticSubject::FolderRoot(root_id) = subject {
+                if kind == DiagnosticEventKind::ReconciliationSucceeded
+                    && reconciles.remove(&root_id) == Some(timestamp_ms)
+                {
+                    timeline.mark_reconcile_succeeded(root_id, timestamp_ms);
+                    continue;
+                }
+            }
+            timeline.record(event);
+        }
+        if !reconciles.is_empty() {
+            return Err(malformed(
+                "diagnostic reconciliation timestamp lacks success event",
+            ));
+        }
+        Ok(timeline)
+    }
+
+    fn read_diagnostic_subject(&mut self) -> Result<DiagnosticSubject, IpcError> {
+        match self.read_u8()? {
+            1 => Ok(DiagnosticSubject::Service),
+            2 => Ok(DiagnosticSubject::FolderRoot(DiagnosticRootId::assigned(
+                self.read_u64()?,
+            ))),
+            3 => Ok(DiagnosticSubject::PortableChild),
+            _ => Err(malformed("unknown diagnostic subject tag")),
+        }
+    }
+
     fn read_search_result_source(&mut self) -> Result<SearchResultSource, IpcError> {
         match self.read_u8()? {
             0 => Ok(SearchResultSource::Unknown),
@@ -1756,6 +2203,102 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
         9 => Ok(IpcErrorCode::AlreadyExists),
         10 => Ok(IpcErrorCode::NotFound),
         _ => Err(malformed("unknown IPC error code")),
+    }
+}
+
+fn encode_diagnostic_event_kind(value: DiagnosticEventKind) -> u8 {
+    match value {
+        DiagnosticEventKind::ServiceStarted => 1,
+        DiagnosticEventKind::ServiceStopped => 2,
+        DiagnosticEventKind::IpcDenied => 3,
+        DiagnosticEventKind::WatcherFailed => 4,
+        DiagnosticEventKind::ReconciliationSucceeded => 5,
+        DiagnosticEventKind::ReconciliationFailed => 6,
+        DiagnosticEventKind::PortableChildRestarted => 7,
+    }
+}
+
+fn decode_diagnostic_event_kind(value: u8) -> Result<DiagnosticEventKind, IpcError> {
+    match value {
+        1 => Ok(DiagnosticEventKind::ServiceStarted),
+        2 => Ok(DiagnosticEventKind::ServiceStopped),
+        3 => Ok(DiagnosticEventKind::IpcDenied),
+        4 => Ok(DiagnosticEventKind::WatcherFailed),
+        5 => Ok(DiagnosticEventKind::ReconciliationSucceeded),
+        6 => Ok(DiagnosticEventKind::ReconciliationFailed),
+        7 => Ok(DiagnosticEventKind::PortableChildRestarted),
+        _ => Err(malformed("unknown diagnostic event kind tag")),
+    }
+}
+
+fn encode_diagnostic_reason(value: DiagnosticReason) -> u8 {
+    match value {
+        DiagnosticReason::None => 1,
+        DiagnosticReason::AccessDenied => 2,
+        DiagnosticReason::WatcherUnavailable => 3,
+        DiagnosticReason::ReconciliationFailed => 4,
+    }
+}
+
+fn decode_diagnostic_reason(value: u8) -> Result<DiagnosticReason, IpcError> {
+    match value {
+        1 => Ok(DiagnosticReason::None),
+        2 => Ok(DiagnosticReason::AccessDenied),
+        3 => Ok(DiagnosticReason::WatcherUnavailable),
+        4 => Ok(DiagnosticReason::ReconciliationFailed),
+        _ => Err(malformed("unknown diagnostic reason tag")),
+    }
+}
+
+fn diagnostic_event_from_parts(
+    timestamp_ms: u64,
+    kind: DiagnosticEventKind,
+    subject: DiagnosticSubject,
+    reason: DiagnosticReason,
+) -> Result<DiagnosticEvent, IpcError> {
+    match (kind, subject, reason) {
+        (
+            DiagnosticEventKind::ServiceStarted,
+            DiagnosticSubject::Service,
+            DiagnosticReason::None,
+        ) => Ok(DiagnosticEvent::service_started(timestamp_ms)),
+        (
+            DiagnosticEventKind::ServiceStopped,
+            DiagnosticSubject::Service,
+            DiagnosticReason::None,
+        ) => Ok(DiagnosticEvent::service_stopped(timestamp_ms)),
+        (
+            DiagnosticEventKind::IpcDenied,
+            DiagnosticSubject::Service,
+            DiagnosticReason::AccessDenied,
+        ) => Ok(DiagnosticEvent::ipc_denied(timestamp_ms)),
+        (
+            DiagnosticEventKind::WatcherFailed,
+            DiagnosticSubject::FolderRoot(root_id),
+            DiagnosticReason::WatcherUnavailable,
+        ) => Ok(DiagnosticEvent::watcher_failed(root_id, timestamp_ms)),
+        (
+            DiagnosticEventKind::ReconciliationSucceeded,
+            DiagnosticSubject::FolderRoot(root_id),
+            DiagnosticReason::None,
+        ) => Ok(DiagnosticEvent::reconciliation_succeeded(
+            root_id,
+            timestamp_ms,
+        )),
+        (
+            DiagnosticEventKind::ReconciliationFailed,
+            DiagnosticSubject::FolderRoot(root_id),
+            DiagnosticReason::ReconciliationFailed,
+        ) => Ok(DiagnosticEvent::reconciliation_failed(
+            root_id,
+            timestamp_ms,
+        )),
+        (
+            DiagnosticEventKind::PortableChildRestarted,
+            DiagnosticSubject::PortableChild,
+            DiagnosticReason::None,
+        ) => Ok(DiagnosticEvent::portable_child_restarted(timestamp_ms)),
+        _ => Err(malformed("invalid diagnostic event shape")),
     }
 }
 

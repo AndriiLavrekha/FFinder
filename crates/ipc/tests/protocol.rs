@@ -1,4 +1,5 @@
 use ffinder_core_model::{ItemId, SnapshotGeneration};
+use ffinder_diagnostics::{DiagnosticEvent, DiagnosticRootId, HealthTimeline};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, ClientIdentity, FolderRootFreshness, FolderRootStatus,
     FolderRootWatchEventKind, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest, IpcResponse,
@@ -368,8 +369,8 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 }
 
 #[test]
-fn shutdown_request_and_responses_round_trip_under_protocol_v2() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 2);
+fn shutdown_request_and_responses_round_trip_under_protocol_v3() {
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 3);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(
@@ -395,6 +396,57 @@ fn shutdown_request_and_responses_round_trip_under_protocol_v2() {
     let decoded_denied =
         IpcEnvelope::decode(&denied.encode()).expect("shutdown denied response decodes");
     assert_eq!(decoded_denied.payload(), denied.payload());
+}
+
+#[test]
+fn diagnostics_protocol_v3_preserves_shutdown_payload_tags() {
+    let request = IpcEnvelope::request(
+        RequestId::new(23),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    );
+    let response = IpcEnvelope::response(RequestId::new(23), IpcResponse::ShutdownAccepted);
+
+    assert_eq!(*request.encode().last().unwrap(), 12);
+    assert_eq!(*response.encode().last().unwrap(), 112);
+}
+
+#[test]
+fn diagnostics_timeline_roundtrips_without_configured_root_text() {
+    let root_id = DiagnosticRootId::assigned(7);
+    let mut timeline = HealthTimeline::new();
+    timeline.record(DiagnosticEvent::service_started(100));
+    timeline.mark_reconcile_succeeded(root_id, 101);
+
+    let request = IpcEnvelope::request(
+        RequestId::new(21),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::DiagnosticsTimeline,
+    );
+    let response = IpcEnvelope::response(
+        RequestId::new(21),
+        IpcResponse::DiagnosticsTimeline { timeline },
+    );
+
+    assert_eq!(IpcEnvelope::decode(&request.encode()).unwrap(), request);
+    assert_eq!(IpcEnvelope::decode(&response.encode()).unwrap(), response);
+    assert!(
+        !response
+            .encode()
+            .windows("docs-root".len())
+            .any(|window| window == b"docs-root")
+    );
+}
+
+#[test]
+fn portable_child_restarted_request_roundtrips_without_caller_supplied_data() {
+    let envelope = IpcEnvelope::request(
+        RequestId::new(22),
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::PortableChildRestarted,
+    );
+
+    assert_eq!(IpcEnvelope::decode(&envelope.encode()).unwrap(), envelope);
 }
 
 #[test]

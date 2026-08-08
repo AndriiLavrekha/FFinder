@@ -101,10 +101,7 @@ fn manual_portable_restart_does_not_notify_the_old_child() {
 
     assert_eq!(
         controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::RestartService)),
-        vec![
-            TrayAction::SendIpcShutdown,
-            TrayAction::SpawnServiceAfter(Duration::from_secs(1)),
-        ]
+        vec![TrayAction::SendIpcShutdown]
     );
     assert!(
         controller
@@ -112,6 +109,10 @@ fn manual_portable_restart_does_not_notify_the_old_child() {
                 generation: 4,
             }))
             .is_empty()
+    );
+    assert_eq!(
+        controller.handle_event(TrayEvent::ChildServiceExited),
+        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
     );
     assert_eq!(
         controller.handle_event(TrayEvent::PortableServiceSpawned),

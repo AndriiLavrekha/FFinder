@@ -229,10 +229,10 @@ impl TrayController {
                 TrayServiceMode::Portable => {
                     self.restart_notification_pending = true;
                     self.replacement_spawned = false;
-                    vec![
-                        TrayAction::SendIpcShutdown,
-                        TrayAction::SpawnServiceAfter(RESTART_BACKOFF_INITIAL),
-                    ]
+                    // The tracked child must exit before a replacement is
+                    // scheduled. Otherwise an in-flight status probe could
+                    // still observe the old service as ready.
+                    vec![TrayAction::SendIpcShutdown]
                 }
             },
             TrayMenuItem::ShutDownServer => match self.mode {

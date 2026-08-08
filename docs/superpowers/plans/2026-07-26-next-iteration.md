@@ -89,7 +89,7 @@
 
 **Files:** diagnostics/profile crates, service/tray runtime, diagnostics tests, troubleshooting/security docs.
 
-> Completed 2026-08-01. Fresh MSVC-pinned focused cross-crate tests, `scripts/verify-rust.ps1`, formatting, and whitespace verification passed.
+> Completed 2026-08-08. The whole-feature review fixes are in `ok46d2919` plus the manual portable-restart race regression in the working tree: diagnostic registry I/O is best-effort, portable restart notifications wait for the old child to exit, replacement spawn, and a successful reachability probe, `PortableChildRestarted` returns only a fixed acknowledgement, rejected non-forced reconciles produce no failure event, and root removal clears its authoritative reconcile timestamp. Focused MSVC RED/GREEN evidence, full `scripts/verify-rust.ps1`, formatting, whitespace verification, and a final review passed. The clean-VM portable/MSI smoke remains a release gate.
 
 - [x] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
 - [x] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
@@ -130,4 +130,4 @@ smoke remains a postponed release gate and is not displaced by this list.
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 7 are complete; Task 8 is the current work.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 8 are complete; Task 9 requires its own design and implementation kickoff.

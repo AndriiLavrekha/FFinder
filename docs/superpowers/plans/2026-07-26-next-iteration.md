@@ -89,7 +89,7 @@
 
 **Files:** diagnostics/profile crates, service/tray runtime, diagnostics tests, troubleshooting/security docs.
 
-> Completed 2026-08-08. The whole-feature review fixes are in `ok46d2919` plus the manual portable-restart race regression in the working tree: diagnostic registry I/O is best-effort, portable restart notifications wait for the old child to exit, replacement spawn, and a successful reachability probe, `PortableChildRestarted` returns only a fixed acknowledgement, rejected non-forced reconciles produce no failure event, and root removal clears its authoritative reconcile timestamp. Focused MSVC RED/GREEN evidence, full `scripts/verify-rust.ps1`, formatting, whitespace verification, and a final review passed. The clean-VM portable/MSI smoke remains a release gate.
+> Completed 2026-08-08. The whole-feature review fixes are in `ok46d2919` plus manual portable-restart race regression `14caff0`: diagnostic registry I/O is best-effort, portable restart notifications wait for the old child to exit, replacement spawn, and a successful reachability probe, `PortableChildRestarted` returns only a fixed acknowledgement, rejected non-forced reconciles produce no failure event, and root removal clears its authoritative reconcile timestamp. Focused MSVC RED/GREEN evidence, full `scripts/verify-rust.ps1`, formatting, whitespace verification, and a final review passed. The clean-VM portable/MSI smoke remains a release gate.
 
 - [x] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
 - [x] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.

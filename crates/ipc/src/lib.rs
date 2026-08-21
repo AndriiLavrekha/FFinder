@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 #[cfg(windows)]
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
 };
 #[cfg(windows)]
@@ -2616,6 +2616,122 @@ pub struct ConcurrentServerLimits {
     max_queued_requests: usize,
 }
 
+/// Test-only coordination for deterministic concurrent-dispatch integration
+/// tests. It is inert unless an integration test explicitly installs it.
+#[cfg(windows)]
+#[doc(hidden)]
+pub struct ConcurrentDispatchTestBarrier {
+    search_dispatch_started: Receiver<()>,
+    cancel_queued: Receiver<()>,
+    release_search: SyncSender<()>,
+}
+
+#[cfg(windows)]
+struct ConcurrentDispatchTestBarrierState {
+    search_request_id: RequestId,
+    cancel_request_id: RequestId,
+    search_dispatch_started: SyncSender<()>,
+    cancel_queued: SyncSender<()>,
+    release_search: Mutex<Receiver<()>>,
+}
+
+#[cfg(windows)]
+static CONCURRENT_DISPATCH_TEST_BARRIER: OnceLock<
+    Mutex<Option<Arc<ConcurrentDispatchTestBarrierState>>>,
+> = OnceLock::new();
+
+#[cfg(windows)]
+impl ConcurrentDispatchTestBarrier {
+    /// Installs a one-shot dispatcher gate for the supplied request IDs.
+    pub fn install(
+        search_request_id: RequestId,
+        cancel_request_id: RequestId,
+    ) -> Result<Self, &'static str> {
+        let slot = CONCURRENT_DISPATCH_TEST_BARRIER.get_or_init(|| Mutex::new(None));
+        let mut slot = slot
+            .lock()
+            .map_err(|_| "test dispatch barrier mutex poisoned")?;
+        if slot.is_some() {
+            return Err("a concurrent dispatch test barrier is already installed");
+        }
+
+        let (search_dispatch_started_tx, search_dispatch_started) = mpsc::sync_channel(1);
+        let (cancel_queued_tx, cancel_queued) = mpsc::sync_channel(1);
+        let (release_search, release_search_rx) = mpsc::sync_channel(1);
+        *slot = Some(Arc::new(ConcurrentDispatchTestBarrierState {
+            search_request_id,
+            cancel_request_id,
+            search_dispatch_started: search_dispatch_started_tx,
+            cancel_queued: cancel_queued_tx,
+            release_search: Mutex::new(release_search_rx),
+        }));
+
+        Ok(Self {
+            search_dispatch_started,
+            cancel_queued,
+            release_search,
+        })
+    }
+
+    #[must_use]
+    pub fn wait_until_search_is_dispatching(&self, timeout: Duration) -> bool {
+        self.search_dispatch_started.recv_timeout(timeout).is_ok()
+    }
+
+    #[must_use]
+    pub fn wait_until_cancel_is_queued(&self, timeout: Duration) -> bool {
+        self.cancel_queued.recv_timeout(timeout).is_ok()
+    }
+
+    pub fn release_search(&self) {
+        let _ = self.release_search.send(());
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConcurrentDispatchTestBarrier {
+    fn drop(&mut self) {
+        let _ = self.release_search.try_send(());
+        if let Some(slot) = CONCURRENT_DISPATCH_TEST_BARRIER.get()
+            && let Ok(mut slot) = slot.lock()
+        {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn concurrent_dispatch_test_barrier() -> Option<Arc<ConcurrentDispatchTestBarrierState>> {
+    CONCURRENT_DISPATCH_TEST_BARRIER
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
+}
+
+#[cfg(windows)]
+fn block_test_search_dispatch(request_id: RequestId) {
+    let Some(barrier) = concurrent_dispatch_test_barrier() else {
+        return;
+    };
+    if barrier.search_request_id != request_id {
+        return;
+    }
+
+    let _ = barrier.search_dispatch_started.send(());
+    if let Ok(release_search) = barrier.release_search.lock() {
+        let _ = release_search.recv();
+    }
+}
+
+#[cfg(windows)]
+fn signal_test_cancel_queue_admission(request_id: RequestId) {
+    let Some(barrier) = concurrent_dispatch_test_barrier() else {
+        return;
+    };
+    if barrier.cancel_request_id == request_id {
+        let _ = barrier.cancel_queued.send(());
+    }
+}
+
 impl ConcurrentServerLimits {
     /// Creates limits when both bounds are usable nonzero values.
     #[must_use]
@@ -3196,6 +3312,7 @@ fn serve_concurrent_dispatcher(
         };
         match dispatch_rx.recv_timeout(timeout) {
             Ok(item) => {
+                block_test_search_dispatch(item.request_id);
                 let response = service.handle_request_for_client(
                     &item.client_sid,
                     item.client_is_admin,
@@ -3323,17 +3440,20 @@ fn serve_concurrent_connected_request(
     };
 
     match dispatch.try_send(item) {
-        Ok(()) => match reply_rx.recv() {
-            Ok(response) => {
-                let result = write_concurrent_response(&pipe, request_id, response);
-                let _ = delivered.send(());
-                result
+        Ok(()) => {
+            signal_test_cancel_queue_admission(request_id);
+            match reply_rx.recv() {
+                Ok(response) => {
+                    let result = write_concurrent_response(&pipe, request_id, response);
+                    let _ = delivered.send(());
+                    result
+                }
+                Err(_) => Err(PipeTransportError::new(
+                    PipeTransportErrorCode::Stopped,
+                    "dispatcher stopped before replying to a named-pipe request",
+                )),
             }
-            Err(_) => Err(PipeTransportError::new(
-                PipeTransportErrorCode::Stopped,
-                "dispatcher stopped before replying to a named-pipe request",
-            )),
-        },
+        }
         Err(TrySendError::Full(item)) => {
             write_concurrent_response(&pipe, item.request_id, overloaded_response())
         }

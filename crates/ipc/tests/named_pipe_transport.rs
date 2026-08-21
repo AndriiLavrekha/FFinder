@@ -1,10 +1,10 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcEnvelope,
-    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
-    PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest,
-    ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal,
-    VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentDispatchTestBarrier,
+    ConcurrentServerLimits, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest, IpcResponse,
+    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
+    PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest, ServiceCore,
+    ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
 };
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
@@ -217,6 +217,11 @@ fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity(
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(42));
     let stop = StopSignal::new().expect("stop signal is created");
+    let search_request_id = RequestId::new(80);
+    let cancel_request_id = RequestId::new(81);
+    let dispatch_barrier =
+        ConcurrentDispatchTestBarrier::install(search_request_id, cancel_request_id)
+            .expect("test dispatch barrier installs");
     let server_pipe = pipe.clone();
     let server_stop = stop.clone();
     let limits = ConcurrentServerLimits::new(3, 1).expect("nonzero limits are valid");
@@ -237,7 +242,7 @@ fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity(
     let mut search_client = connect_raw_client(&pipe);
     write_raw_request(
         &mut search_client,
-        RequestId::new(80),
+        search_request_id,
         IpcRequest::Search(SearchRequest {
             query: "main".to_owned(),
             page: PageSpec {
@@ -247,34 +252,38 @@ fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity(
             cancellation_id: Some("concurrent-cancel-1".to_owned()),
         }),
     );
-    // This raw search does not wait for a reply. The cancel connection below
-    // cannot open until the acceptor has admitted this worker and created the
-    // next pipe instance, so both requests contend while the partial frame
-    // still occupies the first worker slot.
 
-    let cancel_pipe = pipe.clone();
-    let cancelled = std::thread::spawn(move || {
-        NamedPipeTransport::send_request(
-            &cancel_pipe,
-            ClientIdentity::local_user("S-1-5-21-spoofed"),
-            IpcRequest::Cancel(CancelRequest {
-                cancellation_id: "concurrent-cancel-1".to_owned(),
-            }),
-        )
-        .expect("cancellation request is admitted beside the raw search")
-    })
-    .join()
-    .expect("cancellation thread joins");
-    assert_eq!(cancelled, IpcResponse::Cancelled);
+    assert!(dispatch_barrier.wait_until_search_is_dispatching(std::time::Duration::from_secs(1)));
 
-    let mut search_response_length = [0_u8; 4];
-    search_client
-        .read_exact(&mut search_response_length)
-        .expect("admitted search receives its response after cancellation");
-    assert!(u32::from_le_bytes(search_response_length) > 0);
+    let mut cancel_client = connect_raw_client(&pipe);
+    write_raw_request(
+        &mut cancel_client,
+        cancel_request_id,
+        IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "concurrent-cancel-1".to_owned(),
+        }),
+    );
+    assert!(dispatch_barrier.wait_until_cancel_is_queued(std::time::Duration::from_secs(1)));
+
+    dispatch_barrier.release_search();
+
+    let search_response = read_raw_response(&mut search_client);
+    assert_eq!(search_response.request_id(), search_request_id);
+    assert!(matches!(
+        search_response.payload(),
+        IpcPayload::Response(IpcResponse::Search { .. })
+    ));
+
+    let cancel_response = read_raw_response(&mut cancel_client);
+    assert_eq!(cancel_response.request_id(), cancel_request_id);
+    assert_eq!(
+        cancel_response.payload(),
+        &IpcPayload::Response(IpcResponse::Cancelled)
+    );
 
     drop(slow_client);
     drop(search_client);
+    drop(cancel_client);
     stop.signal();
     assert_eq!(server.join().expect("server thread joins"), 2);
 }
@@ -999,6 +1008,21 @@ fn write_raw_request(client: &mut std::fs::File, request_id: RequestId, request:
     client
         .write_all(&PipeFrame::encode(&envelope.encode()).expect("request frame encodes"))
         .expect("raw request writes");
+}
+
+#[cfg(windows)]
+fn read_raw_response(client: &mut std::fs::File) -> IpcEnvelope {
+    let mut length = [0_u8; 4];
+    client
+        .read_exact(&mut length)
+        .expect("response frame length reads");
+    let payload_length = u32::from_le_bytes(length) as usize;
+    assert!(payload_length <= PipeFrame::MAX_PAYLOAD_BYTES);
+    let mut payload = vec![0_u8; payload_length];
+    client
+        .read_exact(&mut payload)
+        .expect("response frame payload reads");
+    IpcEnvelope::decode(&payload).expect("response envelope decodes")
 }
 
 #[cfg(windows)]

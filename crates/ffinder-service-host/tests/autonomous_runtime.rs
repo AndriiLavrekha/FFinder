@@ -95,6 +95,64 @@ fn run_autonomous_host_once(pipe_name: &str, config_path: &std::path::Path) {
 
 #[cfg(windows)]
 #[test]
+fn concurrent_autonomous_host_joins_after_authorized_shutdown() {
+    let unique = format!(
+        "ffinder-autonomous-concurrent-test-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos()
+    );
+    let pipe = NamedPipeName::new(&unique).expect("pipe name");
+    let config_path = std::env::temp_dir().join(format!("{unique}.ffroots"));
+    let _ = std::fs::remove_file(&config_path);
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        &unique,
+        "--folder-root-config",
+        config_path.to_str().expect("UTF-8 temporary config path"),
+        "--max-active-connections",
+        "1",
+        "--max-queued-requests",
+        "1",
+    ])
+    .expect("service config parses");
+    let owner_sid = current_process_user_sid().expect("current process user SID");
+    let stop = StopSignal::new().expect("stop signal");
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(
+            config,
+            ShutdownPolicy::RequireOwnerSid(owner_sid),
+            &server_stop,
+            AutonomousLimits::for_tests(),
+        )
+        .expect("autonomous host runs")
+    });
+
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Status,
+    )
+    .expect("status response");
+    assert!(matches!(status, IpcResponse::Status(_)));
+
+    let shutdown = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-test"),
+        IpcRequest::Shutdown,
+    )
+    .expect("authorized shutdown response");
+    assert_eq!(shutdown, IpcResponse::ShutdownAccepted);
+    server.join().expect("autonomous host joins after shutdown");
+    let _ = std::fs::remove_file(&config_path);
+}
+
+#[cfg(windows)]
+#[test]
 fn autonomous_host_records_watcher_start_failure_at_the_host_boundary() {
     let unique = format!(
         "ffinder-watcher-start-failure-test-{}-{}",

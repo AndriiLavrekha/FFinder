@@ -24,9 +24,9 @@ use ffinder_daemon::{
 };
 use ffinder_diagnostics::{DiagnosticReason, HealthTimeline, HealthTimelineStore};
 use ffinder_ipc::{
-    ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
-    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError, ServiceCore,
-    ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
+    ClientIdentity, ConcurrentServerLimits, FolderRootWatchEventKind, IpcError, IpcRequest,
+    IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError,
+    ServiceCore, ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
 };
 
 pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
@@ -34,11 +34,48 @@ pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
 const HEALTH_TIMELINE_FILE_NAME: &str = "health-timeline.ffdiag";
 
+/// Limits governing bounded concurrent named-pipe serving by the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServiceHostLimits {
+    concurrent_server: ConcurrentServerLimits,
+}
+
+impl ServiceHostLimits {
+    #[must_use]
+    pub const fn new(concurrent_server: ConcurrentServerLimits) -> Self {
+        Self { concurrent_server }
+    }
+
+    /// Production bounds match the transport's finite default values.
+    #[must_use]
+    pub fn production() -> Self {
+        Self::new(ConcurrentServerLimits::default())
+    }
+
+    /// Small bounded values suitable for host integration tests.
+    #[must_use]
+    pub const fn for_tests() -> Self {
+        Self::new(ConcurrentServerLimits::for_tests())
+    }
+
+    #[must_use]
+    pub const fn concurrent_server(&self) -> ConcurrentServerLimits {
+        self.concurrent_server
+    }
+}
+
+impl Default for ServiceHostLimits {
+    fn default() -> Self {
+        Self::production()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceHostConfig {
     pipe_name: String,
     folder_root_config_path: PathBuf,
     request_limit: Option<usize>,
+    limits: ServiceHostLimits,
     windows_service: bool,
 }
 
@@ -53,6 +90,11 @@ impl ServiceHostConfig {
         let mut pipe_name = DEFAULT_PIPE_NAME.to_owned();
         let mut folder_root_config_path = default_folder_root_config_path();
         let mut request_limit = None;
+        let production_limits = ServiceHostLimits::production();
+        let mut max_active_connections = production_limits
+            .concurrent_server()
+            .max_active_connections();
+        let mut max_queued_requests = production_limits.concurrent_server().max_queued_requests();
         let mut windows_service = false;
 
         while let Some(arg) = args.next() {
@@ -71,6 +113,20 @@ impl ServiceHostConfig {
                         os_string_to_string(take_required_value(&mut args, "--request-limit")?)?;
                     request_limit = Some(parse_request_limit(&raw_limit)?);
                 }
+                "--max-active-connections" => {
+                    let raw_limit = os_string_to_string(take_required_value(
+                        &mut args,
+                        "--max-active-connections",
+                    )?)?;
+                    max_active_connections = parse_max_active_connections(&raw_limit)?;
+                }
+                "--max-queued-requests" => {
+                    let raw_limit = os_string_to_string(take_required_value(
+                        &mut args,
+                        "--max-queued-requests",
+                    )?)?;
+                    max_queued_requests = parse_max_queued_requests(&raw_limit)?;
+                }
                 "--windows-service" => {
                     windows_service = true;
                 }
@@ -79,10 +135,14 @@ impl ServiceHostConfig {
         }
 
         validate_pipe_name(&pipe_name)?;
+        let concurrent_server =
+            ConcurrentServerLimits::new(max_active_connections, max_queued_requests)
+                .expect("positive host configuration limits are valid");
         Ok(Self {
             pipe_name,
             folder_root_config_path,
             request_limit,
+            limits: ServiceHostLimits::new(concurrent_server),
             windows_service,
         })
     }
@@ -103,6 +163,11 @@ impl ServiceHostConfig {
     }
 
     #[must_use]
+    pub const fn limits(&self) -> ServiceHostLimits {
+        self.limits
+    }
+
+    #[must_use]
     pub const fn windows_service(&self) -> bool {
         self.windows_service
     }
@@ -115,6 +180,8 @@ pub enum ServiceHostConfigError {
     InvalidUtf8Argument,
     InvalidPipeName(String),
     InvalidRequestLimit(String),
+    InvalidMaxActiveConnections(String),
+    InvalidMaxQueuedRequests(String),
 }
 
 impl fmt::Display for ServiceHostConfigError {
@@ -133,6 +200,18 @@ impl fmt::Display for ServiceHostConfigError {
                 write!(
                     formatter,
                     "invalid request limit {limit}; expected a positive integer"
+                )
+            }
+            Self::InvalidMaxActiveConnections(limit) => {
+                write!(
+                    formatter,
+                    "invalid max active connections {limit}; expected a positive integer"
+                )
+            }
+            Self::InvalidMaxQueuedRequests(limit) => {
+                write!(
+                    formatter,
+                    "invalid max queued requests {limit}; expected a positive integer"
                 )
             }
         }
@@ -1076,8 +1155,13 @@ pub fn run_service_host_until_shutdown(
     )
     .map_err(ServiceHostError::ServiceCore)?;
     service.set_shutdown_policy(policy);
-    let requests_served = NamedPipeDevServer::serve_until_stopped(&pipe_name, &service, stop)
-        .map_err(ServiceHostError::Transport)?;
+    let requests_served = NamedPipeDevServer::serve_until_stopped_concurrent(
+        &pipe_name,
+        &service,
+        stop,
+        config.limits().concurrent_server(),
+    )
+    .map_err(ServiceHostError::Transport)?;
 
     Ok(ServiceHostReport {
         requests_served,
@@ -1271,10 +1355,11 @@ pub fn run_service_host_autonomous(
         tick_index = tick_index.wrapping_add(1);
     };
 
-    let serving_result = NamedPipeDevServer::serve_until_stopped_with_tick(
+    let serving_result = NamedPipeDevServer::serve_until_stopped_concurrent_with_tick(
         &pipe_name,
         &service,
         stop,
+        config.limits().concurrent_server(),
         limits.tick_interval(),
         &mut tick,
     );
@@ -1629,6 +1714,27 @@ fn parse_request_limit(value: &str) -> Result<usize, ServiceHostConfigError> {
         return Err(ServiceHostConfigError::InvalidRequestLimit(
             value.to_owned(),
         ));
+    }
+    Ok(limit)
+}
+
+fn parse_max_active_connections(value: &str) -> Result<usize, ServiceHostConfigError> {
+    parse_positive_limit(value, ServiceHostConfigError::InvalidMaxActiveConnections)
+}
+
+fn parse_max_queued_requests(value: &str) -> Result<usize, ServiceHostConfigError> {
+    parse_positive_limit(value, ServiceHostConfigError::InvalidMaxQueuedRequests)
+}
+
+fn parse_positive_limit(
+    value: &str,
+    invalid: fn(String) -> ServiceHostConfigError,
+) -> Result<usize, ServiceHostConfigError> {
+    let limit = value
+        .parse::<usize>()
+        .map_err(|_| invalid(value.to_owned()))?;
+    if limit == 0 {
+        return Err(invalid(value.to_owned()));
     }
     Ok(limit)
 }

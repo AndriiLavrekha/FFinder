@@ -2719,6 +2719,7 @@ fn exit_code_for_ipc_error(code: IpcErrorCode) -> i32 {
         IpcErrorCode::PermissionDenied => EXIT_PERMISSION_DENIED,
         IpcErrorCode::SearchCancelled | IpcErrorCode::CancellationNotFound => EXIT_CANCELLED,
         IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => EXIT_USAGE,
+        IpcErrorCode::Overloaded => EXIT_SERVICE_UNAVAILABLE,
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => EXIT_INTERNAL_ERROR,
     }
 }
@@ -2735,6 +2736,7 @@ fn ipc_error_text(code: IpcErrorCode) -> &'static str {
         IpcErrorCode::PermissionDenied => "permission_denied",
         IpcErrorCode::AlreadyExists => "already_exists",
         IpcErrorCode::NotFound => "not_found",
+        IpcErrorCode::Overloaded => "service_unavailable",
     }
 }
 

@@ -568,6 +568,9 @@ impl FFinderGuiState {
                 if code == IpcErrorCode::PermissionDenied {
                     self.status = None;
                     self.record_permission_denied();
+                } else if code == IpcErrorCode::Overloaded {
+                    self.status = None;
+                    self.record_connection_failure();
                 }
             }
             Ok(_) => {
@@ -1430,6 +1433,7 @@ fn service_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiServi
     match code {
         IpcErrorCode::UnsupportedVersion => GuiServiceIssue::UnsupportedVersion { message },
         IpcErrorCode::PermissionDenied => GuiServiceIssue::PermissionDenied { message },
+        IpcErrorCode::Overloaded => GuiServiceIssue::ServiceUnavailable { message },
         _ => GuiServiceIssue::UnexpectedResponse { message },
     }
 }
@@ -1514,6 +1518,7 @@ fn search_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiSearch
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => {
             GuiSearchIssue::Transport { message }
         }
+        IpcErrorCode::Overloaded => GuiSearchIssue::ServiceUnavailable { message },
         IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => {
             GuiSearchIssue::UnexpectedResponse { message }
         }

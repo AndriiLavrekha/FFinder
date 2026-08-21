@@ -1069,6 +1069,43 @@ fn invalid_query_maps_to_stable_exit_code_and_json_error() {
 }
 
 #[test]
+fn overloaded_maps_to_service_unavailable_without_retrying() {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::Overloaded,
+            message: "service is temporarily at capacity".to_owned(),
+        }),
+    ]);
+
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "main", "--output", "json"],
+        unused_scan,
+        &mut client,
+    );
+
+    assert_eq!(outcome.exit_code, EXIT_SERVICE_UNAVAILABLE);
+    assert_eq!(
+        outcome.stderr,
+        "{\"status\":\"error\",\"code\":\"service_unavailable\",\"message\":\"service is temporarily at capacity\"}\n"
+    );
+    assert_eq!(
+        client.requests,
+        vec![
+            negotiate_request(),
+            IpcRequest::Search(SearchRequest {
+                query: "main".to_owned(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 50,
+                },
+                cancellation_id: None,
+            }),
+        ]
+    );
+}
+
+#[test]
 fn rebuild_requires_force_before_contacting_service() {
     let mut client = FakeClient::default();
 

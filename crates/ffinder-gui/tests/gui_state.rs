@@ -649,6 +649,49 @@ fn invalid_query_and_permission_denied_are_mapped_for_display() {
 }
 
 #[test]
+fn overload_uses_disconnected_service_and_search_presentation() {
+    let mut state = FFinderGuiState::new();
+    let mut status_client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::Overloaded,
+            message: "service is temporarily at capacity".to_owned(),
+        }),
+    ]);
+
+    state.refresh_status(&mut status_client);
+
+    assert_eq!(
+        state.connection_state(),
+        ffinder_gui::ConnectionState::Disconnected
+    );
+    assert_eq!(
+        state.service_issue(),
+        Some(&GuiServiceIssue::ServiceUnavailable {
+            message: "service is temporarily at capacity".to_owned(),
+        })
+    );
+    assert!(!state.actions_enabled());
+
+    let mut search_client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Error {
+            code: IpcErrorCode::Overloaded,
+            message: "service is temporarily at capacity".to_owned(),
+        }),
+    ]);
+    state.set_search_text("main");
+    state.run_search(&mut search_client);
+
+    assert_eq!(
+        state.search_issue(),
+        Some(&GuiSearchIssue::ServiceUnavailable {
+            message: "service is temporarily at capacity".to_owned(),
+        })
+    );
+}
+
+#[test]
 fn cancelling_active_search_sends_cancel_request_and_updates_state() {
     let mut client = FakeGuiClient::new(vec![Ok(IpcResponse::Cancelled)]);
     let mut state = FFinderGuiState::new();

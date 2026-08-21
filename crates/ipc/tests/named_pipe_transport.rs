@@ -169,6 +169,182 @@ fn concurrent_server_overloads_second_client_while_first_client_has_partial_fram
 
 #[cfg(windows)]
 #[test]
+fn concurrent_server_recovers_after_partial_and_oversized_clients() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(41));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    let mut slow_client = connect_raw_client(&pipe);
+    slow_client
+        .write_all(&[4, 0])
+        .expect("partial length prefix writes");
+    let overloaded = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    )
+    .expect("partial-frame contention receives a response");
+    assert_eq!(overloaded.error_code(), Some(IpcErrorCode::Overloaded));
+
+    drop(slow_client);
+    let oversized_length = ((PipeFrame::MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes();
+    write_raw_frame(&pipe, &oversized_length);
+
+    let response = status_after_worker_release(&pipe);
+    assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(41));
+
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_cancels_search_while_a_slow_client_holds_capacity() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(42));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    let mut slow_client = connect_raw_client(&pipe);
+    slow_client
+        .write_all(&[4, 0])
+        .expect("partial length prefix writes");
+    let search = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Search(SearchRequest {
+            query: "main".to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: Some("concurrent-cancel-1".to_owned()),
+        }),
+    )
+    .expect("search request is served beside the slow client");
+    assert!(matches!(search, IpcResponse::Search { .. }));
+
+    let cancelled = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "concurrent-cancel-1".to_owned(),
+        }),
+    )
+    .expect("cancellation request is served beside the slow client");
+    assert_eq!(cancelled, IpcResponse::Cancelled);
+
+    drop(slow_client);
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_denies_shutdown_without_stopping_other_clients() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(43));
+    service.set_shutdown_policy(ShutdownPolicy::Deny);
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    let mut slow_client = connect_raw_client(&pipe);
+    slow_client
+        .write_all(&[4, 0])
+        .expect("partial length prefix writes");
+    let denied = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Shutdown,
+    )
+    .expect("unauthorized shutdown receives a response");
+    assert_eq!(denied.error_code(), Some(IpcErrorCode::PermissionDenied));
+
+    drop(slow_client);
+    let response = status_after_worker_release(&pipe);
+    assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(43));
+
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_completes_authorized_shutdown_with_a_racing_connection() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(44));
+    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
+        ffinder_ipc::current_process_user_sid().expect("current user SID resolves"),
+    ));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    let racing_client = connect_raw_client(&pipe);
+    let shutdown_pipe = pipe.clone();
+    let shutdown = std::thread::spawn(move || {
+        NamedPipeTransport::send_request(
+            &shutdown_pipe,
+            ClientIdentity::local_user("S-1-5-21-spoofed"),
+            IpcRequest::Shutdown,
+        )
+        .expect("authorized shutdown receives a response")
+    });
+
+    assert_eq!(
+        shutdown.join().expect("shutdown thread joins"),
+        IpcResponse::ShutdownAccepted
+    );
+    drop(racing_client);
+    assert_eq!(server.join().expect("server thread joins"), 1);
+}
+
+#[cfg(windows)]
+#[test]
 fn concurrent_server_serves_two_status_clients_while_a_partial_client_holds_one_slot() {
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(32));
@@ -819,6 +995,23 @@ fn connect_raw_client_path(path: &str) -> std::io::Result<std::fs::File> {
         }
     }
     Err(last_error.expect("client attempts produce an I/O error"))
+}
+
+#[cfg(windows)]
+fn status_after_worker_release(pipe: &NamedPipeName) -> IpcResponse {
+    for _ in 0..100 {
+        let response = NamedPipeTransport::send_request(
+            pipe,
+            ClientIdentity::local_user("S-1-5-21-spoofed"),
+            IpcRequest::Status,
+        )
+        .expect("status request receives a framed response");
+        if response.error_code() != Some(IpcErrorCode::Overloaded) {
+            return response;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("worker capacity was not released after the malformed client closed");
 }
 
 #[cfg(windows)]

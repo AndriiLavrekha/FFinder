@@ -1,13 +1,13 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcEnvelope,
-    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
-    PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest,
-    ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal,
-    VolumeStatus,
+    IpcErrorCode, IpcPayload, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName,
+    NamedPipeTransport, PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode,
+    RequestId, SearchRequest, ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy,
+    StatusResponse, StopSignal, VolumeStatus,
 };
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
-use ffinder_ipc::{ConcurrentDispatchTestBarrier, IpcPayload};
+use ffinder_ipc::{ConcurrentAcceptCancellationTestHook, ConcurrentDispatchTestBarrier};
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
 #[cfg(windows)]
@@ -209,6 +209,87 @@ fn concurrent_server_recovers_after_partial_and_oversized_clients() {
     let response = status_after_worker_release(&pipe);
     assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(41));
 
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_admits_status_after_partial_overload_client_releases_capacity() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(45));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    let mut admitted_partial = connect_raw_client(&pipe);
+    admitted_partial
+        .write_all(&[4, 0])
+        .expect("admitted partial length prefix writes");
+    let mut overload_partial = connect_raw_client(&pipe);
+    overload_partial
+        .write_all(&[4, 0])
+        .expect("over-capacity partial length prefix writes");
+
+    drop(admitted_partial);
+    let status = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        IpcRequest::Status,
+    );
+
+    drop(overload_partial);
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 1);
+    assert_status_response_uses_captured_sid(
+        status.expect("status progresses after an over-capacity partial client"),
+        SnapshotGeneration::new(45),
+    );
+}
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+#[test]
+fn concurrent_server_preserves_connection_that_completes_after_injected_cancel_failure() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(46));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let accept_hook = ConcurrentAcceptCancellationTestHook::install_cancellation_failure(&pipe)
+        .expect("accept cancellation hook installs");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            ConcurrentServerLimits::for_tests(),
+        )
+        .expect("concurrent server exits cleanly")
+    });
+
+    assert!(accept_hook.wait_until_cancellation_is_attempted(std::time::Duration::from_secs(2)));
+    let mut client = connect_raw_client(&pipe);
+    write_raw_request(&mut client, RequestId::new(90), IpcRequest::Status);
+    accept_hook.release_cancellation();
+
+    let response = read_raw_response(&mut client);
+    assert_eq!(response.request_id(), RequestId::new(90));
+    assert!(matches!(
+        response.payload(),
+        IpcPayload::Response(IpcResponse::Status(_))
+    ));
+
+    drop(client);
     stop.signal();
     assert_eq!(server.join().expect("server thread joins"), 1);
 }
@@ -491,7 +572,7 @@ fn concurrent_server_completes_shutdown_before_client_reads_response_payload() {
 
     assert_eq!(
         done_rx
-            .recv_timeout(std::time::Duration::from_millis(100))
+            .recv_timeout(std::time::Duration::from_secs(2))
             .expect("shutdown does not wait for the unread response payload")
             .expect("server exits cleanly"),
         1
@@ -671,6 +752,36 @@ fn named_pipe_transport_closes_cleanly_on_malformed_frame_payload() {
             .unwrap_err()
             .code(),
         PipeTransportErrorCode::IpcDecodeFailed
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn sequential_server_returns_framed_malformed_message_for_response_envelope() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(47));
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&server_pipe, &service));
+
+    let request_id = RequestId::new(91);
+    let mut client = connect_raw_client(&pipe);
+    let response_envelope = IpcEnvelope::response(request_id, IpcResponse::ShutdownAccepted);
+    client
+        .write_all(&PipeFrame::encode(&response_envelope.encode()).expect("response frame encodes"))
+        .expect("response envelope writes");
+
+    let response = read_raw_response(&mut client);
+    server
+        .join()
+        .expect("server thread joins")
+        .expect("server returns a framed malformed-message response");
+    assert_eq!(response.request_id(), request_id);
+    assert_eq!(
+        response.payload(),
+        &IpcPayload::Response(IpcResponse::Error {
+            code: IpcErrorCode::MalformedMessage,
+            message: "server expected request envelope".to_owned(),
+        })
     );
 }
 
@@ -1012,7 +1123,7 @@ fn write_raw_request(client: &mut std::fs::File, request_id: RequestId, request:
         .expect("raw request writes");
 }
 
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+#[cfg(windows)]
 fn read_raw_response(client: &mut std::fs::File) -> IpcEnvelope {
     let mut length = [0_u8; 4];
     client

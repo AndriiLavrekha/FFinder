@@ -2628,6 +2628,17 @@ pub struct ConcurrentDispatchTestBarrier {
     release_search: SyncSender<()>,
 }
 
+/// Test-only coordination for the timed accept/cancellation boundary. It
+/// deliberately makes cancellation unavailable after the accept timeout, so a
+/// test can complete that real pending connection before the operation is
+/// drained.
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+#[doc(hidden)]
+pub struct ConcurrentAcceptCancellationTestHook {
+    cancellation_attempted: Receiver<()>,
+    release_cancellation: SyncSender<()>,
+}
+
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
 struct ConcurrentDispatchTestBarrierState {
     search_request_id: RequestId,
@@ -2638,8 +2649,20 @@ struct ConcurrentDispatchTestBarrierState {
 }
 
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
+struct ConcurrentAcceptCancellationTestHookState {
+    pipe_name: String,
+    cancellation_attempted: SyncSender<()>,
+    release_cancellation: Mutex<Receiver<()>>,
+}
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 static CONCURRENT_DISPATCH_TEST_BARRIER: OnceLock<
     Mutex<Option<Arc<ConcurrentDispatchTestBarrierState>>>,
+> = OnceLock::new();
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+static CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK: OnceLock<
+    Mutex<Option<Arc<ConcurrentAcceptCancellationTestHookState>>>,
 > = OnceLock::new();
 
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
@@ -2691,6 +2714,42 @@ impl ConcurrentDispatchTestBarrier {
 }
 
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
+impl ConcurrentAcceptCancellationTestHook {
+    /// Installs a one-shot cancellation-failure injection for a timed accept.
+    pub fn install_cancellation_failure(pipe_name: &NamedPipeName) -> Result<Self, &'static str> {
+        let slot = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK.get_or_init(|| Mutex::new(None));
+        let mut slot = slot
+            .lock()
+            .map_err(|_| "accept cancellation test hook mutex poisoned")?;
+        if slot.is_some() {
+            return Err("an accept cancellation test hook is already installed");
+        }
+
+        let (cancellation_attempted_tx, cancellation_attempted) = mpsc::sync_channel(1);
+        let (release_cancellation, release_cancellation_rx) = mpsc::sync_channel(1);
+        *slot = Some(Arc::new(ConcurrentAcceptCancellationTestHookState {
+            pipe_name: pipe_name.as_str().to_owned(),
+            cancellation_attempted: cancellation_attempted_tx,
+            release_cancellation: Mutex::new(release_cancellation_rx),
+        }));
+
+        Ok(Self {
+            cancellation_attempted,
+            release_cancellation,
+        })
+    }
+
+    #[must_use]
+    pub fn wait_until_cancellation_is_attempted(&self, timeout: Duration) -> bool {
+        self.cancellation_attempted.recv_timeout(timeout).is_ok()
+    }
+
+    pub fn release_cancellation(&self) {
+        let _ = self.release_cancellation.send(());
+    }
+}
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 impl Drop for ConcurrentDispatchTestBarrier {
     fn drop(&mut self) {
         let _ = self.release_search.try_send(());
@@ -2703,10 +2762,49 @@ impl Drop for ConcurrentDispatchTestBarrier {
 }
 
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
+impl Drop for ConcurrentAcceptCancellationTestHook {
+    fn drop(&mut self) {
+        let _ = self.release_cancellation.try_send(());
+        if let Some(slot) = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK.get()
+            && let Ok(mut slot) = slot.lock()
+        {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 fn concurrent_dispatch_test_barrier() -> Option<Arc<ConcurrentDispatchTestBarrierState>> {
     CONCURRENT_DISPATCH_TEST_BARRIER
         .get()
         .and_then(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
+}
+
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+fn inject_accept_cancellation_failure(pipe_name: &NamedPipeName) -> bool {
+    let Some(hook) = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK
+        .get()
+        .and_then(|slot| {
+            slot.lock().ok().and_then(|mut slot| {
+                if slot
+                    .as_ref()
+                    .is_some_and(|hook| hook.pipe_name == pipe_name.as_str())
+                {
+                    slot.take()
+                } else {
+                    None
+                }
+            })
+        })
+    else {
+        return false;
+    };
+
+    let _ = hook.cancellation_attempted.send(());
+    if let Ok(release_cancellation) = hook.release_cancellation.lock() {
+        let _ = release_cancellation.recv();
+    }
+    true
 }
 
 #[cfg(all(windows, feature = "test-dispatch-barrier"))]
@@ -2867,6 +2965,19 @@ struct DispatchItem {
 #[cfg(windows)]
 struct WorkerCompletion {
     id: usize,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum ConcurrentWorkerKind {
+    Admitted,
+    Overload,
+}
+
+#[cfg(windows)]
+struct ConcurrentWorker {
+    kind: ConcurrentWorkerKind,
+    handle: JoinHandle<()>,
 }
 
 /// Maximum time an accepted shutdown waits for a client to consume its framed
@@ -3046,9 +3157,15 @@ struct DecodedConnectedRequest {
 }
 
 #[cfg(windows)]
+enum DecodedConnectedEnvelope {
+    Request(DecodedConnectedRequest),
+    Response(RequestId),
+}
+
+#[cfg(windows)]
 fn decode_connected_request(
     pipe: &PipeHandle,
-) -> Result<DecodedConnectedRequest, PipeTransportError> {
+) -> Result<DecodedConnectedEnvelope, PipeTransportError> {
     let request_bytes = pipe.read_frame()?;
     let client = pipe.capture_client_identity()?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
@@ -3058,17 +3175,14 @@ fn decode_connected_request(
         )
     })?;
     let IpcPayload::Request(request) = envelope.payload() else {
-        return Err(PipeTransportError::new(
-            PipeTransportErrorCode::IpcDecodeFailed,
-            "server expected request envelope",
-        ));
+        return Ok(DecodedConnectedEnvelope::Response(envelope.request_id()));
     };
-    Ok(DecodedConnectedRequest {
+    Ok(DecodedConnectedEnvelope::Request(DecodedConnectedRequest {
         request_id: envelope.request_id(),
         client_sid: client.sid,
         client_is_admin: client.is_admin,
         request: request.clone(),
-    })
+    }))
 }
 
 #[cfg(windows)]
@@ -3091,13 +3205,24 @@ fn serve_connected_request(
     pipe: &PipeHandle,
     service: &ServiceCore,
 ) -> Result<(), PipeTransportError> {
-    let request = decode_connected_request(pipe)?;
-    let response = service.handle_request_for_client(
-        &request.client_sid,
-        request.client_is_admin,
-        request.request,
-    );
-    write_connected_response(pipe, request.request_id, response)
+    match decode_connected_request(pipe)? {
+        DecodedConnectedEnvelope::Request(request) => {
+            let response = service.handle_request_for_client(
+                &request.client_sid,
+                request.client_is_admin,
+                request.request,
+            );
+            write_connected_response(pipe, request.request_id, response)
+        }
+        DecodedConnectedEnvelope::Response(request_id) => write_connected_response(
+            pipe,
+            request_id,
+            IpcResponse::Error {
+                code: IpcErrorCode::MalformedMessage,
+                message: "server expected request envelope".to_owned(),
+            },
+        ),
+    }
 }
 
 /// Serve loop with an interruptible accept.
@@ -3361,13 +3486,24 @@ fn serve_concurrent_acceptor(
     limits: ConcurrentServerLimits,
     dispatch: SyncSender<DispatchItem>,
 ) -> Result<(), PipeTransportError> {
-    let (completion_tx, completion_rx) = mpsc::sync_channel(limits.max_active_connections());
-    let mut workers = BTreeMap::<usize, JoinHandle<()>>::new();
+    let max_overload_connections = limits.max_active_connections();
+    let (completion_tx, completion_rx) = mpsc::sync_channel(
+        limits
+            .max_active_connections()
+            .saturating_add(max_overload_connections),
+    );
+    let mut workers = BTreeMap::<usize, ConcurrentWorker>::new();
     let mut active_connections = 0_usize;
+    let mut overload_connections = 0_usize;
     let mut next_worker_id = 0_usize;
 
     while !stop.is_signaled() {
-        reap_completed_workers(&completion_rx, &mut workers, &mut active_connections);
+        reap_completed_workers(
+            &completion_rx,
+            &mut workers,
+            &mut active_connections,
+            &mut overload_connections,
+        );
         let pipe = match accept_connected_concurrent_pipe(pipe_name, stop)? {
             ConcurrentAccept::Connected(pipe) => pipe,
             ConcurrentAccept::Stopped => break,
@@ -3378,34 +3514,57 @@ fn serve_concurrent_acceptor(
         // A client can connect between the top-of-loop reaper and this
         // completed accept. Reap again before deciding admission so a worker
         // that completed during that window releases its slot promptly.
-        reap_completed_workers(&completion_rx, &mut workers, &mut active_connections);
+        reap_completed_workers(
+            &completion_rx,
+            &mut workers,
+            &mut active_connections,
+            &mut overload_connections,
+        );
 
-        if active_connections >= limits.max_active_connections() {
-            // Capacity is an application-level bound. Decode only enough to
-            // return the request-correlated overload envelope; malformed and
-            // truncated input remains an isolated connection failure.
-            let _ = serve_overloaded_connected_request(&pipe);
+        let kind = if active_connections < limits.max_active_connections() {
+            active_connections += 1;
+            ConcurrentWorkerKind::Admitted
+        } else if overload_connections < max_overload_connections {
+            // A full service-worker pool still needs a framed overload for a
+            // decodable request, but decoding cannot run in this acceptor or
+            // a partial frame could block every future connection. This
+            // separately tracked, stop-aware lane remains finite.
+            overload_connections += 1;
+            ConcurrentWorkerKind::Overload
+        } else {
+            // Every bounded overload decoder is occupied by slow input. Close
+            // before decode so no decoded request is dropped, while keeping
+            // the acceptor available for later admitted work.
             continue;
-        }
+        };
 
         let worker_id = next_worker_id;
         next_worker_id = next_worker_id.wrapping_add(1);
-        active_connections += 1;
         let worker_dispatch = dispatch.clone();
         let worker_completion = completion_tx.clone();
         workers.insert(
             worker_id,
-            thread::spawn(move || {
-                let _ = serve_concurrent_connected_request(pipe, worker_dispatch);
-                let _ = worker_completion.send(WorkerCompletion { id: worker_id });
-            }),
+            ConcurrentWorker {
+                kind,
+                handle: thread::spawn(move || {
+                    match kind {
+                        ConcurrentWorkerKind::Admitted => {
+                            let _ = serve_concurrent_connected_request(pipe, worker_dispatch);
+                        }
+                        ConcurrentWorkerKind::Overload => {
+                            let _ = serve_overloaded_connected_request(&pipe);
+                        }
+                    }
+                    let _ = worker_completion.send(WorkerCompletion { id: worker_id });
+                }),
+            },
         );
     }
 
     stop.signal();
     drop(completion_tx);
     for (_, worker) in std::mem::take(&mut workers) {
-        let _ = worker.join();
+        let _ = worker.handle.join();
     }
     Ok(())
 }
@@ -3413,13 +3572,21 @@ fn serve_concurrent_acceptor(
 #[cfg(windows)]
 fn reap_completed_workers(
     completion_rx: &Receiver<WorkerCompletion>,
-    workers: &mut BTreeMap<usize, JoinHandle<()>>,
+    workers: &mut BTreeMap<usize, ConcurrentWorker>,
     active_connections: &mut usize,
+    overload_connections: &mut usize,
 ) {
     while let Ok(completion) = completion_rx.try_recv() {
         if let Some(worker) = workers.remove(&completion.id) {
-            let _ = worker.join();
-            *active_connections = active_connections.saturating_sub(1);
+            let _ = worker.handle.join();
+            match worker.kind {
+                ConcurrentWorkerKind::Admitted => {
+                    *active_connections = active_connections.saturating_sub(1);
+                }
+                ConcurrentWorkerKind::Overload => {
+                    *overload_connections = overload_connections.saturating_sub(1);
+                }
+            }
         }
     }
 }
@@ -3429,7 +3596,12 @@ fn serve_concurrent_connected_request(
     pipe: PipeHandle,
     dispatch: SyncSender<DispatchItem>,
 ) -> Result<(), PipeTransportError> {
-    let request = decode_connected_request(&pipe)?;
+    let DecodedConnectedEnvelope::Request(request) = decode_connected_request(&pipe)? else {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            "server expected request envelope",
+        ));
+    };
     let request_id = request.request_id;
     let (reply, reply_rx) = mpsc::sync_channel(1);
     let (delivered, delivered_rx) = mpsc::sync_channel(1);
@@ -3470,7 +3642,12 @@ fn serve_concurrent_connected_request(
 
 #[cfg(windows)]
 fn serve_overloaded_connected_request(pipe: &PipeHandle) -> Result<(), PipeTransportError> {
-    let request = decode_connected_request(pipe)?;
+    let DecodedConnectedEnvelope::Request(request) = decode_connected_request(pipe)? else {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            "server expected request envelope",
+        ));
+    };
     write_concurrent_response(pipe, request.request_id, overloaded_response())
 }
 
@@ -3538,16 +3715,22 @@ fn accept_connected_concurrent_pipe(
         let handles = [stop.raw_handle(), connect_event.raw];
         let wait = unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, 50) };
         if wait == pipe_sys::WAIT_OBJECT_0 {
-            cancel_pending_overlapped(&pipe, &mut overlapped);
+            let _ = cancel_pending_overlapped(&pipe, &mut overlapped);
             return Ok(ConcurrentAccept::Stopped);
         }
         if wait == pipe_sys::WAIT_TIMEOUT {
-            cancel_pending_overlapped(&pipe, &mut overlapped);
+            #[cfg(all(windows, feature = "test-dispatch-barrier"))]
+            let cancellation_failed = inject_accept_cancellation_failure(pipe_name);
+            #[cfg(not(all(windows, feature = "test-dispatch-barrier")))]
+            let cancellation_failed = false;
+            if drain_pending_overlapped(&pipe, &mut overlapped, !cancellation_failed) {
+                return Ok(ConcurrentAccept::Connected(pipe));
+            }
             return Ok(ConcurrentAccept::TimedOut);
         }
         if wait != pipe_sys::WAIT_OBJECT_0 + 1 {
             let error = unsafe { pipe_sys::GetLastError() };
-            cancel_pending_overlapped(&pipe, &mut overlapped);
+            let _ = cancel_pending_overlapped(&pipe, &mut overlapped);
             return Err(PipeTransportError {
                 code: PipeTransportErrorCode::Win32,
                 message: "WaitForMultipleObjects".to_owned(),
@@ -3573,40 +3756,40 @@ fn accept_connected_concurrent_pipe(
 /// Cancels an in-flight overlapped operation on `pipe` and drains its
 /// completion so the kernel releases the caller's OVERLAPPED structure.
 ///
-/// If `CancelIo` itself fails the completion wait is bounded rather than
-/// infinite, so a failed cancellation cannot hang the stopping thread.
+/// Cancellation is best effort, but completion is mandatory before this
+/// function returns: the kernel may still reference `overlapped` and its
+/// event even when `CancelIo` races a successful connection or fails.
 #[cfg(windows)]
-fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) {
-    const CANCEL_DRAIN_TIMEOUT_MS: u32 = 5000;
+fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) -> bool {
+    drain_pending_overlapped(pipe, overlapped, true)
+}
+
+/// Drives a pending operation to completion after optionally requesting
+/// cancellation. `request_cancellation` is false only for the scoped
+/// feature-gated regression hook that simulates a failed `CancelIo`.
+#[cfg(windows)]
+fn drain_pending_overlapped(
+    pipe: &PipeHandle,
+    overlapped: &mut pipe_sys::Overlapped,
+    request_cancellation: bool,
+) -> bool {
     // SAFETY: `pipe.raw` is a live handle and `overlapped` is the structure
-    // passed to the pending operation. After a successful CancelIo,
-    // GetOverlappedResult with bWait = TRUE blocks until the cancelled
-    // operation completes (typically ERROR_OPERATION_ABORTED, ignored). If
-    // CancelIo fails, wait on the operation's event with a finite timeout
-    // and only drain a completion that actually arrived.
+    // passed to the pending operation. GetOverlappedResult with bWait = TRUE
+    // blocks until that operation is no longer pending. A false result still
+    // means cancellation or I/O failure completed; true means I/O succeeded.
     unsafe {
-        let cancelled = pipe_sys::CancelIo(pipe.raw) != 0;
+        let _ = if request_cancellation {
+            pipe_sys::CancelIo(pipe.raw) != 0
+        } else {
+            false
+        };
         let mut transferred = 0_u32;
-        if cancelled {
-            let _ = pipe_sys::GetOverlappedResult(
-                pipe.raw,
-                (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-                &mut transferred,
-                1,
-            );
-        } else if pipe_sys::WaitForSingleObject(overlapped.h_event, CANCEL_DRAIN_TIMEOUT_MS)
-            == pipe_sys::WAIT_OBJECT_0
-        {
-            let _ = pipe_sys::GetOverlappedResult(
-                pipe.raw,
-                (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-                &mut transferred,
-                0,
-            );
-        }
-        // If the bounded wait timed out the operation is still pending; the
-        // caller is about to close the pipe handle, which forces completion
-        // of outstanding I/O on it.
+        pipe_sys::GetOverlappedResult(
+            pipe.raw,
+            (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+            &mut transferred,
+            1,
+        ) != 0
     }
 }
 

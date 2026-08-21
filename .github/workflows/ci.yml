@@ -26,8 +26,14 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Run feature-enabled IPC clippy
+        run: cargo clippy -p ffinder-ipc --all-targets --features test-dispatch-barrier -- -D warnings
+
       - name: Run tests
         run: cargo test --workspace
+
+      - name: Run feature-enabled IPC tests
+        run: cargo test -p ffinder-ipc --features test-dispatch-barrier --test named_pipe_transport
 
       - name: Install WiX (MSI toolchain)
         shell: pwsh

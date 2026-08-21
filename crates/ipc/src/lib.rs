@@ -6,8 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-#[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
@@ -3165,7 +3163,6 @@ fn serve_until_stopped_concurrent_platform(
     // Shutdown is idempotent and wakes both the pending accept and every
     // worker's stop-aware overlapped I/O before joining their owner thread.
     stop.signal();
-    cancel_synchronous_io(&acceptor);
     let accept_result = acceptor.join().map_err(|_| {
         PipeTransportError::new(
             PipeTransportErrorCode::Win32,
@@ -3287,9 +3284,6 @@ fn serve_concurrent_acceptor(
 
     stop.signal();
     drop(completion_tx);
-    for worker in workers.values() {
-        cancel_synchronous_io(worker);
-    }
     for (_, worker) in std::mem::take(&mut workers) {
         let _ = worker.join();
     }
@@ -3331,7 +3325,7 @@ fn serve_concurrent_connected_request(
     match dispatch.try_send(item) {
         Ok(()) => match reply_rx.recv() {
             Ok(response) => {
-                let result = write_connected_response(&pipe, request_id, response);
+                let result = write_concurrent_response(&pipe, request_id, response);
                 let _ = delivered.send(());
                 result
             }
@@ -3341,7 +3335,7 @@ fn serve_concurrent_connected_request(
             )),
         },
         Err(TrySendError::Full(item)) => {
-            write_connected_response(&pipe, item.request_id, overloaded_response())
+            write_concurrent_response(&pipe, item.request_id, overloaded_response())
         }
         Err(TrySendError::Disconnected(_)) => Err(PipeTransportError::new(
             PipeTransportErrorCode::Stopped,
@@ -3353,7 +3347,7 @@ fn serve_concurrent_connected_request(
 #[cfg(windows)]
 fn serve_overloaded_connected_request(pipe: &PipeHandle) -> Result<(), PipeTransportError> {
     let request = decode_connected_request(pipe)?;
-    write_connected_response(pipe, request.request_id, overloaded_response())
+    write_concurrent_response(pipe, request.request_id, overloaded_response())
 }
 
 #[cfg(windows)]
@@ -3365,14 +3359,18 @@ fn overloaded_response() -> IpcResponse {
 }
 
 #[cfg(windows)]
-fn cancel_synchronous_io<T>(thread: &JoinHandle<T>) {
-    // SAFETY: JoinHandle retains ownership of a live Windows thread handle
-    // until it is joined or dropped. CancelSynchronousIo only requests
-    // cancellation of synchronous I/O issued by that thread; failure means it
-    // was not currently blocked in cancellable synchronous I/O.
-    unsafe {
-        let _ = pipe_sys::CancelSynchronousIo(thread.as_raw_handle());
-    }
+fn write_concurrent_response(
+    pipe: &PipeHandle,
+    request_id: RequestId,
+    response: IpcResponse,
+) -> Result<(), PipeTransportError> {
+    // The framed WriteFile path is overlapped and waits on StopSignal, so it is
+    // interruptible. Do not call FlushFileBuffers here: it synchronously waits
+    // for client consumption and has an unavoidable pre-cancellation race.
+    // Returning drops the worker/overload pipe handle, which closes this
+    // one-request connection after the completed framed write without the
+    // DisconnectNamedPipe unread-buffer discard behavior.
+    pipe.write_frame(&IpcEnvelope::response(request_id, response).encode())
 }
 
 #[cfg(windows)]
@@ -4433,7 +4431,6 @@ mod pipe_sys {
             dwMilliseconds: u32,
         ) -> u32;
         pub fn CancelIo(hFile: Handle) -> i32;
-        pub fn CancelSynchronousIo(hThread: Handle) -> i32;
         pub fn GetOverlappedResult(
             hFile: Handle,
             lpOverlapped: *mut c_void,

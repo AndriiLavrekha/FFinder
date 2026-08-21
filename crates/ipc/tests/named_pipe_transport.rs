@@ -250,7 +250,7 @@ fn concurrent_server_stops_when_status_client_leaves_response_payload_unread() {
 
 #[cfg(windows)]
 #[test]
-fn concurrent_server_bounds_shutdown_delivery_when_client_never_reads_response() {
+fn concurrent_server_completes_shutdown_before_client_reads_response_payload() {
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(34));
     service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
@@ -276,8 +276,8 @@ fn concurrent_server_bounds_shutdown_delivery_when_client_never_reads_response()
 
     assert_eq!(
         done_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("shutdown delivery is bounded")
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .expect("shutdown does not wait for the unread response payload")
             .expect("server exits cleanly"),
         1
     );

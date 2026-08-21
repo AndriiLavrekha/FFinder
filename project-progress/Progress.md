@@ -6,8 +6,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
-updated: 2026-08-01
-last_milestone: Task 7 complete - coalesced watcher events with per-root reconcile fallback
+updated: 2026-08-21
+last_milestone: Task 9 complete - bounded concurrent local IPC serving
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Task 9 is complete following its approved bounded-concurrent IPC implementation through `a3a4567` and fresh documentation closeout on 2026-08-21. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. The concurrent response boundary remains successful stop-aware `WriteFile` completion plus handle close, without `FlushFileBuffers` or waiting for an unread client. Fresh `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1` all exited 0 under rustup stable MSVC (`target/stable-msvc`): 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged; the clean-VM portable/MSI smoke remains a release gate.
+Task 9 is complete in `97a4779` following approved bounded-concurrent IPC implementation through `a3a4567` and the no-`FlushFileBuffers` response boundary in `7ed4416`. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. Fresh formatting, whitespace, and rustup stable MSVC verification passed: 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged. Task 10 baseline measurement is next; the clean-VM portable/MSI smoke remains a release gate. A low-priority follow-up remains to add host-level external-stop race coverage if future lifecycle work needs it.
 
 Task 8 is complete following a fresh review and MSVC-pinned full verification on 2026-08-08. Its review fixes make diagnostics-registry I/O best-effort; delay manual portable replacement until the old child exits, then notify only after the replacement spawns and answers a status probe; return a fixed acknowledgement for `PortableChildRestarted`; avoid recording rejected non-forced reconciliation as a failure; and clear a removed root's authoritative reconcile timestamp. The clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
 
@@ -222,7 +222,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 Task 9 is complete. Next implementation item: Task 10 in `docs/superpowers/plans/2026-07-26-next-iteration.md`, which records reproducible named-hardware startup, query-latency, memory, indexing, and reconciliation baselines before defining deterministic quality gates.
 
-Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
+Low-priority follow-up: add host-level external-stop race coverage if a future lifecycle change needs it; it does not block Task 10 or the Task 9 completion record.
 
 Run the user-gated elevated clean-VM smoke on the preserved `FFinder-SCM-Smoke-20260721` VM using the checklist in `docs/24_alpha_release_checklist.md`, now including the MSI steps: interactive install with all boxes ticked (service auto-start, tray at login, PATH, shortcut, launch-on-exit), silent `msiexec /qn` install with property overrides, major-upgrade N→N+1, and uninstall cleanup — plus the existing unified-shell portable package smoke below. Both the `0.5.0-unified` portable ZIP and MSI are in the scratchpad package output. This is now a release gate rather than a merge gate.
 
@@ -480,13 +480,9 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-No Task 8 or Task 9 source-level blocker is open; both tasks are complete. Task 10 baseline evidence is the next implementation work.
-
-Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
+No Task 8 or Task 9 source-level blocker is open; both tasks are complete. Task 10 baseline evidence is the next implementation work. The low-priority host-level external-stop race coverage follow-up remains non-blocking.
 
 The clean-VM portable/MSI smoke is postponed by user direction as of 2026-07-30 and also remains blocked on an elevated guest session. It is a release gate, not a merge or iteration gate. No source-level blocker is open; `main` is green under full `scripts/verify-rust.ps1`.
-
-The live SCM runner has a current implementation blocker: Windows PowerShell `Start-Process -ArgumentList` is not preserving the quoted `sc.exe create` binPath payload (guest reproduction returned exit `1639`), and failure evidence then stalls during `ConvertTo-Json`. The VM is preserved for rerun after an approved fix; its Guest Additions were not ready after the latest reboot, so no additional guest execution is claimed.
 
 The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
 

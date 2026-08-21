@@ -1,9 +1,9 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
-    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
-    PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
-    ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcErrorCode,
+    IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec,
+    PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore,
+    ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
 };
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
@@ -62,6 +62,26 @@ fn default_pipe_security_descriptor_is_explicit_project_owned_sddl() {
     assert!(descriptor.allows_local_system());
     assert!(descriptor.allows_builtin_administrators());
     assert!(descriptor.allows_authenticated_users_read_write());
+}
+
+#[test]
+fn concurrent_server_limits_reject_zero_bounds_and_expose_test_defaults() {
+    assert!(ConcurrentServerLimits::new(0, 1).is_none());
+    assert!(ConcurrentServerLimits::new(1, 0).is_none());
+
+    let limits = ConcurrentServerLimits::for_tests();
+    assert!(limits.max_active_connections() > 0);
+    assert!(limits.max_queued_requests() > 0);
+}
+
+#[test]
+fn concurrent_server_production_limits_are_finite_and_nonzero() {
+    let limits = ConcurrentServerLimits::default();
+
+    assert!(limits.max_active_connections() > 0);
+    assert!(limits.max_queued_requests() > 0);
+    assert!(limits.max_active_connections() < usize::MAX);
+    assert!(limits.max_queued_requests() < usize::MAX);
 }
 
 #[cfg(windows)]

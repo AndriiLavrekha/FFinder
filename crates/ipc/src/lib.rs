@@ -426,6 +426,7 @@ pub enum IpcErrorCode {
     PermissionDenied,
     AlreadyExists,
     NotFound,
+    Overloaded,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2293,6 +2294,7 @@ fn encode_error_code(value: IpcErrorCode) -> u8 {
         IpcErrorCode::PermissionDenied => 8,
         IpcErrorCode::AlreadyExists => 9,
         IpcErrorCode::NotFound => 10,
+        IpcErrorCode::Overloaded => 11,
     }
 }
 
@@ -2308,6 +2310,7 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
         8 => Ok(IpcErrorCode::PermissionDenied),
         9 => Ok(IpcErrorCode::AlreadyExists),
         10 => Ok(IpcErrorCode::NotFound),
+        11 => Ok(IpcErrorCode::Overloaded),
         _ => Err(malformed("unknown IPC error code")),
     }
 }
@@ -2600,6 +2603,56 @@ impl NamedPipeTransport {
         request: IpcRequest,
     ) -> Result<IpcResponse, PipeTransportError> {
         send_request_platform(pipe_name, identity, request)
+    }
+}
+
+/// Bounds for concurrent named-pipe connection workers and queued requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConcurrentServerLimits {
+    max_active_connections: usize,
+    max_queued_requests: usize,
+}
+
+impl ConcurrentServerLimits {
+    /// Creates limits when both bounds are usable nonzero values.
+    #[must_use]
+    pub const fn new(max_active_connections: usize, max_queued_requests: usize) -> Option<Self> {
+        if max_active_connections == 0 || max_queued_requests == 0 {
+            return None;
+        }
+
+        Some(Self {
+            max_active_connections,
+            max_queued_requests,
+        })
+    }
+
+    /// Small bounded values suitable for deterministic transport tests.
+    #[must_use]
+    pub const fn for_tests() -> Self {
+        Self {
+            max_active_connections: 2,
+            max_queued_requests: 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn max_active_connections(&self) -> usize {
+        self.max_active_connections
+    }
+
+    #[must_use]
+    pub const fn max_queued_requests(&self) -> usize {
+        self.max_queued_requests
+    }
+}
+
+impl Default for ConcurrentServerLimits {
+    fn default() -> Self {
+        Self {
+            max_active_connections: 64,
+            max_queued_requests: 128,
+        }
     }
 }
 

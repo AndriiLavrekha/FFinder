@@ -121,6 +121,19 @@ fn response_errors_roundtrip_with_stable_code_and_message() {
 }
 
 #[test]
+fn overload_error_roundtrips_through_the_ipc_codec() {
+    let envelope = IpcEnvelope::response(
+        RequestId::new(41),
+        IpcResponse::Error {
+            code: IpcErrorCode::Overloaded,
+            message: "service is temporarily at capacity".to_owned(),
+        },
+    );
+
+    assert_eq!(IpcEnvelope::decode(&envelope.encode()), Ok(envelope));
+}
+
+#[test]
 fn status_response_roundtrips_phase05_volume_freshness() {
     let response = IpcEnvelope::response(
         RequestId::new(8),

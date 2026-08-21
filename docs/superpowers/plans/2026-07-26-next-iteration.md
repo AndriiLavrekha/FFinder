@@ -109,17 +109,17 @@ smoke remains a postponed release gate and is not displaced by this list.
 - [x] 5. Persist the service-authoritative last-successful-reconcile timestamp for every folder root.
 - [x] 6. Export the health timeline and read-only repair recommendations explicitly, without logs, search results, or profile data.
 - [x] 7. Verify that every diagnostic repair action remains read-only unless separately authorized and tested.
-- [ ] 8. Add bounded concurrent local IPC serving with a worker/connection limit and an overload response.
-- [ ] 9. Cover concurrent GUI/CLI requests, slow or malformed clients, cancellation, authorized shutdown, and service-stop races.
+- [x] 8. Add bounded concurrent local IPC serving with a worker/connection limit and an overload response.
+- [x] 9. Cover concurrent GUI/CLI requests, slow or malformed clients, cancellation, authorized shutdown, and service-stop races.
 - [ ] 10. Record named-hardware startup, query-latency, memory, indexing, and reconciliation baselines; then define deterministic gates and document the ReFS, network-share, removable-root, and large-folder gaps.
 
-### Task 9: Provide bounded concurrent local IPC serving
+### Task 9: Provide bounded concurrent local IPC serving [complete]
 
 **Files:** `crates/ipc/`, `crates/ffinder-service-host/`, named-pipe transport tests, security model.
 
-- [ ] Introduce a bounded worker/connection limit and overload response while preserving request-size limits, cancellation, client identity capture, and shutdown interruption.
-- [ ] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
-- [ ] Do not add remote transport or relax local pipe ACLs.
+- [x] Introduce a bounded worker/connection limit and overload response while preserving request-size limits, cancellation, client identity capture, and shutdown interruption.
+- [x] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
+- [x] Do not add remote transport or relax local pipe ACLs.
 
 ### Task 10: Establish reproducible quality baselines
 
@@ -130,4 +130,4 @@ smoke remains a postponed release gate and is not displaced by this list.
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 8 are complete; Task 9 requires its own design and implementation kickoff.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 9 are complete; Task 10 is the next implementation item.

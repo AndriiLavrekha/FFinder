@@ -1,4 +1,6 @@
 ---
+session_id: 01a02184-ac95-7312-b22b-8dc15b525ae9
+handoff: clean
 project: FFinder
 progress_schema_version: 1
 status: in_progress
@@ -27,6 +29,8 @@ commit_progress: true
 > 2026-07-30: Task 7 (batched watcher changes with safe reconciliation fallback) is complete on `main`. `coalesce_folder_watch_events` collapses a poll into one `RootWatchOutcome` per root — `Targeted` with changes deduplicated by kind and path, or `FullReconcile` with a reason — so a 25-event burst on one path now costs one service request instead of 25. Escalation is strictly per root: overflow, offline/online transitions, ambiguous renames, paths outside the configured root, unknown root ids, and dropped events each force a rescan of that root alone. Reasons reuse the existing watch-event vocabulary, so no second status protocol was added; `ServiceCore::folder_root_paths` was added for path validation. Behavior change worth knowing: an over-limit poll used to return `EventLimitExceeded` and leave affected roots `Fresh`, which claimed freshness the service could not back up after dropping events — it now marks them stale for rescan, while a zero limit remains a configuration error. Startup forced reconciliation and offline-root backoff are unchanged. Full `scripts/verify-rust.ps1` green — 450 tests, 0 failures. Next: Task 8, operational diagnostics and recovery visibility.
 
 ## Resume Snapshot
+
+Task 9 is complete following its approved bounded-concurrent IPC implementation through `a3a4567` and fresh documentation closeout on 2026-08-21. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. The concurrent response boundary remains successful stop-aware `WriteFile` completion plus handle close, without `FlushFileBuffers` or waiting for an unread client. Fresh `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1` all exited 0 under rustup stable MSVC (`target/stable-msvc`): 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged; the clean-VM portable/MSI smoke remains a release gate.
 
 Task 8 is complete following a fresh review and MSVC-pinned full verification on 2026-08-08. Its review fixes make diagnostics-registry I/O best-effort; delay manual portable replacement until the old child exits, then notify only after the replacement spawns and answers a status probe; return a fixed acknowledgement for `PortableChildRestarted`; avoid recording rejected non-forced reconciliation as a failure; and clear a removed root's authoritative reconcile timestamp. The clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
 
@@ -216,7 +220,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Task 8 is complete. Do not start Task 9 until its concurrent-IPC design and implementation scope have their own kickoff.
+Task 9 is complete. Next implementation item: Task 10 in `docs/superpowers/plans/2026-07-26-next-iteration.md`, which records reproducible named-hardware startup, query-latency, memory, indexing, and reconciliation baselines before defining deterministic quality gates.
 
 Still outstanding from housekeeping: delete the two merged remote branches on `origin` — `scm-smoke-automation` and `phase00-01-foundation-usn-scaffold` (both 0 commits ahead of `main`) — with `git push origin --delete scm-smoke-automation phase00-01-foundation-usn-scaffold`. The local prune is done; this push was blocked by the agent permission classifier and needs a user-run command.
 
@@ -476,7 +480,7 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-No Task 8 source-level blocker is open; Task 8 is complete. The Task 9 design and implementation scope require their own kickoff before code changes.
+No Task 8 or Task 9 source-level blocker is open; both tasks are complete. Task 10 baseline evidence is the next implementation work.
 
 Deleting the two merged `origin` branches (`scm-smoke-automation`, `phase00-01-foundation-usn-scaffold`) is blocked for the agent by the Claude Code permission classifier; the user must run the delete push. Nothing is at risk — both are fully contained in `main`.
 

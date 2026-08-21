@@ -12,6 +12,8 @@ use ffinder_query_engine::{SearchDocument, SearchResultRow};
 use std::io::{Read, Write};
 #[cfg(windows)]
 use std::sync::mpsc::{TrySendError, sync_channel};
+#[cfg(windows)]
+use std::sync::{Arc, Barrier};
 
 #[test]
 fn pipe_names_are_project_owned_and_reject_unsafe_segments() {
@@ -211,13 +213,13 @@ fn concurrent_server_recovers_after_partial_and_oversized_clients() {
 
 #[cfg(windows)]
 #[test]
-fn concurrent_server_cancels_search_while_a_slow_client_holds_capacity() {
+fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity() {
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(42));
     let stop = StopSignal::new().expect("stop signal is created");
     let server_pipe = pipe.clone();
     let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
+    let limits = ConcurrentServerLimits::new(3, 1).expect("nonzero limits are valid");
     let server = std::thread::spawn(move || {
         NamedPipeDevServer::serve_until_stopped_concurrent(
             &server_pipe,
@@ -232,9 +234,10 @@ fn concurrent_server_cancels_search_while_a_slow_client_holds_capacity() {
     slow_client
         .write_all(&[4, 0])
         .expect("partial length prefix writes");
-    let search = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
+    let mut search_client = connect_raw_client(&pipe);
+    write_raw_request(
+        &mut search_client,
+        RequestId::new(80),
         IpcRequest::Search(SearchRequest {
             query: "main".to_owned(),
             page: PageSpec {
@@ -243,21 +246,35 @@ fn concurrent_server_cancels_search_while_a_slow_client_holds_capacity() {
             },
             cancellation_id: Some("concurrent-cancel-1".to_owned()),
         }),
-    )
-    .expect("search request is served beside the slow client");
-    assert!(matches!(search, IpcResponse::Search { .. }));
+    );
+    // This raw search does not wait for a reply. The cancel connection below
+    // cannot open until the acceptor has admitted this worker and created the
+    // next pipe instance, so both requests contend while the partial frame
+    // still occupies the first worker slot.
 
-    let cancelled = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        IpcRequest::Cancel(CancelRequest {
-            cancellation_id: "concurrent-cancel-1".to_owned(),
-        }),
-    )
-    .expect("cancellation request is served beside the slow client");
+    let cancel_pipe = pipe.clone();
+    let cancelled = std::thread::spawn(move || {
+        NamedPipeTransport::send_request(
+            &cancel_pipe,
+            ClientIdentity::local_user("S-1-5-21-spoofed"),
+            IpcRequest::Cancel(CancelRequest {
+                cancellation_id: "concurrent-cancel-1".to_owned(),
+            }),
+        )
+        .expect("cancellation request is admitted beside the raw search")
+    })
+    .join()
+    .expect("cancellation thread joins");
     assert_eq!(cancelled, IpcResponse::Cancelled);
 
+    let mut search_response_length = [0_u8; 4];
+    search_client
+        .read_exact(&mut search_response_length)
+        .expect("admitted search receives its response after cancellation");
+    assert!(u32::from_le_bytes(search_response_length) > 0);
+
     drop(slow_client);
+    drop(search_client);
     stop.signal();
     assert_eq!(server.join().expect("server thread joins"), 2);
 }
@@ -324,9 +341,17 @@ fn concurrent_server_completes_authorized_shutdown_with_a_racing_connection() {
         .expect("concurrent server exits cleanly")
     });
 
-    let racing_client = connect_raw_client(&pipe);
+    let start = Arc::new(Barrier::new(3));
+    let connect_pipe = pipe.clone();
+    let connect_start = Arc::clone(&start);
+    let racing_connection = std::thread::spawn(move || {
+        connect_start.wait();
+        connect_raw_client_path(connect_pipe.as_str())
+    });
     let shutdown_pipe = pipe.clone();
+    let shutdown_start = Arc::clone(&start);
     let shutdown = std::thread::spawn(move || {
+        shutdown_start.wait();
         NamedPipeTransport::send_request(
             &shutdown_pipe,
             ClientIdentity::local_user("S-1-5-21-spoofed"),
@@ -335,11 +360,14 @@ fn concurrent_server_completes_authorized_shutdown_with_a_racing_connection() {
         .expect("authorized shutdown receives a response")
     });
 
+    start.wait();
     assert_eq!(
         shutdown.join().expect("shutdown thread joins"),
         IpcResponse::ShutdownAccepted
     );
-    drop(racing_client);
+    if let Ok(racing_client) = racing_connection.join().expect("connection thread joins") {
+        drop(racing_client);
+    }
     assert_eq!(server.join().expect("server thread joins"), 1);
 }
 

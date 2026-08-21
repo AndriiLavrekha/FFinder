@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
 #[cfg(windows)]
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+};
 #[cfg(windows)]
-use std::thread;
-#[cfg(windows)]
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
@@ -37,6 +39,7 @@ use ffinder_query_engine::{
 pub const CURRENT_PROTOCOL_VERSION: u8 = 3;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+#[cfg(windows)]
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -2697,10 +2700,63 @@ impl NamedPipeDevServer {
     ) -> Result<usize, PipeTransportError> {
         serve_until_stopped_platform(pipe_name, service, stop, Some((tick_interval, tick)))
     }
+
+    /// Serves local named-pipe clients concurrently while a single dispatcher
+    /// remains the sole owner of `service`.
+    pub fn serve_until_stopped_concurrent(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        stop: &StopSignal,
+        limits: ConcurrentServerLimits,
+    ) -> Result<usize, PipeTransportError> {
+        serve_until_stopped_concurrent_platform(pipe_name, service, stop, limits, None)
+    }
+
+    /// Like [`Self::serve_until_stopped_concurrent`], with periodic work
+    /// executed by the single service-owning dispatcher while no request is
+    /// ready to dispatch.
+    pub fn serve_until_stopped_concurrent_with_tick(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        stop: &StopSignal,
+        limits: ConcurrentServerLimits,
+        tick_interval: Duration,
+        tick: &mut dyn FnMut(&ServiceCore),
+    ) -> Result<usize, PipeTransportError> {
+        serve_until_stopped_concurrent_platform(
+            pipe_name,
+            service,
+            stop,
+            limits,
+            Some((tick_interval, tick)),
+        )
+    }
 }
 
 /// Periodic tick callback with its interval for interruptible serving.
 type ServeTick<'a> = (Duration, &'a mut dyn FnMut(&ServiceCore));
+
+#[cfg(windows)]
+struct DispatchItem {
+    request_id: RequestId,
+    client_sid: String,
+    client_is_admin: bool,
+    request: IpcRequest,
+    reply: SyncSender<IpcResponse>,
+    delivered: Receiver<()>,
+}
+
+#[cfg(windows)]
+struct WorkerCompletion {
+    id: usize,
+}
+
+#[cfg(windows)]
+enum ConcurrentAccept {
+    Connected(PipeHandle),
+    Stopped,
+    TimedOut,
+}
 
 /// Cloneable signal used to unblock a pending named-pipe accept so a
 /// stopping service can exit its serve loop promptly.
@@ -2728,6 +2784,10 @@ impl StopSignal {
         unsafe {
             let _ = pipe_sys::SetEvent(self.event.raw);
         }
+    }
+
+    fn is_signaled(&self) -> bool {
+        unsafe { pipe_sys::WaitForSingleObject(self.raw_handle(), 0) == pipe_sys::WAIT_OBJECT_0 }
     }
 
     fn raw_handle(&self) -> pipe_sys::Handle {
@@ -2825,6 +2885,20 @@ fn serve_until_stopped_platform(
     ))
 }
 
+#[cfg(not(windows))]
+fn serve_until_stopped_concurrent_platform(
+    _pipe_name: &NamedPipeName,
+    _service: &ServiceCore,
+    _stop: &StopSignal,
+    _limits: ConcurrentServerLimits,
+    _tick: Option<ServeTick<'_>>,
+) -> Result<usize, PipeTransportError> {
+    Err(PipeTransportError::new(
+        PipeTransportErrorCode::UnsupportedPlatform,
+        "named-pipe transport is only implemented on Windows",
+    ))
+}
+
 #[cfg(windows)]
 fn serve_one_platform(
     pipe_name: &NamedPipeName,
@@ -2835,16 +2909,21 @@ fn serve_one_platform(
     serve_connected_request(&pipe, service)
 }
 
-/// Serves exactly one request/response exchange on an already-connected pipe
-/// instance: read the framed request, capture the client identity through
-/// impersonation, dispatch it to the service core, write the framed response,
-/// flush, and disconnect. Shared by the blocking `serve_one` path and the
-/// overlapped `serve_until_stopped` loop.
+/// Transport-owned request details decoded from one connected named-pipe
+/// client. The envelope identity is deliberately excluded: the only trusted
+/// identity is captured from the client's impersonation token.
 #[cfg(windows)]
-fn serve_connected_request(
+struct DecodedConnectedRequest {
+    request_id: RequestId,
+    client_sid: String,
+    client_is_admin: bool,
+    request: IpcRequest,
+}
+
+#[cfg(windows)]
+fn decode_connected_request(
     pipe: &PipeHandle,
-    service: &ServiceCore,
-) -> Result<(), PipeTransportError> {
+) -> Result<DecodedConnectedRequest, PipeTransportError> {
     let request_bytes = pipe.read_frame()?;
     let client = pipe.capture_client_identity()?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
@@ -2853,19 +2932,47 @@ fn serve_connected_request(
             format!("IPC request decode failed: {:?}", error.code()),
         )
     })?;
-    let response = match envelope.payload() {
-        IpcPayload::Request(request) => {
-            service.handle_request_for_client(&client.sid, client.is_admin, request.clone())
-        }
-        IpcPayload::Response(_) => IpcResponse::Error {
-            code: IpcErrorCode::MalformedMessage,
-            message: "server expected request envelope".to_owned(),
-        },
+    let IpcPayload::Request(request) = envelope.payload() else {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            "server expected request envelope",
+        ));
     };
-    pipe.write_frame(&IpcEnvelope::response(envelope.request_id(), response).encode())?;
+    Ok(DecodedConnectedRequest {
+        request_id: envelope.request_id(),
+        client_sid: client.sid,
+        client_is_admin: client.is_admin,
+        request: request.clone(),
+    })
+}
+
+#[cfg(windows)]
+fn write_connected_response(
+    pipe: &PipeHandle,
+    request_id: RequestId,
+    response: IpcResponse,
+) -> Result<(), PipeTransportError> {
+    pipe.write_frame(&IpcEnvelope::response(request_id, response).encode())?;
     pipe.flush()?;
     pipe.disconnect()?;
     Ok(())
+}
+
+/// Serves exactly one sequential request/response exchange. The sequential
+/// methods keep their compatibility behavior while dispatch remains isolated
+/// from transport decoding.
+#[cfg(windows)]
+fn serve_connected_request(
+    pipe: &PipeHandle,
+    service: &ServiceCore,
+) -> Result<(), PipeTransportError> {
+    let request = decode_connected_request(pipe)?;
+    let response = service.handle_request_for_client(
+        &request.client_sid,
+        request.client_is_admin,
+        request.request,
+    );
+    write_connected_response(pipe, request.request_id, response)
 }
 
 /// Serve loop with an interruptible accept.
@@ -2922,7 +3029,7 @@ fn serve_until_stopped_platform(
         // OVERLAPPED structure and its event must outlive the pending
         // connect, so the stop path cancels the I/O and drains completion
         // before either goes out of scope.
-        let pipe = PipeHandle::create_server_overlapped(pipe_name, stop)?;
+        let pipe = PipeHandle::create_server_overlapped(pipe_name, stop, 1)?;
         let connect_event = OwnedEventHandle::new_manual_reset()?;
         let mut overlapped = pipe_sys::Overlapped {
             internal: 0,
@@ -3023,6 +3130,297 @@ fn serve_until_stopped_platform(
     }
 }
 
+#[cfg(windows)]
+fn serve_until_stopped_concurrent_platform(
+    pipe_name: &NamedPipeName,
+    service: &ServiceCore,
+    stop: &StopSignal,
+    limits: ConcurrentServerLimits,
+    tick: Option<ServeTick<'_>>,
+) -> Result<usize, PipeTransportError> {
+    let (dispatch_tx, dispatch_rx) = mpsc::sync_channel(limits.max_queued_requests());
+    let accept_pipe = pipe_name.clone();
+    let accept_stop = stop.clone();
+    let acceptor = thread::spawn(move || {
+        let result = serve_concurrent_acceptor(&accept_pipe, &accept_stop, limits, dispatch_tx);
+        if result.is_err() {
+            // A failed acceptor can otherwise leave the dispatcher waiting on
+            // a sender held by an in-flight worker. Wake all stop-aware paths
+            // before returning the original error to the owning thread.
+            accept_stop.signal();
+        }
+        result
+    });
+
+    let served = serve_concurrent_dispatcher(service, stop, dispatch_rx, tick);
+    // Shutdown is idempotent and wakes both the pending accept and every
+    // worker's stop-aware overlapped I/O before joining their owner thread.
+    stop.signal();
+    let accept_result = acceptor.join().map_err(|_| {
+        PipeTransportError::new(
+            PipeTransportErrorCode::Win32,
+            "concurrent named-pipe acceptor thread panicked",
+        )
+    })?;
+    accept_result?;
+    Ok(served)
+}
+
+#[cfg(windows)]
+fn serve_concurrent_dispatcher(
+    service: &ServiceCore,
+    stop: &StopSignal,
+    dispatch_rx: Receiver<DispatchItem>,
+    tick: Option<ServeTick<'_>>,
+) -> usize {
+    let (tick_interval, mut tick) = match tick {
+        Some((interval, tick)) => (Some(interval), Some(tick)),
+        None => (None, None),
+    };
+    let mut last_tick = Instant::now();
+    let mut served = 0_usize;
+
+    while !stop.is_signaled() {
+        let timeout = match tick_interval {
+            Some(interval) => interval
+                .saturating_sub(last_tick.elapsed())
+                .max(Duration::from_millis(1)),
+            None => Duration::from_millis(50),
+        };
+        match dispatch_rx.recv_timeout(timeout) {
+            Ok(item) => {
+                let response = service.handle_request_for_client(
+                    &item.client_sid,
+                    item.client_is_admin,
+                    item.request,
+                );
+                let shutdown_requested = service.shutdown_requested();
+                let _ = item.reply.send(response);
+                served += 1;
+                if shutdown_requested {
+                    // Do not cancel an accepted shutdown response before its
+                    // worker has written it (or observed that the client
+                    // closed) and then close further admission.
+                    let _ = item.delivered.recv();
+                    stop.signal();
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
+            && last_tick.elapsed() >= interval
+        {
+            tick(service);
+            last_tick = Instant::now();
+            if service.shutdown_requested() {
+                stop.signal();
+                break;
+            }
+        }
+    }
+    served
+}
+
+#[cfg(windows)]
+fn serve_concurrent_acceptor(
+    pipe_name: &NamedPipeName,
+    stop: &StopSignal,
+    limits: ConcurrentServerLimits,
+    dispatch: SyncSender<DispatchItem>,
+) -> Result<(), PipeTransportError> {
+    let (completion_tx, completion_rx) = mpsc::sync_channel(limits.max_active_connections());
+    let mut workers = BTreeMap::<usize, JoinHandle<()>>::new();
+    let mut active_connections = 0_usize;
+    let mut next_worker_id = 0_usize;
+
+    while !stop.is_signaled() {
+        reap_completed_workers(&completion_rx, &mut workers, &mut active_connections);
+        let pipe = match accept_connected_concurrent_pipe(pipe_name, stop)? {
+            ConcurrentAccept::Connected(pipe) => pipe,
+            ConcurrentAccept::Stopped => break,
+            // Timed accepts keep completed worker joins and their capacity
+            // permits from accumulating while the server is otherwise idle.
+            ConcurrentAccept::TimedOut => continue,
+        };
+        // A client can connect between the top-of-loop reaper and this
+        // completed accept. Reap again before deciding admission so a worker
+        // that completed during that window releases its slot promptly.
+        reap_completed_workers(&completion_rx, &mut workers, &mut active_connections);
+
+        if active_connections >= limits.max_active_connections() {
+            // Capacity is an application-level bound. Decode only enough to
+            // return the request-correlated overload envelope; malformed and
+            // truncated input remains an isolated connection failure.
+            let _ = serve_overloaded_connected_request(&pipe);
+            continue;
+        }
+
+        let worker_id = next_worker_id;
+        next_worker_id = next_worker_id.wrapping_add(1);
+        active_connections += 1;
+        let worker_dispatch = dispatch.clone();
+        let worker_completion = completion_tx.clone();
+        workers.insert(
+            worker_id,
+            thread::spawn(move || {
+                let _ = serve_concurrent_connected_request(pipe, worker_dispatch);
+                let _ = worker_completion.send(WorkerCompletion { id: worker_id });
+            }),
+        );
+    }
+
+    stop.signal();
+    drop(completion_tx);
+    for (_, worker) in std::mem::take(&mut workers) {
+        let _ = worker.join();
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reap_completed_workers(
+    completion_rx: &Receiver<WorkerCompletion>,
+    workers: &mut BTreeMap<usize, JoinHandle<()>>,
+    active_connections: &mut usize,
+) {
+    while let Ok(completion) = completion_rx.try_recv() {
+        if let Some(worker) = workers.remove(&completion.id) {
+            let _ = worker.join();
+            *active_connections = active_connections.saturating_sub(1);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn serve_concurrent_connected_request(
+    pipe: PipeHandle,
+    dispatch: SyncSender<DispatchItem>,
+) -> Result<(), PipeTransportError> {
+    let request = decode_connected_request(&pipe)?;
+    let request_id = request.request_id;
+    let (reply, reply_rx) = mpsc::sync_channel(1);
+    let (delivered, delivered_rx) = mpsc::sync_channel(1);
+    let item = DispatchItem {
+        request_id,
+        client_sid: request.client_sid,
+        client_is_admin: request.client_is_admin,
+        request: request.request,
+        reply,
+        delivered: delivered_rx,
+    };
+
+    match dispatch.try_send(item) {
+        Ok(()) => match reply_rx.recv() {
+            Ok(response) => {
+                let result = write_connected_response(&pipe, request_id, response);
+                let _ = delivered.send(());
+                result
+            }
+            Err(_) => Err(PipeTransportError::new(
+                PipeTransportErrorCode::Stopped,
+                "dispatcher stopped before replying to a named-pipe request",
+            )),
+        },
+        Err(TrySendError::Full(item)) => {
+            write_connected_response(&pipe, item.request_id, overloaded_response())
+        }
+        Err(TrySendError::Disconnected(_)) => Err(PipeTransportError::new(
+            PipeTransportErrorCode::Stopped,
+            "dispatcher stopped before accepting a named-pipe request",
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn serve_overloaded_connected_request(pipe: &PipeHandle) -> Result<(), PipeTransportError> {
+    let request = decode_connected_request(pipe)?;
+    write_connected_response(pipe, request.request_id, overloaded_response())
+}
+
+#[cfg(windows)]
+fn overloaded_response() -> IpcResponse {
+    IpcResponse::Error {
+        code: IpcErrorCode::Overloaded,
+        message: "service is temporarily at capacity".to_owned(),
+    }
+}
+
+#[cfg(windows)]
+fn accept_connected_concurrent_pipe(
+    pipe_name: &NamedPipeName,
+    stop: &StopSignal,
+) -> Result<ConcurrentAccept, PipeTransportError> {
+    // PIPE_UNLIMITED_INSTANCES is 255. The transport's active counter is the
+    // actual admission bound; the listener must remain available to send a
+    // framed overload response while workers hold their own instances.
+    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    let pipe = PipeHandle::create_server_overlapped(pipe_name, stop, PIPE_UNLIMITED_INSTANCES)?;
+    let connect_event = OwnedEventHandle::new_manual_reset()?;
+    let mut overlapped = pipe_sys::Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        h_event: connect_event.raw,
+    };
+    let mut connected = unsafe {
+        pipe_sys::ConnectNamedPipe(
+            pipe.raw,
+            (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+        )
+    } != 0;
+    if !connected {
+        match unsafe { pipe_sys::GetLastError() } {
+            pipe_sys::ERROR_PIPE_CONNECTED => connected = true,
+            pipe_sys::ERROR_IO_PENDING => {}
+            error => {
+                return Err(PipeTransportError {
+                    code: PipeTransportErrorCode::Win32,
+                    message: "ConnectNamedPipe".to_owned(),
+                    win32_code: Some(error),
+                });
+            }
+        }
+    }
+    if !connected {
+        let handles = [stop.raw_handle(), connect_event.raw];
+        let wait = unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, 50) };
+        if wait == pipe_sys::WAIT_OBJECT_0 {
+            cancel_pending_overlapped(&pipe, &mut overlapped);
+            return Ok(ConcurrentAccept::Stopped);
+        }
+        if wait == pipe_sys::WAIT_TIMEOUT {
+            cancel_pending_overlapped(&pipe, &mut overlapped);
+            return Ok(ConcurrentAccept::TimedOut);
+        }
+        if wait != pipe_sys::WAIT_OBJECT_0 + 1 {
+            let error = unsafe { pipe_sys::GetLastError() };
+            cancel_pending_overlapped(&pipe, &mut overlapped);
+            return Err(PipeTransportError {
+                code: PipeTransportErrorCode::Win32,
+                message: "WaitForMultipleObjects".to_owned(),
+                win32_code: Some(error),
+            });
+        }
+        let mut transferred = 0_u32;
+        let completed = unsafe {
+            pipe_sys::GetOverlappedResult(
+                pipe.raw,
+                (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                &mut transferred,
+                0,
+            )
+        } != 0;
+        if !completed {
+            return Err(PipeTransportError::win32("GetOverlappedResult"));
+        }
+    }
+    Ok(ConcurrentAccept::Connected(pipe))
+}
+
 /// Cancels an in-flight overlapped operation on `pipe` and drains its
 /// completion so the kernel releases the caller's OVERLAPPED structure.
 ///
@@ -3099,26 +3497,36 @@ struct PipeHandle {
     /// pending overlapped operations wait on (stop, io) instead of only the
     /// I/O event, so a stop signal can cancel an in-flight request. The
     /// handle is borrowed from a [`StopSignal`] that must outlive this
-    /// `PipeHandle` (guaranteed by `serve_until_stopped_platform`, which
-    /// holds `&StopSignal` across the whole loop).
+    /// `PipeHandle` (guaranteed by both serving runtimes, which join every
+    /// worker before returning while holding `&StopSignal`).
     stop: Option<pipe_sys::Handle>,
 }
+
+// SAFETY: each PipeHandle uniquely owns its Win32 pipe handle and moves it to
+// at most one worker. Its optional stop-event handle is borrowed only from the
+// caller's StopSignal, which the sequential runtime holds for its loop and the
+// concurrent runtime holds until all worker joins complete. No PipeHandle is
+// shared between threads, and Drop closes the owned raw handle exactly once.
+#[cfg(windows)]
+unsafe impl Send for PipeHandle {}
 
 #[cfg(windows)]
 impl PipeHandle {
     fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
-        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false, None)
+        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false, None, 1)
     }
 
     fn create_server_overlapped(
         pipe_name: &NamedPipeName,
         stop: &StopSignal,
+        max_instances: u32,
     ) -> Result<Self, PipeTransportError> {
         Self::create_server_with_open_mode(
             pipe_name,
             pipe_sys::PIPE_ACCESS_DUPLEX | pipe_sys::FILE_FLAG_OVERLAPPED,
             true,
             Some(stop.raw_handle()),
+            max_instances,
         )
     }
 
@@ -3127,6 +3535,7 @@ impl PipeHandle {
         open_mode: u32,
         overlapped: bool,
         stop: Option<pipe_sys::Handle>,
+        max_instances: u32,
     ) -> Result<Self, PipeTransportError> {
         let wide_name = pipe_name.to_wide_null();
         let mut security = WindowsSecurityDescriptor::from_sddl(
@@ -3137,7 +3546,7 @@ impl PipeHandle {
                 wide_name.as_ptr(),
                 open_mode,
                 pipe_sys::PIPE_TYPE_BYTE | pipe_sys::PIPE_READMODE_BYTE | pipe_sys::PIPE_WAIT,
-                1,
+                max_instances,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 5000,

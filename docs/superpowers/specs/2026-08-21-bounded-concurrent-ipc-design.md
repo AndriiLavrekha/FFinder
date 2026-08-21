@@ -18,11 +18,11 @@ Allow multiple local GUI and CLI clients to connect concurrently without allowin
 
 ## Architecture
 
-The transport owns a bounded server runtime. The acceptor creates an overlapped pipe instance and admits a connection only while capacity is available. An admitted worker owns that pipe for one request/response exchange: it reads the frame, captures the client SID and administrator membership, decodes the envelope, and sends a dispatch item to the single service-owner loop. The worker then waits for the matching response, writes and flushes the response, and disconnects.
+The transport owns a bounded server runtime. The acceptor creates an overlapped pipe instance and admits a connection only while capacity is available. An admitted worker owns that pipe for one request/response exchange: it reads the frame, captures the client SID and administrator membership, decodes the envelope, and sends a dispatch item to the single service-owner loop. The worker then waits for the matching response, writes it through the stop-aware overlapped path, and disconnects.
 
 The dispatcher owns `ServiceCore` and is the only code allowed to call `handle_request_for_client`. It processes dispatch items in arrival order and returns the response through a bounded per-request reply channel. Cancellation remains an ordinary IPC request and retains the existing service-core semantics. An accepted `Shutdown` response signals shared stop state; the dispatcher stops admitting new work, completes the shutdown response, and the host joins all workers.
 
-The overload path is deliberately cheap: if the active-worker or dispatch-queue bound is exhausted, the connection handler writes a framed overload response using the request id when it has been decoded. If the client has not supplied a valid request frame, the connection is closed using the existing malformed/truncated transport behavior. No request is silently discarded after successful decode.
+The overload path is deliberately cheap: if the active-worker or dispatch-queue bound is exhausted, the connection handler writes a framed overload response using the request id when it has been decoded. Concurrent response delivery uses stop-aware writes and disconnects after successful `WriteFile` completion; it does not call `FlushFileBuffers`, because an unread client must not be able to hold shutdown indefinitely. If the client has not supplied a valid request frame, the connection is closed using the existing malformed/truncated transport behavior. No request is silently discarded after successful decode.
 
 ## Lifecycle and failure handling
 
@@ -31,7 +31,7 @@ The overload path is deliberately cheap: if the active-worker or dispatch-queue 
 3. A slow or malformed client consumes only its admitted worker slot; it cannot block the acceptor or service dispatcher.
 4. Dispatcher send failure causes the worker to close its connection and releases its slot; the service remains alive.
 5. Worker panic or transport failure is converted to the existing transport error/reporting path and cannot strand the capacity permit.
-6. Stop signal cancels pending overlapped accept/read/write operations, closes the dispatch channel, and joins workers. Authorized shutdown follows the same join path after returning its acknowledgement.
+6. Stop signal cancels pending overlapped accept/read/write operations, closes the dispatch channel, and joins workers. Authorized shutdown follows the same join path after the response write completes or is interrupted; the server does not wait for the client to read the response.
 7. The service host reports successfully dispatched requests only after all owned runtime threads have exited.
 
 No remote transport, relaxed ACL, automatic retry, unbounded queue, or second service state instance is introduced.

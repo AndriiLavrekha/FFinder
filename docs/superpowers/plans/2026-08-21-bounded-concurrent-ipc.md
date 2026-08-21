@@ -96,11 +96,11 @@ Refactor the current `serve_connected_request` logic into a transport-only read/
 
 - [ ] **Step 4: Implement bounded admission and dispatch**
 
-Create the bounded `SyncSender` queue and active-connection counter. On a full queue or exhausted active bound, send the framed `Overloaded` error with the decoded request id, flush, disconnect, and release the active slot. Keep malformed/truncated frames on the existing per-connection failure path.
+Create the bounded `SyncSender` queue and active-connection counter. On a full queue or exhausted active bound, send the framed `Overloaded` error with the decoded request id, complete the stop-aware `WriteFile`, disconnect, and release the active slot. Do not call `FlushFileBuffers` in the concurrent response path: successful write completion is the delivery boundary, and waiting for an unread client to consume the pipe would violate bounded shutdown. Keep malformed/truncated frames on the existing per-connection failure path.
 
 - [ ] **Step 5: Implement worker cleanup and stop joining**
 
-Admitted workers own their pipe and reply receiver. Track worker completion through a bounded completion channel and a reaper so finished workers do not accumulate join handles. On stop or authorized shutdown, stop admission, close dispatch, cancel pending overlapped I/O, reap workers, and return only after all owned threads exit. Document any `Send` boundary for the Win32 pipe handle with the existing raw-handle ownership invariant.
+Admitted workers own their pipe and reply receiver. Track worker completion through a bounded completion channel and a reaper so finished workers do not accumulate join handles. On stop or authorized shutdown, stop admission, close dispatch, cancel pending overlapped I/O, reap workers, and return only after all owned threads exit. The server may interrupt a response write; it must not wait for a client read after `WriteFile` has completed. Document any `Send` boundary for the Win32 pipe handle with the existing raw-handle ownership invariant.
 
 - [ ] **Step 6: Preserve periodic ticks in the dispatcher loop**
 

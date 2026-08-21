@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 #[cfg(windows)]
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc,
     mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
 };
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -2618,7 +2620,7 @@ pub struct ConcurrentServerLimits {
 
 /// Test-only coordination for deterministic concurrent-dispatch integration
 /// tests. It is inert unless an integration test explicitly installs it.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 #[doc(hidden)]
 pub struct ConcurrentDispatchTestBarrier {
     search_dispatch_started: Receiver<()>,
@@ -2626,7 +2628,7 @@ pub struct ConcurrentDispatchTestBarrier {
     release_search: SyncSender<()>,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 struct ConcurrentDispatchTestBarrierState {
     search_request_id: RequestId,
     cancel_request_id: RequestId,
@@ -2635,12 +2637,12 @@ struct ConcurrentDispatchTestBarrierState {
     release_search: Mutex<Receiver<()>>,
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 static CONCURRENT_DISPATCH_TEST_BARRIER: OnceLock<
     Mutex<Option<Arc<ConcurrentDispatchTestBarrierState>>>,
 > = OnceLock::new();
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 impl ConcurrentDispatchTestBarrier {
     /// Installs a one-shot dispatcher gate for the supplied request IDs.
     pub fn install(
@@ -2688,7 +2690,7 @@ impl ConcurrentDispatchTestBarrier {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 impl Drop for ConcurrentDispatchTestBarrier {
     fn drop(&mut self) {
         let _ = self.release_search.try_send(());
@@ -2700,14 +2702,14 @@ impl Drop for ConcurrentDispatchTestBarrier {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 fn concurrent_dispatch_test_barrier() -> Option<Arc<ConcurrentDispatchTestBarrierState>> {
     CONCURRENT_DISPATCH_TEST_BARRIER
         .get()
         .and_then(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 fn block_test_search_dispatch(request_id: RequestId) {
     let Some(barrier) = concurrent_dispatch_test_barrier() else {
         return;
@@ -2722,7 +2724,7 @@ fn block_test_search_dispatch(request_id: RequestId) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 fn signal_test_cancel_queue_admission(request_id: RequestId) {
     let Some(barrier) = concurrent_dispatch_test_barrier() else {
         return;
@@ -3312,6 +3314,7 @@ fn serve_concurrent_dispatcher(
         };
         match dispatch_rx.recv_timeout(timeout) {
             Ok(item) => {
+                #[cfg(all(windows, feature = "test-dispatch-barrier"))]
                 block_test_search_dispatch(item.request_id);
                 let response = service.handle_request_for_client(
                     &item.client_sid,
@@ -3441,6 +3444,7 @@ fn serve_concurrent_connected_request(
 
     match dispatch.try_send(item) {
         Ok(()) => {
+            #[cfg(all(windows, feature = "test-dispatch-barrier"))]
             signal_test_cancel_queue_admission(request_id);
             match reply_rx.recv() {
                 Ok(response) => {

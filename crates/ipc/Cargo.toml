@@ -10,6 +10,11 @@ rust-version.workspace = true
 name = "ffinder_ipc"
 path = "src/lib.rs"
 
+[features]
+# Enables deterministic concurrent-dispatch coordination used only by the
+# named-pipe transport integration test.
+test-dispatch-barrier = []
+
 [dependencies]
 ffinder-core-model = { path = "../core-model" }
 ffinder-diagnostics = { path = "../diagnostics" }

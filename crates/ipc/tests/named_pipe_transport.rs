@@ -1,11 +1,13 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentDispatchTestBarrier,
-    ConcurrentServerLimits, IpcEnvelope, IpcErrorCode, IpcPayload, IpcRequest, IpcResponse,
-    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
-    PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest, ServiceCore,
-    ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcEnvelope,
+    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
+    PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest,
+    ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal,
+    VolumeStatus,
 };
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
+use ffinder_ipc::{ConcurrentDispatchTestBarrier, IpcPayload};
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
 #[cfg(windows)]
@@ -211,7 +213,7 @@ fn concurrent_server_recovers_after_partial_and_oversized_clients() {
     assert_eq!(server.join().expect("server thread joins"), 1);
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 #[test]
 fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity() {
     let pipe = unique_pipe_name();
@@ -1010,7 +1012,7 @@ fn write_raw_request(client: &mut std::fs::File, request_id: RequestId, request:
         .expect("raw request writes");
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-dispatch-barrier"))]
 fn read_raw_response(client: &mut std::fs::File) -> IpcEnvelope {
     let mut length = [0_u8; 4];
     client

@@ -1,14 +1,15 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcErrorCode,
-    IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec,
-    PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore,
-    ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcEnvelope,
+    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport,
+    PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode, RequestId, SearchRequest,
+    ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy, StatusResponse, StopSignal,
+    VolumeStatus,
 };
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
 #[cfg(windows)]
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(windows)]
 use std::sync::mpsc::{TrySendError, sync_channel};
 
@@ -148,7 +149,10 @@ fn concurrent_server_overloads_second_client_while_first_client_has_partial_fram
     slow_client
         .write_all(&[4, 0])
         .expect("partial length prefix writes");
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // `send_request` cannot open its own connection until the acceptor has
+    // accepted this one, spawned its worker, and created another pipe
+    // instance. That ordering is the admission barrier; no timing sleep is
+    // needed to prove the first worker holds the sole slot.
 
     let response = NamedPipeTransport::send_request(
         &pipe,
@@ -186,7 +190,8 @@ fn concurrent_server_serves_two_status_clients_while_a_partial_client_holds_one_
     slow_client
         .write_all(&[4, 0])
         .expect("partial length prefix writes");
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    // The first status connection below is the deterministic admission barrier
+    // after this partial-frame worker has been spawned.
 
     for _ in 0..2 {
         let response = NamedPipeTransport::send_request(
@@ -201,6 +206,104 @@ fn concurrent_server_serves_two_status_clients_while_a_partial_client_holds_one_
     drop(slow_client);
     stop.signal();
     assert_eq!(server.join().expect("server thread joins"), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_stops_when_status_client_leaves_response_payload_unread() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(33));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
+    let (done_tx, done_rx) = sync_channel(1);
+    let server = std::thread::spawn(move || {
+        let result = NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        );
+        done_tx.send(result).expect("server result is observed");
+    });
+
+    let mut client = connect_raw_client(&pipe);
+    write_raw_request(&mut client, RequestId::new(70), IpcRequest::Status);
+    let mut response_length = [0_u8; 4];
+    client
+        .read_exact(&mut response_length)
+        .expect("server has written the response header");
+    assert!(u32::from_le_bytes(response_length) > 0);
+
+    stop.signal();
+    assert_eq!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("stop cancels the unread response flush")
+            .expect("server exits cleanly"),
+        1
+    );
+    drop(client);
+    server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_server_bounds_shutdown_delivery_when_client_never_reads_response() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(34));
+    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
+        ffinder_ipc::current_process_user_sid().expect("current process SID is captured"),
+    ));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
+    let (done_tx, done_rx) = sync_channel(1);
+    let server = std::thread::spawn(move || {
+        let result = NamedPipeDevServer::serve_until_stopped_concurrent(
+            &server_pipe,
+            &service,
+            &server_stop,
+            limits,
+        );
+        done_tx.send(result).expect("server result is observed");
+    });
+
+    let mut client = connect_raw_client(&pipe);
+    write_raw_request(&mut client, RequestId::new(71), IpcRequest::Shutdown);
+
+    assert_eq!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("shutdown delivery is bounded")
+            .expect("server exits cleanly"),
+        1
+    );
+    drop(client);
+    server.join().expect("server thread joins");
+}
+
+#[cfg(windows)]
+#[test]
+fn named_pipe_transport_rejects_remote_unc_clients() {
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(35));
+    let stop = StopSignal::new().expect("stop signal is created");
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+            .expect("server exits cleanly")
+    });
+
+    let remote_path = format!(r"\\localhost\pipe\{}", pipe.segment());
+    let error = connect_raw_client_path(&remote_path).expect_err("remote client is rejected");
+    assert_eq!(error.raw_os_error(), Some(5));
+
+    stop.signal();
+    assert_eq!(server.join().expect("server thread joins"), 0);
 }
 
 #[cfg(windows)]
@@ -683,22 +786,39 @@ fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
 }
 
 #[cfg(windows)]
+fn write_raw_request(client: &mut std::fs::File, request_id: RequestId, request: IpcRequest) {
+    let envelope = IpcEnvelope::request(
+        request_id,
+        ClientIdentity::local_user("S-1-5-21-spoofed"),
+        request,
+    );
+    client
+        .write_all(&PipeFrame::encode(&envelope.encode()).expect("request frame encodes"))
+        .expect("raw request writes");
+}
+
+#[cfg(windows)]
 fn connect_raw_client(pipe: &NamedPipeName) -> std::fs::File {
+    connect_raw_client_path(pipe.as_str()).expect("raw pipe client could not connect")
+}
+
+#[cfg(windows)]
+fn connect_raw_client_path(path: &str) -> std::io::Result<std::fs::File> {
     let mut last_error = None;
     for _ in 0..100 {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(pipe.as_str())
+            .open(path)
         {
-            Ok(client) => return client,
+            Ok(client) => return Ok(client),
             Err(error) => {
                 last_error = Some(error);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
     }
-    panic!("raw pipe client could not connect: {last_error:?}");
+    Err(last_error.expect("client attempts produce an I/O error"))
 }
 
 #[cfg(windows)]

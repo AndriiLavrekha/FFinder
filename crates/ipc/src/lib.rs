@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
@@ -2751,6 +2753,13 @@ struct WorkerCompletion {
     id: usize,
 }
 
+/// Maximum time an accepted shutdown waits for a client to consume its framed
+/// response before stopping the server and cancelling the worker's synchronous
+/// flush. Local clients normally consume responses immediately; this cap keeps
+/// a non-reading client from holding shutdown hostage.
+#[cfg(windows)]
+const SHUTDOWN_RESPONSE_DELIVERY_TIMEOUT: Duration = Duration::from_millis(250);
+
 #[cfg(windows)]
 enum ConcurrentAccept {
     Connected(PipeHandle),
@@ -3156,6 +3165,7 @@ fn serve_until_stopped_concurrent_platform(
     // Shutdown is idempotent and wakes both the pending accept and every
     // worker's stop-aware overlapped I/O before joining their owner thread.
     stop.signal();
+    cancel_synchronous_io(&acceptor);
     let accept_result = acceptor.join().map_err(|_| {
         PipeTransportError::new(
             PipeTransportErrorCode::Win32,
@@ -3200,8 +3210,11 @@ fn serve_concurrent_dispatcher(
                 if shutdown_requested {
                     // Do not cancel an accepted shutdown response before its
                     // worker has written it (or observed that the client
-                    // closed) and then close further admission.
-                    let _ = item.delivered.recv();
+                    // closed). A non-reading client cannot hold shutdown
+                    // indefinitely: timeout takes the stop/cancellation path.
+                    let _ = item
+                        .delivered
+                        .recv_timeout(SHUTDOWN_RESPONSE_DELIVERY_TIMEOUT);
                     stop.signal();
                     break;
                 }
@@ -3274,6 +3287,9 @@ fn serve_concurrent_acceptor(
 
     stop.signal();
     drop(completion_tx);
+    for worker in workers.values() {
+        cancel_synchronous_io(worker);
+    }
     for (_, worker) in std::mem::take(&mut workers) {
         let _ = worker.join();
     }
@@ -3345,6 +3361,17 @@ fn overloaded_response() -> IpcResponse {
     IpcResponse::Error {
         code: IpcErrorCode::Overloaded,
         message: "service is temporarily at capacity".to_owned(),
+    }
+}
+
+#[cfg(windows)]
+fn cancel_synchronous_io<T>(thread: &JoinHandle<T>) {
+    // SAFETY: JoinHandle retains ownership of a live Windows thread handle
+    // until it is joined or dropped. CancelSynchronousIo only requests
+    // cancellation of synchronous I/O issued by that thread; failure means it
+    // was not currently blocked in cancellable synchronous I/O.
+    unsafe {
+        let _ = pipe_sys::CancelSynchronousIo(thread.as_raw_handle());
     }
 }
 
@@ -3545,7 +3572,10 @@ impl PipeHandle {
             pipe_sys::CreateNamedPipeW(
                 wide_name.as_ptr(),
                 open_mode,
-                pipe_sys::PIPE_TYPE_BYTE | pipe_sys::PIPE_READMODE_BYTE | pipe_sys::PIPE_WAIT,
+                pipe_sys::PIPE_TYPE_BYTE
+                    | pipe_sys::PIPE_READMODE_BYTE
+                    | pipe_sys::PIPE_WAIT
+                    | pipe_sys::PIPE_REJECT_REMOTE_CLIENTS,
                 max_instances,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
@@ -4291,6 +4321,7 @@ mod pipe_sys {
     pub const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_WAIT: u32 = 0x0000_0000;
+    pub const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     pub const ERROR_PIPE_CONNECTED: u32 = 535;
     pub const ERROR_IO_PENDING: u32 = 997;
     pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
@@ -4402,6 +4433,7 @@ mod pipe_sys {
             dwMilliseconds: u32,
         ) -> u32;
         pub fn CancelIo(hFile: Handle) -> i32;
+        pub fn CancelSynchronousIo(hThread: Handle) -> i32;
         pub fn GetOverlappedResult(
             hFile: Handle,
             lpOverlapped: *mut c_void,

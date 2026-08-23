@@ -7,7 +7,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
 updated: 2026-08-23
-last_milestone: Task 10 named-hardware baseline evidence captured with explicit incomplete phases
+last_milestone: Task 10 quality-baseline closeout completed with explicit manual/release follow-ups
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -30,9 +30,9 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Task 10 Task 4 closeout is recorded on `task10-quality-baselines`. The named ASUS ROG Strix G713QM / Ryzen 9 5900HX capture is in `artifacts/v1-baseline/2026-08-23/`: all four deterministic V1 gates passed; memory was measured at a provisional 8.57 MiB peak across 68 process samples; startup and query are explicitly `failed` (exit 3, local service unavailable, zero timing samples); indexing and reconciliation are explicitly `skipped` because no measurement probe was supplied. Fresh focused baseline test, format, whitespace, and rustup-pinned stable MSVC verification all exited 0. Do not promote any wall-clock or memory threshold, or infer ReFS/network/removable/large-folder coverage. Next actionable work is a deliberately configured live service plus explicit representative workload probe, including the manual matrix scenarios.
+Task 10 is complete. Its named ASUS ROG Strix G713QM / Ryzen 9 5900HX capture is in `artifacts/v1-baseline/2026-08-23/`: all four deterministic V1 gates passed; memory was measured at a provisional 8.562 MiB peak across 67 process samples; startup and query are explicitly `failed` (exit 3, `service_unavailable`, zero timing samples); indexing and reconciliation are explicitly `skipped` with `sample_count: 0` because no measurement probe was supplied. Closeout verification used `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\test-v1-baseline.ps1`, `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1`; each exited 0, and the stable-MSVC verifier reported 82 result suites, 535 passed, 0 failed, and 6 ignored. Do not promote any wall-clock or memory threshold, or infer ReFS/network/removable/large-folder coverage. Remaining work is external/manual: a deliberately configured live service, an explicit representative workload probe, the manual matrix scenarios, and the elevated clean-VM release smoke.
 
-Task 9 is complete in `97a4779` following approved bounded-concurrent IPC implementation through `a3a4567` and the no-`FlushFileBuffers` response boundary in `7ed4416`. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. Fresh formatting, whitespace, and rustup stable MSVC verification passed: 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged. Task 10 baseline measurement is next; the clean-VM portable/MSI smoke remains a release gate. A low-priority follow-up remains to add host-level external-stop race coverage if future lifecycle work needs it.
+Task 9 is complete in `97a4779` following approved bounded-concurrent IPC implementation through `a3a4567` and the no-`FlushFileBuffers` response boundary in `7ed4416`. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. Fresh formatting, whitespace, and rustup stable MSVC verification passed: 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged. Task 10 is now also complete; the clean-VM portable/MSI smoke remains a release gate. A low-priority follow-up remains to add host-level external-stop race coverage if future lifecycle work needs it.
 
 Task 8 is complete following a fresh review and MSVC-pinned full verification on 2026-08-08. Its review fixes make diagnostics-registry I/O best-effort; delay manual portable replacement until the old child exits, then notify only after the replacement spawns and answers a status probe; return a fixed acknowledgement for `PortableChildRestarted`; avoid recording rejected non-forced reconciliation as a failure; and clear a removed root's authoritative reconcile timestamp. The clean-VM portable/MSI smoke remains a release gate, not a Task 8 blocker.
 
@@ -224,7 +224,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Task 9 is complete. Task 10 design is recorded in `docs/superpowers/specs/2026-08-21-task10-quality-baseline-design.md` and the implementation plan is recorded in `docs/superpowers/plans/2026-08-23-task10-quality-baselines.md`. Next: execute the plan test-first, beginning with the measurement contract.
+Tasks 2–10 are complete. The Task 10 design is recorded in `docs/superpowers/specs/2026-08-21-task10-quality-baseline-design.md` and the completed implementation plan is recorded in `docs/superpowers/plans/2026-08-23-task10-quality-baselines.md`. Next actionable work is external/manual: collect successful service-backed startup/query evidence with an explicit representative workload probe, complete the ReFS/network-share/removable-root/large-folder matrix, and run the user-gated elevated clean-VM release smoke before release.
 
 Low-priority follow-up: add host-level external-stop race coverage if a future lifecycle change needs it; it does not block Task 10 or the Task 9 completion record.
 
@@ -484,11 +484,11 @@ Phase 08 now has verified folder root config, mutation, persistence, explicit re
 
 ## Blockers
 
-No Task 8 or Task 9 source-level blocker is open; both tasks are complete. Task 10 baseline evidence is the next implementation work. The low-priority host-level external-stop race coverage follow-up remains non-blocking.
+No Task 8, Task 9, or Task 10 source-level blocker is open; all are complete. Task 10 no longer has an implementation next step. The low-priority host-level external-stop race coverage follow-up remains non-blocking.
 
 The clean-VM portable/MSI smoke is postponed by user direction as of 2026-07-30 and also remains blocked on an elevated guest session. It is a release gate, not a merge or iteration gate. No source-level blocker is open; `main` is green under full `scripts/verify-rust.ps1`.
 
-The controller shell is not elevated, so future live NTFS smoke still needs the user's elevated PowerShell when required.
+The controller shell is not elevated, so the remaining clean-VM release smoke and any elevated live NTFS/manual-matrix capture need the user's elevated PowerShell when required. Successful service-backed startup/query and explicit workload-probe indexing/reconciliation observations remain manual follow-ups, not Task 10 blockers.
 
 This controller session has only healthy NTFS fixed volumes available, so it cannot perform the required ReFS smoke. Clean-machine SCM lifecycle, actual-service-user network share, and removable-drive checks also require their respective target environments.
 

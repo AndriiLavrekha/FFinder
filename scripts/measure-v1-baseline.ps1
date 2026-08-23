@@ -355,7 +355,15 @@ function ConvertTo-MeasurementMarkdown {
     $lines = @("## $Title", "", "| Field | Value |", "| --- | --- |")
     if ($Measurement -is [System.Collections.IDictionary]) {
         foreach ($key in $Measurement.Keys) {
-            $lines += "| $key | $(ConvertTo-MarkdownValue -Value $Measurement[$key]) |"
+            $value = $Measurement[$key]
+            if ($value -is [System.Collections.IDictionary]) {
+                foreach ($nestedKey in $value.Keys) {
+                    $lines += "| $key.$nestedKey | $(ConvertTo-MarkdownValue -Value $value[$nestedKey]) |"
+                }
+            }
+            else {
+                $lines += "| $key | $(ConvertTo-MarkdownValue -Value $value) |"
+            }
         }
     }
     else {
@@ -456,14 +464,14 @@ $measurements = [ordered]@{
     indexing = [ordered]@{
         status = "skipped"
         unit = "ms"
-        sample_count = 1
+        sample_count = 0
         workload = $measurementWorkload
         skip_reason = $probeMeasurementSkipReason
     }
     reconciliation = [ordered]@{
         status = "skipped"
         unit = "ms"
-        sample_count = 1
+        sample_count = 0
         workload = $measurementWorkload
         skip_reason = $probeMeasurementSkipReason
     }

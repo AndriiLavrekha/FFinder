@@ -197,6 +197,7 @@ public static class MeasurementFixture
     foreach ($measurementName in @("indexing", "reconciliation")) {
         $measurement = $noProbeJson.measurements.$measurementName
         Assert-True ($measurement.status -eq "skipped") "Missing probe must skip measurements.$measurementName."
+        Assert-True ($measurement.sample_count -eq 0) "An unattempted probe-less measurements.$measurementName record must have zero samples."
         Assert-True ([bool]$measurement.skip_reason) "Missing probe must provide measurements.$measurementName a skip reason."
     }
 
@@ -245,6 +246,7 @@ public static class MeasurementFixture
     foreach ($measurementName in @("indexing", "reconciliation")) {
         $measurement = $measurementJson.measurements.$measurementName
         Assert-True ($measurement.status -eq "skipped") "An executable without a probe must skip measurements.$measurementName."
+        Assert-True ($measurement.sample_count -eq 0) "An executable without a probe must record zero samples for unattempted measurements.$measurementName."
         Assert-True ($measurement.skip_reason -eq "No measurement probe was supplied; indexing and reconciliation measurements were skipped.") "An executable without a probe must give measurements.$measurementName the explicit no-probe reason."
     }
 
@@ -274,12 +276,16 @@ public static class MeasurementFixture
     Assert-True ($failedQuery.failed_observation.stderr.Length -eq 4096) "A failed query record must bound stderr at 4096 characters."
 
     $markdown = Get-Content -LiteralPath $markdownPath -Raw
+    $failedMarkdownPath = Join-Path $failedMeasurementOutputDir "v1-baseline.md"
+    $failedMarkdown = Get-Content -LiteralPath $failedMarkdownPath -Raw
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."
     Assert-True ($markdown -match "provided-regression-report") "Markdown must record capture mode."
     Assert-True ($markdown -match [regex]::Escape('`v1-baseline.json`')) "Markdown must preserve the embedded JSON filename as inline code."
     foreach ($sectionName in @("Startup", "Query", "Memory", "Indexing", "Reconciliation")) {
         Assert-True ($markdown -match [regex]::Escape("## $sectionName")) "Markdown must render a separate $sectionName measurement section."
     }
+    Assert-True ($failedMarkdown -match [regex]::Escape("failed_observation.exit_code | 23")) "Markdown must render a failed observation exit code explicitly."
+    Assert-True ($failedMarkdown -notmatch [regex]::Escape("System.Collections.Specialized.OrderedDictionary")) "Markdown must not stringify failed observations as OrderedDictionary."
 
     Write-Host "v1 baseline capture test passed"
 }

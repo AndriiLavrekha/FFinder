@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Hardware | ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX |
-| Captured UTC | 2026-08-23T08:00:06.8460874Z |
+| Captured UTC | 2026-08-23T08:16:09.5399802Z |
 | Capture mode | live-v1-regression-cli |
 | OS | Microsoft Windows 11 Pro 10.0.26200 |
 | CPU | AMD Ryzen 9 5900HX with Radeon Graphics         |
@@ -17,8 +17,9 @@
 | unit | milliseconds |
 | sample_count | 0 |
 | samples_ms |  |
-| failed_observation | System.Collections.Specialized.OrderedDictionary |
-| memory_samples_mib | 3.039, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375, 8.375 |
+| failed_observation.exit_code | 3 |
+| failed_observation.stderr | {"status":"error","code":"service_unavailable","message":"service unavailable: PipeTransportError { code: Win32, message: \"CreateFileW\", win32_code: Some(2) }; start the FFinder service and retry"}<br> |
+| memory_samples_mib | 5.648, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.363, 8.562 |
 
 ## Query
 
@@ -28,8 +29,9 @@
 | unit | milliseconds |
 | sample_count | 0 |
 | samples_ms |  |
-| failed_observation | System.Collections.Specialized.OrderedDictionary |
-| memory_samples_mib | 3.039, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.57 |
+| failed_observation.exit_code | 3 |
+| failed_observation.stderr | {"status":"error","code":"service_unavailable","message":"service unavailable: PipeTransportError { code: Win32, message: \"CreateFileW\", win32_code: Some(2) }; start the FFinder service and retry"}<br> |
+| memory_samples_mib | 3.039, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371, 8.371 |
 
 ## Memory
 
@@ -37,8 +39,8 @@
 | --- | --- |
 | status | measured |
 | unit | MiB |
-| sample_count | 68 |
-| peak_mib | 8.57 |
+| sample_count | 67 |
+| peak_mib | 8.562 |
 | workload |  |
 
 ## Indexing
@@ -47,7 +49,7 @@
 | --- | --- |
 | status | skipped |
 | unit | ms |
-| sample_count | 1 |
+| sample_count | 0 |
 | workload |  |
 | skip_reason | No measurement probe was supplied; indexing and reconciliation measurements were skipped. |
 
@@ -57,7 +59,7 @@
 | --- | --- |
 | status | skipped |
 | unit | ms |
-| sample_count | 1 |
+| sample_count | 0 |
 | workload |  |
 | skip_reason | No measurement probe was supplied; indexing and reconciliation measurements were skipped. |
 

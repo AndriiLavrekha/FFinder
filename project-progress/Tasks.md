@@ -603,6 +603,7 @@ updated: 2026-07-06
   - [x] Add V1 baseline results document and performance-regression references.
   - [x] Repair the live baseline capture toolchain/cache isolation and record one named-hardware deterministic V1 baseline.
   - [x] Run Task 10 Task 4 named-hardware capture and repository gates; retain raw evidence with failed startup/query and skipped indexing/reconciliation states rather than inventing a service or probe.
+  - [x] Close the Task 10 review: unattempted indexing/reconciliation records use `sample_count: 0`; Markdown renders failed-observation fields explicitly; `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\test-v1-baseline.ps1`, `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1` exited 0; stable-MSVC reported 82 result suites, 535 passed, 0 failed, and 6 ignored.
   - [x] Add ReFS live smoke checklist updates.
   - [x] Add proposed shell integration security ADR and security/decision-log references.
   - [x] Add V2 capability promotion plan template.

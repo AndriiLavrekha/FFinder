@@ -53,7 +53,7 @@ The script writes `v1-baseline.json` and `v1-baseline.md`.
 
 | Field | Value |
 | --- | --- |
-| Captured UTC | 2026-08-23T08:00:06.8460874Z |
+| Captured UTC | 2026-08-23T08:16:09.5399802Z |
 | Hardware | ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX |
 | OS | Microsoft Windows 11 Pro 10.0.26200 |
 | CPU | AMD Ryzen 9 5900HX with Radeon Graphics |
@@ -63,7 +63,7 @@ The script writes `v1-baseline.json` and `v1-baseline.md`.
 | Deterministic result | all four deterministic V1 regression gates passed |
 | Startup | `failed`: exit 3 `service_unavailable`; 0 timing samples |
 | Query | `failed`: exit 3 `service_unavailable`; 0 timing samples |
-| Memory | `measured`: 8.57 MiB peak across 68 samples; provisional only |
+| Memory | `measured`: 8.562 MiB peak across 67 samples; provisional only |
 | Indexing / reconciliation | `skipped`: no measurement probe was supplied |
 
 The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. The raw JSON contains machine metadata, units, sample counts, raw memory samples, explicit failed observations, and explicit skip reasons. It contains no user search-result rows, profile contents, or log payloads; the regression gate labels mention profile/file-list formats only. The Markdown renders the same phase states for human review.

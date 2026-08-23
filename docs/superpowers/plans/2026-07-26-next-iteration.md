@@ -121,15 +121,15 @@ smoke remains a postponed release gate and is not displaced by this list.
 - [x] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
 - [x] Do not add remote transport or relax local pipe ACLs.
 
-### Task 10: Establish reproducible quality baselines [evidence closeout recorded]
+### Task 10: Establish reproducible quality baselines [complete]
 
 **Files:** benchmark/measurement scripts, `docs/34_v1_baseline_results.md`, release checklist, known limitations.
 
 - [x] Capture and retain named-hardware evidence for startup, query latency, memory, indexing, and reconciliation; preserve unavailable phases as explicit failed or skipped records.
 - [x] Record the deterministic gates only alongside the capture evidence, keep performance thresholds provisional, and document ReFS, network-share, removable-root, and large-folder smoke matrix gaps explicitly.
 
-> Task 4 closeout, 2026-08-23: `artifacts/v1-baseline/2026-08-23/` contains the named ASUS ROG Strix G713QM / Ryzen 9 5900HX JSON and Markdown evidence. All four deterministic gates passed. Startup and query each recorded an explicit exit-3 `service_unavailable` failed observation with zero timing samples because no FFinder service was running; memory recorded a provisional 8.57 MiB peak across 68 samples; indexing and reconciliation are explicitly skipped because no measurement probe was supplied. These records establish capture mechanics and state visibility only, not release thresholds or coverage of the manual matrix.
+> Task 4 closeout, 2026-08-23: `artifacts/v1-baseline/2026-08-23/` contains the named ASUS ROG Strix G713QM / Ryzen 9 5900HX JSON and Markdown evidence. All four deterministic gates passed. Startup and query each recorded an explicit exit-3 `service_unavailable` failed observation with zero timing samples because no FFinder service was running; memory recorded a provisional 8.562 MiB peak across 67 samples; indexing and reconciliation are explicitly skipped with `sample_count: 0` because no measurement probe was supplied. The Markdown renders `failed_observation.exit_code` and stderr explicitly, including `service_unavailable`. Closeout verification used `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\test-v1-baseline.ps1`, `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1`: all exited 0; the stable-MSVC verifier reported 82 result suites, 535 passed, 0 failed, and 6 ignored. These records establish capture mechanics and state visibility only, not release thresholds or coverage of the manual matrix.
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 9 are complete; Task 10 is the next implementation item.
+Task 1 is an external release gate, postponed as of 2026-07-30. Tasks 2–10 are complete. Before release, rerun Task 1 after code changes that affect lifecycle, tray, watcher, or packaging behavior; separately collect successful service-backed startup/query observations, explicit workload-probe indexing/reconciliation observations, and the ReFS, network-share, removable-root, and large-folder manual matrix before proposing performance thresholds.

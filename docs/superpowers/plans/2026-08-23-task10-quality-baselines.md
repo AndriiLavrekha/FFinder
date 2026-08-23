@@ -172,6 +172,8 @@ rtk git diff --check
 rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps1
 ```
 
+The stable-MSVC verifier exited `0` with 82 result suites, 535 passed, 0 failed, and 6 ignored.
+
 Expected: all commands exit 0. The verifier remains required even though the primary changes are PowerShell/docs.
 
 - [x] **Step 2: Capture the named workstation run**

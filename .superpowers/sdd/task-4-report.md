@@ -108,3 +108,7 @@ rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-rust.ps
 ```
 
 Exact outputs: the focused command ended `v1 baseline capture test passed`; `cargo fmt --all -- --check` and `git diff --check` produced no output; the verifier pinned `RUSTC` and `RUSTDOC` to `C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\`, used `CARGO_TARGET_DIR=target/stable-msvc`, and exited `0` with 82 result suites, 535 passed, 0 failed, and 6 ignored.
+
+### Final Task 4 review fix
+
+Added the exact stable-MSVC verifier evidence to the Task 10 implementation plan alongside the closeout verification step: 82 result suites, 535 passed, 0 failed, 6 ignored, exit `0`. `git diff --check` passed with no output.

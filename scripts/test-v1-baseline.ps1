@@ -31,26 +31,90 @@ Assert-True ($scriptContents -match '\[string\]\s*\$MeasurementProbePath') "meas
 Assert-True ($scriptContents -match '\[int\]\s*\$StartupSamples\s*=\s*3') "measure-v1-baseline.ps1 must default StartupSamples to 3."
 Assert-True ($scriptContents -match '\[int\]\s*\$QuerySamples\s*=\s*5') "measure-v1-baseline.ps1 must default QuerySamples to 5."
 Assert-True ($scriptContents -match '\[string\]\s*\$QueryText\s*=\s*"\*"') "measure-v1-baseline.ps1 must default QueryText to *."
+Assert-True (-not ($scriptContents -match [regex]::Escape("measurement timing deferred to Task 2"))) "measure-v1-baseline.ps1 must not claim measurement timing is deferred to Task 2."
+Assert-True ($scriptContents -match [regex]::Escape("No executable was supplied; measurements were skipped.")) "measure-v1-baseline.ps1 must explain that measurements were skipped because no executable was supplied."
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-v1-baseline-test-" + [System.Guid]::NewGuid().ToString("N"))
 $reportPath = Join-Path $tempRoot "regression.json"
 $outputDir = Join-Path $tempRoot "out"
 $deterministicOutputDir = Join-Path $tempRoot "deterministic-out"
 $measurementOutputDir = Join-Path $tempRoot "measurement-out"
+$failedMeasurementOutputDir = Join-Path $tempRoot "failed-measurement-out"
 $workloadDir = Join-Path $tempRoot "workload"
 $probePath = Join-Path $tempRoot "measurement-probe.ps1"
-$fixturePath = Join-Path $tempRoot "measurement-fixture.cmd"
+$fixturePath = Join-Path $tempRoot "measurement-fixture.exe"
+$fixtureArgumentCapturePath = Join-Path $tempRoot "measurement-fixture-arguments.txt"
+$fixtureStatePath = Join-Path $tempRoot "measurement-fixture-state.txt"
+$queryText = 'query with whitespace, "quotes", and trailing\\'
 
 try {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $workloadDir -Force | Out-Null
     Set-Content -LiteralPath $reportPath -Value '{"status":"pass","gates":[{"name":"query-large","status":"pass"}]}' -NoNewline
     Set-Content -LiteralPath $probePath -Value '{"indexing":{"status":"measured","duration_ms":12,"indexed_files":4},"reconciliation":{"status":"measured","duration_ms":7,"outcome":"fresh"}}' -NoNewline
-    Set-Content -LiteralPath $fixturePath -Value @(
-        "@echo off",
-        'echo {"rows":[],"next_offset":null}',
-        "exit /b 0"
-    )
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+
+public static class MeasurementFixture
+{
+    public static int Main(string[] args)
+    {
+        var argumentCapturePath = Environment.GetEnvironmentVariable("FFINDER_FIXTURE_ARGUMENTS_PATH");
+        if (!String.IsNullOrEmpty(argumentCapturePath))
+        {
+            using (var writer = new StreamWriter(argumentCapturePath, false, new UTF8Encoding(false)))
+            {
+                foreach (var argument in args)
+                {
+                    writer.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(argument)));
+                }
+            }
+        }
+
+        if (args.Length == 3 && args[0] == "status" && args[1] == "--output" && args[2] == "json")
+        {
+            Console.Write("{\"status\":\"ok\"}");
+            return 0;
+        }
+
+        var expectedQuery = Environment.GetEnvironmentVariable("FFINDER_FIXTURE_EXPECTED_QUERY");
+        if (args.Length == 4 && args[0] == "search" && args[1] == expectedQuery && args[2] == "--output" && args[3] == "json")
+        {
+            var statePath = Environment.GetEnvironmentVariable("FFINDER_FIXTURE_STATE_PATH");
+            var searchInvocationCount = 1;
+            if (!String.IsNullOrEmpty(statePath) && File.Exists(statePath))
+            {
+                Int32.TryParse(File.ReadAllText(statePath), out searchInvocationCount);
+                searchInvocationCount++;
+            }
+            if (!String.IsNullOrEmpty(statePath))
+            {
+                File.WriteAllText(statePath, searchInvocationCount.ToString());
+            }
+
+            var failureAtText = Environment.GetEnvironmentVariable("FFINDER_FIXTURE_FAIL_ON_SEARCH_AT");
+            int failureAt;
+            if (Int32.TryParse(failureAtText, out failureAt) && searchInvocationCount >= failureAt)
+            {
+                Console.Error.Write(new String('x', 5000));
+                return 23;
+            }
+
+            Console.Write("{\"rows\":[],\"next_offset\":null}");
+            return 0;
+        }
+
+        Console.Error.Write("unexpected argument vector");
+        return 79;
+    }
+}
+'@ -OutputAssembly $fixturePath -OutputType ConsoleApplication
+    $env:FFINDER_FIXTURE_ARGUMENTS_PATH = $fixtureArgumentCapturePath
+    $env:FFINDER_FIXTURE_EXPECTED_QUERY = $queryText
+    $env:FFINDER_FIXTURE_STATE_PATH = $fixtureStatePath
+    $env:FFINDER_FIXTURE_FAIL_ON_SEARCH_AT = $null
 
     $failed = $false
     try {
@@ -90,7 +154,7 @@ try {
     $deterministicJson = Get-Content -LiteralPath $deterministicJsonPath -Raw | ConvertFrom-Json
     Assert-True (-not $deterministicJson.measurements.startup.workload) "Deterministic-only output must not require a workload."
 
-    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $measurementOutputDir -FfinderExePath $fixturePath -StartupSamples 2 -QuerySamples 3 -QueryText "fixture query"
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $measurementOutputDir -FfinderExePath $fixturePath -StartupSamples 2 -QuerySamples 3 -QueryText $queryText
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "measurement measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
     }
@@ -115,6 +179,31 @@ try {
         Assert-True ([bool]$memory.skip_reason) "Skipped memory must include a reason."
     }
 
+    $capturedArguments = @(Get-Content -LiteralPath $fixtureArgumentCapturePath | ForEach-Object {
+        [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($_))
+    })
+    $expectedArguments = @("search", $queryText, "--output", "json")
+    Assert-True ($capturedArguments.Count -eq $expectedArguments.Count) "The query fixture must receive exactly four arguments."
+    for ($argumentIndex = 0; $argumentIndex -lt $expectedArguments.Count; $argumentIndex++) {
+        Assert-True ($capturedArguments[$argumentIndex] -ceq $expectedArguments[$argumentIndex]) "The query fixture must receive the exact search argument vector."
+    }
+
+    Remove-Item -LiteralPath $fixtureStatePath -Force -ErrorAction SilentlyContinue
+    $env:FFINDER_FIXTURE_FAIL_ON_SEARCH_AT = "2"
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $failedMeasurementOutputDir -FfinderExePath $fixturePath -StartupSamples 2 -QuerySamples 3 -QueryText $queryText
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "failed measurement measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
+    }
+    $failedMeasurementJsonPath = Join-Path $failedMeasurementOutputDir "v1-baseline.json"
+    $failedMeasurementJson = Get-Content -LiteralPath $failedMeasurementJsonPath -Raw | ConvertFrom-Json
+    $failedQuery = $failedMeasurementJson.measurements.query
+    Assert-True ($failedQuery.status -eq "failed") "A nonzero query process must produce a failed timing record."
+    Assert-True ($failedQuery.sample_count -eq 1) "A failed query record must retain the successful sample before the failure."
+    Assert-True (@($failedQuery.samples_ms).Count -eq 1) "A failed query record must retain prior raw timing samples."
+    Assert-True (($failedQuery.samples_ms[0] -is [ValueType]) -and ($failedQuery.samples_ms[0] -ge 0)) "A failed query record must retain a nonnegative prior raw sample."
+    Assert-True ($failedQuery.failed_observation.exit_code -eq 23) "A failed query record must retain the process exit code."
+    Assert-True ($failedQuery.failed_observation.stderr.Length -eq 4096) "A failed query record must bound stderr at 4096 characters."
+
     $markdown = Get-Content -LiteralPath $markdownPath -Raw
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."
     Assert-True ($markdown -match "provided-regression-report") "Markdown must record capture mode."
@@ -123,6 +212,10 @@ try {
     Write-Host "v1 baseline capture test passed"
 }
 finally {
+    $env:FFINDER_FIXTURE_ARGUMENTS_PATH = $null
+    $env:FFINDER_FIXTURE_EXPECTED_QUERY = $null
+    $env:FFINDER_FIXTURE_STATE_PATH = $null
+    $env:FFINDER_FIXTURE_FAIL_ON_SEARCH_AT = $null
     if (Test-Path -LiteralPath $tempRoot) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force
     }

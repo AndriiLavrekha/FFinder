@@ -26,14 +26,24 @@ Assert-True ($scriptContents -match '\$env:RUSTC\s*=\s*\(& rustup which rustc\)\
 Assert-True ($scriptContents -match '\$env:RUSTDOC\s*=\s*\(& rustup which rustdoc\)\.Trim\(\)') "measure-v1-baseline.ps1 must pin rustup's resolved RUSTDOC."
 Assert-True ($scriptContents -match '\[string\]\s*\$TargetDir\s*=\s*"target/v1-baseline-msvc"') "measure-v1-baseline.ps1 must default to an isolated MSVC target directory."
 Assert-True ($scriptContents -match '\$env:CARGO_TARGET_DIR\s*=\s*Resolve-RepoPath\s+\$TargetDir') "measure-v1-baseline.ps1 must set CARGO_TARGET_DIR from TargetDir."
+Assert-True ($scriptContents -match '\[string\]\s*\$WorkloadDir') "measure-v1-baseline.ps1 must expose WorkloadDir."
+Assert-True ($scriptContents -match '\[string\]\s*\$MeasurementProbePath') "measure-v1-baseline.ps1 must expose MeasurementProbePath."
+Assert-True ($scriptContents -match '\[int\]\s*\$StartupSamples\s*=\s*3') "measure-v1-baseline.ps1 must default StartupSamples to 3."
+Assert-True ($scriptContents -match '\[int\]\s*\$QuerySamples\s*=\s*5') "measure-v1-baseline.ps1 must default QuerySamples to 5."
+Assert-True ($scriptContents -match '\[string\]\s*\$QueryText\s*=\s*"\*"') "measure-v1-baseline.ps1 must default QueryText to *."
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-v1-baseline-test-" + [System.Guid]::NewGuid().ToString("N"))
 $reportPath = Join-Path $tempRoot "regression.json"
 $outputDir = Join-Path $tempRoot "out"
+$deterministicOutputDir = Join-Path $tempRoot "deterministic-out"
+$workloadDir = Join-Path $tempRoot "workload"
+$probePath = Join-Path $tempRoot "measurement-probe.ps1"
 
 try {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $workloadDir -Force | Out-Null
     Set-Content -LiteralPath $reportPath -Value '{"status":"pass","gates":[{"name":"query-large","status":"pass"}]}' -NoNewline
+    Set-Content -LiteralPath $probePath -Value '{"indexing":{"status":"measured","duration_ms":12,"indexed_files":4},"reconciliation":{"status":"measured","duration_ms":7,"outcome":"fresh"}}' -NoNewline
 
     $failed = $false
     try {
@@ -44,7 +54,7 @@ try {
     }
     Assert-True $failed "measure-v1-baseline.ps1 must reject a blank hardware name."
 
-    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $outputDir
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $outputDir -WorkloadDir $workloadDir -MeasurementProbePath $probePath
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "measure-v1-baseline.ps1 exited with $LASTEXITCODE"
     }
@@ -58,6 +68,20 @@ try {
     Assert-True ($json.hardware_name -eq "unit-test-hardware") "JSON must record hardware name."
     Assert-True ($json.capture_mode -eq "provided-regression-report") "JSON must record provided report mode."
     Assert-True ($json.regression_report.status -eq "pass") "JSON must embed the regression report."
+    foreach ($measurementName in @("startup", "query", "memory", "indexing", "reconciliation")) {
+        $measurement = $json.measurements.$measurementName
+        Assert-True ($null -ne $measurement) "JSON must include measurements.$measurementName."
+        Assert-True ([bool]$measurement.status) "measurements.$measurementName must include status."
+        Assert-True ([bool]$measurement.unit) "measurements.$measurementName must include unit."
+    }
+
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $deterministicOutputDir
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "deterministic measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
+    }
+    $deterministicJsonPath = Join-Path $deterministicOutputDir "v1-baseline.json"
+    $deterministicJson = Get-Content -LiteralPath $deterministicJsonPath -Raw | ConvertFrom-Json
+    Assert-True (-not $deterministicJson.measurements.startup.workload) "Deterministic-only output must not require a workload."
 
     $markdown = Get-Content -LiteralPath $markdownPath -Raw
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."

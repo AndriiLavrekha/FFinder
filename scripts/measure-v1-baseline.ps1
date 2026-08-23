@@ -9,7 +9,17 @@ param(
 
     [string]$FfinderExePath,
 
-    [string]$TargetDir = "target/v1-baseline-msvc"
+    [string]$TargetDir = "target/v1-baseline-msvc",
+
+    [string]$WorkloadDir,
+
+    [string]$MeasurementProbePath,
+
+    [int]$StartupSamples = 3,
+
+    [int]$QuerySamples = 5,
+
+    [string]$QueryText = "*"
 )
 
 $ErrorActionPreference = "Stop"
@@ -106,6 +116,45 @@ $regressionReport = $regressionJsonText | ConvertFrom-Json
 $measuredAtUtc = [DateTime]::UtcNow.ToString("o")
 $totalMemoryBytes = Get-OptionalCimValue -ClassName "Win32_ComputerSystem" -PropertyName "TotalPhysicalMemory"
 $totalMemoryMiB = if ($totalMemoryBytes) { [math]::Round(([double]$totalMemoryBytes / 1MB), 0) } else { $null }
+$measurementWorkload = if ($WorkloadDir) { Resolve-RepoPath $WorkloadDir } else { $null }
+$measurementSkipReason = "measurement timing deferred to Task 2"
+$measurements = [ordered]@{
+    startup = [ordered]@{
+        status = "skipped"
+        unit = "ms"
+        sample_count = $StartupSamples
+        workload = $measurementWorkload
+        skip_reason = $measurementSkipReason
+    }
+    query = [ordered]@{
+        status = "skipped"
+        unit = "ms"
+        sample_count = $QuerySamples
+        workload = $measurementWorkload
+        skip_reason = $measurementSkipReason
+    }
+    memory = [ordered]@{
+        status = "skipped"
+        unit = "bytes"
+        sample_count = 1
+        workload = $measurementWorkload
+        skip_reason = $measurementSkipReason
+    }
+    indexing = [ordered]@{
+        status = "skipped"
+        unit = "ms"
+        sample_count = 1
+        workload = $measurementWorkload
+        skip_reason = $measurementSkipReason
+    }
+    reconciliation = [ordered]@{
+        status = "skipped"
+        unit = "ms"
+        sample_count = 1
+        workload = $measurementWorkload
+        skip_reason = $measurementSkipReason
+    }
+}
 
 $baseline = [ordered]@{
     schema = "ffinder-v1-baseline-v1"
@@ -116,6 +165,7 @@ $baseline = [ordered]@{
     os_version = Get-OptionalCimValue -ClassName "Win32_OperatingSystem" -PropertyName "Version"
     cpu_name = Get-OptionalCimValue -ClassName "Win32_Processor" -PropertyName "Name"
     total_memory_mib = $totalMemoryMiB
+    measurements = $measurements
     regression_report = $regressionReport
 }
 

@@ -7,7 +7,7 @@ status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
 updated: 2026-08-21
-last_milestone: Task 9 complete - bounded concurrent local IPC serving
+last_milestone: Task 10 quality-baseline design approved and recorded
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -136,6 +136,8 @@ Continued Phase 02 with TDD by adding pure item-row segment content serializatio
 
 ## Current Session Kickoff
 
+2026-08-21: Task 10 kickoff. Approved and committed `docs/superpowers/specs/2026-08-21-task10-quality-baseline-design.md` (`docs: design Task 10 quality baselines`). The design extends the existing baseline script with opt-in startup, query-latency, memory, indexing, and reconciliation observations while retaining deterministic-only compatibility and refusing to infer release gates. Written-spec review is the next checkpoint.
+
 Continuing after pushed Phase 08 checkpoint `7360c22` and progress checkpoint `803c7b4` with Phase 09 packaging, release, and ops. Source of truth is `docs/implementation-phases/09-packaging-release-and-ops.md`. First bounded implementation scope is a repeatable portable release artifact path with checksum/content verification, release workflow scaffolding, release notes/checklist/docs, issue templates, and explicit unsigned/MSI preflight labeling. A real MSI that registers/removes a production service is blocked until a production service executable and installer project exist; this checkpoint will document that rather than implying installer behavior exists.
 
 Continuing after pushed Phase 09 checkpoint `b7d76ec` and progress checkpoint `10abe87` with Phase 10 V1 hardening and power features. Source of truth is `docs/implementation-phases/10-v1-hardening-and-power-features.md`. User explicitly deferred MSI install/upgrade/uninstall workflow polish as a TODO until the broader project is complete. First bounded Phase 10 slice: project-owned local user-profile data for optional search/run history, bookmarks/saved filters, and versioned file-list export/import. Defer ReFS, shell integration, regex mode, content indexing, enterprise ACL-aware mode, and installer polish unless a smaller testable boundary becomes necessary.
@@ -220,7 +222,7 @@ Continued Phase 05 with new `crates/daemon` orchestration, pushed as `c02a2d5`. 
 
 ## Next Action
 
-Task 9 is complete. Next implementation item: Task 10 in `docs/superpowers/plans/2026-07-26-next-iteration.md`, which records reproducible named-hardware startup, query-latency, memory, indexing, and reconciliation baselines before defining deterministic quality gates.
+Task 9 is complete. Task 10 design is recorded in `docs/superpowers/specs/2026-08-21-task10-quality-baseline-design.md` and the implementation plan is recorded in `docs/superpowers/plans/2026-08-23-task10-quality-baselines.md`. Next: execute the plan test-first, beginning with the measurement contract.
 
 Low-priority follow-up: add host-level external-stop race coverage if a future lifecycle change needs it; it does not block Task 10 or the Task 9 completion record.
 

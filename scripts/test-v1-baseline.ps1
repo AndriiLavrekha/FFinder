@@ -218,7 +218,7 @@ public static class MeasurementFixture
     $deterministicJson = Get-Content -LiteralPath $deterministicJsonPath -Raw | ConvertFrom-Json
     Assert-True (-not $deterministicJson.measurements.startup.workload) "Deterministic-only output must not require a workload."
 
-    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $measurementOutputDir -FfinderExePath $fixturePath -StartupSamples 2 -QuerySamples 3 -QueryText $queryText
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $measurementOutputDir -FfinderExePath $fixturePath -WorkloadDir $workloadDir -StartupSamples 2 -QuerySamples 3 -QueryText $queryText
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "measurement measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
     }
@@ -241,6 +241,11 @@ public static class MeasurementFixture
     else {
         Assert-True ($memory.status -eq "skipped") "Memory must be measured or explicitly skipped."
         Assert-True ([bool]$memory.skip_reason) "Skipped memory must include a reason."
+    }
+    foreach ($measurementName in @("indexing", "reconciliation")) {
+        $measurement = $measurementJson.measurements.$measurementName
+        Assert-True ($measurement.status -eq "skipped") "An executable without a probe must skip measurements.$measurementName."
+        Assert-True ($measurement.skip_reason -eq "No measurement probe was supplied; indexing and reconciliation measurements were skipped.") "An executable without a probe must give measurements.$measurementName the explicit no-probe reason."
     }
 
     $capturedArguments = @(Get-Content -LiteralPath $fixtureArgumentCapturePath | ForEach-Object {

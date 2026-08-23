@@ -46,7 +46,7 @@ Invalid or missing probe phases are represented as failed records; omitting the 
 The script writes `v1-baseline.json` and `v1-baseline.md`.
 
 - `v1-baseline.json` contains `schema`, `measured_at_utc`, `hardware_name`, `capture_mode`, OS/CPU/memory metadata, the embedded `regression_report`, and `measurements`.
-- `measurements` always contains `startup`, `query`, `memory`, `indexing`, and `reconciliation`. Every record contains `status`, `unit`, `sample_count`, and `workload`; measured records retain raw observations such as `samples_ms`, `duration_ms`, `indexed_files`, `outcome`, or `peak_mib`. Skipped or failed records carry a nonempty `skip_reason`.
+- `measurements` always contains `startup`, `query`, `memory`, `indexing`, and `reconciliation`. Every record contains `status`, `unit`, `sample_count`, and `workload`; measured records retain raw observations such as `samples_ms`, `duration_ms`, `indexed_files`, `outcome`, or `peak_mib`. Skipped records and failed probe records carry a nonempty `skip_reason`; failed startup/query process observations retain `failed_observation` and do not require `skip_reason`.
 - `v1-baseline.md` renders the same machine metadata and separate Startup, Query, Memory, Indexing, and Reconciliation measurement tables for human review.
 
 ## Captured Evidence

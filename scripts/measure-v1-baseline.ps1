@@ -430,6 +430,7 @@ $totalMemoryMiB = if ($totalMemoryBytes) { [math]::Round(([double]$totalMemoryBy
 $measurementWorkload = if ($WorkloadDir) { Resolve-RepoPath $WorkloadDir } else { $null }
 $measurementProbePath = if ($MeasurementProbePath) { Resolve-RepoPath $MeasurementProbePath } else { $null }
 $measurementSkipReason = "No executable was supplied; measurements were skipped."
+$probeMeasurementSkipReason = "No measurement probe was supplied; indexing and reconciliation measurements were skipped."
 $measurements = [ordered]@{
     startup = [ordered]@{
         status = "skipped"
@@ -457,14 +458,14 @@ $measurements = [ordered]@{
         unit = "ms"
         sample_count = 1
         workload = $measurementWorkload
-        skip_reason = $measurementSkipReason
+        skip_reason = $probeMeasurementSkipReason
     }
     reconciliation = [ordered]@{
         status = "skipped"
         unit = "ms"
         sample_count = 1
         workload = $measurementWorkload
-        skip_reason = $measurementSkipReason
+        skip_reason = $probeMeasurementSkipReason
     }
 }
 

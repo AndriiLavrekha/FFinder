@@ -859,3 +859,10 @@ GREEN/final: focused `load_current` tests passed with 6 tests and 10 filtered; f
 - Added ignored live watcher smoke coverage and ADR 0003 for the unsafe boundary.
 - GREEN evidence so far: focused watcher runtime tests passed 6 tests with 1 ignored live smoke; the ignored temp-directory live watcher smoke passed when run explicitly; focused daemon clippy passed after internal `&Path` cleanup.
 - Remaining in Track 3.1: service-host watcher loop hosting and live network/removable validation.
+
+## 2026-08-23 - Task 10 Task 4 named-hardware evidence
+
+- Ran the focused baseline script test, format check, whitespace check, and full `scripts/verify-rust.ps1`; each exited 0 with the rustup stable MSVC toolchain.
+- Captured `artifacts/v1-baseline/2026-08-23/v1-baseline.json` and `v1-baseline.md` for `ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX`.
+- The four deterministic gates passed. Startup/query are explicit failed exit-3 service-unavailable observations with no timings; memory is measured at a provisional 8.57 MiB peak over 68 samples; indexing/reconciliation are explicit no-probe skips.
+- Reviewed the raw files: metadata, units, samples, failure/skip states are present; no user search-result rows, profile payloads, or logs were captured. ReFS, network-share, removable-root, and large-folder evidence remains manual and unavailable.

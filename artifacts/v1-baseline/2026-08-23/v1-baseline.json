@@ -1,0 +1,156 @@
+{
+    "schema":  "ffinder-v1-baseline-v1",
+    "measured_at_utc":  "2026-08-23T08:00:06.8460874Z",
+    "hardware_name":  "ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX",
+    "capture_mode":  "live-v1-regression-cli",
+    "os_caption":  "Microsoft Windows 11 Pro",
+    "os_version":  "10.0.26200",
+    "cpu_name":  "AMD Ryzen 9 5900HX with Radeon Graphics        ",
+    "total_memory_mib":  64943,
+    "measurements":  {
+                         "startup":  {
+                                         "status":  "failed",
+                                         "unit":  "milliseconds",
+                                         "sample_count":  0,
+                                         "samples_ms":  [
+
+                                                        ],
+                                         "failed_observation":  {
+                                                                    "exit_code":  3,
+                                                                    "stderr":  "{\"status\":\"error\",\"code\":\"service_unavailable\",\"message\":\"service unavailable: PipeTransportError { code: Win32, message: \\\"CreateFileW\\\", win32_code: Some(2) }; start the FFinder service and retry\"}\n"
+                                                                },
+                                         "memory_samples_mib":  [
+                                                                    3.039,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375,
+                                                                    8.375
+                                                                ]
+                                     },
+                         "query":  {
+                                       "status":  "failed",
+                                       "unit":  "milliseconds",
+                                       "sample_count":  0,
+                                       "samples_ms":  [
+
+                                                      ],
+                                       "failed_observation":  {
+                                                                  "exit_code":  3,
+                                                                  "stderr":  "{\"status\":\"error\",\"code\":\"service_unavailable\",\"message\":\"service unavailable: PipeTransportError { code: Win32, message: \\\"CreateFileW\\\", win32_code: Some(2) }; start the FFinder service and retry\"}\n"
+                                                              },
+                                       "memory_samples_mib":  [
+                                                                  3.039,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.371,
+                                                                  8.57
+                                                              ]
+                                   },
+                         "memory":  {
+                                        "status":  "measured",
+                                        "unit":  "MiB",
+                                        "sample_count":  68,
+                                        "peak_mib":  8.57,
+                                        "workload":  null
+                                    },
+                         "indexing":  {
+                                          "status":  "skipped",
+                                          "unit":  "ms",
+                                          "sample_count":  1,
+                                          "workload":  null,
+                                          "skip_reason":  "No measurement probe was supplied; indexing and reconciliation measurements were skipped."
+                                      },
+                         "reconciliation":  {
+                                                "status":  "skipped",
+                                                "unit":  "ms",
+                                                "sample_count":  1,
+                                                "workload":  null,
+                                                "skip_reason":  "No measurement probe was supplied; indexing and reconciliation measurements were skipped."
+                                            }
+                     },
+    "regression_report":  {
+                              "status":  "ok",
+                              "command":  "v1-regression check",
+                              "all_passed":  true,
+                              "gates":  [
+                                            {
+                                                "gate":  "query-budget",
+                                                "passed":  true,
+                                                "detail":  "small file ext:txt type:file 16/16; medium file ext:txt type:file 256/256; large file ext:txt type:file 4096/4096"
+                                            },
+                                            {
+                                                "gate":  "regex-budget",
+                                                "passed":  true,
+                                                "detail":  "small regex:\"^file-[0-9]+\\.txt$\" type:file 16/16; medium regex:\"^file-[0-9]+\\.txt$\" type:file 256/256; large regex:\"^file-[0-9]+\\.txt$\" type:file 4096/4096"
+                                            },
+                                            {
+                                                "gate":  "profile-format-roundtrip",
+                                                "passed":  true,
+                                                "detail":  "profile schema v1 roundtrip with history, saved filter, and bookmark"
+                                            },
+                                            {
+                                                "gate":  "file-list-format-roundtrip",
+                                                "passed":  true,
+                                                "detail":  "file-list schema v1 roundtrip with two entries"
+                                            }
+                                        ]
+                          }
+}

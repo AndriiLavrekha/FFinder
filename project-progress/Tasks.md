@@ -602,6 +602,7 @@ updated: 2026-07-06
   - [x] Add V1 baseline capture script and focused PowerShell test.
   - [x] Add V1 baseline results document and performance-regression references.
   - [x] Repair the live baseline capture toolchain/cache isolation and record one named-hardware deterministic V1 baseline.
+  - [x] Run Task 10 Task 4 named-hardware capture and repository gates; retain raw evidence with failed startup/query and skipped indexing/reconciliation states rather than inventing a service or probe.
   - [x] Add ReFS live smoke checklist updates.
   - [x] Add proposed shell integration security ADR and security/decision-log references.
   - [x] Add V2 capability promotion plan template.

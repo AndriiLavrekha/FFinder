@@ -1,6 +1,6 @@
 # V1 Baseline Results
 
-Status: one named-hardware deterministic capture recorded; performance-gate review pending
+Status: named-hardware evidence captured; performance-threshold review pending
 
 Use `scripts/measure-v1-baseline.ps1` to capture named-hardware evidence for the deterministic V1 regression suite.
 
@@ -53,15 +53,22 @@ The script writes `v1-baseline.json` and `v1-baseline.md`.
 
 | Field | Value |
 | --- | --- |
-| Captured UTC | 2026-07-10T03:48:33.0368615Z |
-| Hardware | ASUS ROG Strix G713QM / Ryzen 9 5900HX / 64 GiB |
+| Captured UTC | 2026-08-23T08:00:06.8460874Z |
+| Hardware | ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX |
 | OS | Microsoft Windows 11 Pro 10.0.26200 |
 | CPU | AMD Ryzen 9 5900HX with Radeon Graphics |
 | Memory | 64,943 MiB reported by CIM |
 | Capture mode | `live-v1-regression-cli` |
-| Result | all four deterministic V1 regression gates passed |
+| Artifacts | `artifacts/v1-baseline/2026-08-23/v1-baseline.json` and `v1-baseline.md` |
+| Deterministic result | all four deterministic V1 regression gates passed |
+| Startup | `failed`: exit 3 `service_unavailable`; 0 timing samples |
+| Query | `failed`: exit 3 `service_unavailable`; 0 timing samples |
+| Memory | `measured`: 8.57 MiB peak across 68 samples; provisional only |
+| Indexing / reconciliation | `skipped`: no measurement probe was supplied |
 
-The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. This confirms the local harness on the named machine; it does not establish wall-clock latency or memory-consumption budgets.
+The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. The raw JSON contains machine metadata, units, sample counts, raw memory samples, explicit failed observations, and explicit skip reasons. It contains no user search-result rows, profile contents, or log payloads; the regression gate labels mention profile/file-list formats only. The Markdown renders the same phase states for human review.
+
+No live FFinder service was configured for this capture, so startup and query did not yield successful timing observations. No workload or measurement probe was supplied, so indexing and reconciliation remain intentionally skipped. This capture confirms the local harness and evidence schema on the named machine; it does not establish wall-clock latency or memory-consumption budgets.
 
 ## Scenario Review Matrix
 

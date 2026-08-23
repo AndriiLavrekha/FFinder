@@ -6,8 +6,8 @@ progress_schema_version: 1
 status: in_progress
 path: D:/depot/FFinder
 agent_last_used: Claude Code
-updated: 2026-08-21
-last_milestone: Task 10 quality-baseline design approved and recorded
+updated: 2026-08-23
+last_milestone: Task 10 named-hardware baseline evidence captured with explicit incomplete phases
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,6 +29,8 @@ commit_progress: true
 > 2026-07-30: Task 7 (batched watcher changes with safe reconciliation fallback) is complete on `main`. `coalesce_folder_watch_events` collapses a poll into one `RootWatchOutcome` per root — `Targeted` with changes deduplicated by kind and path, or `FullReconcile` with a reason — so a 25-event burst on one path now costs one service request instead of 25. Escalation is strictly per root: overflow, offline/online transitions, ambiguous renames, paths outside the configured root, unknown root ids, and dropped events each force a rescan of that root alone. Reasons reuse the existing watch-event vocabulary, so no second status protocol was added; `ServiceCore::folder_root_paths` was added for path validation. Behavior change worth knowing: an over-limit poll used to return `EventLimitExceeded` and leave affected roots `Fresh`, which claimed freshness the service could not back up after dropping events — it now marks them stale for rescan, while a zero limit remains a configuration error. Startup forced reconciliation and offline-root backoff are unchanged. Full `scripts/verify-rust.ps1` green — 450 tests, 0 failures. Next: Task 8, operational diagnostics and recovery visibility.
 
 ## Resume Snapshot
+
+Task 10 Task 4 closeout is recorded on `task10-quality-baselines`. The named ASUS ROG Strix G713QM / Ryzen 9 5900HX capture is in `artifacts/v1-baseline/2026-08-23/`: all four deterministic V1 gates passed; memory was measured at a provisional 8.57 MiB peak across 68 process samples; startup and query are explicitly `failed` (exit 3, local service unavailable, zero timing samples); indexing and reconciliation are explicitly `skipped` because no measurement probe was supplied. Fresh focused baseline test, format, whitespace, and rustup-pinned stable MSVC verification all exited 0. Do not promote any wall-clock or memory threshold, or infer ReFS/network/removable/large-folder coverage. Next actionable work is a deliberately configured live service plus explicit representative workload probe, including the manual matrix scenarios.
 
 Task 9 is complete in `97a4779` following approved bounded-concurrent IPC implementation through `a3a4567` and the no-`FlushFileBuffers` response boundary in `7ed4416`. The service keeps `ServiceCore` single-owner while bounded concurrent pipe workers and a bounded dispatch queue use finite production limits of 64 active connections and 128 queued requests; capacity exhaustion returns a framed overload response. Fresh formatting, whitespace, and rustup stable MSVC verification passed: 508 tests listed, 502 passed, 6 ignored, 0 failed. The local-only ACL, identity capture, request/frame bounds, and remote-client rejection are unchanged. Task 10 baseline measurement is next; the clean-VM portable/MSI smoke remains a release gate. A low-priority follow-up remains to add host-level external-stop race coverage if future lifecycle work needs it.
 

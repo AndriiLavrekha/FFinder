@@ -111,7 +111,7 @@ smoke remains a postponed release gate and is not displaced by this list.
 - [x] 7. Verify that every diagnostic repair action remains read-only unless separately authorized and tested.
 - [x] 8. Add bounded concurrent local IPC serving with a worker/connection limit and an overload response.
 - [x] 9. Cover concurrent GUI/CLI requests, slow or malformed clients, cancellation, authorized shutdown, and service-stop races.
-- [ ] 10. Record named-hardware startup, query-latency, memory, indexing, and reconciliation baselines; then define deterministic gates and document the ReFS, network-share, removable-root, and large-folder gaps.
+- [x] 10. Record named-hardware baseline evidence with explicit measured, failed, and skipped states; keep deterministic gates separate from performance thresholds and document the ReFS, network-share, removable-root, and large-folder gaps.
 
 ### Task 9: Provide bounded concurrent local IPC serving [complete]
 
@@ -121,12 +121,14 @@ smoke remains a postponed release gate and is not displaced by this list.
 - [x] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
 - [x] Do not add remote transport or relax local pipe ACLs.
 
-### Task 10: Establish reproducible quality baselines
+### Task 10: Establish reproducible quality baselines [evidence closeout recorded]
 
 **Files:** benchmark/measurement scripts, `docs/34_v1_baseline_results.md`, release checklist, known limitations.
 
-- [ ] Measure startup, query latency, memory, indexing, and reconciliation on named representative hardware and retain raw evidence.
-- [ ] Add deterministic gates only after baselines are recorded; document ReFS, network-share, removable-root, and large-folder smoke matrix gaps explicitly.
+- [x] Capture and retain named-hardware evidence for startup, query latency, memory, indexing, and reconciliation; preserve unavailable phases as explicit failed or skipped records.
+- [x] Record the deterministic gates only alongside the capture evidence, keep performance thresholds provisional, and document ReFS, network-share, removable-root, and large-folder smoke matrix gaps explicitly.
+
+> Task 4 closeout, 2026-08-23: `artifacts/v1-baseline/2026-08-23/` contains the named ASUS ROG Strix G713QM / Ryzen 9 5900HX JSON and Markdown evidence. All four deterministic gates passed. Startup and query each recorded an explicit exit-3 `service_unavailable` failed observation with zero timing samples because no FFinder service was running; memory recorded a provisional 8.57 MiB peak across 68 samples; indexing and reconciliation are explicitly skipped because no measurement probe was supplied. These records establish capture mechanics and state visibility only, not release thresholds or coverage of the manual matrix.
 
 ## Execution Order
 

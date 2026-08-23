@@ -16,3 +16,8 @@ updated: 2026-07-01
 ## Phase 09 Packaging
 
 - Deferred TODO by user decision: add a production Windows service executable and MSI/WiX installer project later, after the broader project is complete enough to justify install, upgrade, uninstall, and service-permission workflow polish.
+
+## Task 10 follow-up evidence
+
+- A configured local FFinder service plus an explicit representative workload/probe are required before successful startup/query/indexing/reconciliation timings can be considered for provisional thresholds.
+- ReFS, network-share, removable-root, and large-folder captures remain manual release-validation gaps; no evidence for them exists in the 2026-08-23 artifact.

@@ -144,3 +144,7 @@ Make folder-root rescan an explicit forced service IPC action rather than implic
 ## 2026-07-06: Phase 08 Watcher/Reconciliation Contracts
 
 Implement watcher integration as service-side IPC contracts before production OS watcher hosting. `FolderRootWatchEvent` marks roots stale/offline without changing indexed rows; `FolderRootReconcile` is the forced reconciliation action a scheduler can call to rescan one configured root and replace that root's rows. Production watcher process hosting, scheduler hosting, and live network/removable validation remain separate release-validation work.
+
+## 2026-08-23: Task 10 evidence-state rule
+
+Treat the named-hardware Task 10 capture as an evidence-schema and deterministic-gate closeout, not a performance-threshold acceptance. Preserve the observed `failed` startup/query and `skipped` probe-only phases; do not start a service, fabricate a workload/probe, or infer manual matrix coverage to make the capture look complete.

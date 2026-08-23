@@ -235,6 +235,137 @@ function Measure-ProcessSamples {
     }
 }
 
+function New-MeasurementProbeFailure {
+    param(
+        [string]$WorkloadDir,
+        [string]$Reason
+    )
+
+    return [ordered]@{
+        status = "failed"
+        unit = "ms"
+        sample_count = 0
+        workload = $WorkloadDir
+        skip_reason = $Reason
+    }
+}
+
+function ConvertTo-MeasurementProbeRecord {
+    param(
+        [object]$Phase,
+        [string]$PhaseName,
+        [string]$WorkloadDir
+    )
+
+    if ($null -eq $Phase) {
+        return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe did not provide the $PhaseName phase."
+    }
+
+    $propertyNames = @($Phase.PSObject.Properties.Name)
+    if ($propertyNames -notcontains "status") {
+        return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe $PhaseName phase did not provide status."
+    }
+
+    $status = [string]$Phase.status
+    if ($status -notin @("measured", "skipped", "failed")) {
+        return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe $PhaseName phase has invalid status '$status'."
+    }
+
+    if ($status -eq "measured") {
+        if ($propertyNames -notcontains "duration_ms" -or $Phase.duration_ms -isnot [ValueType] -or [double]$Phase.duration_ms -lt 0) {
+            return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe $PhaseName phase must provide a nonnegative duration_ms."
+        }
+        if ($PhaseName -eq "indexing" -and ($propertyNames -notcontains "indexed_files" -or $Phase.indexed_files -isnot [ValueType] -or [double]$Phase.indexed_files -lt 0)) {
+            return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe indexing phase must provide a nonnegative indexed_files count."
+        }
+        if ($PhaseName -eq "reconciliation" -and ($propertyNames -notcontains "outcome" -or -not ([string]$Phase.outcome).Trim())) {
+            return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe reconciliation phase must provide a nonblank outcome."
+        }
+    }
+    elseif ($status -in @("skipped", "failed") -and ($propertyNames -notcontains "skip_reason" -or -not ([string]$Phase.skip_reason).Trim())) {
+        return New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason "Measurement probe $status $PhaseName phase must provide a skip_reason."
+    }
+
+    $record = [ordered]@{}
+    foreach ($property in $Phase.PSObject.Properties) {
+        $record[$property.Name] = $property.Value
+    }
+    $record.status = $status
+    $record.unit = "ms"
+    $record.sample_count = if ($status -eq "measured") { 1 } else { 0 }
+    $record.workload = $WorkloadDir
+    return $record
+}
+
+function Invoke-MeasurementProbe {
+    param(
+        [string]$ProbePath,
+        [string]$WorkloadDir
+    )
+
+    if (-not (Test-Path -LiteralPath $WorkloadDir -PathType Container)) {
+        throw "WorkloadDir was not found or is not a directory: $WorkloadDir"
+    }
+    if (-not (Test-Path -LiteralPath $ProbePath -PathType Leaf)) {
+        throw "MeasurementProbePath was not found or is not a file: $ProbePath"
+    }
+
+    try {
+        $probeOutput = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ProbePath -WorkloadDir $WorkloadDir 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Measurement probe exited with code $LASTEXITCODE."
+        }
+        $probe = ($probeOutput -join "`n") | ConvertFrom-Json -ErrorAction Stop
+        if ($probe -is [System.Array] -or $null -eq $probe -or $probe -isnot [PSCustomObject]) {
+            throw "Measurement probe stdout must contain one JSON object."
+        }
+    }
+    catch {
+        $reason = "Measurement probe could not be parsed: $($_.Exception.Message)"
+        return [ordered]@{
+            indexing = New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason $reason
+            reconciliation = New-MeasurementProbeFailure -WorkloadDir $WorkloadDir -Reason $reason
+        }
+    }
+
+    return [ordered]@{
+        indexing = ConvertTo-MeasurementProbeRecord -Phase $probe.indexing -PhaseName "indexing" -WorkloadDir $WorkloadDir
+        reconciliation = ConvertTo-MeasurementProbeRecord -Phase $probe.reconciliation -PhaseName "reconciliation" -WorkloadDir $WorkloadDir
+    }
+}
+
+function ConvertTo-MarkdownValue {
+    param([object]$Value)
+
+    if ($null -eq $Value) {
+        return ""
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+        $Value = (@($Value) -join ", ")
+    }
+    return ([string]$Value).Replace("|", "\|").Replace("`r`n", "<br>").Replace("`n", "<br>")
+}
+
+function ConvertTo-MeasurementMarkdown {
+    param(
+        [string]$Title,
+        [object]$Measurement
+    )
+
+    $lines = @("## $Title", "", "| Field | Value |", "| --- | --- |")
+    if ($Measurement -is [System.Collections.IDictionary]) {
+        foreach ($key in $Measurement.Keys) {
+            $lines += "| $key | $(ConvertTo-MarkdownValue -Value $Measurement[$key]) |"
+        }
+    }
+    else {
+        foreach ($property in $Measurement.PSObject.Properties) {
+            $lines += "| $($property.Name) | $(ConvertTo-MarkdownValue -Value $property.Value) |"
+        }
+    }
+    return $lines
+}
+
 function Invoke-V1RegressionJson {
     param([string]$ExePath)
 
@@ -297,6 +428,7 @@ $measuredAtUtc = [DateTime]::UtcNow.ToString("o")
 $totalMemoryBytes = Get-OptionalCimValue -ClassName "Win32_ComputerSystem" -PropertyName "TotalPhysicalMemory"
 $totalMemoryMiB = if ($totalMemoryBytes) { [math]::Round(([double]$totalMemoryBytes / 1MB), 0) } else { $null }
 $measurementWorkload = if ($WorkloadDir) { Resolve-RepoPath $WorkloadDir } else { $null }
+$measurementProbePath = if ($MeasurementProbePath) { Resolve-RepoPath $MeasurementProbePath } else { $null }
 $measurementSkipReason = "No executable was supplied; measurements were skipped."
 $measurements = [ordered]@{
     startup = [ordered]@{
@@ -365,6 +497,15 @@ if ($FfinderExePath) {
     }
 }
 
+if ($measurementProbePath) {
+    if (-not $measurementWorkload) {
+        throw "WorkloadDir is required when MeasurementProbePath is supplied."
+    }
+    $probeMeasurements = Invoke-MeasurementProbe -ProbePath $measurementProbePath -WorkloadDir $measurementWorkload
+    $measurements.indexing = $probeMeasurements.indexing
+    $measurements.reconciliation = $probeMeasurements.reconciliation
+}
+
 $baseline = [ordered]@{
     schema = "ffinder-v1-baseline-v1"
     measured_at_utc = $measuredAtUtc
@@ -393,10 +534,20 @@ $markdown = @(
     "| Capture mode | $captureMode |",
     "| OS | $($baseline.os_caption) $($baseline.os_version) |",
     "| CPU | $($baseline.cpu_name) |",
-    "| Memory MiB | $($baseline.total_memory_mib) |",
-    "",
-    'The embedded regression report is stored in `v1-baseline.json`.'
+    "| Memory MiB | $($baseline.total_memory_mib) |"
 )
+$markdown += ""
+$markdown += ConvertTo-MeasurementMarkdown -Title "Startup" -Measurement $baseline.measurements.startup
+$markdown += ""
+$markdown += ConvertTo-MeasurementMarkdown -Title "Query" -Measurement $baseline.measurements.query
+$markdown += ""
+$markdown += ConvertTo-MeasurementMarkdown -Title "Memory" -Measurement $baseline.measurements.memory
+$markdown += ""
+$markdown += ConvertTo-MeasurementMarkdown -Title "Indexing" -Measurement $baseline.measurements.indexing
+$markdown += ""
+$markdown += ConvertTo-MeasurementMarkdown -Title "Reconciliation" -Measurement $baseline.measurements.reconciliation
+$markdown += ""
+$markdown += 'The embedded regression report is stored in `v1-baseline.json`.'
 
 Set-Content -LiteralPath $markdownPath -Value ($markdown -join "`n") -NoNewline
 

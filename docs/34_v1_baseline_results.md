@@ -1,19 +1,53 @@
 # V1 Baseline Results
 
-Status: one named-hardware capture recorded; performance-gate review pending
+Status: one named-hardware deterministic capture recorded; performance-gate review pending
 
 Use `scripts/measure-v1-baseline.ps1` to capture named-hardware evidence for the deterministic V1 regression suite.
 
-Example:
+## Capture Commands
+
+The deterministic-only capture requires no workload, executable, or probe:
 
 ```powershell
 rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\measure-v1-baseline.ps1 -HardwareName "dev-workstation-01"
 ```
 
-The script writes:
+Use workload measurements only when the target executable, a representative workload directory, and an explicit probe are available:
 
-- `v1-baseline.json`: machine metadata plus the embedded `ffinder v1-regression check --output json` report.
-- `v1-baseline.md`: a short human-readable summary for release notes or manual review.
+```powershell
+rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\measure-v1-baseline.ps1 `
+  -HardwareName "dev-workstation-01" `
+  -FfinderExePath .\target\release\ffinder-cli.exe `
+  -WorkloadDir D:\baseline-workloads\representative `
+  -MeasurementProbePath .\scripts\measurement-probe.ps1
+```
+
+`MeasurementProbePath` is opt-in; the capture script never searches for a probe or a workload. When it is supplied, `WorkloadDir` must identify an existing directory and the probe path must identify an existing file. A probe is invoked as PowerShell with `-File <probe> -WorkloadDir <dir>` and must write exactly one JSON object to stdout. For example:
+
+```json
+{
+  "indexing": {
+    "status": "measured",
+    "duration_ms": 12,
+    "indexed_files": 4
+  },
+  "reconciliation": {
+    "status": "measured",
+    "duration_ms": 7,
+    "outcome": "fresh"
+  }
+}
+```
+
+Invalid or missing probe phases are represented as failed records; omitting the probe leaves indexing and reconciliation explicitly skipped with a reason.
+
+## Artifact Schema
+
+The script writes `v1-baseline.json` and `v1-baseline.md`.
+
+- `v1-baseline.json` contains `schema`, `measured_at_utc`, `hardware_name`, `capture_mode`, OS/CPU/memory metadata, the embedded `regression_report`, and `measurements`.
+- `measurements` always contains `startup`, `query`, `memory`, `indexing`, and `reconciliation`. Every record contains `status`, `unit`, `sample_count`, and `workload`; measured records retain raw observations such as `samples_ms`, `duration_ms`, `indexed_files`, `outcome`, or `peak_mib`. Skipped or failed records carry a nonempty `skip_reason`.
+- `v1-baseline.md` renders the same machine metadata and separate Startup, Query, Memory, Indexing, and Reconciliation measurement tables for human review.
 
 ## Captured Evidence
 
@@ -27,6 +61,16 @@ The script writes:
 | Capture mode | `live-v1-regression-cli` |
 | Result | all four deterministic V1 regression gates passed |
 
-The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. This confirms the local harness on the named machine; it does not establish wall-clock latency or memory consumption budgets.
+The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. This confirms the local harness on the named machine; it does not establish wall-clock latency or memory-consumption budgets.
 
-No performance release gate has been accepted yet. Do not turn this machine's metadata or deterministic gate result into wall-clock or memory thresholds until representative workload measurements are reviewed.
+## Scenario Review Matrix
+
+| Scenario | Capture status | Performance-gate eligibility |
+| --- | --- | --- |
+| NTFS representative workload | opt-in measurement | Review capture before considering a gate |
+| ReFS workload | manual / skipped | Not eligible until manually captured and reviewed |
+| Network-share workload | manual / skipped | Not eligible until manually captured and reviewed |
+| Removable-root workload | manual / skipped | Not eligible until manually captured and reviewed |
+| Large-folder workload | manual / skipped | Not eligible until manually captured and reviewed |
+
+No performance release gate is accepted until representative captures have been reviewed. Do not turn this machine's metadata or deterministic gate result into wall-clock or memory thresholds before that review, and do not infer coverage for any manual/skipped scenario from an NTFS capture.

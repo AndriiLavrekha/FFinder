@@ -40,8 +40,11 @@ $outputDir = Join-Path $tempRoot "out"
 $deterministicOutputDir = Join-Path $tempRoot "deterministic-out"
 $measurementOutputDir = Join-Path $tempRoot "measurement-out"
 $failedMeasurementOutputDir = Join-Path $tempRoot "failed-measurement-out"
+$noProbeOutputDir = Join-Path $tempRoot "no-probe-out"
+$invalidProbeOutputDir = Join-Path $tempRoot "invalid-probe-out"
 $workloadDir = Join-Path $tempRoot "workload"
 $probePath = Join-Path $tempRoot "measurement-probe.ps1"
+$invalidProbePath = Join-Path $tempRoot "invalid-measurement-probe.ps1"
 $fixturePath = Join-Path $tempRoot "measurement-fixture.exe"
 $fixtureArgumentCapturePath = Join-Path $tempRoot "measurement-fixture-arguments.txt"
 $fixtureStatePath = Join-Path $tempRoot "measurement-fixture-state.txt"
@@ -51,7 +54,36 @@ try {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $workloadDir -Force | Out-Null
     Set-Content -LiteralPath $reportPath -Value '{"status":"pass","gates":[{"name":"query-large","status":"pass"}]}' -NoNewline
-    Set-Content -LiteralPath $probePath -Value '{"indexing":{"status":"measured","duration_ms":12,"indexed_files":4},"reconciliation":{"status":"measured","duration_ms":7,"outcome":"fresh"}}' -NoNewline
+    Set-Content -LiteralPath $probePath -Value @'
+param([string]$WorkloadDir)
+
+[ordered]@{
+    indexing = [ordered]@{
+        status = "measured"
+        duration_ms = 12
+        indexed_files = 4
+    }
+    reconciliation = [ordered]@{
+        status = "measured"
+        duration_ms = 7
+        outcome = "fresh"
+    }
+} | ConvertTo-Json -Compress
+'@ -NoNewline
+    Set-Content -LiteralPath $invalidProbePath -Value @'
+param([string]$WorkloadDir)
+
+@{
+    indexing = @{
+        status = "measured"
+        duration_ms = 12
+        indexed_files = 4
+    }
+    reconciliation = @{
+        status = "failed"
+    }
+} | ConvertTo-Json -Compress
+'@ -NoNewline
     Add-Type -TypeDefinition @'
 using System;
 using System.IO;
@@ -145,6 +177,38 @@ public static class MeasurementFixture
         Assert-True ([bool]$measurement.status) "measurements.$measurementName must include status."
         Assert-True ([bool]$measurement.unit) "measurements.$measurementName must include unit."
     }
+    $indexing = $json.measurements.indexing
+    Assert-True ($indexing.status -eq "measured") "Probe-backed indexing must be measured."
+    Assert-True ($indexing.duration_ms -eq 12) "Probe-backed indexing must retain duration_ms."
+    Assert-True ($indexing.indexed_files -eq 4) "Probe-backed indexing must retain indexed_files."
+    Assert-True ($indexing.workload -eq $workloadDir) "Probe-backed indexing must retain workload."
+    $reconciliation = $json.measurements.reconciliation
+    Assert-True ($reconciliation.status -eq "measured") "Probe-backed reconciliation must be measured."
+    Assert-True ($reconciliation.duration_ms -eq 7) "Probe-backed reconciliation must retain duration_ms."
+    Assert-True ($reconciliation.outcome -eq "fresh") "Probe-backed reconciliation must retain outcome."
+    Assert-True ($reconciliation.workload -eq $workloadDir) "Probe-backed reconciliation must retain workload."
+
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $noProbeOutputDir -WorkloadDir $workloadDir
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "no-probe measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
+    }
+    $noProbeJsonPath = Join-Path $noProbeOutputDir "v1-baseline.json"
+    $noProbeJson = Get-Content -LiteralPath $noProbeJsonPath -Raw | ConvertFrom-Json
+    foreach ($measurementName in @("indexing", "reconciliation")) {
+        $measurement = $noProbeJson.measurements.$measurementName
+        Assert-True ($measurement.status -eq "skipped") "Missing probe must skip measurements.$measurementName."
+        Assert-True ([bool]$measurement.skip_reason) "Missing probe must provide measurements.$measurementName a skip reason."
+    }
+
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $invalidProbeOutputDir -WorkloadDir $workloadDir -MeasurementProbePath $invalidProbePath
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "invalid-probe measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
+    }
+    $invalidProbeJsonPath = Join-Path $invalidProbeOutputDir "v1-baseline.json"
+    $invalidProbeJson = Get-Content -LiteralPath $invalidProbeJsonPath -Raw | ConvertFrom-Json
+    $invalidReconciliation = $invalidProbeJson.measurements.reconciliation
+    Assert-True ($invalidReconciliation.status -eq "failed") "An invalid probe phase must become a failed record."
+    Assert-True ([bool]$invalidReconciliation.skip_reason) "An invalid probe phase must explain its failure."
 
     & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $deterministicOutputDir
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
@@ -208,6 +272,9 @@ public static class MeasurementFixture
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."
     Assert-True ($markdown -match "provided-regression-report") "Markdown must record capture mode."
     Assert-True ($markdown -match [regex]::Escape('`v1-baseline.json`')) "Markdown must preserve the embedded JSON filename as inline code."
+    foreach ($sectionName in @("Startup", "Query", "Memory", "Indexing", "Reconciliation")) {
+        Assert-True ($markdown -match [regex]::Escape("## $sectionName")) "Markdown must render a separate $sectionName measurement section."
+    }
 
     Write-Host "v1 baseline capture test passed"
 }

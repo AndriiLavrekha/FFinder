@@ -36,14 +36,21 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ffinder-v1-baseline-te
 $reportPath = Join-Path $tempRoot "regression.json"
 $outputDir = Join-Path $tempRoot "out"
 $deterministicOutputDir = Join-Path $tempRoot "deterministic-out"
+$measurementOutputDir = Join-Path $tempRoot "measurement-out"
 $workloadDir = Join-Path $tempRoot "workload"
 $probePath = Join-Path $tempRoot "measurement-probe.ps1"
+$fixturePath = Join-Path $tempRoot "measurement-fixture.cmd"
 
 try {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $workloadDir -Force | Out-Null
     Set-Content -LiteralPath $reportPath -Value '{"status":"pass","gates":[{"name":"query-large","status":"pass"}]}' -NoNewline
     Set-Content -LiteralPath $probePath -Value '{"indexing":{"status":"measured","duration_ms":12,"indexed_files":4},"reconciliation":{"status":"measured","duration_ms":7,"outcome":"fresh"}}' -NoNewline
+    Set-Content -LiteralPath $fixturePath -Value @(
+        "@echo off",
+        'echo {"rows":[],"next_offset":null}',
+        "exit /b 0"
+    )
 
     $failed = $false
     try {
@@ -82,6 +89,31 @@ try {
     $deterministicJsonPath = Join-Path $deterministicOutputDir "v1-baseline.json"
     $deterministicJson = Get-Content -LiteralPath $deterministicJsonPath -Raw | ConvertFrom-Json
     Assert-True (-not $deterministicJson.measurements.startup.workload) "Deterministic-only output must not require a workload."
+
+    & $scriptPath -HardwareName "unit-test-hardware" -RegressionReportPath $reportPath -OutputDir $measurementOutputDir -FfinderExePath $fixturePath -StartupSamples 2 -QuerySamples 3 -QueryText "fixture query"
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+        throw "measurement measure-v1-baseline.ps1 invocation exited with $LASTEXITCODE"
+    }
+    $measurementJsonPath = Join-Path $measurementOutputDir "v1-baseline.json"
+    $measurementJson = Get-Content -LiteralPath $measurementJsonPath -Raw | ConvertFrom-Json
+    foreach ($measurementName in @("startup", "query")) {
+        $measurement = $measurementJson.measurements.$measurementName
+        Assert-True ($measurement.status -eq "measured") "measurements.$measurementName must be measured when an executable is supplied."
+        $expectedSampleCount = if ($measurementName -eq "startup") { 2 } else { 3 }
+        Assert-True ($measurement.sample_count -eq $expectedSampleCount) "measurements.$measurementName must retain the requested sample count."
+        Assert-True (@($measurement.samples_ms).Count -eq $expectedSampleCount) "measurements.$measurementName must retain every timing sample."
+        foreach ($sample in @($measurement.samples_ms)) {
+            Assert-True (($sample -is [ValueType]) -and ($sample -ge 0)) "measurements.$measurementName samples must be nonnegative numbers."
+        }
+    }
+    $memory = $measurementJson.measurements.memory
+    if ($memory.status -eq "measured") {
+        Assert-True (($memory.peak_mib -is [ValueType]) -and ($memory.peak_mib -ge 0)) "Measured memory must include a nonnegative peak_mib."
+    }
+    else {
+        Assert-True ($memory.status -eq "skipped") "Memory must be measured or explicitly skipped."
+        Assert-True ([bool]$memory.skip_reason) "Skipped memory must include a reason."
+    }
 
     $markdown = Get-Content -LiteralPath $markdownPath -Raw
     Assert-True ($markdown -match "unit-test-hardware") "Markdown must record hardware name."

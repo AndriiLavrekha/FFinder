@@ -59,6 +59,182 @@ function Get-OptionalCimValue {
     }
 }
 
+function ConvertTo-WindowsProcessArgument {
+    param([AllowEmptyString()][string]$Argument)
+
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashCount = 0
+
+    foreach ($character in $Argument.ToCharArray()) {
+        if ($character -eq '\') {
+            $backslashCount++
+            continue
+        }
+
+        if ($character -eq '"') {
+            for ($index = 0; $index -lt (($backslashCount * 2) + 1); $index++) {
+                [void]$builder.Append('\')
+            }
+            [void]$builder.Append('"')
+            $backslashCount = 0
+            continue
+        }
+
+        for ($index = 0; $index -lt $backslashCount; $index++) {
+            [void]$builder.Append('\')
+        }
+        $backslashCount = 0
+        [void]$builder.Append($character)
+    }
+
+    for ($index = 0; $index -lt ($backslashCount * 2); $index++) {
+        [void]$builder.Append('\')
+    }
+    [void]$builder.Append('"')
+    $builder.ToString()
+}
+
+function Get-ProcessPeakWorkingSet {
+    param([int[]]$ProcessIds)
+
+    $workingSetBytes = @()
+    foreach ($processId in $ProcessIds) {
+        try {
+            $process = Get-Process -Id $processId -ErrorAction Stop
+            if ($process.PeakWorkingSet64 -ge 0) {
+                $workingSetBytes += [double]$process.PeakWorkingSet64
+            }
+        }
+        catch {
+        }
+    }
+
+    if ($workingSetBytes.Count -eq 0) {
+        return [ordered]@{
+            status = "skipped"
+            unit = "MiB"
+            sample_count = 0
+            skip_reason = "No active process peak working-set values were available."
+        }
+    }
+
+    return [ordered]@{
+        status = "measured"
+        unit = "MiB"
+        sample_count = $workingSetBytes.Count
+        peak_mib = [math]::Round((($workingSetBytes | Measure-Object -Maximum).Maximum / 1MB), 3)
+    }
+}
+
+function Invoke-ProcessObservation {
+    param(
+        [string]$ExecutablePath,
+        [string[]]$Arguments
+    )
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $ExecutablePath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.Arguments = [string]::Join(" ", @($Arguments | ForEach-Object { ConvertTo-WindowsProcessArgument -Argument $_ }))
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        [void]$process.Start()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $peakSamplesMiB = @()
+        while (-not $process.HasExited) {
+            $memorySample = Get-ProcessPeakWorkingSet -ProcessIds @($process.Id)
+            if ($memorySample.status -eq "measured") {
+                $peakSamplesMiB += [double]$memorySample.peak_mib
+            }
+            [void]$process.WaitForExit(10)
+        }
+        $process.WaitForExit()
+        $stopwatch.Stop()
+        $stderr = $stderrTask.Result
+        if ($stderr.Length -gt 4096) {
+            $stderr = $stderr.Substring(0, 4096)
+        }
+
+        return [ordered]@{
+            duration_ms = [math]::Round($stopwatch.Elapsed.TotalMilliseconds, 3)
+            exit_code = $process.ExitCode
+            stderr = $stderr
+            peak_samples_mib = $peakSamplesMiB
+        }
+    }
+    catch {
+        $stopwatch.Stop()
+        return [ordered]@{
+            duration_ms = [math]::Round($stopwatch.Elapsed.TotalMilliseconds, 3)
+            exit_code = $null
+            stderr = $_.Exception.Message.Substring(0, [math]::Min($_.Exception.Message.Length, 4096))
+            peak_samples_mib = @()
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function Measure-ProcessSamples {
+    param(
+        [string]$ExecutablePath,
+        [string[]]$Arguments,
+        [int]$SampleCount
+    )
+
+    if ($SampleCount -lt 1) {
+        throw "SampleCount must be at least one."
+    }
+
+    $samplesMs = @()
+    $memorySamplesMiB = @()
+    for ($sampleIndex = 0; $sampleIndex -lt $SampleCount; $sampleIndex++) {
+        $observation = Invoke-ProcessObservation -ExecutablePath $ExecutablePath -Arguments $Arguments
+        $memorySamplesMiB += @($observation.peak_samples_mib)
+        if ($observation.exit_code -ne 0) {
+            return [ordered]@{
+                status = "failed"
+                unit = "milliseconds"
+                sample_count = $samplesMs.Count
+                samples_ms = $samplesMs
+                failed_observation = [ordered]@{
+                    exit_code = $observation.exit_code
+                    stderr = $observation.stderr
+                }
+                memory_samples_mib = $memorySamplesMiB
+            }
+        }
+        $samplesMs += [double]$observation.duration_ms
+    }
+
+    $sortedSamplesMs = @($samplesMs | Sort-Object)
+    $middleIndex = [int]($sortedSamplesMs.Count / 2)
+    $medianMs = if (($sortedSamplesMs.Count % 2) -eq 1) {
+        $sortedSamplesMs[$middleIndex]
+    }
+    else {
+        ($sortedSamplesMs[$middleIndex - 1] + $sortedSamplesMs[$middleIndex]) / 2
+    }
+
+    return [ordered]@{
+        status = "measured"
+        unit = "milliseconds"
+        sample_count = $samplesMs.Count
+        samples_ms = $samplesMs
+        min_ms = $sortedSamplesMs[0]
+        median_ms = $medianMs
+        max_ms = $sortedSamplesMs[-1]
+        memory_samples_mib = $memorySamplesMiB
+    }
+}
+
 function Invoke-V1RegressionJson {
     param([string]$ExePath)
 
@@ -96,6 +272,13 @@ $OutputDir = Resolve-RepoPath $OutputDir
 $env:CARGO_TARGET_DIR = Resolve-RepoPath $TargetDir
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
+if ($FfinderExePath) {
+    $FfinderExePath = Resolve-RepoPath $FfinderExePath
+    if (-not (Test-Path -LiteralPath $FfinderExePath -PathType Leaf)) {
+        throw "ffinder executable was not found: $FfinderExePath"
+    }
+}
+
 if ($RegressionReportPath) {
     $RegressionReportPath = Resolve-RepoPath $RegressionReportPath
     if (-not (Test-Path -LiteralPath $RegressionReportPath -PathType Leaf)) {
@@ -105,9 +288,6 @@ if ($RegressionReportPath) {
     $captureMode = "provided-regression-report"
 }
 else {
-    if ($FfinderExePath) {
-        $FfinderExePath = Resolve-RepoPath $FfinderExePath
-    }
     $regressionJsonText = Invoke-V1RegressionJson -ExePath $FfinderExePath
     $captureMode = "live-v1-regression-cli"
 }
@@ -153,6 +333,35 @@ $measurements = [ordered]@{
         sample_count = 1
         workload = $measurementWorkload
         skip_reason = $measurementSkipReason
+    }
+}
+
+if ($FfinderExePath) {
+    $startupMeasurement = Measure-ProcessSamples -ExecutablePath $FfinderExePath -Arguments @("status", "--output", "json") -SampleCount $StartupSamples
+    $queryMeasurement = Measure-ProcessSamples -ExecutablePath $FfinderExePath -Arguments @("search", $QueryText, "--output", "json") -SampleCount $QuerySamples
+    Add-Member -InputObject $startupMeasurement -MemberType NoteProperty -Name "workload" -Value $measurementWorkload
+    Add-Member -InputObject $queryMeasurement -MemberType NoteProperty -Name "workload" -Value $measurementWorkload
+    $measurements.startup = $startupMeasurement
+    $measurements.query = $queryMeasurement
+
+    $memorySamplesMiB = @($startupMeasurement.memory_samples_mib) + @($queryMeasurement.memory_samples_mib)
+    if ($memorySamplesMiB.Count -gt 0) {
+        $measurements.memory = [ordered]@{
+            status = "measured"
+            unit = "MiB"
+            sample_count = $memorySamplesMiB.Count
+            peak_mib = ($memorySamplesMiB | Measure-Object -Maximum).Maximum
+            workload = $measurementWorkload
+        }
+    }
+    else {
+        $measurements.memory = [ordered]@{
+            status = "skipped"
+            unit = "MiB"
+            sample_count = 0
+            workload = $measurementWorkload
+            skip_reason = "No active process peak working-set values were available."
+        }
     }
 }
 

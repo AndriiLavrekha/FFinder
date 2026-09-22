@@ -5,6 +5,13 @@ updated: 2026-07-02
 
 # Session Log
 
+## 2026-09-22 - Live baseline capture and path/median fixes
+
+- Recorded a portable-service baseline at `artifacts/v1-baseline/2026-09-22/` for a 4-entry NTFS folder. Startup median 93.56 ms, query median 98.336 ms, memory peak 8.711 MiB, indexing 109.474 ms, reconciliation 99.064 ms with outcome `stale`.
+- Fixed drive-letter scan paths that kept the root separator, and fixed baseline median indexing so three samples use the middle value.
+- Focused `ffinder-folder-index` tests and `scripts/test-v1-baseline.ps1` passed. The temporary portable service was shut down.
+- Performance thresholds and the clean-VM release smoke remain open.
+
 ## 2026-07-04 - Phase 10 V1 Hardening Kickoff
 
 - Continued from pushed Phase 09 checkpoint `b7d76ec` and progress checkpoint `10abe87`.

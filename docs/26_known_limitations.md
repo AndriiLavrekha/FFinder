@@ -37,8 +37,8 @@ This document must be reviewed before publishing any release artifact.
 
 ## Operations
 
-- Clean install, upgrade, and reboot-start behavior is exercised through the admin commands and the manual clean-VM smoke checklist; MSI-based install/upgrade/uninstall tests remain blocked until an installer project exists.
-- IPC serving is sequential (one request per connection, single pipe instance); there is no multi-client worker pool.
+- Clean install, upgrade, and reboot-start behavior is exercised through the admin commands and the manual clean-VM smoke checklist. The MSI installer exists; install, upgrade, and uninstall evidence on a clean machine is still outstanding.
+- IPC serving admits up to 64 active local connections and 128 queued requests. A request that arrives while both limits are full receives a framed overload response. There is no remote transport.
 - The tray offers no global hotkey; showing the HUD requires the tray icon or a second `ffinder tray` invocation.
 - Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
 - `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.

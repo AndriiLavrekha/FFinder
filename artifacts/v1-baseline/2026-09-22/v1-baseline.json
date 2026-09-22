@@ -1,0 +1,106 @@
+{
+    "schema":  "ffinder-v1-baseline-v1",
+    "measured_at_utc":  "2026-09-22T00:20:10.1835136Z",
+    "hardware_name":  "ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX",
+    "capture_mode":  "live-v1-regression-cli",
+    "os_caption":  "Microsoft Windows 11 Pro",
+    "os_version":  "10.0.26200",
+    "cpu_name":  "AMD Ryzen 9 5900HX with Radeon Graphics        ",
+    "total_memory_mib":  64943,
+    "measurements":  {
+                         "startup":  {
+                                         "status":  "measured",
+                                         "unit":  "milliseconds",
+                                         "sample_count":  3,
+                                         "samples_ms":  [
+                                                            107.003,
+                                                            93.56,
+                                                            91.323
+                                                        ],
+                                         "min_ms":  91.323,
+                                         "median_ms":  93.56,
+                                         "max_ms":  107.003,
+                                         "memory_samples_mib":  [
+                                                                    6.426,
+                                                                    3.512,
+                                                                    8.699,
+                                                                    3.512,
+                                                                    8.691
+                                                                ]
+                                     },
+                         "query":  {
+                                       "status":  "measured",
+                                       "unit":  "milliseconds",
+                                       "sample_count":  5,
+                                       "samples_ms":  [
+                                                          98.336,
+                                                          104.202,
+                                                          103.772,
+                                                          93.436,
+                                                          93.673
+                                                      ],
+                                       "min_ms":  93.436,
+                                       "median_ms":  98.336,
+                                       "max_ms":  104.202,
+                                       "memory_samples_mib":  [
+                                                                  3.512,
+                                                                  8.707,
+                                                                  3.512,
+                                                                  3.512,
+                                                                  3.512,
+                                                                  8.711,
+                                                                  3.508
+                                                              ]
+                                   },
+                         "memory":  {
+                                        "status":  "measured",
+                                        "unit":  "MiB",
+                                        "sample_count":  12,
+                                        "peak_mib":  8.711,
+                                        "workload":  "D:\\depot\\FFinder\\artifacts\\v1-baseline\\workload-small"
+                                    },
+                         "indexing":  {
+                                          "status":  "measured",
+                                          "duration_ms":  109.474,
+                                          "indexed_files":  4,
+                                          "unit":  "ms",
+                                          "sample_count":  1,
+                                          "workload":  "D:\\depot\\FFinder\\artifacts\\v1-baseline\\workload-small"
+                                      },
+                         "reconciliation":  {
+                                                "outcome":  "stale",
+                                                "status":  "measured",
+                                                "duration_ms":  99.064,
+                                                "unit":  "ms",
+                                                "sample_count":  1,
+                                                "workload":  "D:\\depot\\FFinder\\artifacts\\v1-baseline\\workload-small"
+                                            }
+                     },
+    "regression_report":  {
+                              "status":  "ok",
+                              "command":  "v1-regression check",
+                              "all_passed":  true,
+                              "gates":  [
+                                            {
+                                                "gate":  "query-budget",
+                                                "passed":  true,
+                                                "detail":  "small file ext:txt type:file 16/16; medium file ext:txt type:file 256/256; large file ext:txt type:file 4096/4096"
+                                            },
+                                            {
+                                                "gate":  "regex-budget",
+                                                "passed":  true,
+                                                "detail":  "small regex:\"^file-[0-9]+\\.txt$\" type:file 16/16; medium regex:\"^file-[0-9]+\\.txt$\" type:file 256/256; large regex:\"^file-[0-9]+\\.txt$\" type:file 4096/4096"
+                                            },
+                                            {
+                                                "gate":  "profile-format-roundtrip",
+                                                "passed":  true,
+                                                "detail":  "profile schema v1 roundtrip with history, saved filter, and bookmark"
+                                            },
+                                            {
+                                                "gate":  "file-list-format-roundtrip",
+                                                "passed":  true,
+                                                "detail":  "file-list schema v1 roundtrip with two entries"
+                                            }
+                                        ]
+                          }
+}

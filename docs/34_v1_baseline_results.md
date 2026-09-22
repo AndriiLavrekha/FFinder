@@ -68,13 +68,29 @@ The script writes `v1-baseline.json` and `v1-baseline.md`.
 
 The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. The raw JSON contains machine metadata, units, sample counts, raw memory samples, explicit failed observations, and explicit skip reasons. It contains no user search-result rows, profile contents, or log payloads; the regression gate labels mention profile/file-list formats only. The Markdown renders the same phase states for human review.
 
-No live FFinder service was configured for this capture, so startup and query did not yield successful timing observations. No workload or measurement probe was supplied, so indexing and reconciliation remain intentionally skipped. This capture confirms the local harness and evidence schema on the named machine; it does not establish wall-clock latency or memory-consumption budgets.
+No live FFinder service was configured for the 2026-08-23 capture, so startup and query did not yield successful timing observations. No workload or measurement probe was supplied, so indexing and reconciliation remain intentionally skipped. This capture confirms the local harness and evidence schema on the named machine; it does not establish wall-clock latency or memory-consumption budgets.
+
+A later capture on the same machine, with a portable service and a 4-entry folder workload, is recorded at `artifacts/v1-baseline/2026-09-22/`. It is one small NTFS observation, not a threshold.
+
+| Field | Value |
+| --- | --- |
+| Captured UTC | 2026-09-22T00:20:10.1835136Z |
+| Hardware | ASUS-ROG-Strix-G713QM-Ryzen-9-5900HX |
+| Artifacts | `artifacts/v1-baseline/2026-09-22/v1-baseline.json` and `v1-baseline.md` |
+| Deterministic result | all four deterministic V1 regression gates passed |
+| Startup | `measured`: 3 samples, 91.323 / 93.56 / 107.003 ms (min / median / max) |
+| Query | `measured`: `baseline-note`, 5 samples, 93.436 / 98.336 / 104.202 ms |
+| Memory | `measured`: 8.711 MiB peak across 12 samples; provisional only |
+| Indexing | `measured`: 109.474 ms, 4 indexed entries |
+| Reconciliation | `measured`: 99.064 ms, outcome `stale` |
+
+The workload was `artifacts/v1-baseline/workload-small` (three files and one nested directory). Reconciliation stays `stale` because a forced folder rebuild still reports stale until a watcher baseline exists. The raw JSON has no search-result rows, profile contents, or log payloads. Do not treat these timings as a release gate.
 
 ## Scenario Review Matrix
 
 | Scenario | Capture status | Performance-gate eligibility |
 | --- | --- | --- |
-| NTFS representative workload | opt-in measurement | Review capture before considering a gate |
+| NTFS representative workload | one 4-entry local capture on 2026-09-22; not representative | Review more captures before considering a gate |
 | ReFS workload | manual / skipped | Not eligible until manually captured and reviewed |
 | Network-share workload | manual / skipped | Not eligible until manually captured and reviewed |
 | Removable-root workload | manual / skipped | Not eligible until manually captured and reviewed |

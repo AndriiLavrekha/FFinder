@@ -26,6 +26,7 @@ Assert-True ($scriptContents -match '\$env:RUSTC\s*=\s*\(& rustup which rustc\)\
 Assert-True ($scriptContents -match '\$env:RUSTDOC\s*=\s*\(& rustup which rustdoc\)\.Trim\(\)') "measure-v1-baseline.ps1 must pin rustup's resolved RUSTDOC."
 Assert-True ($scriptContents -match '\[string\]\s*\$TargetDir\s*=\s*"target/v1-baseline-msvc"') "measure-v1-baseline.ps1 must default to an isolated MSVC target directory."
 Assert-True ($scriptContents -match '\$env:CARGO_TARGET_DIR\s*=\s*Resolve-RepoPath\s+\$TargetDir') "measure-v1-baseline.ps1 must set CARGO_TARGET_DIR from TargetDir."
+Assert-True ($scriptContents -match '\[math\]::Floor\(\$sortedSamplesMs\.Count / 2\)') "median index must use floor division so three samples keep the middle value."
 Assert-True ($scriptContents -match '\[string\]\s*\$WorkloadDir') "measure-v1-baseline.ps1 must expose WorkloadDir."
 Assert-True ($scriptContents -match '\[string\]\s*\$MeasurementProbePath') "measure-v1-baseline.ps1 must expose MeasurementProbePath."
 Assert-True ($scriptContents -match '\[int\]\s*\$StartupSamples\s*=\s*3') "measure-v1-baseline.ps1 must default StartupSamples to 3."

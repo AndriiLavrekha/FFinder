@@ -215,7 +215,7 @@ function Measure-ProcessSamples {
     }
 
     $sortedSamplesMs = @($samplesMs | Sort-Object)
-    $middleIndex = [int]($sortedSamplesMs.Count / 2)
+    $middleIndex = [int][math]::Floor($sortedSamplesMs.Count / 2)
     $medianMs = if (($sortedSamplesMs.Count % 2) -eq 1) {
         $sortedSamplesMs[$middleIndex]
     }

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ffinder_core_model::{ItemId, ItemKind};
 use ffinder_query_engine::{SearchDocument, SearchResultSource};
@@ -586,17 +586,38 @@ fn unescape_field(value: &str) -> Result<String, FolderConfigStoreError> {
 }
 
 fn relative_slash_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/")
+    slash_path(path.strip_prefix(root).unwrap_or(path))
 }
 
 fn slash_path(path: &Path) -> String {
-    path.components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut rendered = String::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                rendered.push_str(&prefix.as_os_str().to_string_lossy());
+            }
+            Component::RootDir => {
+                if !rendered.ends_with('/') {
+                    rendered.push('/');
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !rendered.is_empty() && !rendered.ends_with('/') {
+                    rendered.push('/');
+                }
+                rendered.push_str("..");
+            }
+            Component::Normal(part) => {
+                let Some(text) = part.to_str() else {
+                    continue;
+                };
+                if !rendered.is_empty() && !rendered.ends_with('/') {
+                    rendered.push('/');
+                }
+                rendered.push_str(text);
+            }
+        }
+    }
+    rendered
 }

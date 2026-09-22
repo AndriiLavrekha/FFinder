@@ -35,6 +35,11 @@ fn recursive_scan_indexes_files_and_directories_with_folder_source() {
     assert_eq!(report.documents.len(), 1);
     assert_eq!(report.documents[0].item_id(), ItemId::new(1));
     assert!(report.documents[0].path().ends_with("docs/report.txt"));
+    assert!(
+        !report.documents[0].path().contains(":/\\"),
+        "drive-letter paths must not keep the root separator, got {}",
+        report.documents[0].path()
+    );
     assert_eq!(
         report.documents[0].source(),
         &SearchResultSource::folder_root("folder-root-1")

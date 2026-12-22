@@ -10,6 +10,8 @@ Status: pre-alpha implementation workspace.
 
 Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
 
+Use **Settings → Reindex** to rescan all saved locations and remove outdated results.
+
 ## Faster restarts
 
 FFinder saves a separate search index per folder under the standard Windows user profile. Cached results are provisional while live scans check for changes. Choose **Settings → Index cache → Disable and clear** to keep search in memory only, or **Clear cache** to discard saved indexes without turning caching off. See [the user guide](docs/21_user_guide.md).

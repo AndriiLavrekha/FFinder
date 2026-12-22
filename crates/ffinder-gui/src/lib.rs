@@ -2,6 +2,7 @@
 
 use std::{fs, io::Write, path::Path, process::Command};
 
+mod reindex;
 mod setup;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
@@ -1811,6 +1812,8 @@ pub struct FFinderGuiApp {
     cache_enabled: Option<bool>,
     cache_notice: Option<String>,
     setup: Option<setup::Setup>,
+    reindex: Option<reindex::Reindex>,
+    reindex_notice: Option<String>,
     checked_setup: bool,
     folder_root_id: String,
     folder_root_path: String,
@@ -1852,6 +1855,8 @@ impl FFinderGuiApp {
             cache_enabled: None,
             cache_notice: None,
             setup: None,
+            reindex: None,
+            reindex_notice: None,
             checked_setup: false,
             folder_root_id: String::new(),
             folder_root_path: String::new(),
@@ -1907,6 +1912,9 @@ impl FFinderGuiApp {
         self.state.folder_root_issue = None;
         self.control_pending = self.control.submit(request);
         if !self.control_pending {
+            if self.reindex.take().is_some() {
+                self.reindex_notice = Some("Reindex interrupted. Reconnect and try again.".into());
+            }
             self.state.record_connection_failure();
             self.state.service_issue = Some(GuiServiceIssue::Transport {
                 message: "Service worker unavailable. Reopen FFinder.".into(),
@@ -1963,6 +1971,10 @@ impl FFinderGuiApp {
         self.send_pending_cancel();
         while let Ok((request, response)) = self.control.replies.try_recv() {
             self.control_pending = false;
+            if self.reindex.is_some() {
+                self.receive_reindex(request, response);
+                continue;
+            }
             match request {
                 IpcRequest::Status => {
                     let success = matches!(response, Ok(IpcResponse::Status(_)));
@@ -2630,6 +2642,7 @@ impl FFinderGuiApp {
             {
                 self.setup = Some(setup::Setup::new(self.state.folder_roots.is_empty()));
             }
+            self.render_reindex(ui, actions_enabled);
             ui.separator();
         }
         ui.heading("Index cache");
@@ -3225,6 +3238,7 @@ mod qualification {
         for label in [
             "Folder ID",
             "Folder path",
+            "Reindex",
             "Rebuild folder-0",
             "Remove folder-0",
             "Profile file",
@@ -3298,6 +3312,67 @@ mod responsiveness {
         state.connection_state = ConnectionState::Connected;
         state.set_search_text("example");
         (FFinderGuiApp::with_state(client, state), received, release)
+    }
+
+    #[test]
+    fn reindex_refreshes_the_list_and_forces_each_location_even_after_errors() {
+        let (mut app, _calls, _release) = app(false);
+        let (tx, rx) = mpsc::channel();
+        app.control.replies = rx;
+        let (jobs, pending) = mpsc::sync_channel(1);
+        app.control.requests = jobs;
+        app.start_reindex();
+        app.start_reindex();
+        let list = pending.try_recv().unwrap().request;
+        assert_eq!(list, IpcRequest::FolderRoots);
+        let roots: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| FolderRootStatus::stale(id, format!("C:/{id}"), "configured"))
+            .collect();
+        tx.send((
+            list,
+            Ok(IpcResponse::FolderRoots {
+                roots: roots.clone(),
+            }),
+        ))
+        .unwrap();
+        app.receive_background();
+        for mut root in roots {
+            let request = pending.try_recv().unwrap().request;
+            assert_eq!(
+                request,
+                IpcRequest::FolderRootRebuild {
+                    id: root.id.clone(),
+                    force: true
+                }
+            );
+            assert!(pending.try_recv().is_err());
+            let response = if root.id == "a" {
+                IpcResponse::Error {
+                    code: IpcErrorCode::PermissionDenied,
+                    message: "blocked".into(),
+                }
+            } else {
+                if root.id == "b" {
+                    root.detail = Some("partial coverage".into());
+                }
+                IpcResponse::FolderRootRebuilt {
+                    root,
+                    generation: SnapshotGeneration::new(9),
+                    indexed_entries: 3,
+                }
+            };
+            tx.send((request, Ok(response))).unwrap();
+            app.receive_background();
+        }
+        let notice = app.reindex_notice.unwrap();
+        assert!(
+            notice.contains("2 of 3")
+                && notice.contains("blocked")
+                && notice.contains("partial coverage")
+        );
+        assert!(app.reindex.is_none());
+        assert_eq!(pending.try_recv().unwrap().request, IpcRequest::Status);
     }
 
     #[test]

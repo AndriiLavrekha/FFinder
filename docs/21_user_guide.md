@@ -98,9 +98,17 @@ Folder fallback state can be inspected with:
 
 In **Settings**, enter a short, unique folder ID and an absolute path such as `C:\Projects`. Use **Rebuild** to scan a folder again or **Remove** to stop indexing it. Removing a folder from FFinder leaves your files on disk intact. An invalid path retained from an older configuration can be removed and re-added with an absolute path.
 
+### Reindex every location
+
+Choose **Settings → Reindex** to force a fresh scan of all saved drives and folders. FFinder checks the current location list and scans each location in turn, using your saved exclusions. Keep FFinder running until the summary appears. You can search or hide the window in the tray while it works.
+
+Each successful scan replaces that location’s results, drops deleted paths, updates metadata and refreshes the saved index when caching is enabled. An empty location loses its old snapshot. Reindex leaves your files and settings intact. **Clear cache** only removes the saved indexes.
+
+Review warnings for inaccessible folders, offline drives and cache failures. A failed scan can leave previous results in place. Correct the problem and use **Rebuild** beside that folder to retry.
+
 Select the folder count or **Diagnostics** to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
 
-A folder can contribute up to 1,000,000 entries and 64 directory levels. Long paths and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
+A folder can contribute up to 2,000,000 entries and 64 directory levels. Long paths and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
 
 If a folder is offline, reconnect it and refresh. Other folders remain searchable. A completed scan can still be marked stale when recent changes have yet to be verified.
 

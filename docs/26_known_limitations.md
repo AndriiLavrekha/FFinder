@@ -15,7 +15,7 @@ This document must be reviewed before publishing any release artifact.
 - A watcher batch that cannot be trusted escalates that one root — and only that root — to a full rescan: buffer overflow, an offline or online transition, an ambiguous rename, a path that does not lie under the configured root, an unconfigured root id, or a poll that exceeded the per-poll event limit. The last case previously returned an error and left the root marked fresh, which claimed a freshness the service could not back up once events had been dropped.
 - The unified-shell clean-VM smoke (service startup, tray connect, HUD lifecycle, file-detection, authorized shutdown, restart recovery) has not been recorded yet; treat lifecycle claims as locally tested until that evidence exists.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
-- A missing root can lose visible rows until recovery. Failed traversals retain previous rows. A 1,000,000-entry limit per root, a 64-level depth limit or the aggregate 768 MiB estimated index budget can yield partial results. The budget does not cap temporary memory or total working set.
+- A missing root can lose visible rows until recovery. Failed traversals retain previous rows. A 2,000,000-entry limit per root, a 64-level depth limit or the aggregate 768 MiB estimated index budget can yield partial results. The budget does not cap temporary memory or total working set.
 - Live network-share and removable-drive behavior checks remain manual/deferred.
 
 ## Security
@@ -39,6 +39,6 @@ This document must be reviewed before publishing any release artifact.
 - Checkpoint notification matching handles relative settings paths and ordinary Windows case differences. Short names, junction aliases and unusual case mappings can still produce unnecessary rescans. Avoid indexing the configuration directory through an alias.
 - Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
 - `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.
-- Cached results may be stale until a live scan completes. A single folder snapshot is limited to 512 MiB. An oversized snapshot can be skipped while memory search continues. One million synthetic records and 100,001 real files were tested separately. The million-record test does not establish performance on one million real files. Full overnight stability remains unverified.
+- Cached results may be stale until a live scan completes. A single folder snapshot is limited to 512 MiB. An oversized snapshot can be skipped while memory search continues. Two million synthetic records and 100,001 real files were tested separately. Synthetic records do not establish performance on drives containing millions of files. Full overnight stability remains unverified.
 - Alpha issue triage is currently a local CLI scaffold. It does not integrate with GitHub or any external tracker and does not automatically generate regression tests.
 - Public release artifacts must remain draft/manual-review artifacts until the release checklist is complete.

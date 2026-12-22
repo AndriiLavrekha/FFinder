@@ -200,9 +200,9 @@ fn scan_uses_real_utc_dates_and_reports_depth_truncation_without_skipping_siblin
 }
 
 #[test]
-fn default_folder_budget_accepts_one_million_entries_with_a_depth_bound() {
+fn default_folder_budget_accepts_two_million_entries_with_a_depth_bound() {
     let options = FolderScanOptions::default();
-    assert_eq!(options.max_entries, 1_000_000);
+    assert_eq!(options.max_entries, 2_000_000);
     assert_eq!(options.max_depth, 64);
 }
 

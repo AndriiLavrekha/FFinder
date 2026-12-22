@@ -319,7 +319,7 @@ pub struct FolderScanOptions {
 impl Default for FolderScanOptions {
     fn default() -> Self {
         Self {
-            max_entries: 1_000_000,
+            max_entries: 2_000_000,
             max_depth: 64,
         }
     }

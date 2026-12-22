@@ -31,7 +31,7 @@ Implemented in the first Phase 08 checkpoint:
 
 The graphical setup sends a single FolderSetup request (protocol 4, tag 14) containing up to 64 new locations and 128 shared exclusion rules. The service validates the batch and persists it in one atomic configuration replacement before scheduling scans. Use the same preview for both ends. Older services cannot process this request. The legacy single-folder command remains available.
 
-Windows exclusions use lowercase matching. An unreadable child directory or missing metadata produces partial coverage while readable siblings remain searchable. A partial traversal cannot publish a complete restart snapshot. A root has a maximum of 1,000,000 entries and depth 64. All roots share an estimated 768 MiB index budget. A drive can exhaust this budget before another finishes. A selected drive does not guarantee complete coverage.
+Windows exclusions use lowercase matching. An unreadable child directory or missing metadata produces partial coverage while readable siblings remain searchable. A partial traversal cannot publish a complete restart snapshot. A root has a maximum of 2,000,000 entries and depth 64. All roots share an estimated 768 MiB index budget. A drive can exhaust this budget before another finishes. A selected drive does not guarantee complete coverage.
 
 ## Rules
 
@@ -73,7 +73,7 @@ Each two-second tick admits up to four roots in oldest-due order. Periodic check
 
 ## Coverage and recovery
 
-The scanner admits up to 1,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for document strings, posting lists and map storage across roots. This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
+The scanner admits up to 2,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for document strings, posting lists and map storage across roots. This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
 
 An offline report publishes an empty set for the affected root. An I/O error keeps prior results and reports failure. A partial scan reports its coverage limit and does not replace the last complete scan timestamp. Cached results stay stale until checked. See the user guide for privacy and cache controls.
 

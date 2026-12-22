@@ -592,10 +592,10 @@ fn prefixed_negation_token(token: &LexToken) -> Option<LexToken> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchDocument {
     item_id: ItemId,
-    path: String,
-    normalized_path: String,
-    normalized_name: String,
-    extension: String,
+    path: Box<str>,
+    normalized_path: Box<str>,
+    // Filesystem rows use the final path component. Other sources can supply an alias.
+    alias: Option<Box<str>>,
     kind: ItemKind,
     size_bytes: u64,
     modified_yyyymmdd: u32,
@@ -633,18 +633,15 @@ impl SearchDocument {
         modified_yyyymmdd: u32,
         source: impl Into<Arc<SearchResultSource>>,
     ) -> Self {
-        let normalized_name = normalize_text(name.as_ref());
-        let path = path.as_ref().to_owned();
-        let extension = normalized_name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_default();
+        let path = path.as_ref();
+        let normalized_path = normalize_path(path).into_boxed_str();
+        let alias = (path.rsplit(['/', '\\']).next() != Some(name.as_ref()))
+            .then(|| normalize_text(name.as_ref()).into_boxed_str());
         Self {
             item_id,
-            normalized_path: normalize_path(&path),
-            path,
-            normalized_name,
-            extension,
+            normalized_path,
+            path: path.into(),
+            alias,
             kind,
             size_bytes,
             modified_yyyymmdd,
@@ -667,14 +664,25 @@ impl SearchDocument {
         &self.source
     }
 
+    fn normalized_name(&self) -> &str {
+        self.alias
+            .as_deref()
+            .unwrap_or_else(|| self.normalized_path.rsplit('/').next().unwrap_or_default())
+    }
+
+    fn extension(&self) -> &str {
+        self.normalized_name()
+            .rsplit_once('.')
+            .map_or("", |(_, ext)| ext)
+    }
+
     /// Approximate retained row, normalized strings and posting offsets.
     #[must_use]
     pub fn index_cost(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.path.len()
             + self.normalized_path.len() * 5
-            + self.normalized_name.len()
-            + self.extension.len()
+            + self.alias.as_deref().map_or(0, |name| name.len() * 5)
             + 64
     }
 }
@@ -837,10 +845,9 @@ impl Partition {
             + documents
                 .iter()
                 .map(|doc| {
-                    doc.path.capacity()
-                        + doc.normalized_path.capacity()
-                        + doc.normalized_name.capacity()
-                        + doc.extension.capacity()
+                    doc.path.len()
+                        + doc.normalized_path.len()
+                        + doc.alias.as_deref().map_or(0, str::len)
                 })
                 .sum::<usize>();
         let maps = [trigrams, extensions]
@@ -862,18 +869,16 @@ impl Partition {
         for (index, document) in documents.iter().enumerate() {
             let index = index as u32;
             let mut keys = trigrams(&document.normalized_path);
-            if !document
-                .normalized_path
-                .ends_with(&document.normalized_name)
-            {
-                keys.extend(trigrams(&document.normalized_name));
+            if let Some(alias) = &document.alias {
+                keys.extend(trigrams(alias));
             }
             for trigram in keys {
                 trigram_index.entry(trigram).or_default().push(index);
             }
-            if !document.extension.is_empty() {
+            let extension = document.extension();
+            if !extension.is_empty() {
                 extension_index
-                    .entry(document.extension.clone())
+                    .entry(extension.to_owned())
                     .or_default()
                     .push(index);
             }
@@ -1198,12 +1203,12 @@ fn predicate_matches(
     match predicate {
         QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
             let normalized = normalize_path(value);
-            document.normalized_name.contains(&normalized)
+            document.normalized_name().contains(&normalized)
                 || document.normalized_path.contains(&normalized)
         }
         QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
         QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-            document.extension == normalize_text(value.trim_start_matches('.'))
+            document.extension() == normalize_text(value.trim_start_matches('.'))
         }
         QueryPredicate::Field(FieldPredicate::Path(value)) => {
             document.normalized_path.contains(&normalize_path(value))
@@ -1239,7 +1244,7 @@ fn regex_predicate_matches(
     let regex = regex_cache
         .get(predicate.pattern())
         .expect("regex cache entry must exist after insertion");
-    regex.is_match(&document.normalized_name) || regex.is_match(&document.normalized_path)
+    regex.is_match(document.normalized_name()) || regex.is_match(&document.normalized_path)
 }
 
 pub fn synthetic_corpus(size: &str) -> Vec<SearchDocument> {
@@ -1383,6 +1388,41 @@ fn trigrams(value: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod folder_partitions {
     use super::*;
+    #[test]
+    fn compact_rows_preserve_explicit_names_and_extension_matches() {
+        let engine = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![
+                SearchDocument::new(
+                    ItemId::new(1),
+                    "C:/folder/source.txt",
+                    "Alias.PDF",
+                    ItemKind::File,
+                    7,
+                    20261222,
+                ),
+                SearchDocument::new(
+                    ItemId::new(2),
+                    r"C:\folder\Résumé.PDF",
+                    "Résumé.PDF",
+                    ItemKind::File,
+                    7,
+                    20261222,
+                ),
+            ],
+        );
+        for (text, expected) in [("alias ext:pdf", 1), ("résumé ext:pdf", 2)] {
+            let result = evaluate_query(
+                &engine,
+                &parse_query(text).unwrap(),
+                PageRequest::new(0, 5),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(result.item_ids(), [ItemId::new(expected)]);
+        }
+    }
+
     fn file(root: &str, name: &str) -> SearchDocument {
         SearchDocument::new_with_source(
             ItemId::new(1),

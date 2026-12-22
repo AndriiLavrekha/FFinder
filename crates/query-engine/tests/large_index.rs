@@ -7,16 +7,16 @@ use ffinder_query_engine::{
 use std::time::Instant;
 
 #[test]
-#[ignore = "builds up to one million synthetic documents in release mode"]
+#[ignore = "builds up to two million synthetic documents in release mode"]
 fn large_folder_index() {
     let count = std::env::var("FFINDER_BENCH_ENTRIES")
         .unwrap_or_else(|_| "1000000".into())
         .parse::<usize>()
         .unwrap();
-    assert!([500_000, 1_000_000].contains(&count));
+    assert!([500_000, 1_000_000, 2_000_000].contains(&count));
     let start = Instant::now();
     let source = std::sync::Arc::new(SearchResultSource::folder_root("archive"));
-    let documents = (0..count)
+    let documents: Vec<_> = (0..count)
         .map(|i| {
             let name = format!("report-{i:06}.txt");
             SearchDocument::new_with_source(
@@ -30,7 +30,17 @@ fn large_folder_index() {
             )
         })
         .collect();
+    let scan_cost = documents
+        .iter()
+        .map(SearchDocument::index_cost)
+        .sum::<usize>();
+    println!("scan_cost_bytes={scan_cost}");
+    assert!(scan_cost <= ffinder_query_engine::INDEX_BYTES_BUDGET);
     let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    println!(
+        "retained_estimate_bytes={}",
+        ffinder_query_engine::INDEX_BYTES_BUDGET - engine.available_budget("other")
+    );
     assert!(engine.within_budget());
     println!(
         "entries={count} build_ms={} pid={}",
@@ -65,6 +75,33 @@ fn large_folder_index() {
     assert_eq!(last.item_ids(), [ItemId::new(count as u64)]);
     assert_eq!(last.next_offset(), None);
     println!("deep_page_ms={}", now.elapsed().as_millis());
+    let snapshot = engine.encode_folder("archive", "archive").unwrap();
+    drop(engine);
+    let start = Instant::now();
+    let restored = QueryEngine::build(SnapshotGeneration::new(1), vec![])
+        .restore_folder(
+            SnapshotGeneration::new(2),
+            "archive",
+            std::path::Path::new("C:/work/archive"),
+            "archive",
+            &snapshot,
+            count,
+        )
+        .unwrap();
+    println!(
+        "snapshot_bytes={} restore_ms={}",
+        snapshot.len(),
+        start.elapsed().as_millis()
+    );
+    let query = parse_query(&format!("report-{:06} ext:txt", count - 1)).unwrap();
+    let page = evaluate_query(
+        &restored,
+        &query,
+        PageRequest::new(0, 1),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(page.item_ids(), [ItemId::new(count as u64)]);
 }
 
 #[test]

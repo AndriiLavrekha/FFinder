@@ -184,6 +184,75 @@ fn setup_commits_locations_and_exclusions_together_across_restart() {
 }
 
 #[test]
+fn forced_reindex_replaces_cached_rows_and_discards_an_empty_root() {
+    let profile = tempfile::tempdir().unwrap();
+    let base = profile.path();
+    let pipe = NamedPipeName::new(format!("ffinder-reindex-{}", std::process::id())).unwrap();
+    assert!(
+        executable(base)
+            .args(["admin", "cache", "enable"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let cache = base.join("FFinder/folder-roots.ffroots.cache");
+    let host = Host::start(base, &pipe);
+    let a = base.join("alpha");
+    let b = base.join("beta");
+    for (id, dir) in [("a", &a), ("b", &b)] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("old.txt"), b"before").unwrap();
+        assert!(matches!(
+            host.request(IpcRequest::FolderRootAdd {
+                id: id.into(),
+                path: dir.to_string_lossy().into_owned()
+            }),
+            IpcResponse::FolderRootChanged { .. }
+        ));
+    }
+    host.wait_for_inventory(&[&a, &b]);
+    fs::remove_file(a.join("old.txt")).unwrap();
+    fs::rename(b.join("old.txt"), b.join("new.txt")).unwrap();
+    fs::write(b.join("new.txt"), b"more bytes").unwrap();
+    for (id, count) in [("a", 0), ("b", 1)] {
+        assert!(
+            matches!(host.request(IpcRequest::FolderRootRebuild{id:id.into(),force:true}),IpcResponse::FolderRootRebuilt{indexed_entries,..} if indexed_entries==count)
+        );
+    }
+    let verify = |host: &Host| {
+        let IpcResponse::Search { rows, .. } = host.request(IpcRequest::Search(SearchRequest {
+            query: "type:file".into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        })) else {
+            panic!("search failed")
+        };
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].path().ends_with("/new.txt"));
+        assert_eq!(rows[0].metadata().unwrap().size_bytes, 10);
+    };
+    verify(&host);
+    host.shutdown();
+    let snapshots: Vec<_> = fs::read_dir(cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "ffidx"))
+        .collect();
+    assert_eq!(snapshots.len(), 1);
+    let bytes = fs::read(&snapshots[0]).unwrap();
+    assert!(bytes.windows(7).any(|s| s == b"new.txt"));
+    assert!(!bytes.windows(7).any(|s| s == b"old.txt"));
+    let restarted = Host::start(base, &pipe);
+    restarted.wait_for_inventory(&[&a, &b]);
+    verify(&restarted);
+    restarted.shutdown();
+}
+
+#[test]
 fn killed_service_recovers_committed_roots_and_converges_after_offline_changes() {
     let profile = tempfile::tempdir().unwrap();
     let base = profile.path();

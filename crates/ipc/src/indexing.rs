@@ -270,6 +270,9 @@ impl ServiceCore {
                     || (complete && indexed_entries > 0 && !config.borrow().persisted.contains(id)))
             {
                 let mut config = config.borrow_mut();
+                if config.cache_error && action == IndexAction::Rebuild {
+                    root.detail.get_or_insert_default().push_str(" | snapshot unavailable: cache recovery failed. Check cache permissions and retry cleanup.");
+                }
                 if let Some(cache) = config.cache.clone() {
                     let needs_snapshot = complete && indexed_entries > 0;
                     let saved = staged.map(|result| result.and_then(|file| file.publish()));
@@ -378,6 +381,34 @@ mod tests {
 mod snapshot_tests {
     use super::*;
     use ffinder_index_store::folder_cache::FolderCache;
+    #[test]
+    fn forced_rebuild_warns_when_cache_cleanup_is_unavailable() {
+        let base = tempfile::tempdir().unwrap();
+        let config = base.path().join("settings");
+        let cache = FolderCache::beside(&config);
+        std::fs::write(cache.policy_path(), "unknown").unwrap();
+        let service = ServiceCore::with_folder_root_config_file(
+            ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+            ServiceLimits::default(),
+            config,
+        )
+        .unwrap();
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: base.path().to_string_lossy().to_string(),
+            },
+        );
+        let IpcResponse::FolderRootRebuilt { root, .. } =
+            service.run_update("files", IndexAction::Rebuild)
+        else {
+            panic!("live rebuild failed")
+        };
+        assert!(root.detail.unwrap().contains("cache recovery failed"));
+        assert_eq!(std::fs::read(cache.policy_path()).unwrap(), b"unknown");
+    }
+
     #[test]
     fn restart_restores_a_stale_snapshot_then_reconciles_offline_edits() {
         let base = tempfile::tempdir().unwrap();

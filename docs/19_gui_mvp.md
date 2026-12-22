@@ -83,6 +83,10 @@ Actions use the installed Windows Explorer executable and the egui clipboard. La
 
 Reopening the HUD after hiding it restores focus to the search box and retains the previous results and highlight, so a hidden HUD resumes where it left off. Closing the window continues to hide rather than exit.
 
+## Index cache
+
+Settings displays the active cache directory and preference reported by the host. **Clear cache** discards saved indexes, **Disable and clear** also persists an opt-out, and **Enable cache** queues fresh indexing. Changes during an active scan can be refused. Wait for the scan to finish and retry. The folder count can show **Checking cached results** during startup. Use Diagnostics for per-folder status.
+
 ## Local Profile
 
 The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, local sort choice, and result-column visibility/width.

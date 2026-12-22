@@ -166,6 +166,15 @@ impl ServiceCore {
             return false;
         };
         let config = config.borrow();
+        if let Some(cache) = &config.cache
+            && (candidate.starts_with(cache.directory())
+                || candidate.parent().is_some_and(|p| {
+                    p.as_os_str()
+                        .eq_ignore_ascii_case(cache.directory().as_os_str())
+                }))
+        {
+            return true;
+        }
         let Some(name) = candidate.file_name() else {
             return false;
         };

@@ -11,9 +11,13 @@ name = "ffinder_service_host"
 path = "src/lib.rs"
 
 [dependencies]
+ffinder-index-store = { path = "../index-store" }
 ffinder-core-model = { path = "../core-model" }
 ffinder-daemon = { path = "../daemon" }
 ffinder-ipc = { path = "../ipc" }
+
+[target.'cfg(windows)'.dependencies]
+dirs = "6"
 
 [dev-dependencies]
 tempfile = "3.27"

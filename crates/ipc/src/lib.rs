@@ -21,7 +21,7 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderScanCancellation, FolderScanOptions,
-    scan_folder_root,
+    scan_folder_root_with_budget,
 };
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
@@ -33,7 +33,7 @@ mod indexing;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 3;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 4;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -177,6 +177,13 @@ pub enum IpcPayload {
     Response(IpcResponse),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheAction {
+    Status,
+    Enable,
+    Disable,
+    Clear,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IpcRequest {
     Negotiate {
@@ -208,6 +215,7 @@ pub enum IpcRequest {
         id: String,
         force: bool,
     },
+    Cache(CacheAction),
     Shutdown,
 }
 
@@ -272,6 +280,10 @@ pub enum IpcResponse {
     Error {
         code: IpcErrorCode,
         message: String,
+    },
+    CacheStatus {
+        directory: String,
+        enabled: bool,
     },
     ShutdownAccepted,
 }
@@ -602,6 +614,10 @@ pub struct ServiceCore {
 
 struct ServiceFolderRootConfig {
     path: PathBuf,
+    cache: Option<ffinder_index_store::folder_cache::FolderCache>,
+    cache_error: bool,
+    cache_owner: Option<std::sync::Weak<fs::File>>,
+    persisted: std::collections::BTreeSet<String>,
     store: FolderRootConfigStore,
     pending_changes: BTreeMap<String, Option<PathBuf>>,
 }
@@ -692,12 +708,27 @@ impl ServiceCore {
         limits: ServiceLimits,
         config_path: impl Into<PathBuf>,
     ) -> Result<Self, IpcError> {
-        let config_path = config_path.into();
+        Self::with_profile_cache(state, limits, config_path.into(), false)
+    }
+
+    pub fn with_profile_cache(
+        state: ServiceState,
+        limits: ServiceLimits,
+        config_path: PathBuf,
+        allow_default: bool,
+    ) -> Result<Self, IpcError> {
         let store = read_folder_root_config_file(&config_path)?;
         let folder_roots = folder_root_statuses_from_config_store(&store);
         let mut service = Self::with_limits(state, limits);
         service.folder_roots = RefCell::new(folder_roots);
+        let cache = ffinder_index_store::folder_cache::FolderCache::beside(&config_path)
+            .with_profile_default(allow_default);
+        let recovered = cache.recover();
         service.folder_root_config = Some(RefCell::new(ServiceFolderRootConfig {
+            cache_error: recovered.is_err(),
+            cache_owner: None,
+            persisted: Default::default(),
+            cache: matches!(recovered, Ok(true)).then_some(cache),
             path: config_path,
             pending_changes: BTreeMap::new(),
             store,
@@ -705,6 +736,78 @@ impl ServiceCore {
         Ok(service)
     }
 
+    pub fn bind_cache_owner(&mut self, owner: &Arc<fs::File>) {
+        if let Some(config) = &mut self.folder_root_config {
+            let config = config.get_mut();
+            config.cache_owner = Some(Arc::downgrade(owner));
+            if let Some(cache) = &mut config.cache {
+                cache.bind_owner(owner);
+            }
+        }
+    }
+
+    fn handle_cache(&self, action: CacheAction) -> IpcResponse {
+        let failed = || IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "Cannot manage the index cache. Check the directory and its permissions."
+                .into(),
+        };
+        let Some(config) = &self.folder_root_config else {
+            return failed();
+        };
+        let mut config = config.borrow_mut();
+        let Some(owner) = config
+            .cache_owner
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            return failed();
+        };
+        let mut cache = config.cache.clone().unwrap_or_else(|| {
+            ffinder_index_store::folder_cache::FolderCache::beside(&config.path)
+        });
+        let directory = std::path::absolute(cache.directory())
+            .unwrap_or_else(|_| cache.directory().to_owned())
+            .to_string_lossy()
+            .into_owned();
+        if action == CacheAction::Status {
+            if config.cache_error {
+                return failed();
+            }
+            return IpcResponse::CacheStatus {
+                directory,
+                enabled: config.cache.is_some(),
+            };
+        }
+        let result = match action {
+            CacheAction::Enable => cache.enable(),
+            CacheAction::Clear | CacheAction::Disable => {
+                cache.clear(action == CacheAction::Disable)
+            }
+            CacheAction::Status => unreachable!(),
+        };
+        let enabled = match result.and_then(|_| cache.enabled()) {
+            Ok(enabled) => enabled,
+            Err(_) => {
+                config.cache_error = true;
+                config.cache = None;
+                config.persisted.clear();
+                return failed();
+            }
+        };
+        cache.bind_owner(&owner);
+        config.cache_error = false;
+        config.cache = enabled.then_some(cache);
+        config.persisted.clear();
+        if action == CacheAction::Enable {
+            for root in config.store.roots() {
+                if ffinder_core_model::is_absolute_filesystem_path(root.root_path()) {
+                    self.queue_folder_scan(root.id().as_str().to_owned());
+                }
+            }
+        }
+        IpcResponse::CacheStatus { enabled, directory }
+    }
     /// Configure the authorization policy for `IpcRequest::Shutdown`.
     ///
     /// Defaults to [`ShutdownPolicy::Deny`] until set explicitly.
@@ -775,6 +878,7 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
+            IpcRequest::Cache(action) => self.handle_cache(action),
             IpcRequest::Shutdown => {
                 if self
                     .shutdown_policy
@@ -800,10 +904,10 @@ impl ServiceCore {
                 message: "query exceeds maximum request size".into(),
             });
         }
-        if request.page.limit > self.limits.max_page_limit {
+        if request.page.limit == 0 || request.page.limit > self.limits.max_page_limit {
             return Err(IpcResponse::Error {
                 code: IpcErrorCode::PageLimitExceeded,
-                message: "page limit exceeds service limit".into(),
+                message: "page limit must be positive and within the service limit".into(),
             });
         }
         let engine = self
@@ -943,6 +1047,19 @@ impl ServiceCore {
                 message: "folder root id was not found".to_owned(),
             };
         }
+        if config.cache_error
+            || config
+                .cache
+                .as_ref()
+                .is_some_and(|cache| cache.discard(&id).is_err())
+        {
+            return IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "Could not clear the folder snapshot. Check cache permissions and retry."
+                    .into(),
+            };
+        }
+        config.persisted.remove(&id);
         if let Err(response) = config.commit(candidate, &id, None) {
             return response;
         }
@@ -1073,13 +1190,6 @@ impl ServiceCore {
             roots.push(root);
         }
     }
-}
-
-fn document_is_from_folder_root(document: &SearchDocument, id: &str) -> bool {
-    matches!(
-        document.source(),
-        SearchResultSource::FolderRoot { id: source_id } if source_id == id
-    )
 }
 
 fn folder_root_status_from_scan_report(
@@ -1225,6 +1335,15 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             output.push(u8::from(*force));
         }
         IpcPayload::Request(IpcRequest::Shutdown) => output.push(12),
+        IpcPayload::Request(IpcRequest::Cache(action)) => {
+            output.push(13);
+            output.push(match action {
+                CacheAction::Status => 0,
+                CacheAction::Enable => 1,
+                CacheAction::Disable => 2,
+                CacheAction::Clear => 3,
+            });
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -1314,6 +1433,11 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             write_u64(output, *indexed_entries as u64);
         }
         IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
+        IpcPayload::Response(IpcResponse::CacheStatus { enabled, directory }) => {
+            output.push(113);
+            write_string(output, directory);
+            output.push(u8::from(*enabled));
+        }
     }
 }
 
@@ -1361,6 +1485,15 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
             force: decode_bool(cursor.read_u8()?)?,
         })),
         12 => Ok(IpcPayload::Request(IpcRequest::Shutdown)),
+        13 if version >= 4 => Ok(IpcPayload::Request(IpcRequest::Cache(
+            match cursor.read_u8()? {
+                0 => CacheAction::Status,
+                1 => CacheAction::Enable,
+                2 => CacheAction::Disable,
+                3 => CacheAction::Clear,
+                _ => return Err(malformed("invalid cache operation")),
+            },
+        ))),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -1436,6 +1569,14 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
             indexed_entries: cursor.read_usize()?,
         })),
         112 => Ok(IpcPayload::Response(IpcResponse::ShutdownAccepted)),
+        113 if version >= 4 => Ok(IpcPayload::Response(IpcResponse::CacheStatus {
+            directory: cursor.read_string()?,
+            enabled: match cursor.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(malformed("invalid cache status")),
+            },
+        })),
         _ => Err(malformed("unknown IPC payload tag")),
     }
 }

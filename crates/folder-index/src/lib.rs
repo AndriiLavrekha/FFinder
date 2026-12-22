@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind};
@@ -318,7 +319,7 @@ pub struct FolderScanOptions {
 impl Default for FolderScanOptions {
     fn default() -> Self {
         Self {
-            max_entries: 100_000,
+            max_entries: 1_000_000,
             max_depth: 64,
         }
     }
@@ -407,6 +408,22 @@ pub fn scan_folder_root(
     options: &FolderScanOptions,
     cancellation: &FolderScanCancellation,
 ) -> Result<FolderScanReport, FolderScanError> {
+    scan_folder_root_with_budget(
+        config,
+        options,
+        cancellation,
+        ffinder_query_engine::INDEX_BYTES_BUDGET,
+        None,
+    )
+}
+
+pub fn scan_folder_root_with_budget(
+    config: &FolderRootConfig,
+    options: &FolderScanOptions,
+    cancellation: &FolderScanCancellation,
+    remaining_bytes: usize,
+    cache_directory: Option<&Path>,
+) -> Result<FolderScanReport, FolderScanError> {
     cancellation.check()?;
     if !config.root_path.exists() {
         return Ok(FolderScanReport {
@@ -436,6 +453,9 @@ pub fn scan_folder_root(
         documents: Vec::new(),
         limit_reached: false,
         next_item_id: 1,
+        remaining_bytes,
+        cache_directory,
+        source: Arc::new(SearchResultSource::folder_root(config.id.as_str())),
     };
     scanner.scan_dir(&config.root_path, 0)?;
     Ok(FolderScanReport {
@@ -455,6 +475,9 @@ struct FolderScanner<'a> {
     documents: Vec<SearchDocument>,
     limit_reached: bool,
     next_item_id: u64,
+    remaining_bytes: usize,
+    cache_directory: Option<&'a Path>,
+    source: Arc<SearchResultSource>,
 }
 
 impl FolderScanner<'_> {
@@ -464,6 +487,13 @@ impl FolderScanner<'_> {
             self.limit_reached = true;
             return Ok(());
         }
+        // Never index the live snapshot files or their staging names.
+        if self.cache_directory.is_some_and(|cache| {
+            dir == cache
+                || (cfg!(windows) && dir.as_os_str().eq_ignore_ascii_case(cache.as_os_str()))
+        }) {
+            return Ok(());
+        }
         let entries = fs::read_dir(dir).map_err(|source| FolderScanError::Io {
             operation: "read_dir",
             path: dir.to_path_buf(),
@@ -471,7 +501,7 @@ impl FolderScanner<'_> {
         })?;
         for entry in entries {
             self.cancellation.check()?;
-            if self.documents.len() >= self.options.max_entries {
+            if self.documents.len() >= self.options.max_entries || self.remaining_bytes == 0 {
                 self.limit_reached = true;
                 return Ok(());
             }
@@ -542,15 +572,22 @@ impl FolderScanner<'_> {
         } else {
             0
         };
-        self.documents.push(SearchDocument::new_with_source(
+        let document = SearchDocument::new_with_source(
             ItemId::new(self.next_item_id),
             slash_path(path),
             name,
             kind,
             size_bytes,
             yyyymmdd,
-            SearchResultSource::folder_root(self.config.id.as_str()),
-        ));
+            Arc::clone(&self.source),
+        );
+        let Some(remaining) = self.remaining_bytes.checked_sub(document.index_cost()) else {
+            self.limit_reached = true;
+            self.remaining_bytes = 0;
+            return Ok(());
+        };
+        self.remaining_bytes = remaining;
+        self.documents.push(document);
         self.next_item_id += 1;
         Ok(())
     }

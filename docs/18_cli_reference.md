@@ -18,11 +18,17 @@ ffinder admin service stop
 ffinder admin startup enable
 ffinder admin startup disable
 ffinder admin startup status
+ffinder admin cache status
+ffinder admin cache enable
+ffinder admin cache clear
+ffinder admin cache disable
 ```
 
 Use admin shutdown under the account that started the background process. Machine service installation and startup are disabled. The stop and uninstall commands remain available for cleanup of earlier installations and require elevation.
 
-Clients negotiate IPC before service-backed commands. Version 3 includes indexed size, UTC modification date and item kind in search rows. The new service replies to older requests in their original format. Exit older processes before upgrading. Large pages may contain fewer rows than requested. Resume at the returned `next_offset`.
+The standard per-user profile enables caching by default. Check `admin cache status` at any time. Use Settings for live changes. For CLI changes, exit the tray and stop the service first. The admin tool locks the default settings file while it changes the preference. Clear removes the saved indexes but preserves the setting. Disable also keeps caching off on future launches. Enable permits the next complete scan to write snapshots.
+
+IPC version 4 adds cache controls and returns the storage directory. Version 3 added indexed size, UTC modification date and item kind. The new service replies to older requests in their original format. Stop older processes before upgrading. Large pages may contain fewer rows than requested. Resume at the returned `next_offset` and repeat the query if its generation changes.
 
 ## Commands
 

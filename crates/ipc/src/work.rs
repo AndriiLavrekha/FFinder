@@ -67,6 +67,7 @@ pub(super) struct Work {
     retiring: Option<JoinHandle<()>>,
     waiting: BTreeMap<String, (IndexAction, Reply)>,
     history: health::History,
+    restore: std::collections::BTreeSet<String>,
 }
 
 fn busy() -> IpcResponse {
@@ -80,6 +81,15 @@ impl Work {
     pub fn new(service: &ServiceCore) -> Self {
         Self {
             history: health::History::load(service),
+            restore: if service
+                .folder_root_config
+                .as_ref()
+                .is_some_and(|config| config.borrow().cache.is_some())
+            {
+                service.pending_scans.borrow().iter().cloned().collect()
+            } else {
+                Default::default()
+            },
             searches: Vec::new(),
             scan: None,
             retiring: None,
@@ -106,6 +116,16 @@ impl Work {
                 .max_concurrent_requests
                 .min(MAX_PENDING_CLIENTS);
         match request {
+            IpcRequest::Cache(action) if action != CacheAction::Status => {
+                if self.scan.is_some() {
+                    return reply.send(IpcResponse::Error{code:IpcErrorCode::AlreadyExists,message:"An index update is running. Try the cache change again when it finishes.".into()});
+                }
+                let response = service.handle_cache(action);
+                if matches!(response, IpcResponse::CacheStatus { .. }) {
+                    self.restore.clear();
+                }
+                reply.send(response)
+            }
             IpcRequest::FolderRoots => {
                 let mut roots = service.folder_roots.borrow().clone();
                 for root in &mut roots {
@@ -130,6 +150,13 @@ impl Work {
                             },
                             record.millis
                         ));
+                    }
+                    if service
+                        .folder_root_config
+                        .as_ref()
+                        .is_some_and(|c| c.borrow().cache_error)
+                    {
+                        detail.push_str(" | Cache recovery failed. Inspect the cache directory before removing folders.");
                     }
                     if self.history.unavailable {
                         detail.push_str(" | saved scan history unavailable");
@@ -296,7 +323,9 @@ impl Work {
         let Some(id) = service.pending_scans.borrow_mut().pop_front() else {
             return;
         };
+        let restoring = self.restore.remove(&id);
         let (action, reply) = match self.waiting.remove(&id) {
+            None if restoring => (IndexAction::Restore, None),
             Some((action, reply)) => (action, Some(reply)),
             None => (IndexAction::Reconcile, None),
         };

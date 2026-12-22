@@ -77,7 +77,9 @@ rustup run stable cargo test -p ffinder-winfs-usn --test drive_discovery fixed_n
 
 - [ ] Run the opt-in folder baseline described in the repository's `docs/34_v1_baseline_results.md`. Record query latency, peak memory, refresh and stop time.
 - [ ] Verify Stop during a long HUD query and Ctrl+C from the CLI. Check that subsequent searches still work.
-- [ ] Inspect partial coverage at 100,001 entries and depth 65. Run `powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 28800` from the repository root and retain the log from `artifacts/endurance/`. Review memory samples, time to converge, shutdown time and any mismatches.
+- [ ] Verify entry 100,001 is searchable. Check partial coverage at depth 65 and under a constrained index budget. Confirm a stale cache can be searched and that offline edits are reconciled on restart.
+- [ ] Verify clear, disable, cache directory removal, restart and re-enable on a private profile. Check custom settings directories are opt-in. Test failed staging and damaged policy recovery.
+- [ ] Run `powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 28800` from the repository root and retain the log from `artifacts/endurance/`. Review memory samples, time to converge, shutdown time and any mismatches.
 - [ ] Exercise simultaneous clients during refresh and confirm older generations cannot restore a removed folder.
 
 ## Usability and action safety

@@ -14,6 +14,14 @@ The optional `folder-roots.ffroots.health` file beside the root configuration st
 
 The host reserves its per-user pipe and opens a sibling `.lock` file with exclusive sharing before reading settings. An empty lock file can remain after shutdown. The open handle determines ownership. If another host is active, reconnect or shut it down normally. Deleting a lock file is unnecessary.
 
+### Snapshot storage and privacy
+
+For the default local profile, cached search data is under `%LOCALAPPDATA%\FFinder\folder-roots.ffroots.cache`. The durable setting is in its sibling `folder-roots.ffroots.cache-policy`. Keep that policy file when backing up or restoring the configuration. Deleting the disposable directory alone never enables caching after opt-out. Exclude the cache directory from support bundles and shared backups.
+
+Settings controls the running service. The command-line alternative is `bin\ffinder.exe admin cache status` or, after closing the tray and stopping the host, `admin cache enable`, `admin cache clear`, or `admin cache disable`. Disable clears saved indexes. These commands apply to the default configuration.
+
+If the policy is unreadable, stop FFinder and inspect both paths. Preserve unrelated files. Move damaged data to a private location and choose the desired cache setting before restarting. A rollback to a version without cache controls leaves the new files behind. Disable and clear before rolling back if you do not want them retained.
+
 ### Upgrade and rollback
 
 1. Record the current version and whether login startup is enabled. Exit the tray and use the old executable's `admin shutdown` to stop the background process. Check that the old service no longer answers `status`.

@@ -7,10 +7,10 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
-    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
-    PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth, StatusResponse,
-    VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CacheAction, CancelRequest, ClientIdentity, FolderRootFreshness,
+    FolderRootStatus, IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport,
+    PageSpec, PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchResultSource;
 use ffinder_user_profile::{
@@ -21,7 +21,7 @@ use ffinder_user_profile::{
 
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
 const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
-pub const METADATA_PRIVACY_WARNING: &str = "Apps running under your Windows account can search indexed filenames and paths. Search is not ACL-aware. Only add folders you want indexed, and run FFinder without elevation.";
+pub const METADATA_PRIVACY_WARNING: &str = "Apps running under your Windows account can search indexed filenames and paths. Search is not ACL-aware. Review Index cache in Settings to control saved file metadata. Run FFinder without elevation.";
 
 pub trait GuiIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError>;
@@ -503,6 +503,13 @@ impl FFinderGuiState {
         };
         if offline > 0 {
             summary.push_str(&format!("  ·  {offline} offline"));
+        }
+        if self.folder_roots.iter().any(|r| {
+            r.detail
+                .as_deref()
+                .is_some_and(|text| text.contains("Showing cached results"))
+        }) {
+            summary.push_str("  ·  Checking cached results");
         }
         summary
     }
@@ -1799,6 +1806,9 @@ pub struct FFinderGuiApp {
     hud_hidden: bool,
     retry_cancel: Option<Job>,
     deferred_refresh: bool,
+    cache_directory: Option<String>,
+    cache_enabled: Option<bool>,
+    cache_notice: Option<String>,
     folder_root_id: String,
     folder_root_path: String,
     profile_filter_name: String,
@@ -1835,6 +1845,9 @@ impl FFinderGuiApp {
             hud_hidden: false,
             retry_cancel: None,
             deferred_refresh: false,
+            cache_directory: None,
+            cache_enabled: None,
+            cache_notice: None,
             folder_root_id: String::new(),
             folder_root_path: String::new(),
             profile_filter_name: String::new(),
@@ -1949,7 +1962,35 @@ impl FFinderGuiApp {
                         self.submit_control(IpcRequest::FolderRoots);
                     }
                 }
-                IpcRequest::FolderRoots => self.state.receive_roots(response),
+                IpcRequest::FolderRoots => {
+                    self.state.receive_roots(response);
+                    if self.state.panel == GuiPanel::Settings && self.state.actions_enabled() {
+                        self.submit_control(IpcRequest::Cache(CacheAction::Status));
+                    }
+                }
+                IpcRequest::Cache(action) => match response {
+                    Ok(IpcResponse::CacheStatus { enabled, directory }) => {
+                        self.cache_directory = Some(directory);
+                        self.cache_enabled = Some(enabled);
+                        let message = match action {
+                            CacheAction::Enable => {
+                                "Caching enabled. New indexes will be saved after scanning."
+                            }
+                            CacheAction::Disable => "Caching disabled and saved indexes cleared.",
+                            CacheAction::Clear => {
+                                "Cache cleared. The next complete scan can save it again."
+                            }
+                            CacheAction::Status => "",
+                        };
+                        self.cache_notice = (!message.is_empty()).then(|| message.to_owned());
+                    }
+                    Ok(IpcResponse::Error { message, .. }) => self.cache_notice = Some(message),
+                    _ => {
+                        self.cache_enabled = None;
+                        self.cache_notice =
+                            Some("Cache status unavailable. Refresh to try again.".into());
+                    }
+                },
                 other => {
                     let adding = matches!(other, IpcRequest::FolderRootAdd { .. });
                     self.state.receive_folder_action(other, response);
@@ -2526,6 +2567,46 @@ impl FFinderGuiApp {
     }
     fn render_settings(&mut self, ui: &mut egui::Ui) {
         let actions_enabled = self.state.actions_enabled() && !self.control_pending;
+        ui.heading("Index cache");
+        ui.label("Save filenames, paths, sizes and dates for faster startup. File contents are never cached.");
+        if let Some(directory) = &self.cache_directory {
+            ui.add(egui::Label::new(directory).wrap().selectable(true));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(enabled) = self.cache_enabled {
+                ui.strong(if enabled { "On" } else { "Off" });
+                let (label, action) = if enabled {
+                    ("Disable and clear", CacheAction::Disable)
+                } else {
+                    ("Enable cache", CacheAction::Enable)
+                };
+                if ui
+                    .add_enabled(actions_enabled, egui::Button::new(label))
+                    .clicked()
+                {
+                    self.submit_control(IpcRequest::Cache(action));
+                }
+                if enabled
+                    && ui
+                        .add_enabled(actions_enabled, egui::Button::new("Clear cache"))
+                        .on_hover_text(
+                            "Keep caching enabled. The next scan can save a new snapshot.",
+                        )
+                        .clicked()
+                {
+                    self.submit_control(IpcRequest::Cache(CacheAction::Clear));
+                }
+            } else if ui
+                .add_enabled(actions_enabled, egui::Button::new("Check cache status"))
+                .clicked()
+            {
+                self.submit_control(IpcRequest::Cache(CacheAction::Status));
+            }
+        });
+        if let Some(notice) = &self.cache_notice {
+            ui.label(notice);
+        }
+        ui.separator();
         ui.heading("Folders");
         ui.label("Use a short, unique name for each folder. FFinder indexes filenames and paths.");
         egui::Frame::group(ui.style()).show(ui, |ui| {

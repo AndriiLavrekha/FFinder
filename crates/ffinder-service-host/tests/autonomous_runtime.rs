@@ -389,8 +389,10 @@ fn startup_serves_status_before_publishing_a_large_scan() {
         panic!("missing status")
     };
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let IpcResponse::Search { rows, .. } = send(IpcRequest::Search(SearchRequest {
+    let indexed_generation = loop {
+        if let IpcResponse::Search {
+            rows, generation, ..
+        } = send(IpcRequest::Search(SearchRequest {
             query: "project-report-1199".into(),
             page: PageSpec {
                 offset: 0,
@@ -399,18 +401,18 @@ fn startup_serves_status_before_publishing_a_large_scan() {
             cancellation_id: None,
         })) && rows.len() == 1
         {
-            break;
+            break generation;
         }
         assert!(Instant::now() < deadline, "startup scan did not publish");
         std::thread::sleep(Duration::from_millis(25));
-    }
+    };
     let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
         panic!("missing coverage")
     };
     stop.signal();
     server.join().unwrap();
     std::fs::remove_dir_all(base).unwrap();
-    assert_eq!(first.generation.unwrap().get(), 1);
+    assert!(first.generation.unwrap() < indexed_generation);
     let detail = roots[0].detail.as_deref().unwrap();
     assert!(
         detail.contains("1200 entries") && detail.contains("last complete scan"),
@@ -532,14 +534,101 @@ fn watched_config_directory_settles_despite_different_path_case() {
         response.generation.unwrap().get()
     };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while generation() < 3 {
+    while !base.path().join("settings.health").exists() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(50));
     }
+    std::thread::sleep(Duration::from_millis(250));
     let before = generation();
     std::thread::sleep(Duration::from_millis(650));
     let after = generation();
     stop.signal();
     server.join().unwrap();
     assert_eq!(before, after);
+}
+
+#[cfg(windows)]
+#[test]
+fn live_cache_controls_clear_and_disable_without_removing_search_results() {
+    use ffinder_ipc::CacheAction;
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("corpus");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("cached.txt"), "fixture").unwrap();
+    let file = base.path().join("settings");
+    std::fs::write(
+        &file,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tdocs\t{}\nend\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let cache = ffinder_index_store::folder_cache::FolderCache::beside(&file);
+    let name = format!("ffinder-cache-tests-{}", std::process::id());
+    let config = ServiceHostConfig::from_args([
+        "host",
+        "--pipe",
+        &name,
+        "--folder-root-config",
+        file.to_str().unwrap(),
+    ])
+    .unwrap();
+    let pipe = NamedPipeName::new(&name).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let signal = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(
+            config,
+            ShutdownPolicy::Deny,
+            &signal,
+            AutonomousLimits::production(),
+        )
+        .unwrap()
+    });
+    let send =
+        |req| NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), req).unwrap();
+    let change = |action, enabled| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let response = send(IpcRequest::Cache(action));
+            if response
+                == (IpcResponse::CacheStatus {
+                    enabled,
+                    directory: cache.directory().to_string_lossy().into_owned(),
+                })
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{action:?} failed: {response:?}");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    change(CacheAction::Status, false);
+    change(CacheAction::Enable, true);
+    let rebuild = || {
+        send(IpcRequest::FolderRootRebuild {
+            id: "docs".into(),
+            force: true,
+        })
+    };
+    assert!(matches!(rebuild(), IpcResponse::FolderRootRebuilt { .. }));
+    assert!(cache.read("docs", 1_000_000).is_ok());
+    change(CacheAction::Clear, true);
+    assert!(cache.read("docs", 1_000_000).is_err());
+    change(CacheAction::Disable, false);
+    assert!(matches!(
+        rebuild(),
+        IpcResponse::FolderRootRebuilt {
+            indexed_entries: 1,
+            ..
+        }
+    ));
+    assert!(!cache.enabled().unwrap());
+    assert!(cache.read("docs", 1_000_000).is_err());
+    assert!(
+        matches!(send(IpcRequest::Search(SearchRequest{query:"cached.txt".into(),page:PageSpec{offset:0,limit:10},cancellation_id:None})),IpcResponse::Search{rows,..} if rows.len()==1)
+    );
+    stop.signal();
+    server.join().unwrap();
 }

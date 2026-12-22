@@ -56,6 +56,18 @@ copies its path. Editing the query clears the previous selection. If the index c
 Hiding the search window keeps your results and highlight; reopening it from
 the tray puts the caret back in the search box.
 
+## Index cache
+
+FFinder saves filenames, paths, file sizes, UTC modification dates, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Index cache**.
+
+- **Clear cache** removes saved indexes. If caching remains on, a later complete scan can save them again.
+- **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.
+- **Enable cache** turns saving back on and queues fresh scans.
+
+The controls leave your files, configured folders, saved filters and preferences intact. If a scan is running, wait for it to finish and try again. If you want to opt out before opening the new build for the first time, stop earlier versions, then run `.\bin\ffinder.exe admin cache disable` from the extracted directory.
+
+Cached results can include old names until the live scan finishes. Refresh Diagnostics to see each folder’s status. If the cache is missing or damaged, FFinder scans the folder again.
+
 ## Folder Roots
 
 Folder fallback state can be inspected with:
@@ -68,7 +80,7 @@ In **Settings**, enter a short, unique folder ID and an absolute path such as `C
 
 Select the folder count or **Diagnostics** to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
 
-A partial scan covers at most 100,000 entries and 64 directory levels. Choose smaller roots if a limit is reported. If a scan fails, check folder permissions and retry. A missing root can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
+A folder can contribute up to 1,000,000 entries and 64 directory levels. Long paths and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
 
 If a folder is offline, reconnect it and refresh. Other folders remain searchable. A completed scan can still be marked stale when recent changes have yet to be verified.
 

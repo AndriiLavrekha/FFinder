@@ -182,6 +182,7 @@ impl ServiceHostReport {
 #[derive(Debug)]
 pub enum ServiceHostError {
     ConfigurationLock(std::io::Error),
+    FolderCache(std::io::Error),
     ServiceCore(IpcError),
     Transport(PipeTransportError),
     FolderWatcher(FolderWatcherPollError),
@@ -191,6 +192,7 @@ pub enum ServiceHostError {
 impl fmt::Display for ServiceHostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::FolderCache(error) => write!(formatter, "folder cache operation failed: {error}"),
             Self::ConfigurationLock(error) => write!(
                 formatter,
                 "cannot exclusively open folder settings: {error}"
@@ -212,9 +214,90 @@ struct HostSession {
     folder_root_config_path: PathBuf,
     service: ServiceCore,
     _pipe_guard: ffinder_ipc::PipeReservation,
-    _config_guard: std::fs::File,
+    _config_guard: std::sync::Arc<std::fs::File>,
 }
 
+fn lock_settings(folder_root_config_path: &Path) -> Result<std::fs::File, ServiceHostError> {
+    if let Some(parent) = folder_root_config_path.parent() {
+        std::fs::create_dir_all(parent).map_err(ServiceHostError::ConfigurationLock)?;
+    }
+    // The configuration itself is replaced atomically. Keep a separate
+    // stable handle, with no Windows sharing, across those replacements.
+    let mut lock_path = folder_root_config_path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let config_guard = options
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(ServiceHostError::ConfigurationLock)?;
+    Ok(config_guard)
+}
+
+pub use ffinder_ipc::CacheAction;
+
+#[cfg(windows)]
+fn default_cache_allowed(config: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let (Some(home), Some(local)) = (dirs::home_dir(), dirs::data_local_dir()) else {
+        return false;
+    };
+    let expected = local.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME);
+    if !matches!(home.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        || !local
+            .as_os_str()
+            .eq_ignore_ascii_case(home.join("AppData").join("Local").as_os_str())
+        || !config
+            .as_os_str()
+            .eq_ignore_ascii_case(expected.as_os_str())
+    {
+        return false;
+    }
+    // Redirected profiles and reparse points require explicit opt-in.
+    expected
+        .ancestors()
+        .skip(1)
+        .all(|path| match std::fs::symlink_metadata(path) {
+            Ok(info) => info.is_dir() && info.file_attributes() & 0x400 == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
+}
+
+#[cfg(not(windows))]
+fn default_cache_allowed(_config: &Path) -> bool {
+    false
+}
+
+/// Changes are serialized with the same exclusive settings guard as the host.
+/// A status query is read-only and can run while the service is active.
+pub fn manage_folder_cache(config: &Path, action: CacheAction) -> Result<bool, ServiceHostError> {
+    let cache = ffinder_index_store::folder_cache::FolderCache::beside(config)
+        .with_profile_default(default_cache_allowed(config));
+    if action == CacheAction::Status {
+        return cache
+            .policy()
+            .map(|value| value.unwrap_or_else(|| default_cache_allowed(config)))
+            .map_err(ServiceHostError::FolderCache);
+    }
+    let _guard = lock_settings(config)?;
+    match action {
+        CacheAction::Enable => cache.enable(),
+        CacheAction::Disable => cache.clear(true),
+        CacheAction::Clear => cache.clear(false),
+        CacheAction::Status => unreachable!(),
+    }
+    .map_err(ServiceHostError::FolderCache)?;
+    cache
+        .policy()
+        .map(|value| value.unwrap_or_else(|| default_cache_allowed(config)))
+        .map_err(ServiceHostError::FolderCache)
+}
 impl HostSession {
     fn open(config: &ServiceHostConfig) -> Result<Self, ServiceHostError> {
         let pipe_name =
@@ -223,31 +306,20 @@ impl HostSession {
             .reserve_host()
             .map_err(ServiceHostError::Transport)?;
         let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-        if let Some(parent) = folder_root_config_path.parent() {
-            std::fs::create_dir_all(parent).map_err(ServiceHostError::ConfigurationLock)?;
-        }
-        // The configuration itself is replaced atomically. Keep a separate
-        // stable handle, with no Windows sharing, across those replacements.
-        let mut lock_path = folder_root_config_path.as_os_str().to_owned();
-        lock_path.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(0);
-        }
-        let config_guard = options
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(ServiceHostError::ConfigurationLock)?;
-        let service = ServiceCore::with_folder_root_config_file(
-            ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+        let config_guard = std::sync::Arc::new(lock_settings(&folder_root_config_path)?);
+        // Avoid reusing a page generation after restarting the host.
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        let mut service = ServiceCore::with_profile_cache(
+            ServiceState::ready(SnapshotGeneration::new(epoch), Vec::new(), Vec::new()),
             ServiceLimits::default(),
             folder_root_config_path.clone(),
+            default_cache_allowed(&folder_root_config_path),
         )
         .map_err(ServiceHostError::ServiceCore)?;
+        service.bind_cache_owner(&config_guard);
         Ok(Self {
             pipe_name,
             folder_root_config_path,

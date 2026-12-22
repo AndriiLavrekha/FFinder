@@ -879,3 +879,24 @@ fn invalid_saved_path_stays_removable_without_being_watched_or_scanned() {
     ));
     assert!(!std::fs::read_to_string(file).unwrap().contains("relative"));
 }
+
+#[test]
+fn zero_page_size_cannot_produce_a_nonadvancing_offset() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![],
+    ));
+    let response = service.handle_request(
+        ClientIdentity::service(),
+        IpcRequest::Search(SearchRequest {
+            query: "test".into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 0,
+            },
+            cancellation_id: None,
+        }),
+    );
+    assert_eq!(response.error_code(), Some(IpcErrorCode::PageLimitExceeded));
+}

@@ -11,6 +11,7 @@ name = "ffinder_ipc"
 path = "src/lib.rs"
 
 [dependencies]
+ffinder-index-store = { path = "../index-store" }
 ffinder-core-model = { path = "../core-model" }
 ffinder-folder-index = { path = "../folder-index" }
 ffinder-query-engine = { path = "../query-engine" }

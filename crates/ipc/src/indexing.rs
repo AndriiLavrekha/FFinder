@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum IndexAction {
+    Restore,
     Reconcile,
     Rebuild,
     Remove,
@@ -11,13 +12,15 @@ pub(super) enum IndexAction {
 
 pub(super) struct IndexJob {
     config: FolderRootConfig,
+    cache: Option<ffinder_index_store::folder_cache::FolderCache>,
     previous: Option<Arc<QueryEngine>>,
+    persisted: bool,
     generation: SnapshotGeneration,
     action: IndexAction,
 }
 
 pub(super) struct Publication {
-    #[cfg(windows)]
+    staged: Option<ffinder_index_store::folder_cache::StagedFolder>,
     pub(super) complete: bool,
     root: Option<FolderRootStatus>,
     generation: SnapshotGeneration,
@@ -27,27 +30,72 @@ pub(super) struct Publication {
 }
 
 impl IndexJob {
+    fn cache_identity(&self) -> String {
+        let mut store = FolderRootConfigStore::new();
+        store.add(self.config.clone()).expect("single valid root");
+        store.to_text()
+    }
+
+    fn restore(&self) -> Option<Publication> {
+        let id = self.config.id().as_str();
+        let data = self
+            .cache
+            .as_ref()?
+            .read(id, ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES)
+            .ok()?;
+        let engine = self.previous.as_ref()?.restore_folder(
+            self.generation,
+            id,
+            self.config.root_path(),
+            &self.cache_identity(),
+            &data,
+            FolderScanOptions::default().max_entries,
+        )?;
+        let count = engine.folder_documents(id)?.len();
+        Some(Publication {
+            staged: None,
+            complete: false,
+            root: Some(FolderRootStatus::stale(
+                id,
+                self.config.root_path().to_string_lossy(),
+                "Showing cached results while checking for changes.",
+            )),
+            generation: self.generation,
+            engine,
+            indexed_entries: count,
+            action: IndexAction::Restore,
+        })
+    }
+
     pub(super) fn run(self, stop: &FolderScanCancellation) -> Result<Publication, IpcResponse> {
-        let mut documents = Vec::new();
-        if let Some(engine) = self.previous {
-            documents.extend(
-                engine
-                    .documents()
-                    .iter()
-                    .filter(|doc| !document_is_from_folder_root(doc, self.config.id().as_str()))
-                    .cloned(),
-            );
+        if self.action == IndexAction::Restore {
+            return self.restore().ok_or_else(|| IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "No valid cached index; scan queued.".into(),
+            });
         }
+        let mut documents = Vec::new();
         let mut publication_root = None;
         let mut indexed_entries = 0;
-        #[cfg(windows)]
         let mut complete = false;
         if self.action != IndexAction::Remove {
-            let report = scan_folder_root(&self.config, &FolderScanOptions::default(), stop)
-                .map_err(|_| IpcResponse::Error {
-                    code: IpcErrorCode::PermissionDenied,
-                    message: "folder scan failed; previous results retained".into(),
-                })?;
+            let remaining = self
+                .previous
+                .as_ref()
+                .map_or(ffinder_query_engine::INDEX_BYTES_BUDGET, |engine| {
+                    engine.available_budget(self.config.id().as_str())
+                });
+            let report = scan_folder_root_with_budget(
+                &self.config,
+                &FolderScanOptions::default(),
+                stop,
+                remaining,
+                self.cache.as_ref().map(|cache| cache.directory()),
+            )
+            .map_err(|_| IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: "folder scan failed; previous results retained".into(),
+            })?;
             let detail = if self.action == IndexAction::Rebuild {
                 "recursive scan completed; stale until reconciliation"
             } else {
@@ -56,23 +104,47 @@ impl IndexJob {
             publication_root = Some(folder_root_status_from_scan_report(
                 &report,
                 detail,
-                "partial coverage: entry or depth limit reached; choose a smaller root",
+                "partial coverage: entry, depth or memory budget reached; choose a smaller root",
             ));
             indexed_entries = report.documents.len();
-            #[cfg(windows)]
-            {
-                complete = !report.limit_reached && report.state != ScannedFolderRootState::Offline;
-            }
-            documents.extend(report.documents);
+            complete = !report.limit_reached && report.state != ScannedFolderRootState::Offline;
+            documents = report.documents;
         }
+        let id = self.config.id().as_str();
+        // A restored partition is provisional until the first live scan.
+        // Force regeneration then, even if the cached rows look identical.
+        let force = self.action != IndexAction::Reconcile;
+        let engine = match &self.previous {
+            Some(previous) if force => previous.rebuild_folder(self.generation, id, documents),
+            Some(previous) => previous.replace_folder(self.generation, id, documents),
+            None => QueryEngine::build(self.generation, documents),
+        };
+        if !engine.within_budget() {
+            return Err(IpcResponse::Error {
+                code: IpcErrorCode::RequestTooLarge,
+                message: "Index memory budget exceeded. Reduce the configured folders.".into(),
+            });
+        }
+        let staged = if complete
+            && indexed_entries > 0
+            && (!self.persisted || engine.generation() == self.generation)
+        {
+            self.cache.as_ref().and_then(|cache| {
+                engine
+                    .encode_folder(id, &self.cache_identity())
+                    .and_then(|bytes| cache.stage(id, &bytes).ok())
+            })
+        } else {
+            None
+        };
         Ok(Publication {
-            #[cfg(windows)]
+            staged,
             complete,
             root: publication_root,
             generation: self.generation,
             indexed_entries,
             action: self.action,
-            engine: QueryEngine::build(self.generation, documents),
+            engine,
         })
     }
 }
@@ -116,6 +188,14 @@ impl ServiceCore {
             });
         }
         Ok(IndexJob {
+            persisted: self
+                .folder_root_config
+                .as_ref()
+                .is_some_and(|cfg| cfg.borrow().persisted.contains(id)),
+            cache: self
+                .folder_root_config
+                .as_ref()
+                .and_then(|config| config.borrow().cache.clone()),
             config,
             previous: self.query_engine.borrow().clone(),
             generation: self.following_generation(),
@@ -137,6 +217,8 @@ impl ServiceCore {
         result: Result<Publication, IpcResponse>,
     ) -> IpcResponse {
         let Publication {
+            staged,
+            complete,
             root,
             generation,
             engine,
@@ -145,12 +227,17 @@ impl ServiceCore {
             ..
         } = match result {
             Ok(p) => p,
+            Err(response) if response.error_code() == Some(IpcErrorCode::NotFound) => {
+                // Finish warm restores before walking any uncached roots.
+                self.queue_folder_scan(id.to_owned());
+                return response;
+            }
             Err(response) => {
                 if let Some(config) = self.folder_root_config_for_id(id) {
                     self.replace_folder_root_status(FolderRootStatus::stale(
                         id,
                         config.root_path().to_string_lossy(),
-                        "scan failed; previous results retained. Check permissions and retry.",
+                        if response.error_code()==Some(IpcErrorCode::RequestTooLarge){"Memory budget reached. Previous results retained. Reduce the configured folders."}else{"scan failed; previous results retained. Check permissions and retry."},
                     ));
                 }
                 return response;
@@ -168,7 +255,35 @@ impl ServiceCore {
                 message: "index changed during scan; result discarded".into(),
             };
         }
-        let response = if let Some(root) = root {
+        let changed = engine.generation() == generation;
+        let generation = engine.generation();
+        let response = if let Some(mut root) = root {
+            if action == IndexAction::Restore {
+                self.queue_folder_scan(id.to_owned());
+            } else if let Some(config) = &self.folder_root_config
+                && (changed
+                    || (complete && indexed_entries > 0 && !config.borrow().persisted.contains(id)))
+            {
+                let mut config = config.borrow_mut();
+                if let Some(cache) = config.cache.clone() {
+                    let needs_snapshot = complete && indexed_entries > 0;
+                    if needs_snapshot && staged.is_some_and(|file| file.publish().is_ok()) {
+                        config.persisted.insert(id.to_owned());
+                    } else {
+                        config.persisted.remove(id);
+                        if needs_snapshot {
+                            root.detail
+                                .get_or_insert_default()
+                                .push_str(" | snapshot unavailable; will retry");
+                        }
+                        if cache.discard(id).is_err() {
+                            root.detail
+                                .get_or_insert_default()
+                                .push_str(" | previous cache could not be cleared");
+                        }
+                    }
+                }
+            }
             self.replace_folder_root_status(root.clone());
             if action == IndexAction::Rebuild {
                 IpcResponse::FolderRootRebuilt {
@@ -239,8 +354,194 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .documents()
-                .is_empty()
+                .next()
+                .is_none()
         );
         assert_eq!(service.folder_root_paths()["files"], replacement.path());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use ffinder_index_store::folder_cache::FolderCache;
+    #[test]
+    fn restart_restores_a_stale_snapshot_then_reconciles_offline_edits() {
+        let base = tempfile::tempdir().unwrap();
+        let config = base.path().join("settings");
+        let root = base.path().join("folder");
+        std::fs::create_dir(&root).unwrap();
+        let cache = FolderCache::beside(&config);
+        cache.enable().unwrap();
+        let open = || {
+            ServiceCore::with_folder_root_config_file(
+                ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+                ServiceLimits::default(),
+                config.clone(),
+            )
+            .unwrap()
+        };
+        let service = open();
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: root.to_string_lossy().to_string(),
+            },
+        );
+        std::fs::write(root.join("before.txt"), "before").unwrap();
+        service.run_update("files", IndexAction::Reconcile);
+        drop(service);
+        std::fs::rename(root.join("before.txt"), root.join("after.txt")).unwrap();
+        let restarted = open();
+        let IpcResponse::FolderRootReconciled { root: status, .. } =
+            restarted.run_update("files", IndexAction::Restore)
+        else {
+            panic!("expected restored root")
+        };
+        assert_eq!(status.freshness, FolderRootFreshness::Stale);
+        assert!(status.detail.unwrap().contains("cached"));
+        let first = || {
+            restarted
+                .query_engine
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .documents()
+                .next()
+                .unwrap()
+                .path()
+                .to_owned()
+        };
+        assert!(first().ends_with("before.txt"));
+        assert_eq!(restarted.pending_scans.borrow().front().unwrap(), "files");
+        restarted.run_update("files", IndexAction::Reconcile);
+        assert!(first().ends_with("after.txt"));
+        cache
+            .stage("files", b"bad snapshot")
+            .unwrap()
+            .publish()
+            .unwrap();
+        let recovered = open();
+        recovered.run_update("files", IndexAction::Restore);
+        assert_eq!(
+            recovered.pending_scans.borrow_mut().pop_front().as_deref(),
+            Some("files")
+        );
+        recovered.run_update("files", IndexAction::Reconcile);
+        assert!(
+            recovered
+                .query_engine
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .documents()
+                .next()
+                .unwrap()
+                .path()
+                .ends_with("after.txt")
+        );
+        assert!(cache.read("files", 1024 * 1024).unwrap().len() > 12);
+        recovered.run_update("files", IndexAction::Remove);
+        assert!(cache.read("files", 1024 * 1024).is_err());
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use ffinder_index_store::folder_cache::FolderCache;
+    fn open(config: &Path) -> ServiceCore {
+        ServiceCore::with_folder_root_config_file(
+            ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+            ServiceLimits::default(),
+            config,
+        )
+        .unwrap()
+    }
+    fn setup() -> (tempfile::TempDir, FolderCache, ServiceCore) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("settings");
+        let cache = FolderCache::beside(&config);
+        cache.enable().unwrap();
+        let service = open(&config);
+        let root = dir.path().join("docs");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file.txt"), "test").unwrap();
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: root.to_string_lossy().to_string(),
+            },
+        );
+        service.run_update("files", IndexAction::Rebuild);
+        (dir, cache, service)
+    }
+
+    #[test]
+    fn damaged_marker_never_silently_orphans_cached_paths_on_removal() {
+        let (dir, cache, service) = setup();
+        drop(service);
+        std::fs::write(cache.policy_path(), "invalid").unwrap();
+        let service = open(&dir.path().join("settings"));
+        let response = service.run_update("files", IndexAction::Remove);
+        assert_eq!(response.error_code(), Some(IpcErrorCode::PermissionDenied));
+        assert!(service.folder_root_paths().contains_key("files"));
+    }
+
+    #[test]
+    fn failed_stage_discards_obsolete_data_and_unchanged_scan_retries() {
+        let (dir, cache, service) = setup();
+        let marker = cache.policy_path();
+        let content = std::fs::read(&marker).unwrap();
+        std::fs::write(&marker, b"bad").unwrap();
+        std::fs::write(dir.path().join("docs/added.txt"), "test").unwrap();
+        let publication = service
+            .prepare_update("files", IndexAction::Reconcile)
+            .unwrap()
+            .run(&FolderScanCancellation::new());
+        std::fs::write(marker, content).unwrap();
+        let response = service.finish_update("files", publication);
+        let IpcResponse::FolderRootReconciled { root, .. } = response else {
+            panic!("expected scan")
+        };
+        assert!(root.detail.unwrap().contains("snapshot unavailable"));
+        assert!(cache.read("files", 1_000_000).is_err());
+        service.run_update("files", IndexAction::Reconcile);
+        let restarted = open(&dir.path().join("settings"));
+        assert!(matches!(
+            restarted.run_update("files", IndexAction::Restore),
+            IpcResponse::FolderRootReconciled {
+                indexed_entries: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn startup_recovers_owned_staging_files_and_keeps_unrelated_files() {
+        let (dir, cache, service) = setup();
+        drop(service);
+        let orphan = cache.directory().join(".ffinder-pending-test");
+        let keep = cache.directory().join("personal.txt");
+        std::fs::write(&orphan, b"interrupted").unwrap();
+        std::fs::write(&keep, b"example").unwrap();
+        let service = open(&dir.path().join("settings"));
+        assert!(!orphan.exists());
+        assert!(keep.exists());
+        let job = service
+            .prepare_update("files", IndexAction::Restore)
+            .unwrap();
+        service.finish_update("files", job.run(&FolderScanCancellation::new()));
+        let current = service.query_engine.borrow().clone().unwrap();
+        service.run_update("files", IndexAction::Reconcile);
+        assert_ne!(
+            service.query_engine.borrow().as_ref().unwrap().generation(),
+            current.generation()
+        );
+        let verified = *service.generation.borrow();
+        service.run_update("files", IndexAction::Reconcile);
+        assert_eq!(*service.generation.borrow(), verified);
     }
 }

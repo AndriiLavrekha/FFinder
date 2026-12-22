@@ -38,6 +38,12 @@ The GUI uses an absolute local application-data directory for automatic profile 
 
 The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.
 
+## Persistent search data
+
+The default cache is enabled only for the conventional local Windows profile location verified through the Known Folder API and a check for redirected directories. Other configuration locations must opt in. Settings discloses the actual directory. The cache inherits filesystem access protection. It is not encrypted by FFinder. Anyone able to read it can learn indexed names and paths. No file contents, queries, bookmarks or search history are stored in the snapshots.
+
+The snapshot checksum detects accidental damage. It does not authenticate the writer. Cached results are provisional. A background scan replaces restored postings even when the file metadata appears unchanged. Disabling caching removes managed snapshots and keeps the disabled policy outside the cache directory. Clearing is ordinary filesystem deletion, with no promise of secure erasure or backup removal.
+
 ## Diagnostics
 
 Diagnostic output should avoid dumping full search result sets by default. Diagnostic bundles require explicit user action and must document what data is included before export.

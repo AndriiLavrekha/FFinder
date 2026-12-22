@@ -198,3 +198,61 @@ fn scan_uses_real_utc_dates_and_reports_depth_truncation_without_skipping_siblin
     }
     assert!(report.limit_reached);
 }
+
+#[test]
+fn default_folder_budget_accepts_one_million_entries_with_a_depth_bound() {
+    let options = FolderScanOptions::default();
+    assert_eq!(options.max_entries, 1_000_000);
+    assert_eq!(options.max_depth, 64);
+}
+
+#[test]
+fn exhausted_index_budget_marks_coverage_partial_before_publishing_more_rows() {
+    let fixture = TestDir::new("memory-budget");
+    fixture.write_file("file.txt", "test");
+    let config = FolderRootConfig::new(
+        FolderRootId::new("test").unwrap(),
+        fixture.path().to_owned(),
+    );
+    let report = ffinder_folder_index::scan_folder_root_with_budget(
+        &config,
+        &FolderScanOptions::default(),
+        &FolderScanCancellation::new(),
+        32,
+        None,
+    )
+    .unwrap();
+    assert!(report.limit_reached);
+    assert!(report.documents.is_empty());
+}
+
+#[test]
+fn scans_do_not_collect_cache_files_when_their_parent_is_indexed() {
+    let fixture = TestDir::new("managed-cache");
+    fixture.write_file("folder.cache/private.ffidx", "internal");
+    fixture.write_file("visible.txt", "document");
+    let config = FolderRootConfig::new(
+        FolderRootId::new("test").unwrap(),
+        fixture.path().to_owned(),
+    );
+    let report = ffinder_folder_index::scan_folder_root_with_budget(
+        &config,
+        &FolderScanOptions::default(),
+        &FolderScanCancellation::new(),
+        1_000_000,
+        Some(&fixture.path().join("folder.cache")),
+    )
+    .unwrap();
+    assert!(
+        report
+            .documents
+            .iter()
+            .any(|d| d.path().ends_with("visible.txt"))
+    );
+    assert!(
+        !report
+            .documents
+            .iter()
+            .any(|d| d.path().ends_with("private.ffidx"))
+    );
+}

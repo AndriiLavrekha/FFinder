@@ -369,7 +369,7 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 
 #[test]
 fn shutdown_request_and_responses_round_trip_under_current_protocol() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 3);
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 4);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(

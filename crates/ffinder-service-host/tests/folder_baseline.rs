@@ -41,6 +41,10 @@ fn local_folder_baseline() {
         file.to_str().unwrap(),
     ])
     .unwrap();
+    let restart_config = config.clone();
+    ffinder_index_store::folder_cache::FolderCache::beside(&file)
+        .enable()
+        .unwrap();
     let stop = StopSignal::new().unwrap();
     let signal = stop.clone();
     let start = Instant::now();
@@ -111,8 +115,7 @@ fn local_folder_baseline() {
             .unwrap()
             .contains("100000 entries")
     );
-    // The first file beyond the limit must leave the last full-scan
-    // summary intact while making the incomplete generation explicit.
+    // The first file above the original ceiling must now be searchable.
     std::fs::File::create(dir.join("extra.txt")).unwrap();
     let IpcResponse::FolderRootRebuilt {
         root,
@@ -125,16 +128,52 @@ fn local_folder_baseline() {
     else {
         panic!("expected rebuild response")
     };
-    assert_eq!(indexed_entries, 100_000);
-    assert!(root.detail.as_deref().unwrap().contains("partial coverage"));
+    assert_eq!(indexed_entries, 100_001);
+    assert!(!root.detail.as_deref().unwrap().contains("partial coverage"));
+    assert_eq!(query("extra.txt").0, 1);
     let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
         panic!("missing diagnostics")
     };
     let detail = roots[0].detail.as_deref().unwrap();
-    assert!(detail.contains("100000 entries"), "{detail}");
-    println!("over_limit_entries=100001 partial=true prior_summary=true");
+    assert!(detail.contains("100001 entries"), "{detail}");
+    println!("entries=100001 partial=false extra_searchable=true");
     let shutdown = Instant::now();
     stop.signal();
     server.join().unwrap();
     println!("stop_ms={}", shutdown.elapsed().as_millis());
+    std::fs::rename(dir.join("extra.txt"), dir.join("changed-offline.txt")).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let signal = stop.clone();
+    let restart = Instant::now();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(
+            restart_config,
+            ShutdownPolicy::Deny,
+            &signal,
+            AutonomousLimits::production(),
+        )
+        .unwrap()
+    });
+    while query("report-54321").0 == 0 {
+        assert!(restart.elapsed() < Duration::from_secs(180));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let restored = restart.elapsed();
+    let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+        panic!("missing root status")
+    };
+    println!(
+        "restart_search_ms={} status={:?}",
+        restored.as_millis(),
+        roots[0].detail
+    );
+    assert!(roots[0].detail.as_deref().unwrap().contains("cached"));
+    while query("changed-offline").0 == 0 {
+        assert!(restart.elapsed() < Duration::from_secs(180));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(query("extra.txt").0, 0);
+    println!("offline_change_ms={}", restart.elapsed().as_millis());
+    stop.signal();
+    server.join().unwrap();
 }

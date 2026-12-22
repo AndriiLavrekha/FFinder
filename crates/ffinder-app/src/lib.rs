@@ -35,11 +35,16 @@ pub fn parse_role(args: &[String]) -> AppRole {
 /// Parsed administrative command from the arguments after `admin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCommand {
+    Cache(ffinder_service_host::CacheAction),
     /// Send the authorized IPC `Shutdown` request to the service pipe.
-    Shutdown { pipe: String },
+    Shutdown {
+        pipe: String,
+    },
     /// Register the Windows service (elevated); `--auto-start` selects
     /// automatic start at boot instead of demand start.
-    ServiceInstall { auto_start: bool },
+    ServiceInstall {
+        auto_start: bool,
+    },
     /// Remove the Windows service registration (elevated).
     ServiceUninstall,
     /// Start the installed Windows service (elevated).
@@ -121,6 +126,20 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
             Some(other) => Err(AdminUsageError(format!("unknown service command: {other}"))),
             None => Err(AdminUsageError("missing service command".to_string())),
         },
+        Some("cache") if args.len() == 2 => {
+            use ffinder_service_host::CacheAction;
+            Ok(AdminCommand::Cache(match args[1].as_str() {
+                "status" => CacheAction::Status,
+                "enable" => CacheAction::Enable,
+                "disable" => CacheAction::Disable,
+                "clear" => CacheAction::Clear,
+                _ => {
+                    return Err(AdminUsageError(
+                        "expected cache status, enable, disable or clear".into(),
+                    ));
+                }
+            }))
+        }
         Some("startup") => match args.get(1).map(String::as_str) {
             Some("enable") => Ok(AdminCommand::StartupEnable),
             Some("disable") => Ok(AdminCommand::StartupDisable),
@@ -138,6 +157,30 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
 /// unavailable, 6 permission denied).
 pub fn run_admin_command(command: AdminCommand) -> i32 {
     match command {
+        AdminCommand::Cache(action) => {
+            let path = match ffinder_service_host::default_folder_root_config_path() {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("ffinder admin: {error}");
+                    return 2;
+                }
+            };
+            match ffinder_service_host::manage_folder_cache(&path, action) {
+                Ok(enabled) => {
+                    println!(
+                        "folder-cache={}",
+                        if enabled { "enabled" } else { "disabled" }
+                    );
+                    0
+                }
+                Err(error) => {
+                    eprintln!(
+                        "ffinder admin: {error}. Stop the tray and service before changing cache settings."
+                    );
+                    1
+                }
+            }
+        }
         AdminCommand::Shutdown { pipe } => {
             let pipe_name = match ffinder_ipc::NamedPipeName::new(&pipe) {
                 Ok(pipe_name) => pipe_name,

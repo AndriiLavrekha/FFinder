@@ -67,7 +67,9 @@ Each two-second tick admits up to four roots in oldest-due order. Periodic check
 
 ## Coverage and recovery
 
-The scanner indexes at most 100,000 entries per root and descends up to 64 directory levels. Either limit marks published results partial. Modification date filters use UTC. An offline report publishes an empty set for the affected root. An I/O error during traversal keeps the prior generation and reports failure. A successful scan leaves freshness marked stale because a complete traversal cannot guarantee uninterrupted watcher coverage.
+The scanner admits up to 1,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for document strings, posting lists and map storage across roots. This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
+
+An offline report publishes an empty set for the affected root. An I/O error keeps prior results and reports failure. A partial scan reports its coverage limit and does not replace the last complete scan timestamp. Cached results stay stale until checked. See the user guide for privacy and cache controls.
 
 Check `ffinder folders` or `ffinder diagnostics collect --output json` for scan activity and the UTC time, count and duration of the last complete scan. A failed, offline or partial traversal leaves the prior successful observation intact. The optional `.health` checkpoint is matched to the saved config by modification time, length and root position. Treat it as diagnostic evidence only. If unavailable, the service continues indexing and reports that history is unavailable.
 

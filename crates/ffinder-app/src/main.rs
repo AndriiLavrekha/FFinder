@@ -26,7 +26,7 @@ fn main() {
             Err(error) => {
                 eprintln!("ffinder admin: {error}");
                 eprintln!(
-                    "usage: ffinder admin shutdown [--pipe <segment>] | service uninstall|stop | startup enable|disable|status"
+                    "usage: ffinder admin shutdown [--pipe <segment>] | service uninstall|stop | startup enable|disable|status | cache enable|disable|clear|status"
                 );
                 std::process::exit(2);
             }

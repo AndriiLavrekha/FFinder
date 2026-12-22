@@ -87,3 +87,46 @@ fn missing_user_profile_never_falls_back_to_shared_settings() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("LOCALAPPDATA"));
 }
+
+#[cfg(windows)]
+#[test]
+fn redirected_cache_is_opt_in_and_respects_disabled_policy_across_commands() {
+    let base = std::env::temp_dir().join(format!(
+        "ffinder-cache-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let run = |action: &str| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_ffinder"))
+            .env("LOCALAPPDATA", &base)
+            .args(["admin", "cache", action])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert!(run("status").contains("disabled"));
+    assert!(!base.exists());
+    assert!(run("disable").contains("disabled"));
+    assert!(run("clear").contains("disabled"));
+    assert!(run("status").contains("disabled"));
+    assert!(run("enable").contains("enabled"));
+    let config = base.join("FFinder/folder-roots.ffroots");
+    std::fs::write(&config, "ffinder-folder-roots-v1\n").unwrap();
+    assert!(run("clear").contains("enabled"));
+    assert!(run("disable").contains("disabled"));
+    assert!(run("status").contains("disabled"));
+    assert_eq!(
+        std::fs::read_to_string(config).unwrap(),
+        "ffinder-folder-roots-v1\n"
+    );
+    std::fs::remove_dir_all(base).unwrap();
+    assert!(parse_admin_command(&args(&["cache", "enable", "extra"])).is_err());
+}

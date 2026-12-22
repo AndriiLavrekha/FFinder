@@ -1,5 +1,7 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
+#[cfg(windows)]
+mod installed_startup;
 pub mod single_instance;
 pub mod startup_registry;
 pub mod tray;
@@ -232,52 +234,37 @@ pub fn run_admin_command(command: AdminCommand) -> i32 {
             ffinder_service_host::ServiceLifecycleAction::Stop,
             ffinder_service_host::ServiceStartMode::Demand,
         ),
-        AdminCommand::StartupEnable => {
-            let Ok(exe) = std::env::current_exe() else {
-                eprintln!("ffinder admin: current executable path is unavailable");
-                return 1;
-            };
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.enable(&exe.to_string_lossy()) {
-                Ok(()) => {
-                    println!("ffinder admin: tray startup registration enabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup enable failed: {error}");
-                    1
-                }
-            }
+        AdminCommand::StartupEnable => run_startup(Some(true)),
+        AdminCommand::StartupDisable => run_startup(Some(false)),
+        AdminCommand::StartupStatus => run_startup(None),
+    }
+}
+
+fn run_startup(desired: Option<bool>) -> i32 {
+    let result = (|| -> Result<bool, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(enabled) = installed_startup::configure(&exe, desired)? {
+            return Ok(enabled);
         }
-        AdminCommand::StartupDisable => {
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.disable() {
-                Ok(()) => {
-                    println!("ffinder admin: tray startup registration disabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup disable failed: {error}");
-                    1
-                }
-            }
+        let registry = startup_registry::StartupRegistry::for_tray();
+        match desired {
+            Some(true) => registry.enable(exe.to_str().ok_or("Invalid executable path")?),
+            Some(false) => registry.disable(),
+            None => return registry.status().map_err(|e| e.to_string()),
         }
-        AdminCommand::StartupStatus => {
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.status() {
-                Ok(true) => {
-                    println!("ffinder admin: tray startup registration is enabled");
-                    0
-                }
-                Ok(false) => {
-                    println!("ffinder admin: tray startup registration is disabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup status failed: {error}");
-                    1
-                }
-            }
+        .map_err(|e| e.to_string())?;
+        registry.status().map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(enabled) => {
+            let state = if enabled { "enabled" } else { "disabled" };
+            println!("ffinder admin: tray startup registration is {state}");
+            0
+        }
+        Err(error) => {
+            eprintln!("ffinder admin: startup operation failed: {error}");
+            1
         }
     }
 }

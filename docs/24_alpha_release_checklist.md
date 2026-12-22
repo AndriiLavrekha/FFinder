@@ -63,7 +63,7 @@ The per-user MSI is a local database fixture. Keep it out of release uploads. In
 - [ ] Configure two test folders with exclusions, a saved filter and a cache preference. Rebuild, close the tray and shut down the background host before upgrading.
 - [ ] Test consecutive previews, preview to final, same-version maintenance, blocked downgrade and rollback after a failed upgrade. Verify settings and search after each step.
 - [ ] Test upgrade and uninstall with a running tray and host. Check the prompts and verify there are no orphan processes.
-- [ ] Test removal with login startup enabled. Verify no dangling startup entry remains. The fixture does not yet manage user-created startup registrations.
+- [ ] Test removal with login startup enabled. Verify no dangling startup entry remains. Check the optional LoginStartup feature, its FFinderInstalledTray value and the separate portable FFinderTray registration. Confirm that upgrading preserves the installed choice and uninstall leaves portable startup untouched.
 - [ ] Verify removal of the application files, shortcut and installer markers while preserving the user profile and source files. Reinstall and check settings and search again.
 - [ ] Verify signing and timestamps on the executable and completed installer. Record hashes and Windows build details.
 

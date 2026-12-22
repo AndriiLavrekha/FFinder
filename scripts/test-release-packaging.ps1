@@ -146,6 +146,7 @@ try {
             '0.0.0-test' = '0.0.0'
             '0.0.0-private-preview.15' = '0.0.15'
             '0.0.0-private-preview.16' = '0.0.16'
+            '0.0.0-private-preview.17' = '0.0.17'
             '0.0.0' = '0.0.255'
             '0.0.1-private-preview.1' = '0.0.257'
             '255.255.255' = '255.255.65535'
@@ -175,6 +176,23 @@ try {
         } catch { $rejected = $_.Exception.Message -match "test MSI already exists" }
         Assert-True $rejected "A ZIP-only build must reject a colliding test installer."
         Assert-FileExists $msiPath
+        # Exercise only the non-installing path, including reversed version rejection.
+        $before = Join-Path $tempRoot 'msi-0.0.0-private-preview.16'
+        $after = Join-Path $tempRoot 'msi-0.0.0-private-preview.17'
+        $preflight = Join-Path $PSScriptRoot 'test-msi-lifecycle.ps1'
+        & $preflight -Before $before -After $after
+        $rejected = $false
+        try {
+            & $preflight -Before $after -After $before
+        } catch { $rejected = $_.Exception.Message -match "second installer must be newer" }
+        Assert-True $rejected "Lifecycle preflight accepted a reversed pair."
+        $testMsi = Join-Path $before 'FFinder-0.0.0-private-preview.16-windows-x64.msi'
+        Add-Content -LiteralPath $testMsi -Value 'test-only checksum change'
+        $rejected = $false
+        try {
+            & $preflight -Before $before -After $after
+        } catch { $rejected = $_.Exception.Message -match "Checksum mismatch" }
+        Assert-True $rejected "Lifecycle preflight accepted an altered MSI."
         Write-Host "msi assertions passed"
     }
 

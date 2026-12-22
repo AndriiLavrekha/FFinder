@@ -67,13 +67,27 @@ foreach ($row in 'LocalAppDataFolder|TARGETDIR|LocalApp','UserPrograms|LocalAppD
 }
 $registry = @(Get-MsiRows $database 'SELECT Root, `Key`, Name, Component_ FROM Registry')
 $components = @(Get-MsiRows $database 'SELECT Component, Directory_ FROM Component')
-Assert-True ($registry.Count -eq 3 -and $components.Count -eq 3) "Unexpected components or registry writes."
+Assert-True ($registry.Count -eq 4 -and $components.Count -eq 4) "Unexpected components or registry writes."
 foreach ($name in 'Application','Documents','Notices') {
-    Assert-True ($registry -contains "1|Software\FFinder\Installer|$name|$name") "Only HKCU installer markers may be written."
+    Assert-True ($registry -contains "1|Software\FFinder\Installer|$name|$name") "Missing HKCU installer marker."
 }
-foreach ($component in 'Application|BinFolder','Documents|DocsFolder','Notices|INSTALLFOLDER') {
+foreach ($component in 'Application|BinFolder','Documents|DocsFolder','Notices|INSTALLFOLDER','InstalledLogin|BinFolder') {
     Assert-True ($components -contains $component) "Unexpected installation target for $component."
 }
+# Startup must be separately selectable and absent at the default install level.
+Assert-True ($properties -contains 'INSTALLLEVEL|1') "Default startup must be off."
+$features = @(Get-MsiRows $database 'SELECT Feature, Level, Attributes FROM Feature')
+Assert-True ($features.Count -eq 2 -and $features -contains 'Main|1|0' -and $features -contains 'LoginStartup|2|8') "Startup must be optional and non-advertised."
+$links = @(Get-MsiRows $database 'SELECT Feature_, Component_ FROM FeatureComponents')
+Assert-True ($links.Count -eq 4 -and $links -contains 'LoginStartup|InstalledLogin' -and $links -notcontains 'Main|InstalledLogin') "Only the startup feature may own login."
+foreach ($name in 'Application','Documents','Notices') {
+    Assert-True ($links -contains "Main|$name") "Main must own $name."
+}
+$values = @(Get-MsiRows $database 'SELECT Root, `Key`, Name, Value, Component_ FROM Registry')
+Assert-True ($values -contains '1|Software\FFinder\Installer|Application|[#ffinder.exe]|Application') "Startup ownership needs the installed path."
+Assert-True ($values -contains '1|Software\Microsoft\Windows\CurrentVersion\Run|FFinderInstalledTray|"[#ffinder.exe]" tray|InstalledLogin') "Missing isolated installed sign-in value."
+$ids = @(Get-MsiRows $database 'SELECT Component, ComponentId FROM Component')
+Assert-True ($ids -contains 'Application|{EB7BC762-6C12-4B50-8FB0-C305C0C2D081}') "Installed startup requires the stable application component GUID."
 $files = @(Get-MsiRows $database 'SELECT `File`, Component_, FileName FROM `File`')
 Assert-True ($files -contains 'ffinder.exe|Application|ffinder.exe') "Missing unified executable."
 Assert-True (@($files -match '\|Application\|.*\.dll$').Count -eq 6) "Expected six runtime DLLs."
@@ -98,5 +112,7 @@ foreach ($row in Get-MsiRows $database 'SELECT Action, Sequence FROM InstallExec
 Assert-True ($sequence.FindRelatedProducts -gt 0 -and $sequence.FindRelatedProducts -lt $sequence.LaunchConditions) "Detect versions before checking downgrade."
 Assert-True ($sequence.InstallInitialize -gt 0 -and $sequence.InstallInitialize -lt $sequence.RemoveExistingProducts -and $sequence.RemoveExistingProducts -lt $sequence.InstallFiles) "Upgrade removal must happen inside the transaction."
 
+Assert-True ($sequence.MigrateFeatureStates -gt $sequence.CostFinalize -and $sequence.MigrateFeatureStates -lt $sequence.InstallValidate) "Upgrade must migrate the startup choice."
+Assert-True ($sequence.RemoveRegistryValues -gt $sequence.InstallInitialize -and $sequence.WriteRegistryValues -gt $sequence.RemoveRegistryValues) "Startup cleanup and registration must be transactional."
 Write-Host "msi database validation passed"
 exit 0

@@ -7,6 +7,7 @@
            UpgradeCode="5E09DE82-B46D-4F40-ACA2-2B00E2C33AC8" Compressed="yes">
     <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of FFinder is already installed." />
+    <Property Id="INSTALLLEVEL" Value="1" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">
@@ -32,7 +33,7 @@
                   Target="[#ffinder.exe]" WorkingDirectory="BinFolder" />
         <RemoveFolder Id="RemoveBin" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Application"
-                       Value="$(Version)" Type="string" KeyPath="yes" />
+                       Value="[#ffinder.exe]" Type="string" KeyPath="yes" />
       </Component>
       <Component Id="Documents" Directory="DocsFolder" Guid="8F9FA96B-AB25-4CA2-A77F-3DF35DAE1875">
         <File Source="$(StagingDir)\docs\18_cli_reference.md" />
@@ -58,6 +59,15 @@
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Notices"
                        Value="$(Version)" Type="string" KeyPath="yes" />
+      </Component>
+    </Feature>
+    <!-- Windows Installer owns this optional value, including migration,
+         repair and uninstall. The portable FFinderTray value is independent. -->
+    <Feature Id="LoginStartup" Title="Start FFinder at sign-in" Level="2" AllowAdvertise="no">
+      <Component Id="InstalledLogin" Directory="BinFolder" Guid="94BD88FF-FC7C-4968-A3CD-146C42E7DB81">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="FFinderInstalledTray" Type="string" KeyPath="yes"
+                       Value="&quot;[#ffinder.exe]&quot; tray" />
       </Component>
     </Feature>
   </Package>

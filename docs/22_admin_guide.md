@@ -8,7 +8,7 @@ From the extracted folder, use `bin\ffinder.exe admin startup status` to check t
 
 ## Installer readiness
 
-Preview 16 is distributed locally as a portable ZIP. The experimental per-user MSI is for isolated database validation only. It targets `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut that opens the interactive application. It has no service, system PATH or login startup action. Its uninstall rules target only its own installation folders, shortcut and registry markers. Real installation and removal still require clean-machine verification.
+Preview 17 is distributed locally as a portable ZIP. The experimental per-user MSI is for isolated validation only. It targets `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut that opens the interactive application. It has no machine service or system PATH action. Login startup is off by default. In the installed copy, the same startup commands manage the optional Windows Installer feature. The feature owns a separate sign-in entry so uninstall can remove it without deleting a portable registration. Avoid enabling both copies at once. Real installation and removal still require clean-machine verification.
 
 For a portable upgrade, first exit the tray and shut down the old host. Extract the new ZIP to a separate directory. Keep the previous ZIP and a backup of your profile until search, exclusions and settings are verified. If you enabled login startup, disable it before removing the old directory and re-enable it from the new location. Follow the [cache downgrade guidance](23_troubleshooting.md#returning-to-preview-10-or-11) before returning to older previews.
 

@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 17 local preview
+
+See [login startup and lifecycle qualification](46_installer_lifecycle.md) for per-user feature ownership, read-only preflight and the separate disposable guest test.
+
 ## Phase 16 local preview
 
 See [installer and dependency checks](45_installer_readiness.md). The machine-wide fixture discussed in the original findings has been retired. The replacement is a per-user database fixture. Real Windows Installer lifecycle tests remain open.

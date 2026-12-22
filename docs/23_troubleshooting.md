@@ -95,6 +95,12 @@ A program holding a snapshot open can delay deletion. Close the program holding 
 
 Leave the recovery markers in place. Indexed names and paths can remain on disk until deletion succeeds. If the original operation could not record its intent, retry it even after restarting.
 
+## Returning to Preview 10 or 11
+
+Preview 12 upgrades enabled cache policies so earlier builds cannot restore snapshots during interrupted cleanup. For a planned downgrade, use **Disable and clear** in Preview 12 first. Confirm it succeeds, exit FFinder completely, then start the older version. Caching stays off until explicitly enabled.
+
+If you already downgraded and see a cache recovery warning, search can still rebuild from folders. Cache controls and folder removal may be unavailable. Exit the older build and complete Disable and clear in Preview 12. Keep the policy file and recovery markers intact.
+
 ## Unsigned Artifact Warning
 
 Windows may warn when running unsigned preview binaries. Verify `SHA256SUMS.txt` and use only artifacts from the project release page or local builds you created yourself.

@@ -92,7 +92,7 @@ Use the CLI diagnostics command for a combined read-only service-health snapshot
 .\bin\ffinder.exe diagnostics collect --output json
 ```
 
-This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID.
+This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID. The output and support bundle can identify your Windows account and include full folder paths. Review and redact personal information before sharing either one.
 
 To print a read-only repair plan:
 

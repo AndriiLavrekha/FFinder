@@ -4,8 +4,11 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const MARKER: &[u8] = b"FFinder folder index cache v1\n";
-const AUTOMATIC: &[u8] = b"FFinder automatic cache v1\n";
+// Older hosts must skip the cache because they ignore pending cleanup markers.
+const LEGACY: &[u8] = b"FFinder folder index cache v1\n";
+const LEGACY_AUTO: &[u8] = b"FFinder automatic cache v1\n";
+const MARKER: &[u8] = b"FFinder folder index cache v2\n";
+const AUTOMATIC: &[u8] = b"FFinder automatic cache v2\n";
 const DISABLED: &[u8] = b"FFinder cache disabled v1\n";
 const PREFIX: &str = "root-";
 const EXT: &str = ".ffidx";
@@ -120,6 +123,11 @@ impl FolderCache {
     /// Missing policy is distinct from an explicit opt-out. Only the
     /// standard per-user host chooses to initialize a missing policy.
     pub fn policy(&self) -> io::Result<Option<bool>> {
+        self.read_policy(false)
+    }
+
+    // Only the exclusive settings owner may upgrade a legacy policy.
+    fn read_policy(&self, upgrade: bool) -> io::Result<Option<bool>> {
         let exists = ordinary(&self.directory, true)?;
         if !ordinary(&self.policy_path(), false)? {
             if exists && fs::read_dir(&self.directory)?.next().is_some() {
@@ -133,9 +141,17 @@ impl FolderCache {
         fs::File::open(self.policy_path())?
             .take(MARKER.len().max(DISABLED.len()).max(AUTOMATIC.len()) as u64 + 1)
             .read_to_end(&mut value)?;
-        match value.as_slice() {
-            MARKER => Ok(Some(true)),
-            AUTOMATIC => Ok(Some(self.allow_default)),
+        let marker = value.as_slice();
+        if upgrade {
+            match marker {
+                LEGACY => self.write_policy(MARKER, true)?,
+                LEGACY_AUTO => self.write_policy(AUTOMATIC, true)?,
+                _ => {}
+            }
+        }
+        match marker {
+            LEGACY | MARKER => Ok(Some(true)),
+            LEGACY_AUTO | AUTOMATIC => Ok(Some(self.allow_default)),
             DISABLED => Ok(Some(false)),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
@@ -165,7 +181,10 @@ impl FolderCache {
     }
 
     fn set_policy(&self, marker: &[u8]) -> io::Result<()> {
-        let old = self.policy()?;
+        self.write_policy(marker, self.policy()?.is_some())
+    }
+
+    fn write_policy(&self, marker: &[u8], replace: bool) -> io::Result<()> {
         if marker != DISABLED {
             fs::create_dir_all(&self.directory)?;
         }
@@ -173,7 +192,7 @@ impl FolderCache {
             tempfile::NamedTempFile::new_in(self.directory.parent().unwrap_or(Path::new(".")))?;
         temp.write_all(marker)?;
         temp.as_file().sync_all()?;
-        if old.is_none() {
+        if !replace {
             temp.persist_noclobber(self.policy_path())
         } else {
             temp.persist(self.policy_path())
@@ -183,7 +202,7 @@ impl FolderCache {
     }
 
     pub fn enable(&self) -> io::Result<()> {
-        if let Some(enabled) = self.policy()? {
+        if let Some(enabled) = self.read_policy(true)? {
             self.finish_cleanup(!enabled)?;
         }
         self.set_policy(MARKER)
@@ -192,7 +211,7 @@ impl FolderCache {
     /// The caller holds the exclusive settings lock. Finish any interrupted
     /// disable operation before the host can read or stage another snapshot.
     pub fn recover(&self) -> io::Result<bool> {
-        let enabled = match self.policy()? {
+        let enabled = match self.read_policy(true)? {
             Some(value) => value,
             None if self.allow_default => {
                 self.set_policy(AUTOMATIC)?;
@@ -211,7 +230,7 @@ impl FolderCache {
         if disable {
             self.set_policy(DISABLED)?;
         }
-        if let Some(enabled) = self.policy()? {
+        if let Some(enabled) = self.read_policy(true)? {
             if enabled && ordinary(&self.directory, true)? {
                 self.begin_clear()?;
             }
@@ -515,6 +534,49 @@ mod tests {
         drop(stage);
         assert!(observer.upgrade().is_none());
         assert!(cache.stage("a", b"late").is_err());
+    }
+
+    #[test]
+    fn legacy_readers_cannot_restore_after_upgrade_or_interrupted_clear() {
+        for (old, new) in [
+            (b"FFinder folder index cache v1\n".as_slice(), MARKER),
+            (b"FFinder automatic cache v1\n".as_slice(), AUTOMATIC),
+        ] {
+            for clear in [false, true] {
+                let base = tempfile::tempdir().unwrap();
+                let cache =
+                    FolderCache::beside(&base.path().join("settings")).with_profile_default(true);
+                fs::write(cache.policy_path(), old).unwrap();
+                fs::create_dir(cache.directory()).unwrap();
+                fs::write(cache.file("docs"), b"legacy").unwrap();
+                if clear {
+                    // Simulate a blocked cleanup from Preview 11.
+                    fs::write(cache.clear_marker(), b"invalid").unwrap();
+                    assert!(cache.clear(false).is_err());
+                } else {
+                    assert!(cache.recover().unwrap());
+                    assert_eq!(cache.read("docs", 16).unwrap(), b"legacy");
+                }
+                let policy = fs::read(cache.policy_path()).unwrap();
+                assert_ne!(policy, old);
+                assert_eq!(policy, new);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_policy_does_not_authorize_cache_cleanup() {
+        let base = tempfile::tempdir().unwrap();
+        let cache = FolderCache::beside(&base.path().join("settings"));
+        cache.enable().unwrap();
+        fs::write(cache.file("docs"), b"keep").unwrap();
+        fs::write(cache.policy_path(), b"unknown").unwrap();
+        assert!(cache.recover().is_err());
+        assert!(cache.enable().is_err());
+        assert!(cache.clear(true).is_err());
+        assert!(cache.discard("docs").is_err());
+        assert!(cache.read("docs", 16).is_err());
+        assert_eq!(fs::read(cache.file("docs")).unwrap(), b"keep");
     }
 
     #[test]

@@ -35,10 +35,27 @@ Use trusted local builds only. The checksum files detect changes and do not auth
 
 The last command checks both MSI packages without running an installer or launching FFinder. The packaging suite also covers the preflight with fake payloads. Never install those fake fixtures.
 
-## Pending disposable guest test
+## Live Windows host test
+
+On December 22, 2026 the six real Windows Installer transactions ran on Windows build 26300 in a non-elevated 64-bit session. The account had no installation, FFinder profile, shortcut, startup registration, running host or legacy service before the test. The user authorized temporary installation and startup changes. The two trusted fixture versions were 0.0.0 and 0.0.17, both carrying the same Preview 17 binary from commit 8d160f3.
+
+| Operation | Observed result |
+| --- | --- |
+| Install baseline | Exit 0. Installed executable hash and shortcut verified. Startup off by default. |
+| Upgrade after enabling startup | Exit 0. Sign-in command and feature state preserved. |
+| Attempt downgrade | Exit 1603 with the expected newer-version launch condition. The newer package and settings remained intact. |
+| Uninstall while startup enabled | Exit 0. Registration, installer markers, application directory and shortcut removed. |
+| Reinstall | Exit 0. Startup off again. Explicit enable and disable verified. |
+| Final uninstall | Exit 0. No application, shortcut, installer markers, login entry, process or service remained. |
+
+The saved filter profile and cache opt-out hashes stayed unchanged through all transitions. After comparing the retained settings to a separately generated control, the test profile was moved into the temporary evidence directory. Windows Installer logs and test files remain local. The original account had no FFinder profile and the active profile path was absent again after cleanup.
+
+This covers a clean **application state** on an existing Windows development host. It cannot establish clean-OS prerequisites, binary replacement across distinct builds or sign-in behavior after a reboot.
+
+## Additional clean-system testing
 
 Use an isolated clean Windows guest, a standard account and 64-bit PowerShell. Transfer the two trusted fixture directories plus `scripts/test-msi-lifecycle.ps1` and `scripts/inspect-msi-database.ps1`, retaining relative paths. Recheck the hashes against the trusted build output.
 
 **Only inside the disposable guest**, adding `-Execute` to the preflight command performs real installation, login startup changes, upgrade, attempted downgrade, uninstall, reinstall and final uninstall. It checks the installed version and binary, sign-in state, shortcut, cache opt-out and saved filter. The script refuses preexisting FFinder paths, registrations, running processes or a legacy service. It stops on the first failure. Retain the local verbose logs for review, redact account paths before sharing, and revert the guest snapshot afterward.
 
-Live migration and cleanup remain unverified. In particular, test actual sign-in, preservation of a separate portable registration, locked files, repair, failed upgrade rollback and two-account isolation separately. See the [release checklist](24_alpha_release_checklist.md#installed-release-checks). Public release still requires independent security review, trusted signing and extended endurance evidence.
+Test upgrades between different executable builds, actual sign-in, preservation of a separate portable registration, locked files, repair, failed upgrade rollback and two-account isolation separately. See the [release checklist](24_alpha_release_checklist.md#installed-release-checks). Public release still requires independent security review, trusted signing and extended endurance evidence.

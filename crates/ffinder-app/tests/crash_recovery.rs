@@ -117,6 +117,73 @@ impl Drop for Host {
 }
 
 #[test]
+fn setup_commits_locations_and_exclusions_together_across_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let base = profile.path();
+    let pipe = NamedPipeName::new(format!("ffinder-setup-{}", std::process::id())).unwrap();
+    let host = Host::start(base, &pipe);
+    let mut paths = vec![];
+    for name in ["alpha", "beta"] {
+        let dir = base.join(name);
+        fs::create_dir_all(dir.join("Private")).unwrap();
+        for path in ["public.txt", "skip.TMP", "Private/secret.txt"] {
+            fs::write(dir.join(path), b"fixture").unwrap();
+        }
+        paths.push(dir.to_str().unwrap().to_owned());
+    }
+    for (locations, rule) in [
+        (vec![paths[0].clone(), "relative".into()], "private"),
+        (paths.clone(), "../oops"),
+        (
+            vec![paths[0].clone(), format!("{}/Private", paths[0])],
+            "private",
+        ),
+    ] {
+        assert!(matches!(
+            host.request(IpcRequest::FolderSetup {
+                paths: locations,
+                exclusions: vec![rule.into()]
+            }),
+            IpcResponse::Error { .. }
+        ));
+        assert!(
+            matches!(host.request(IpcRequest::FolderRoots),IpcResponse::FolderRoots{roots} if roots.is_empty())
+        );
+    }
+    assert!(
+        matches!(host.request(IpcRequest::FolderSetup {paths,exclusions:vec!["private".into(),"*.tmp".into()]}),IpcResponse::FolderRoots{roots} if roots.len()==2)
+    );
+    let verify = |host: &Host| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let IpcResponse::Search { rows, .. } =
+                host.request(IpcRequest::Search(SearchRequest {
+                    query: "type:file".into(),
+                    page: PageSpec {
+                        offset: 0,
+                        limit: 10,
+                    },
+                    cancellation_id: None,
+                }))
+            else {
+                panic!("search failed")
+            };
+            assert!(rows.iter().all(|row| row.path().ends_with("/public.txt")));
+            if rows.len() == 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    verify(&host);
+    host.shutdown();
+    let restarted = Host::start(base, &pipe);
+    verify(&restarted);
+    restarted.shutdown();
+}
+
+#[test]
 fn killed_service_recovers_committed_roots_and_converges_after_offline_changes() {
     let profile = tempfile::tempdir().unwrap();
     let base = profile.path();

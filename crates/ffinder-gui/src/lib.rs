@@ -2,6 +2,7 @@
 
 use std::{fs, io::Write, path::Path, process::Command};
 
+mod setup;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -1809,6 +1810,8 @@ pub struct FFinderGuiApp {
     cache_directory: Option<String>,
     cache_enabled: Option<bool>,
     cache_notice: Option<String>,
+    setup: Option<setup::Setup>,
+    checked_setup: bool,
     folder_root_id: String,
     folder_root_path: String,
     profile_filter_name: String,
@@ -1848,6 +1851,8 @@ impl FFinderGuiApp {
             cache_directory: None,
             cache_enabled: None,
             cache_notice: None,
+            setup: None,
+            checked_setup: false,
             folder_root_id: String::new(),
             folder_root_path: String::new(),
             profile_filter_name: String::new(),
@@ -1867,6 +1872,10 @@ impl FFinderGuiApp {
     /// The tray made the HUD visible again.
     pub const fn on_hud_shown(&mut self) {
         self.hud_hidden = false;
+        // A quiet tray launch may have received the initial root list while hidden.
+        if self.setup.is_some() && matches!(self.state.panel, GuiPanel::Settings) {
+            return;
+        }
         self.state.on_hud_shown();
     }
 
@@ -1962,7 +1971,36 @@ impl FFinderGuiApp {
                         self.submit_control(IpcRequest::FolderRoots);
                     }
                 }
+                IpcRequest::FolderSetup { .. } => match response {
+                    Ok(IpcResponse::FolderRoots { roots }) => {
+                        self.state
+                            .receive_roots(Ok(IpcResponse::FolderRoots { roots }));
+                        self.setup = None;
+                        self.state.on_hud_shown();
+                    }
+                    reply => {
+                        if let Some(setup) = self.setup.as_mut() {
+                            let message = match reply {
+                                Ok(IpcResponse::Error { message, .. }) => message,
+                                _ => "Could not confirm setup. Refresh and check the service version before retrying.".into(),
+                            };
+                            setup.error = Some(message);
+                        }
+                    }
+                },
                 IpcRequest::FolderRoots => {
+                    if !self.checked_setup
+                        && let Ok(IpcResponse::FolderRoots { roots }) = &response
+                    {
+                        self.checked_setup = true;
+                        if roots.is_empty()
+                            && self.state.panel == GuiPanel::Search
+                            && self.state.search_text.is_empty()
+                        {
+                            self.setup = Some(setup::Setup::new(true));
+                            self.state.panel = GuiPanel::Settings;
+                        }
+                    }
                     self.state.receive_roots(response);
                     if self.state.panel == GuiPanel::Settings && self.state.actions_enabled() {
                         self.submit_control(IpcRequest::Cache(CacheAction::Status));
@@ -2567,6 +2605,33 @@ impl FFinderGuiApp {
     }
     fn render_settings(&mut self, ui: &mut egui::Ui) {
         let actions_enabled = self.state.actions_enabled() && !self.control_pending;
+        if let Some(setup) = &mut self.setup {
+            let mut action = None;
+            ui.add_enabled_ui(!self.control_pending, |ui| {
+                action = setup.render(ui, actions_enabled);
+            });
+            if let Some(request) = action {
+                self.submit_control(request);
+            }
+            if ui
+                .add_enabled(!self.control_pending, egui::Button::new("Back to settings"))
+                .clicked()
+            {
+                self.setup = None;
+            }
+            ui.separator();
+        } else {
+            if ui
+                .add_enabled(
+                    actions_enabled,
+                    egui::Button::new("Set up drives, folders and exclusions"),
+                )
+                .clicked()
+            {
+                self.setup = Some(setup::Setup::new(self.state.folder_roots.is_empty()));
+            }
+            ui.separator();
+        }
         ui.heading("Index cache");
         ui.label("Save filenames, paths, sizes and dates for faster startup. File contents are never cached.");
         if let Some(directory) = &self.cache_directory {
@@ -2607,6 +2672,9 @@ impl FFinderGuiApp {
             ui.label(notice);
         }
         ui.separator();
+        if self.setup.is_some() {
+            return;
+        }
         ui.heading("Folders");
         ui.label("Use a short, unique name for each folder. FFinder indexes filenames and paths.");
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -3230,6 +3298,62 @@ mod responsiveness {
         state.connection_state = ConnectionState::Connected;
         state.set_search_text("example");
         (FFinderGuiApp::with_state(client, state), received, release)
+    }
+
+    #[test]
+    fn first_empty_root_list_opens_setup_once_without_submitting_locations() {
+        for empty in [true, false] {
+            let (mut app, _calls, _release) = app(false);
+            app.state.set_search_text("");
+            let (tx, rx) = mpsc::channel();
+            app.control.replies = rx;
+            let (jobs, pending) = mpsc::sync_channel(3);
+            app.control.requests = jobs;
+            let roots = if empty {
+                vec![]
+            } else {
+                vec![FolderRootStatus::stale("existing", "C:/docs", "ready")]
+            };
+            tx.send((
+                IpcRequest::FolderRoots,
+                Ok(IpcResponse::FolderRoots { roots }),
+            ))
+            .unwrap();
+            app.receive_background();
+            assert_eq!(app.setup.is_some(), empty);
+            if empty {
+                app.on_hud_hidden();
+                app.on_hud_shown();
+                assert_eq!(app.state.panel, GuiPanel::Settings);
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                app.last_refresh_attempt = Some(std::time::Instant::now());
+                let output = ctx.run(egui::RawInput::default(), |ctx| app.render_frame(ctx));
+                let tree = output.platform_output.accesskit_update.unwrap();
+                for label in ["Additional folders", "Exclusions", "Back to settings"] {
+                    assert!(
+                        tree.nodes
+                            .iter()
+                            .any(|(_, node)| node.label() == Some(label)),
+                        "missing {label}"
+                    );
+                }
+                assert!(matches!(
+                    pending.try_recv().unwrap().request,
+                    IpcRequest::Cache(CacheAction::Status)
+                ));
+                app.setup = None;
+                app.state.on_hud_shown();
+            }
+            tx.send((
+                IpcRequest::FolderRoots,
+                Ok(IpcResponse::FolderRoots { roots: vec![] }),
+            ))
+            .unwrap();
+            app.receive_background();
+            assert!(app.setup.is_none());
+            assert!(pending.try_recv().is_err());
+        }
     }
 
     fn input_frame(app: &mut FFinderGuiApp, ctx: &egui::Context, time: f64, text: &str) {

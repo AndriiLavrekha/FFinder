@@ -33,7 +33,11 @@ impl IndexJob {
     fn cache_identity(&self) -> String {
         let mut store = FolderRootConfigStore::new();
         store.add(self.config.clone()).expect("single valid root");
-        store.to_text()
+        let mut identity = store.to_text();
+        if cfg!(windows) && !self.config.exclude_rules().is_empty() {
+            identity.push_str("case-folded exclusions v1");
+        }
+        identity
     }
 
     fn restore(&self) -> Option<Publication> {
@@ -104,7 +108,7 @@ impl IndexJob {
             publication_root = Some(folder_root_status_from_scan_report(
                 &report,
                 detail,
-                "partial coverage: entry, depth or memory budget reached; choose a smaller root",
+                "partial coverage: some entries were inaccessible or a scan limit was reached",
             ));
             indexed_entries = report.documents.len();
             complete = !report.limit_reached && report.state != ScannedFolderRootState::Offline;

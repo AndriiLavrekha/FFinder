@@ -8,7 +8,7 @@ FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everythi
 
 Status: pre-alpha implementation workspace.
 
-Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. Add a local folder in Settings. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
+Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
 
 ## Faster restarts
 

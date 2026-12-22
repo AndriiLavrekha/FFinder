@@ -240,11 +240,17 @@ impl Work {
                 Ok(())
             }
             request => {
-                let adding = matches!(request, IpcRequest::FolderRootAdd { .. });
+                let adding = matches!(
+                    request,
+                    IpcRequest::FolderRootAdd { .. } | IpcRequest::FolderSetup { .. }
+                );
                 let response =
                     service.handle_request_for_client(&client.sid, client.is_admin, request);
                 if adding
-                    && matches!(response, IpcResponse::FolderRootChanged { .. })
+                    && matches!(
+                        response,
+                        IpcResponse::FolderRootChanged { .. } | IpcResponse::FolderRoots { .. }
+                    )
                     && !self.history.records.is_empty()
                 {
                     self.history.save(service);

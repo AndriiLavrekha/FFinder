@@ -19,11 +19,31 @@ The portable package (no installer) contains:
 ### Launch and tray controls
 
 1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
-2. In **Settings**, add a folder. Search results show file size in bytes, UTC modification date and type. Folders show a dash for size.
+2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size in bytes, UTC modification date and type. Folders show a dash for size.
 3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
 4. Right-click the icon for **Diagnostics**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
 
 For quiet startup, run `.\bin\ffinder.exe tray`. For optional sign-in startup, run `.\bin\ffinder.exe admin startup enable`. The explicit `gui` command opens a standalone window without a tray.
+
+## Choose drives and exclusions
+
+The first time you open the search window with no saved locations, FFinder offers setup. Installing or starting the background service alone does not enroll drives. Use **Settings → Set up drives, folders and exclusions** to return to setup. Existing profiles keep their saved locations.
+
+1. Review the checked local fixed drives. Removable drives start unchecked. Windows may classify an external SSD as fixed. Selections use drive letters, so a different disk mounted under the same letter can be scanned later.
+2. To index only specific folders on a drive, uncheck the drive and paste full paths, one per line. For example, enter `C:\Users\Sam\Documents` and `D:\Photos` on separate lines. Avoid overlapping paths, including locations already added.
+3. Review the exclusions. The initial list skips `$Recycle.Bin` and `System Volume Information`. Delete either line to include accessible entries. Each rule applies to every new location in this batch.
+
+| Rule | What FFinder skips |
+| --- | --- |
+| `Private` | Files or folders named Private at any depth |
+| `*.tmp` | Names ending in .tmp |
+| `Users\Shared` | Relative paths starting with Users\Shared, including Users\SharedOld |
+
+Matching ignores case on Windows. Do not enter absolute paths in the exclusion box. To use different rules for different drives, add them in separate batches. To change rules on an existing location, remove it in Settings and add it again through setup. Removing a location leaves your files intact.
+
+4. Choose **Start indexing**. You can search while the background process scans. Choose **Back to settings** to leave without adding locations.
+
+Check **Diagnostics** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
 
 ## Searching
 

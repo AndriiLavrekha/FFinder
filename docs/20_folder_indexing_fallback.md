@@ -27,6 +27,12 @@ Implemented in the first Phase 08 checkpoint:
 - CLI `ffinder folders` list/add/remove/rebuild commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
+## Drive setup
+
+The graphical setup sends a single FolderSetup request (protocol 4, tag 14) containing up to 64 new locations and 128 shared exclusion rules. The service validates the batch and persists it in one atomic configuration replacement before scheduling scans. Use the same preview for both ends. Older services cannot process this request. The legacy single-folder command remains available.
+
+Windows exclusions use lowercase matching. An unreadable child directory or missing metadata produces partial coverage while readable siblings remain searchable. A partial traversal cannot publish a complete restart snapshot. A root has a maximum of 1,000,000 entries and depth 64. All roots share an estimated 768 MiB index budget. A drive can exhaust this budget before another finishes. A selected drive does not guarantee complete coverage.
+
 ## Rules
 
 The first rule model is intentionally small and project-owned:

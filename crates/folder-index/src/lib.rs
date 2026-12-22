@@ -446,7 +446,19 @@ pub fn scan_folder_root_with_budget(
         });
     }
 
+    // Fold exclusion text once per scan, not once per rule per file.
+    let mut exclusions = config.exclude_rules.clone();
+    if cfg!(windows) {
+        for rule in &mut exclusions {
+            let (FolderRule::Prefix(text)
+            | FolderRule::Suffix(text)
+            | FolderRule::Name(text)
+            | FolderRule::Contains(text)) = rule;
+            *text = text.to_lowercase();
+        }
+    }
     let mut scanner = FolderScanner {
+        exclusions,
         config,
         options,
         cancellation,
@@ -469,6 +481,7 @@ pub fn scan_folder_root_with_budget(
 }
 
 struct FolderScanner<'a> {
+    exclusions: Vec<FolderRule>,
     config: &'a FolderRootConfig,
     options: &'a FolderScanOptions,
     cancellation: &'a FolderScanCancellation,
@@ -505,11 +518,10 @@ impl FolderScanner<'_> {
                 self.limit_reached = true;
                 return Ok(());
             }
-            let entry = entry.map_err(|source| FolderScanError::Io {
-                operation: "read_dir_entry",
-                path: dir.to_path_buf(),
-                source,
-            })?;
+            let Ok(entry) = entry else {
+                self.limit_reached = true;
+                continue;
+            };
             let path = entry.path();
             let relative = relative_slash_path(self.config.root_path(), &path);
             let name = path
@@ -520,16 +532,18 @@ impl FolderScanner<'_> {
             if self.is_excluded(&relative, &name) {
                 continue;
             }
-            let metadata = entry.metadata().map_err(|source| FolderScanError::Io {
-                operation: "metadata",
-                path: path.clone(),
-                source,
-            })?;
+            let Ok(metadata) = entry.metadata() else {
+                self.limit_reached = true;
+                continue;
+            };
             if metadata.is_dir() {
                 if self.should_include(&relative, &name) {
                     self.push_document(&path, &name, ItemKind::Directory, &metadata)?;
                 }
-                self.scan_dir(&path, depth + 1)?;
+                match self.scan_dir(&path, depth + 1) {
+                    Err(FolderScanError::Io { .. }) => self.limit_reached = true,
+                    other => other?,
+                }
             } else if metadata.is_file() && self.should_include(&relative, &name) {
                 self.push_document(&path, &name, ItemKind::File, &metadata)?;
             }
@@ -547,8 +561,18 @@ impl FolderScanner<'_> {
     }
 
     fn is_excluded(&self, relative: &str, name: &str) -> bool {
-        self.config
-            .exclude_rules
+        if self.exclusions.is_empty() {
+            return false;
+        }
+        if cfg!(windows) {
+            let relative = relative.to_lowercase();
+            let name = name.to_lowercase();
+            return self
+                .exclusions
+                .iter()
+                .any(|rule| rule.matches(&relative, &name));
+        }
+        self.exclusions
             .iter()
             .any(|rule| rule.matches(relative, name))
     }
@@ -560,11 +584,10 @@ impl FolderScanner<'_> {
         kind: ItemKind,
         metadata: &fs::Metadata,
     ) -> Result<(), FolderScanError> {
-        let modified = metadata.modified().map_err(|source| FolderScanError::Io {
-            operation: "modified",
-            path: path.to_owned(),
-            source,
-        })?;
+        let Ok(modified) = metadata.modified() else {
+            self.limit_reached = true;
+            return Ok(());
+        };
         let date = DateTime::<Utc>::from(modified);
         let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
         let size_bytes = if metadata.is_file() {

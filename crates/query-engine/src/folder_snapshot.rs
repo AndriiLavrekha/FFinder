@@ -196,6 +196,7 @@ impl QueryEngine {
         partitions.push(Arc::new(Partition {
             estimated_bytes,
             provisional: true,
+            files: Partition::file_order(&documents),
             documents,
             trigram_index,
             extension_index,

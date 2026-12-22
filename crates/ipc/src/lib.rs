@@ -21,7 +21,7 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderRule, FolderScanCancellation,
-    FolderScanOptions, scan_folder_root_with_budget,
+    FolderScanOptions, scan_folder_root_observed,
 };
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
@@ -30,6 +30,8 @@ use ffinder_query_engine::{
 
 mod health;
 mod indexing;
+
+pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
@@ -253,6 +255,13 @@ pub enum IpcResponse {
         version: u8,
     },
     Status(StatusResponse),
+    FilePage {
+        generation: SnapshotGeneration,
+        rows: Vec<SearchResultRow>,
+        total: usize,
+        scanning: bool,
+        preview: bool,
+    },
     Search {
         generation: SnapshotGeneration,
         rows: Vec<SearchResultRow>,
@@ -646,13 +655,47 @@ impl ServiceFolderRootConfig {
 
 struct SearchJob {
     engine: Arc<QueryEngine>,
-    query: ffinder_query_engine::ParsedQuery,
-    page: PageRequest,
+    query: Option<ffinder_query_engine::ParsedQuery>,
+    page: PageSpec,
+    preview: Option<indexing::LivePreview>,
+    scanning: bool,
 }
 
 impl SearchJob {
     fn run(self, token: &CancellationToken) -> IpcResponse {
-        match evaluate_query(&self.engine, &self.query, self.page, token) {
+        let page = PageRequest::new(self.page.offset, self.page.limit);
+        let Some(query) = self.query else {
+            let generation = self.engine.generation();
+            if let Some(preview) = self.preview
+                && let Ok(view) = preview.lock()
+                && view.count > 0
+            {
+                return IpcResponse::FilePage {
+                    generation,
+                    rows: view
+                        .first
+                        .iter()
+                        .skip(self.page.offset)
+                        .take(self.page.limit)
+                        .map(SearchDocument::result_row)
+                        .collect(),
+                    total: view.count,
+                    scanning: true,
+                    preview: true,
+                };
+            }
+            return match self.engine.browse_files(page, token) {
+                Ok(rows) => IpcResponse::FilePage {
+                    generation,
+                    rows,
+                    total: self.engine.file_count(),
+                    scanning: self.scanning,
+                    preview: false,
+                },
+                Err(_) => cancelled_search(),
+            };
+        };
+        match evaluate_query(&self.engine, &query, page, token) {
             Ok(page) => IpcResponse::Search {
                 generation: page.generation(),
                 rows: page.rows().to_vec(),
@@ -922,14 +965,19 @@ impl ServiceCore {
                 code: IpcErrorCode::InvalidQuery,
                 message: "search is unavailable until an index generation is ready".into(),
             })?;
-        let query = parse_query(&request.query).map_err(|diagnostic| IpcResponse::Error {
-            code: IpcErrorCode::InvalidQuery,
-            message: format!("invalid query: {:?}", diagnostic.kind()),
-        })?;
+        let query = (!request.query.trim().is_empty())
+            .then(|| parse_query(&request.query))
+            .transpose()
+            .map_err(|diagnostic| IpcResponse::Error {
+                code: IpcErrorCode::InvalidQuery,
+                message: format!("invalid query: {:?}", diagnostic.kind()),
+            })?;
         Ok(SearchJob {
             engine,
             query,
-            page: PageRequest::new(request.page.offset, request.page.limit),
+            page: request.page,
+            scanning: false,
+            preview: None,
         })
     }
     fn handle_rebuild(&self, request: RebuildRequest) -> IpcResponse {
@@ -1460,12 +1508,28 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             write_volume_status_vec(output, &response.volume_statuses);
             write_string(output, &response.client_sid);
         }
-        IpcPayload::Response(IpcResponse::Search {
-            generation,
-            rows,
-            next_offset,
-        }) => {
-            output.push(103);
+        IpcPayload::Response(
+            result @ (IpcResponse::Search {
+                generation, rows, ..
+            }
+            | IpcResponse::FilePage {
+                generation, rows, ..
+            }),
+        ) => {
+            if let IpcResponse::FilePage {
+                total,
+                scanning,
+                preview,
+                ..
+            } = result
+            {
+                output.push(114);
+                write_u64(output, *total as u64);
+                output.push(u8::from(*scanning));
+                output.push(u8::from(*preview));
+            } else {
+                output.push(103);
+            }
             write_u64(output, generation.get());
             write_u64(output, rows.len() as u64);
             for row in rows {
@@ -1486,12 +1550,14 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
                     }
                 }
             }
-            match next_offset {
-                Some(offset) => {
-                    output.push(1);
-                    write_u64(output, *offset as u64);
+            if let IpcResponse::Search { next_offset, .. } = result {
+                match next_offset {
+                    Some(offset) => {
+                        output.push(1);
+                        write_u64(output, *offset as u64);
+                    }
+                    None => output.push(0),
                 }
-                None => output.push(0),
             }
         }
         IpcPayload::Response(IpcResponse::Cancelled) => output.push(104),
@@ -1612,7 +1678,16 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
             volume_statuses: cursor.read_volume_status_vec()?,
             client_sid: cursor.read_string()?,
         }))),
-        103 => {
+        tag @ (103 | 114) if tag == 103 || version >= 4 => {
+            let browse = if tag == 114 {
+                Some((
+                    cursor.read_usize()?,
+                    decode_bool(cursor.read_u8()?)?,
+                    decode_bool(cursor.read_u8()?)?,
+                ))
+            } else {
+                None
+            };
             let generation = SnapshotGeneration::new(cursor.read_u64()?);
             let row_count = cursor.read_count(17)?;
             let mut rows = Vec::with_capacity(row_count);
@@ -1637,6 +1712,23 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                     }
                 }
                 rows.push(row);
+            }
+            if let Some((total, scanning, preview)) = browse {
+                if total
+                    > ffinder_query_engine::INDEX_BYTES_BUDGET
+                        / std::mem::size_of::<SearchDocument>()
+                    || total < rows.len()
+                    || preview && (!scanning || rows.len() > FILE_PAGE_SIZE)
+                {
+                    return Err(malformed("invalid file page"));
+                }
+                return Ok(IpcPayload::Response(IpcResponse::FilePage {
+                    generation,
+                    rows,
+                    total,
+                    scanning,
+                    preview,
+                }));
             }
             let next_offset = match cursor.read_u8()? {
                 0 => None,

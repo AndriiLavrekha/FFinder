@@ -37,6 +37,12 @@ impl Reply {
                 *next_offset = Some(self.search_offset.saturating_add(rows.len()));
                 continue;
             }
+            if let IpcPayload::Response(IpcResponse::FilePage { rows, .. }) = &mut envelope.payload
+                && rows.len() > 1
+            {
+                rows.truncate(rows.len() / 2);
+                continue;
+            }
             envelope.payload = IpcPayload::Response(IpcResponse::Error {
                 code: IpcErrorCode::RequestTooLarge,
                 message: "response exceeds the IPC frame size".into(),
@@ -54,6 +60,7 @@ struct Search {
 }
 
 struct Scan {
+    preview: Option<indexing::LivePreview>,
     id: String,
     started: Instant,
     stop: Arc<FolderScanCancellation>,
@@ -175,10 +182,12 @@ impl Work {
                         message: "search ID is already active".into(),
                     });
                 }
-                let job = match service.prepare_search(request) {
+                let mut job = match service.prepare_search(request) {
                     Ok(job) => job,
                     Err(response) => return reply.send(response),
                 };
+                job.scanning = self.scan.is_some() || !service.pending_scans.borrow().is_empty();
+                job.preview = self.scan.as_ref().and_then(|s| s.preview.clone());
                 let token = Arc::new(CancellationToken::new());
                 let cancel = Arc::clone(&token);
                 let Ok(worker) = thread::Builder::new().spawn(move || job.run(&cancel)) else {
@@ -337,7 +346,9 @@ impl Work {
         };
         let stop = Arc::new(FolderScanCancellation::new());
         let cancel = Arc::clone(&stop);
+        let mut preview = None;
         let result = service.prepare_update(&id, action).and_then(|job| {
+            preview = job.preview.clone();
             thread::Builder::new()
                 .spawn(move || job.run(&cancel))
                 .map_err(|_| busy())
@@ -345,6 +356,7 @@ impl Work {
         match result {
             Ok(worker) => {
                 self.scan = Some(Scan {
+                    preview,
                     started: Instant::now(),
                     id,
                     stop,

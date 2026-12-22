@@ -10,6 +10,8 @@ Status: pre-alpha implementation workspace.
 
 Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
 
+Leave the search box empty to browse files sorted by full path. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list.
+
 Use **Settings → Reindex** to rescan all saved locations and remove outdated results.
 
 ## Faster restarts

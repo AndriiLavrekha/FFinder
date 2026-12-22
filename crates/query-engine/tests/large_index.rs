@@ -47,6 +47,20 @@ fn large_folder_index() {
         start.elapsed().as_millis(),
         std::process::id()
     );
+    assert_eq!(engine.file_count(), count);
+    for offset in [0, count / 2, count - 100] {
+        let start = Instant::now();
+        let rows = engine
+            .browse_files(PageRequest::new(offset, 100), &CancellationToken::new())
+            .unwrap();
+        println!(
+            "browse_offset={offset} page_us={}",
+            start.elapsed().as_micros()
+        );
+        assert_eq!(rows.len(), 100);
+        assert!(rows.windows(2).all(|pair| pair[0].path() < pair[1].path()));
+        assert_eq!(rows[0].item_id(), ItemId::new(offset as u64 + 1));
+    }
     let mut samples = Vec::new();
     for i in 0..50 {
         let number = count - 1 - i * 7919;

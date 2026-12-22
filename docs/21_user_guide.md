@@ -45,6 +45,14 @@ Matching ignores case on Windows. Do not enter absolute paths in the exclusion b
 
 Check **Diagnostics** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
 
+## Browse all indexed files
+
+After choosing your locations, leave the search box empty. **All files** shows indexed files across all locations in ascending full-path order, ignoring case. The first request loads 100 files. Scroll down for more, scroll back up or drag the scrollbar to jump. The number above the list counts the available files, not just the page on screen. Folder rows are omitted. Use `type:folder` to find folders.
+
+During the first scan, **Found so far** shows a running count and up to the first 100 paths discovered so far. The order can change as earlier paths are found. Once a folder finishes, the full published list becomes scrollable. Further folders join as their scans finish. Existing results remain available during rebuilds. Check **Diagnostics** for offline or partial coverage.
+
+Type to filter immediately. Clear the query to return to the beginning of the file list. Install the matching app and background process together. Close the older tray and stop its server before upgrading.
+
 ## Searching
 
 The CLI search command is:
@@ -53,9 +61,9 @@ The CLI search command is:
 .\bin\ffinder.exe search "src ext:rs" --limit 50 --output human
 ```
 
-When no folders are configured, select **Add a folder** to open Settings. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. You can also choose a saved filter or try **PDF files**, **Folders**, or **Over 1 MiB**.
+When no folders are configured, select **Add a folder** to open Settings. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. You can also choose a saved filter or type `type:folder` or `size:>1048576`.
 
-**Enter** or **Search** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field clears results. Select a result to enable **Open**, **Show in folder** and **Copy path**. Hover over a shortened path to read it in full.
+**Enter** or **Search** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Select a result to enable **Open**, **Show in folder** and **Copy path**. Hover over a shortened path to read it in full.
 
 Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
 

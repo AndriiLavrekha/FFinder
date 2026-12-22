@@ -424,6 +424,25 @@ pub fn scan_folder_root_with_budget(
     remaining_bytes: usize,
     cache_directory: Option<&Path>,
 ) -> Result<FolderScanReport, FolderScanError> {
+    scan_folder_root_observed(
+        config,
+        options,
+        cancellation,
+        remaining_bytes,
+        cache_directory,
+        &mut |_| {},
+    )
+}
+
+/// Report admitted file metadata before the complete scan is published.
+pub fn scan_folder_root_observed(
+    config: &FolderRootConfig,
+    options: &FolderScanOptions,
+    cancellation: &FolderScanCancellation,
+    remaining_bytes: usize,
+    cache_directory: Option<&Path>,
+    on_file: &mut dyn FnMut(&SearchDocument),
+) -> Result<FolderScanReport, FolderScanError> {
     cancellation.check()?;
     if !config.root_path.exists() {
         return Ok(FolderScanReport {
@@ -458,6 +477,7 @@ pub fn scan_folder_root_with_budget(
         }
     }
     let mut scanner = FolderScanner {
+        on_file,
         exclusions,
         config,
         options,
@@ -481,6 +501,7 @@ pub fn scan_folder_root_with_budget(
 }
 
 struct FolderScanner<'a> {
+    on_file: &'a mut dyn FnMut(&SearchDocument),
     exclusions: Vec<FolderRule>,
     config: &'a FolderRootConfig,
     options: &'a FolderScanOptions,
@@ -610,6 +631,9 @@ impl FolderScanner<'_> {
             return Ok(());
         };
         self.remaining_bytes = remaining;
+        if kind == ItemKind::File {
+            (self.on_file)(&document);
+        }
         self.documents.push(document);
         self.next_item_id += 1;
         Ok(())

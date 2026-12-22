@@ -1,5 +1,6 @@
 //! Query language and search engine boundaries for FFinder.
 
+mod browse;
 mod folder_snapshot;
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
 
@@ -684,6 +685,7 @@ impl SearchDocument {
             + self.normalized_path.len() * 5
             + self.alias.as_deref().map_or(0, |name| name.len() * 5)
             + 64
+            + std::mem::size_of::<u32>()
     }
 }
 
@@ -700,6 +702,7 @@ pub struct QueryEngine {
 struct Partition {
     estimated_bytes: usize,
     provisional: bool,
+    files: Vec<u32>,
     documents: Vec<SearchDocument>,
     trigram_index: HashMap<String, Vec<u32>>,
     extension_index: HashMap<String, Vec<u32>>,
@@ -860,7 +863,7 @@ impl Partition {
                         .sum::<usize>()
             })
             .sum::<usize>();
-        rows + maps
+        rows + maps + documents.len() * std::mem::size_of::<u32>()
     }
 
     fn build(documents: Vec<SearchDocument>) -> Self {
@@ -892,6 +895,7 @@ impl Partition {
         Self {
             estimated_bytes: Self::retained_bytes(&documents, &trigram_index, &extension_index),
             provisional: false,
+            files: Self::file_order(&documents),
             documents,
             trigram_index,
             extension_index,
@@ -1166,18 +1170,7 @@ pub fn evaluate_query_with_metrics(
                 continue;
             }
             if matched >= page.offset && rows.len() < page.limit {
-                rows.push(
-                    SearchResultRow::new_with_source(
-                        document.item_id(),
-                        document.path(),
-                        document.source().clone(),
-                    )
-                    .with_metadata(
-                        document.kind,
-                        document.size_bytes,
-                        document.modified_yyyymmdd,
-                    ),
-                );
+                rows.push(document.result_row());
             }
             matched += 1;
         }

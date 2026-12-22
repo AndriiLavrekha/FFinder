@@ -18,6 +18,8 @@ See `docs/35_unified_app_shell.md` for tray menu behavior, hide-on-close, single
 
 ## Search
 
+An empty or whitespace-only field opens the file list. The service sorts indexed files across locations by full path, then returns 100 at a time. Both layouts fetch more as rows scroll into view. The window keeps up to three pages, discards old generations and shows a provisional first-scan preview before the first full list is available. Folder entries are available via a typed query.
+
 Search runs automatically 120 ms after the last edit in both the tray window and the standalone GUI. Each edit cancels the previous search, clears its selection and starts a new first page. While the worker finishes a superseded request, the GUI keeps only the newest pending query. Clearing the field cancels the timer and the request. Enter and Search skip the delay. Stop cancels either pending or running work. Saved filters run on selection.
 
 A visible, completed search checks for a new index generation every three seconds. When the index changes, the GUI refreshes the first page in the background. The selected path stays highlighted if it is still on that page. Pending edits and cancelled searches take priority. The service connection retry schedule remains separate. Queries interrupted by service unavailability can resume after reconnecting.
@@ -36,7 +38,7 @@ The result table shows:
 - source, which identifies volume or folder-root origin when the service provides it;
 - actions to open the file, open its containing folder, or copy the path.
 
-The virtualized table supports horizontal scrolling and local sorting by name or path. Select a row to enable **Open**, **Show in folder** and **Copy path** above the table. Hover over clipped cells to read their full values. Pages from different index generations cannot be combined. If the index changes while paging, search again.
+For typed queries the virtualized table supports horizontal scrolling and local sorting by name or path. The empty-query view always uses full-path order. Select a row to enable **Open**, **Show in folder** and **Copy path** above the table. Hover over clipped cells to read their full values. Pages from different index generations cannot be combined. If the index changes while paging, search again.
 
 ## Status And Freshness
 

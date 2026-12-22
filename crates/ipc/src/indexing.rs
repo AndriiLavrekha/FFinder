@@ -10,7 +10,37 @@ pub(super) enum IndexAction {
     Remove,
 }
 
+/// Bounded, memory-only preview for the first scan. Never replace a
+/// published index with an incomplete traversal.
+#[derive(Default)]
+pub(super) struct Preview {
+    pub count: usize,
+    pub first: Vec<SearchDocument>,
+}
+
+impl Preview {
+    fn observe(&mut self, doc: &SearchDocument) {
+        self.count += 1;
+        if self.first.len() == FILE_PAGE_SIZE
+            && self
+                .first
+                .last()
+                .is_some_and(|last| last.path_order() <= doc.path_order())
+        {
+            return;
+        }
+        let at = self
+            .first
+            .partition_point(|prev| prev.path_order() <= doc.path_order());
+        self.first.insert(at, doc.clone());
+        self.first.truncate(FILE_PAGE_SIZE);
+    }
+}
+
+pub(super) type LivePreview = Arc<std::sync::Mutex<Preview>>;
+
 pub(super) struct IndexJob {
+    pub preview: Option<LivePreview>,
     config: FolderRootConfig,
     cache: Option<ffinder_index_store::folder_cache::FolderCache>,
     previous: Option<Arc<QueryEngine>>,
@@ -89,12 +119,19 @@ impl IndexJob {
                 .map_or(ffinder_query_engine::INDEX_BYTES_BUDGET, |engine| {
                     engine.available_budget(self.config.id().as_str())
                 });
-            let report = scan_folder_root_with_budget(
+            let report = scan_folder_root_observed(
                 &self.config,
                 &FolderScanOptions::default(),
                 stop,
                 remaining,
                 self.cache.as_ref().map(|cache| cache.directory()),
+                &mut |doc| {
+                    if let Some(preview) = &self.preview
+                        && let Ok(mut view) = preview.lock()
+                    {
+                        view.observe(doc)
+                    }
+                },
             )
             .map_err(|_| IpcResponse::Error {
                 code: IpcErrorCode::PermissionDenied,
@@ -193,6 +230,13 @@ impl ServiceCore {
             });
         }
         Ok(IndexJob {
+            preview: (matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
+                && self
+                    .query_engine
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|engine| engine.file_count() == 0))
+            .then(LivePreview::default),
             persisted: self
                 .folder_root_config
                 .as_ref()
@@ -503,6 +547,64 @@ mod recovery_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn first_scan_preview_is_bounded_sorted_and_never_admits_exclusions() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("folder");
+        std::fs::create_dir_all(dir.join("skip")).unwrap();
+        std::fs::write(dir.join("skip/000.txt"), b"private").unwrap();
+        for i in (0..150).rev() {
+            std::fs::write(dir.join(format!("file-{i:03}.txt")), b"file").unwrap();
+        }
+        let service = open(&base.path().join("settings"));
+        let IpcResponse::FolderRoots { roots } = service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderSetup {
+                paths: vec![dir.to_string_lossy().to_string()],
+                exclusions: vec!["skip".into()],
+            },
+        ) else {
+            panic!("setup failed")
+        };
+        let scan = service
+            .prepare_update(&roots[0].id, IndexAction::Rebuild)
+            .unwrap();
+        let preview = scan.preview.clone().unwrap();
+        let result = scan.run(&FolderScanCancellation::new());
+        assert!(result.is_ok());
+        let mut job = service
+            .prepare_search(SearchRequest {
+                query: "".into(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 100,
+                },
+                cancellation_id: None,
+            })
+            .unwrap();
+        job.preview = Some(preview);
+        let IpcResponse::FilePage {
+            rows,
+            total,
+            scanning,
+            preview,
+            ..
+        } = job.run(&CancellationToken::new())
+        else {
+            panic!("no preview")
+        };
+        assert!(scanning && preview);
+        assert_eq!(total, 150);
+        assert_eq!(rows.len(), 100);
+        for (i, row) in rows.iter().enumerate() {
+            assert!(row.path().ends_with(&format!("file-{i:03}.txt")));
+        }
+        assert_eq!(
+            service.query_engine.borrow().as_ref().unwrap().file_count(),
+            0
+        );
+    }
+
     fn setup() -> (tempfile::TempDir, FolderCache, ServiceCore) {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("settings");

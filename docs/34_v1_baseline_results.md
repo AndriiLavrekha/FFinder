@@ -83,14 +83,17 @@ On the same Windows machine, the 100,000-file harness measured a peak working se
 
 ### Repeat the endurance check
 
-Run from the repository root in PowerShell. Use the first command for a short test or the second for the eight-hour run. The script runs in the foreground. Keep Windows awake and leave the session open.
+Run from the repository root in PowerShell. The examples cover a short check, the Phase 19 extended check, and a separate eight-hour run. The script runs in the foreground. Keep Windows awake and leave the session open.
 
 ```powershell
 powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 75
-powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 28800
+powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 360 -IdleSeconds 75 -StaticFilesPerRoot 1000
+powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 28800 -IdleSeconds 600 -StaticFilesPerRoot 1000
 ```
 
-The [script](../scripts/test-folder-endurance.ps1) runs an optimized [host test](../crates/ffinder-service-host/tests/folder_endurance.rs) with a dedicated named pipe, temporary configuration, nine local folders and three simultaneous search clients. It creates, rewrites, renames, deletes and replaces synthetic files. Three clients must agree with the filesystem inventory within 30 seconds of each change batch. The run finishes the current cycle before stopping. Normal completion cleans up the fixture. The script saves cycle metrics and periodic working-set samples under `artifacts/endurance/`. The process can exit before the last memory sample is collected.
+The [script](../scripts/test-folder-endurance.ps1) runs the [endurance test](../crates/ffinder-app/tests/folder_endurance.rs) against a separate optimized FFinder process with a private named pipe, a temporary profile, caching enabled and nine local folders. Three concurrent clients must agree with the changed files' paths and byte counts within 30 seconds of each batch. Each cycle includes creates, rewrites, renames or replacements. The runner finishes the current cycle before the idle interval. It checks the full inventory, shuts down, verifies one snapshot per folder, restarts and checks the inventory again.
+
+The log in `artifacts/endurance/` records the service process's cumulative CPU time, working set, peak working set, private bytes, thread count and open handles. The CPU percentage for each interval is relative to one logical processor. The final percentile summary covers the three clients' concurrent requests, including IPC and result checks. Full-inventory checks are separate. Historical Phase 4 numbers below include the client and host in one process. See the [Phase 19 measurements](48_endurance_and_resources.md) for the new method.
 
 The first short test exposed extra separators in Windows drive paths. After correction, the 75-second run completed 13 cycles and 798 client searches with all 216 paths matching at every convergence checkpoint. Worst convergence was 6.237 s. Shutdown took 357 ms. A separate 10-second wrapper verification completed two cycles and recorded memory samples. No overnight run was started. This comparison covers filenames and paths, not file contents.
 

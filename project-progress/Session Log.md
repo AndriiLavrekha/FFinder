@@ -309,3 +309,7 @@ Preview 20 code d74565d. [Publisher and security review handoff](../docs/49_publ
 ## 2026-12-22 Repository preservation
 
 Both branches started at 39d39c4 on origin. Verified the prior main tip f579bc1 and Preview 20 handoff 7c1764f on separate origin branches. The prior main history includes task10-quality-baselines. No binaries or release artifacts were published.
+
+## 2026-12-22 Main branch selection
+
+The user approved Preview 20 for main after both histories were backed up. Retain the previous main tip f579bc1 and the Preview 20 tree 2073615 in the ancestry. The only changes to the chosen tree are these progress notes. No release tag or deployment requested.

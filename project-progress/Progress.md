@@ -1,9 +1,9 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-22T13:19:45Z
-worktree_dirty: true
+checkpoint_at: 2026-12-22T13:30:51Z
+worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
-base_commit: 7c1764f11fa62399e6dd79825f7dbec3ab748312
+base_commit: 2073615cb6c09cb81b9aef864db9b6187d0c2273
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
@@ -18,7 +18,7 @@ provider_last_used: codex
 model_last_used: gpt-6
 effort_last_used: unknown
 updated: 2026-12-22
-last_milestone: Preview 20 release controls and security review handoff
+last_milestone: Preview 20 selected for main with prior main preserved
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,11 +29,11 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Preview 20 code d74565d and [review handoff](../docs/49_publisher_readiness.md) at 7c1764f. Both diverged histories have verified GitHub references. The earlier local main tip f579bc1 is preserved on origin/backup/main-before-preview20-f579bc1.
+The user selected Preview 20 (2073615, product code d74565d) as the active tree for main. The merge retains both histories. The prior main tip f579bc1 remains on origin/backup/main-before-preview20-f579bc1.
 
 ## Current State
 
-Preview 20 is unsigned and private. The audit worktree tracks the preview history. Git backup is separate from application distribution.
+Preview 20 remains private and unsigned. The older diagnostics, concurrent IPC and baseline implementation remain available on the backup branch. This is a source checkpoint, not a deployment.
 
 ## Last Session
 
@@ -41,7 +41,7 @@ Preview 20 is unsigned and private. The audit worktree tracks the preview histor
 
 ## Next Action
 
-Check the current local and remote main tips and the two preserved branches before integrating any further changes. The user clarified that release gate 4 alone was requested. Keep the VM off and no overnight workload pending new instructions.
+Continue from Preview 20 on main. Evaluate older diagnostics and IPC changes individually before porting them. Independent human review and a trusted publisher identity remain pending. Keep the VM off and no overnight workload pending new instructions.
 
 ## Remaining Work
 
@@ -53,7 +53,7 @@ Phase 20 automated review, remediation and publisher gate tests.
 
 ## Blockers
 
-The earlier main and Preview 20 have overlapping changes in IPC, folder indexing and service behavior. Trusted signing and independent human review are outstanding. Clean OS, account isolation and full endurance evidence remain open.
+Human review and trusted signing remain open. Other release gates include clean OS testing, account isolation and full endurance evidence.
 
 ## Deployment
 

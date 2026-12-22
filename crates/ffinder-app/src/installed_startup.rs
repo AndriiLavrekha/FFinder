@@ -9,7 +9,9 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::core::w;
 
-fn installed_path() -> Result<Option<String>, String> {
+fn registry_string(key: &str, name: &str) -> Result<Option<String>, String> {
+    let key = crate::startup_registry::wide_null(key);
+    let name = crate::startup_registry::wide_null(name);
     let mut buffer = vec![0u16; 32768];
     let mut bytes = (buffer.len() * 2) as u32;
     // SAFETY: the subkey and name are terminated, and bytes describes the
@@ -17,8 +19,8 @@ fn installed_path() -> Result<Option<String>, String> {
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            w!(r"Software\FFinder\Installer"),
-            w!("Application"),
+            key.as_ptr(),
+            name.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
             buffer.as_mut_ptr().cast(),
@@ -30,13 +32,13 @@ fn installed_path() -> Result<Option<String>, String> {
         ERROR_SUCCESS => {
             let path = buffer[..bytes as usize / 2]
                 .strip_suffix(&[0])
-                .ok_or("Malformed installed application path")?;
+                .ok_or("Malformed startup registry value")?;
             String::from_utf16(path)
                 .map(Some)
-                .map_err(|_| "Invalid installed application path".into())
+                .map_err(|_| "Invalid startup registry value".into())
         }
         code => Err(format!(
-            "Cannot check installation ownership (Windows error {code})"
+            "Cannot read the startup registry (Windows error {code})"
         )),
     }
 }
@@ -49,7 +51,8 @@ fn owns_executable(marker: &str, executable: &Path) -> bool {
 }
 
 pub(super) fn configure(executable: &Path, desired: Option<bool>) -> Result<Option<bool>, String> {
-    if !installed_path()?.is_some_and(|path| owns_executable(&path, executable)) {
+    let installed = registry_string("Software\\FFinder\\Installer", "Application")?;
+    if !installed.is_some_and(|path| owns_executable(&path, executable)) {
         return Ok(None);
     }
     // Resolve the product from our fixed Application component, never from
@@ -95,14 +98,52 @@ pub(super) fn configure(executable: &Path, desired: Option<bool>) -> Result<Opti
         if state()? != enabled {
             return Err("Windows Installer did not apply the startup change".into());
         }
-        return Ok(Some(enabled));
     }
-    Ok(Some(current))
+
+    let enabled = desired.unwrap_or(current);
+    let command = registry_string(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        "FFinderInstalledTray",
+    )?;
+    verify_registration(executable, enabled, command.as_deref())?;
+    Ok(Some(enabled))
+}
+
+fn verify_registration(
+    executable: &Path,
+    enabled: bool,
+    command: Option<&str>,
+) -> Result<(), String> {
+    match (enabled,command){
+        (false,None)=>Ok(()),
+        (true,Some(value)) if value.eq_ignore_ascii_case(&format!("\"{}\" tray",executable.display()))=> Ok(()),
+        _=>Err("The installed sign-in command and Windows Installer feature disagree. Repair the installation and check startup again.".into())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_startup_checks_the_actual_quoted_command() {
+        let path = Path::new(r"C:\Program Files\FFinder\ffinder.exe");
+        let command = r#""C:\Program Files\FFinder\ffinder.exe" tray"#;
+        assert!(verify_registration(path, true, Some(command)).is_ok());
+        assert!(verify_registration(path, false, None).is_ok());
+        assert!(verify_registration(path, true, None).is_err());
+        assert!(verify_registration(path, false, Some(command)).is_err());
+        assert!(
+            verify_registration(path, true, Some(r#""C:\portable\ffinder.exe" tray"#)).is_err()
+        );
+        assert!(
+            verify_registration(
+                path,
+                true,
+                Some(r"C:\Program Files\FFinder\ffinder.exe tray")
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn only_the_registered_executable_uses_the_installer_feature() {
         let marker = r"C:\Users\Example\Programs\FFinder\bin\ffinder.exe";

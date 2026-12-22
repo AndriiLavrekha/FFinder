@@ -1,9 +1,10 @@
-# Run the transaction mode only in a clean, disposable Windows guest.
+# Transaction mode requires a clean test account. Prefer a disposable Windows guest.
 # The default checks both local fixtures without launching Windows Installer.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Before,
     [Parameter(Mandatory)][string]$After,
+    [switch]$ExerciseRecovery,
     [switch]$Execute
 )
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,9 @@ function Read-Fixture {
 $old = Read-Fixture $Before
 $new = Read-Fixture $After
 Assert-Lifecycle ($old.Version -lt $new.Version) 'The second installer must be newer.'
+if ($ExerciseRecovery) {
+    Assert-Lifecycle ($old.ExeHash -ne $new.ExeHash) 'Recovery testing requires two distinct executable builds.'
+}
 Write-Host "Verified MSI pair $($old.Version) -> $($new.Version)"
 if (-not $Execute) {
     Write-Host 'Preflight only. No installation, registry changes or app launch.'
@@ -65,13 +69,31 @@ Assert-Lifecycle ($null -eq (Get-LoginValue FFinderTray) -and $null -eq (Get-Log
 $logs = New-Item -ItemType Directory -Path (Join-Path $env:TEMP "ffinder-lifecycle-$([guid]::NewGuid())")
 Write-Host "Local installer evidence: $logs"
 
-function Invoke-Transaction($Package, [string]$Stage, [switch]$Remove, [switch]$ExpectDowngrade) {
+function Assert-BinaryAvailable {
+    # Never ask MSI to overwrite a locked image on the host. A silent
+    # installation can otherwise leave a replacement pending until reboot.
+    if (Test-Path -LiteralPath $exe) {
+        $file = [IO.File]::Open($exe, 'Open', 'Read', 'None')
+        $file.Dispose()
+    }
+}
+
+function Invoke-Transaction($Package, [string]$Stage, [switch]$Remove, [switch]$ExpectDowngrade, [switch]$Repair, [switch]$LockPackage) {
+    Assert-BinaryAvailable
     $log = Join-Path $logs "$Stage.log"
-    $operation = if ($Remove) { '/x' } else { '/i' }
+    $operation = if ($Remove) { '/x' } elseif ($Repair) { '/fpu' } else { '/i' }
     Assert-Lifecycle ((Get-FileHash -LiteralPath $Package.Path).Hash -eq $Package.Hash) 'Fixture changed after preflight.'
     $arguments = '{0} "{1}" /qn /norestart /L*v "{2}"' -f $operation,$Package.Path,$log
-    $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
-    if ($ExpectDowngrade) {
+    $lock = $null
+    try {
+        if ($LockPackage) { $lock = [IO.File]::Open($Package.Path, 'Open', 'Read', 'None') }
+        $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait
+    } finally {
+        if ($lock) { $lock.Dispose() }
+    }
+    if ($LockPackage) {
+        Assert-Lifecycle ($process.ExitCode -eq 1619) "Expected a package-open failure, got MSI code $($process.ExitCode)."
+    } elseif ($ExpectDowngrade) {
         Assert-Lifecycle ($process.ExitCode -eq 1603 -and (Select-String -LiteralPath $log -SimpleMatch 'A newer version of FFinder is already installed.' -Quiet)) 'Downgrade was not explicitly blocked.'
     } else {
         Assert-Lifecycle ($process.ExitCode -eq 0) "$Stage failed with MSI code $($process.ExitCode). Inspect $log"
@@ -117,9 +139,47 @@ function Assert-Preserved {
         Assert-Lifecycle ((Get-FileHash -LiteralPath $file).Hash -eq $hashes[$file]) "Settings changed: $file"
     }
 }
+if ($ExerciseRecovery) {
+    $blocked = $false
+    $held = [IO.File]::Open($exe, 'Open', 'Read', 'None')
+    try {
+        try { Assert-BinaryAvailable }
+        catch [IO.IOException] { $blocked = ($_.Exception.HResult -band 0xffff) -eq 32 }
+    } finally { $held.Dispose() }
+    Assert-Lifecycle $blocked 'Exclusive binary lock was not detected.'
+    Write-Host 'Installed executable sharing violation detected before MSI invocation.'
+    Invoke-Transaction $new 'locked-package' -LockPackage
+    Assert-Installed $old $true
+    Assert-Preserved
+}
 Invoke-Transaction $new 'upgrade'
 Assert-Installed $new $true
 Assert-Preserved
+if ($ExerciseRecovery) {
+    # Change only the isolated MSI-owned test value. The portable value is never touched.
+    $original = Get-LoginValue FFinderInstalledTray
+    $savedExe = Join-Path $logs 'before-repair.bin'
+    try {
+        Set-ItemProperty -LiteralPath $run -Name FFinderInstalledTray -Value ''
+        $diagnostic = Join-Path $logs 'startup-check.txt'
+        $check = Start-Process -FilePath $exe -ArgumentList 'admin startup status' -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $diagnostic
+        Assert-Lifecycle ($check.ExitCode -eq 1 -and (Select-String -LiteralPath $diagnostic -SimpleMatch 'Repair the installation' -Quiet)) 'The app missed a damaged startup command.'
+        Assert-BinaryAvailable
+        Assert-Lifecycle ((Get-FileHash -LiteralPath $exe).Hash -eq $new.ExeHash) 'Unexpected application file before repair.'
+        Move-Item -LiteralPath $exe -Destination $savedExe
+        Invoke-Transaction $new 'repair' -Repair
+        Assert-Installed $new $true
+        Assert-Preserved
+    } finally {
+        # Leave a usable test installation if repair failed.
+        if ((Test-Path -LiteralPath $savedExe) -and -not (Test-Path -LiteralPath $exe)) {
+            Move-Item -LiteralPath $savedExe -Destination $exe
+        }
+        if ((Get-LoginValue FFinderInstalledTray) -eq '') {
+            Set-ItemProperty -LiteralPath $run -Name FFinderInstalledTray -Value $original
+        }
+    }
+}
 Invoke-Transaction $old 'blocked-downgrade' -ExpectDowngrade
 Assert-Installed $new $true
 Assert-Preserved
@@ -138,4 +198,4 @@ Assert-Installed $new $false
 Invoke-Transaction $new 'final-uninstall' -Remove
 Assert-Removed
 Assert-Preserved
-Write-Host 'MSI lifecycle passed. Retain the logs and revert the disposable guest.'
+Write-Host 'MSI lifecycle passed. Review the retained test profile and local logs.'

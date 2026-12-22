@@ -147,6 +147,7 @@ try {
             '0.0.0-private-preview.15' = '0.0.15'
             '0.0.0-private-preview.16' = '0.0.16'
             '0.0.0-private-preview.17' = '0.0.17'
+            '0.0.0-private-preview.18' = '0.0.18'
             '0.0.0' = '0.0.255'
             '0.0.1-private-preview.1' = '0.0.257'
             '255.255.255' = '255.255.65535'
@@ -181,6 +182,11 @@ try {
         $after = Join-Path $tempRoot 'msi-0.0.0-private-preview.17'
         $preflight = Join-Path $PSScriptRoot 'test-msi-lifecycle.ps1'
         & $preflight -Before $before -After $after
+        $rejected = $false
+        try {
+            & $preflight -Before $before -After $after -ExerciseRecovery
+        } catch { $rejected = $_.Exception.Message -match "two distinct executable builds" }
+        Assert-True $rejected "Recovery testing accepted two identical executables."
         $rejected = $false
         try {
             & $preflight -Before $after -After $before

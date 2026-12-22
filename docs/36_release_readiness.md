@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 18 local preview
+
+See [distinct executable upgrade and repair](47_upgrade_and_repair.md) for the live Windows Installer sequence, failure recovery and remaining release limits.
+
 ## Phase 17 local preview
 
 See [login startup and lifecycle qualification](46_installer_lifecycle.md) for per-user feature ownership, read-only preflight and the separate disposable guest test.

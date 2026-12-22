@@ -22,6 +22,28 @@ if ($TestMsi -and (-not $SkipBuild -or $NoMsi)) {
     throw "TestMsi requires SkipBuild and cannot be combined with NoMsi."
 }
 
+# Reserve the low byte of MSI's third field for release order. Never
+# silently collapse an unknown prerelease into a final version.
+if ($TestMsi) {
+    if (-not $PSBoundParameters.ContainsKey('OutputDir')) {
+        $OutputDir = "artifacts/msi-fixture"
+    }
+    if ($Version -cnotmatch '\A(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?:-(private-preview\.([1-9]\d{0,2})|test))?\z') {
+        throw "Unsupported MSI version. Use x.y.z, x.y.z-private-preview.N or x.y.z-test."
+    }
+    $major = [int]$Matches[1]
+    $minor = [int]$Matches[2]
+    $patch = [int]$Matches[3]
+    $sequence = if ($Matches[4] -eq 'test') { 0 } elseif ($Matches[5]) { [int]$Matches[5] } else { 255 }
+    if ($major -gt 255 -or $minor -gt 255 -or $patch -gt 255 -or ($Matches[5] -and $sequence -gt 254)) {
+        throw "MSI version components must be 0..255 and preview numbers 1..254."
+    }
+    $build = $patch * 256 + $sequence
+    $numericVersion = "$major.$minor.$build"
+    # Stable identity on a same-version rebuild, new identity on upgrade.
+    $productCode = '0FB39F8D-2AA7-4A33-A54F-87BA{0:X2}{1:X2}{2:X4}' -f $major,$minor,$build
+}
+
 function Copy-RequiredFile {
     param(
         [string]$Source,
@@ -37,6 +59,12 @@ function Copy-RequiredFile {
         New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
     }
 
+    if ([IO.Path]::GetExtension($Source) -notin '.dll','.exe') {
+        $text = [IO.File]::ReadAllText($Source)
+        if ([string]::IsNullOrWhiteSpace($text) -or $text.Contains([char]0)) {
+            throw "Release document is empty or contains NUL bytes: $Source"
+        }
+    }
     Copy-Item -LiteralPath $Source -Destination $Destination -Force
 }
 
@@ -99,6 +127,12 @@ $zipPath = Join-Path $OutputDir "$packageName.zip"
 $metadataPath = Join-Path $OutputDir "RELEASE-METADATA.txt"
 $sumsPath = Join-Path $OutputDir "SHA256SUMS.txt"
 
+# A ZIP-only run must never silently leave a test installer beside its output.
+$msiPath = Join-Path $OutputDir "$packageName.msi"
+if (-not $TestMsi -and (Test-Path -LiteralPath $msiPath)) {
+    throw "A test MSI already exists for this version. Use a separate ZIP output directory."
+}
+
 if (Test-Path -LiteralPath $packageRoot) {
     Remove-Item -LiteralPath $packageRoot -Recurse -Force
 }
@@ -160,26 +194,11 @@ Copy-RequiredFile -Source (Join-Path $repoRoot "docs/release-notes-template.md")
 # ---- Experimental MSI database fixture only ----
 # Built from the fully staged package root before the ZIP is compressed and
 # before the metadata file is written into the package.
-$msiPath = Join-Path $OutputDir "$packageName.msi"
 $msiBuilt = $false
 if ($TestMsi -and -not $NoMsi) {
     $wix = Get-Command wix -ErrorAction SilentlyContinue
     if ($null -eq $wix) {
-        throw @"
-The WiX CLI ('wix') was not found, so the MSI installer cannot be built.
-Install it and its extensions, then re-run:
-  dotnet tool install --global wix --version 5.0.2
-  wix extension add -g WixToolset.UI.wixext/5.0.2
-  wix extension add -g WixToolset.Util.wixext/5.0.2
-Pass -NoMsi to build the portable ZIP only.
-"@
-    }
-
-    # ProductVersion must be numeric x.y.z; strip any prerelease suffix
-    # (0.5.0-unified -> 0.5.0).
-    $numericVersion = ($Version -split '-', 2)[0]
-    if ($numericVersion -notmatch '^\d+\.\d+\.\d+$') {
-        throw "Cannot derive a numeric MSI ProductVersion from '$Version'. Use a version whose leading segment is x.y.z."
+        throw "WiX 5 is required for the local MSI fixture."
     }
 
     if (Test-Path -LiteralPath $msiPath) {
@@ -189,12 +208,10 @@ Pass -NoMsi to build the portable ZIP only.
     $installerDir = Join-Path $repoRoot "installer"
     & wix build `
         (Join-Path $installerDir "Package.wxs") `
-        (Join-Path $installerDir "ConfigDlg.wxs") `
         -arch x64 `
         -d "Version=$numericVersion" `
         -d "StagingDir=$packageRoot" `
-        -ext WixToolset.UI.wixext `
-        -ext WixToolset.Util.wixext `
+        -d "ProductCode=$productCode" `
         -pdbtype none `
         -o $msiPath
     if ($LASTEXITCODE -ne 0) {
@@ -213,10 +230,13 @@ $metadata = @(
     "executable-sha256=$($sourceHash.ToLowerInvariant())",
     "msi=$(if ($msiBuilt) { 'built' } else { 'not-built' })",
     "unified-binary=ffinder.exe",
-    "service-installer=$(if ($msiBuilt) { 'msi' } else { 'not-included' })",
+    "service-installer=not-included",
     "msvc-runtime=bundled-in-bin",
     "telemetry=none"
 )
+if ($msiBuilt) {
+    $metadata += "msi-purpose=local-test-only", "msi-product-version=$numericVersion", "msi-signing=unsigned"
+}
 Set-Content -LiteralPath (Join-Path $packageRoot "RELEASE-METADATA.txt") -Value ($metadata -join "`n") -NoNewline
 Set-Content -LiteralPath $metadataPath -Value ($metadata -join "`n") -NoNewline
 

@@ -6,6 +6,12 @@ Extract the ZIP to a directory controlled by the account using FFinder. Start `b
 
 From the extracted folder, use `bin\ffinder.exe admin startup status` to check the current user's sign-in setting. Use `admin startup enable` or `admin startup disable` to change it. Exit the tray and use `bin\ffinder.exe admin shutdown` to stop a remaining background process. Use the same Windows account throughout.
 
+## Installer readiness
+
+Preview 16 is distributed locally as a portable ZIP. The experimental per-user MSI is for isolated database validation only. It targets `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut that opens the interactive application. It has no service, system PATH or login startup action. Its uninstall rules target only its own installation folders, shortcut and registry markers. Real installation and removal still require clean-machine verification.
+
+For a portable upgrade, first exit the tray and shut down the old host. Extract the new ZIP to a separate directory. Keep the previous ZIP and a backup of your profile until search, exclusions and settings are verified. If you enabled login startup, disable it before removing the old directory and re-enable it from the new location. Follow the [cache downgrade guidance](23_troubleshooting.md#returning-to-preview-10-or-11) before returning to older previews.
+
 ## Settings and migration
 
 The background process stores folder roots in `%LOCALAPPDATA%\FFinder\folder-roots.ffroots`. The GUI stores preferences in `profile.ffprofile` in the same directory. Check permissions before using a redirected profile. Do not copy a shared root list into a user profile automatically. Review each path in Settings.

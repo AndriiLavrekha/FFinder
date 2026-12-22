@@ -55,7 +55,17 @@ Use this checklist before publishing any public alpha artifact.
 - [ ] Confirm no machine service, shared root file or system PATH entry is created. Check a portable upgrade and rollback with settings preserved.
 - [ ] Record the Windows version, build hash and results without collecting private paths.
 
-MSI and SCM validation remain separate prerequisites for any future installed release.
+## Installed release checks
+
+The per-user MSI is a local database fixture. Keep it out of release uploads. Inspect the database using `scripts/test-release-packaging.ps1`. Run the following separately on a disposable Windows machine before distributing any installer.
+
+- [ ] Install as a standard user. Confirm the Start menu opens setup, no machine service appears, no PATH or startup entry changes, and a second account does not inherit the installation.
+- [ ] Configure two test folders with exclusions, a saved filter and a cache preference. Rebuild, close the tray and shut down the background host before upgrading.
+- [ ] Test consecutive previews, preview to final, same-version maintenance, blocked downgrade and rollback after a failed upgrade. Verify settings and search after each step.
+- [ ] Test upgrade and uninstall with a running tray and host. Check the prompts and verify there are no orphan processes.
+- [ ] Test removal with login startup enabled. Verify no dangling startup entry remains. The fixture does not yet manage user-created startup registrations.
+- [ ] Verify removal of the application files, shortcut and installer markers while preserving the user profile and source files. Reinstall and check settings and search again.
+- [ ] Verify signing and timestamps on the executable and completed installer. Record hashes and Windows build details.
 
 ## Live ReFS Smoke
 

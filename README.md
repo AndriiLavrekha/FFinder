@@ -42,7 +42,7 @@ FFinder saves a separate search index per folder under the standard Windows user
 - `crates/v1-regression/` - deterministic local V1 regression gate scaffold.
 - `crates/v2-advanced/` - Phase 11 capability/threat-model/opt-in gate foundation.
 - `.github/workflows/` - CI baseline.
-- `installer/` - WiX v5 sources for the per-machine MSI installer.
+- `installer/` - WiX v5 per-user MSI test fixture. Current previews ship as portable ZIPs only.
 - `scripts/package-release.ps1` builds the portable ZIP. WiX sources are retained for developer database tests.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
 

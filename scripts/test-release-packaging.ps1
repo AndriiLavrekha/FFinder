@@ -90,11 +90,16 @@ try {
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
 
-    # Defense in depth: the pre-zip staging tree must match the archive.
-    $stagingPackageRoot = Join-Path $outDir "staging/FFinder-$Version-windows-x64"
-    Assert-FileExists (Join-Path $stagingPackageRoot "bin/ffinder.exe")
-    Assert-FileNotExists (Join-Path $stagingPackageRoot "bin/ffinder-gui.exe")
-    Assert-FileNotExists (Join-Path $stagingPackageRoot "bin/ffinder-service-host.exe")
+    # Compare every staged file with the extracted ZIP, including metadata.
+    $sourceTree = Join-Path $outDir "staging/FFinder-$Version-windows-x64"
+    $staged = @(Get-ChildItem -LiteralPath $sourceTree -Recurse -File)
+    Assert-True ($staged.Count -eq @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File).Count) "Unexpected ZIP file count."
+    foreach ($file in $staged) {
+        $relative = $file.FullName.Substring($sourceTree.Length + 1)
+        $copy = Join-Path $packageRoot $relative
+        Assert-FileExists $copy
+        Assert-True ((Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash) "ZIP mismatch for $relative."
+    }
     foreach ($runtimeFile in @(
         "vcruntime140.dll",
         "vcruntime140_1.dll",
@@ -124,37 +129,52 @@ try {
     Assert-True ($knownLimitations -match "unsigned") "Known limitations must mention unsigned artifacts."
     Assert-True ($knownLimitations -match "MSI") "Known limitations must mention MSI status."
 
-    # ---- MSI installer ----
-    # The experimental test fixture must emit a configurable .msi whose
-    # database carries the install mechanics. Skip cleanly when the WiX CLI
-    # is not installed so the ZIP assertions above still gate on any machine.
-    $wix = Get-Command wix -ErrorAction SilentlyContinue
-    if ($null -eq $wix) {
-        Write-Host "SKIPPED: wix CLI not installed; MSI assertions not run (install with: dotnet tool install --global wix --version 5.0.2)"
+    # Exercise invalid version handling even without WiX. No rejected request
+    # should stage files or disturb a prior package.
+    foreach ($invalid in '1.0.0-private-preview.0','1.0.0-private-preview.255','1.0.0-rc.1','1.0.256','256.0.1','0.0.1+build') {
+        $rejected = $false
+        try {
+            & $packageScript -Version $invalid -TargetDir $fakeTarget -OutputDir $invalidOut -SkipBuild -TestMsi
+        } catch { $rejected = $_.Exception.Message -match 'MSI version' }
+        Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "Unsupported MSI version accepted: $invalid"
     }
-    else {
-        $msiOutDir = Join-Path $tempRoot "artifacts-msi"
-        & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $msiOutDir -SkipBuild -TestMsi
-        if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-            throw "package-release.ps1 (MSI mode) exited with $LASTEXITCODE"
-        }
-
-        $msiPath = Join-Path $msiOutDir "FFinder-$Version-windows-x64.msi"
-        Assert-FileExists $msiPath
-
-        $msiSums = Get-Content -LiteralPath (Join-Path $msiOutDir "SHA256SUMS.txt") -Raw
-        Assert-True ($msiSums -match [regex]::Escape("FFinder-$Version-windows-x64.msi")) "Checksum file must include the MSI."
-        $msiMetadata = Get-Content -LiteralPath (Join-Path $msiOutDir "RELEASE-METADATA.txt") -Raw
-        Assert-True ($msiMetadata -match "msi=built") "Release metadata must label the MSI as built."
-
-        # Validate the MSI database in a child process so every WindowsInstaller
-        # COM handle is released when it exits, leaving the .msi file unlocked
-        # for cleanup regardless of RCW finalization timing in this process.
-        $numericVersion = ($Version -split '-', 2)[0]
+    if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+        Write-Host "SKIPPED: install WiX 5 to validate the local MSI fixture."
+    } else {
         $inspectScript = Join-Path $PSScriptRoot "inspect-msi-database.ps1"
-        Assert-FileExists $inspectScript
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $inspectScript -MsiPath $msiPath -ExpectedVersion $numericVersion
-        Assert-True ($LASTEXITCODE -eq 0) "MSI database validation failed (exit $LASTEXITCODE)."
+        $cases = [ordered]@{
+            '0.0.0-test' = '0.0.0'
+            '0.0.0-private-preview.15' = '0.0.15'
+            '0.0.0-private-preview.16' = '0.0.16'
+            '0.0.0' = '0.0.255'
+            '0.0.1-private-preview.1' = '0.0.257'
+            '255.255.255' = '255.255.65535'
+        }
+        foreach ($label in $cases.Keys) {
+            $numeric = $cases[$label]
+            $msiOutDir = Join-Path $tempRoot "msi-$label"
+            & $packageScript -Version $label -TargetDir $fakeTarget -OutputDir $msiOutDir -SkipBuild -TestMsi
+            Assert-True ($LASTEXITCODE -eq 0) "Packaging failed for $label."
+            $name = "FFinder-$label-windows-x64.msi"
+            $msiPath = Join-Path $msiOutDir $name
+            Assert-FileExists $msiPath
+            $digest = (Get-FileHash -LiteralPath $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums = Get-Content -LiteralPath (Join-Path $msiOutDir "SHA256SUMS.txt")
+            Assert-True ($sums -contains "$digest  $name") "Incorrect MSI digest."
+            $metadata = Get-Content -LiteralPath (Join-Path $msiOutDir "RELEASE-METADATA.txt")
+            foreach ($line in 'msi=built','msi-purpose=local-test-only','msi-signing=unsigned','service-installer=not-included',"msi-product-version=$numeric") {
+                Assert-True ($metadata -contains $line) "Missing MSI metadata $line."
+            }
+            # The child process releases every MSI COM handle on exit.
+            & powershell.exe -NoProfile -File $inspectScript -MsiPath $msiPath -ExpectedVersion $numeric
+            Assert-True ($LASTEXITCODE -eq 0) "MSI database validation failed for $label."
+        }
+        $rejected = $false
+        try {
+            & $packageScript -Version $label -TargetDir $fakeTarget -OutputDir $msiOutDir -SkipBuild
+        } catch { $rejected = $_.Exception.Message -match "test MSI already exists" }
+        Assert-True $rejected "A ZIP-only build must reject a colliding test installer."
+        Assert-FileExists $msiPath
         Write-Host "msi assertions passed"
     }
 

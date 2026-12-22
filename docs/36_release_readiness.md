@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 16 local preview
+
+See [installer and dependency checks](45_installer_readiness.md). The machine-wide fixture discussed in the original findings has been retired. The replacement is a per-user database fixture. Real Windows Installer lifecycle tests remain open.
+
 ## Phase 15 local preview
 
 See [desktop usability and accessibility](44_desktop_qualification.md) for the isolated Windows checks, keyboard and zoom fixes, and outstanding assistive technology tests.

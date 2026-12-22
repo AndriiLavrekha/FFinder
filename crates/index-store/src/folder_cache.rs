@@ -25,8 +25,12 @@ pub struct StagedFolder {
 
 impl StagedFolder {
     pub fn publish(self) -> io::Result<()> {
+        // A sharing violation can block both replacement and deletion.
+        // Mark the old bytes untrusted before attempting to supersede them.
+        let pending = invalidation(&self.destination);
+        mark_pending(&pending)?;
         self.temp.persist(self.destination).map_err(|e| e.error)?;
-        Ok(())
+        fs::remove_file(pending)
     }
 }
 
@@ -47,6 +51,40 @@ fn ordinary(path: &Path, dir: bool) -> io::Result<bool> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(true)
+}
+
+fn invalidation(snapshot: &Path) -> PathBuf {
+    snapshot.with_extension("ffidx.invalid")
+}
+
+fn pending(path: &Path) -> io::Result<bool> {
+    if !ordinary(path, false)? {
+        return Ok(false);
+    }
+    if fs::metadata(path)?.len() != 0 {
+        return Err(io::Error::other("invalid cache operation marker"));
+    }
+    Ok(true)
+}
+
+fn mark_pending(path: &Path) -> io::Result<()> {
+    if !pending(path)? {
+        fs::File::create_new(path)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn is_snapshot(name: &str) -> bool {
+    name.strip_prefix(PREFIX)
+        .and_then(|n| n.strip_suffix(EXT))
+        .is_some_and(|key| key.len() == 16 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn remove_snapshot(file: &Path) -> io::Result<()> {
+    if ordinary(file, false)? {
+        fs::remove_file(file)?;
+    }
+    Ok(())
 }
 
 impl FolderCache {
@@ -103,8 +141,27 @@ impl FolderCache {
         }
     }
 
+    fn clear_marker(&self) -> PathBuf {
+        self.directory.join(".ffinder-clear-pending")
+    }
+
     pub fn enabled(&self) -> io::Result<bool> {
-        Ok(self.policy()? == Some(true))
+        Ok(self.policy()? == Some(true) && !pending(&self.clear_marker())?)
+    }
+
+    // The enabled policy alone cannot distinguish an interrupted clear
+    // from an ordinary startup. Record intent before removing any files.
+    fn begin_clear(&self) -> io::Result<()> {
+        mark_pending(&self.clear_marker())
+    }
+
+    fn finish_cleanup(&self, disabled: bool) -> io::Result<()> {
+        let pending = pending(&self.clear_marker())?;
+        self.purge(disabled || pending)?;
+        if pending {
+            fs::remove_file(self.clear_marker())?;
+        }
+        Ok(())
     }
 
     fn set_policy(&self, marker: &[u8]) -> io::Result<()> {
@@ -126,8 +183,8 @@ impl FolderCache {
     }
 
     pub fn enable(&self) -> io::Result<()> {
-        if self.policy()? == Some(false) {
-            self.purge(true)?;
+        if let Some(enabled) = self.policy()? {
+            self.finish_cleanup(!enabled)?;
         }
         self.set_policy(MARKER)
     }
@@ -146,7 +203,7 @@ impl FolderCache {
         if enabled {
             fs::create_dir_all(&self.directory)?;
         }
-        self.purge(!enabled)?;
+        self.finish_cleanup(!enabled)?;
         Ok(enabled)
     }
 
@@ -154,8 +211,11 @@ impl FolderCache {
         if disable {
             self.set_policy(DISABLED)?;
         }
-        if self.policy()?.is_some() {
-            self.purge(true)?;
+        if let Some(enabled) = self.policy()? {
+            if enabled && ordinary(&self.directory, true)? {
+                self.begin_clear()?;
+            }
+            self.finish_cleanup(!enabled)?;
         }
         Ok(())
     }
@@ -170,21 +230,23 @@ impl FolderCache {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            let snapshot = name
-                .strip_prefix(PREFIX)
-                .and_then(|n| n.strip_suffix(EXT))
-                .is_some_and(|key| key.len() == 16 && key.bytes().all(|c| c.is_ascii_hexdigit()));
-            if (name.starts_with(".ffinder-pending-") || (snapshots && snapshot))
-                && ordinary(&entry.path(), false)?
+            if let Some(snapshot) = name
+                .strip_suffix(".invalid")
+                .filter(|name| is_snapshot(name))
             {
-                fs::remove_file(entry.path())?;
+                if pending(&entry.path())? {
+                    remove_snapshot(&self.directory.join(snapshot))?;
+                    fs::remove_file(entry.path())?;
+                }
+            } else if name.starts_with(".ffinder-pending-") || (snapshots && is_snapshot(name)) {
+                remove_snapshot(&entry.path())?;
             }
         }
         Ok(())
     }
     pub fn read(&self, id: &str, limit: usize) -> io::Result<Vec<u8>> {
         let file = self.file(id);
-        if !self.enabled()? || !ordinary(&file, false)? {
+        if !self.enabled()? || pending(&invalidation(&file))? || !ordinary(&file, false)? {
             return Err(io::ErrorKind::NotFound.into());
         }
         let mut bytes = Vec::new();
@@ -205,6 +267,14 @@ impl FolderCache {
         self.owner = Some(std::sync::Arc::downgrade(owner));
     }
     pub fn stage(&self, id: &str, data: &[u8]) -> io::Result<StagedFolder> {
+        self.stage_with(id, |file| file.write_all(data))
+    }
+
+    fn stage_with(
+        &self,
+        id: &str,
+        write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> io::Result<StagedFolder> {
         let lease = match &self.owner {
             Some(owner) => Some(
                 owner
@@ -221,7 +291,7 @@ impl FolderCache {
         let mut temp = tempfile::Builder::new()
             .prefix(".ffinder-pending-")
             .tempfile_in(&self.directory)?;
-        temp.write_all(data)?;
+        write(temp.as_file_mut())?;
         temp.as_file().sync_all()?;
         Ok(StagedFolder {
             temp,
@@ -230,10 +300,21 @@ impl FolderCache {
         })
     }
     pub fn discard(&self, id: &str) -> io::Result<()> {
-        self.recover()?;
+        // Validate ownership without sweeping unrelated roots. A sharing
+        // violation elsewhere must never block this invalidation.
+        if self.policy()?.is_none() {
+            return Ok(());
+        }
         let file = self.file(id);
         if ordinary(&self.directory, true)? && ordinary(&file, false)? {
+            let marker = invalidation(&file);
+            // Deleting an obsolete file is still safe if the volume lacks
+            // space to create a marker. Retain the marker if deletion fails.
+            let marked = mark_pending(&marker).is_ok();
             fs::remove_file(file)?;
+            if marked {
+                fs::remove_file(marker)?;
+            }
         }
         Ok(())
     }
@@ -242,6 +323,184 @@ impl FolderCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_write_with_a_full_disk_preserves_the_committed_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = FolderCache::beside(&dir.path().join("settings"));
+        cache.enable().unwrap();
+        cache.stage("docs", b"old").unwrap().publish().unwrap();
+        for bytes in [0, 1, 7] {
+            let failed = cache.stage_with("docs", |output| {
+                output.write_all(&b"updated"[..bytes])?;
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            assert_eq!(failed.err().unwrap().kind(), io::ErrorKind::StorageFull);
+            assert_eq!(cache.read("docs", 10).unwrap(), b"old");
+            assert_eq!(fs::read_dir(cache.directory()).unwrap().count(), 1);
+        }
+        cache.stage("docs", b"updated").unwrap().publish().unwrap();
+        assert_eq!(cache.read("docs", 10).unwrap(), b"updated");
+    }
+
+    #[test]
+    fn process_exit_at_publication_boundaries_recovers_only_complete_data() {
+        // Run each fault in a new test process. exit bypasses every Rust
+        // destructor, including NamedTempFile cleanup. No production hooks.
+        const POINT: &str = "FFINDER_TEST_CACHE_EXIT_POINT";
+        const EXIT: i32 = 86;
+        if let Ok(point) = std::env::var(POINT) {
+            let cache = FolderCache::beside(Path::new("fixture"));
+            assert_eq!(cache.read("docs", 20).unwrap(), b"old");
+            match point.as_str() {
+                "writing" => {
+                    let _ = cache.stage_with("docs", |file| {
+                        file.write_all(b"half")?;
+                        std::process::exit(EXIT);
+                    });
+                    panic!("never reached write boundary");
+                }
+                "staged" => {
+                    let _stage = cache.stage("docs", b"replacement").unwrap();
+                    std::process::exit(EXIT);
+                }
+                "invalidated" | "replaced" => {
+                    let staged = cache.stage("docs", b"replacement").unwrap();
+                    mark_pending(&invalidation(&staged.destination)).unwrap();
+                    if point == "replaced" {
+                        staged.temp.persist(&staged.destination).unwrap();
+                    }
+                    std::process::exit(EXIT);
+                }
+                "published" => cache
+                    .stage("docs", b"replacement")
+                    .unwrap()
+                    .publish()
+                    .unwrap(),
+                "clear" => cache.begin_clear().unwrap(),
+                "disable" => cache.set_policy(DISABLED).unwrap(),
+                _ => panic!("invalid boundary"),
+            }
+            std::process::exit(EXIT);
+        }
+        for point in [
+            "writing",
+            "staged",
+            "invalidated",
+            "replaced",
+            "published",
+            "clear",
+            "disable",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("fixture");
+            let cache = FolderCache::beside(&config);
+            cache.enable().unwrap();
+            cache.stage("docs", b"old").unwrap().publish().unwrap();
+            let result=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","folder_cache::tests::process_exit_at_publication_boundaries_recovers_only_complete_data"])
+                .current_dir(dir.path()).env(POINT,point).output().unwrap();
+            assert_eq!(result.status.code(), Some(EXIT), "{point}: {result:?}");
+            if matches!(point, "writing" | "staged") {
+                assert_eq!(fs::read_dir(cache.directory()).unwrap().count(), 2);
+            }
+            let reopened = FolderCache::beside(&config);
+            assert_eq!(reopened.recover().unwrap(), point != "disable");
+            let expected = match point {
+                "published" => Some(b"replacement".as_slice()),
+                "clear" | "disable" | "invalidated" | "replaced" => None,
+                _ => Some(b"old".as_slice()),
+            };
+            assert_eq!(
+                reopened.read("docs", 20).ok().as_deref(),
+                expected,
+                "{point}"
+            );
+            assert_eq!(
+                fs::read_dir(reopened.directory()).unwrap().count(),
+                usize::from(expected.is_some())
+            );
+            assert_eq!(reopened.recover().unwrap(), point != "disable");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn locked_snapshot_cannot_be_restored_after_failed_publish_and_discard() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("settings");
+        let cache = FolderCache::beside(&config);
+        cache.enable().unwrap();
+        cache.stage("docs", b"old").unwrap().publish().unwrap();
+        cache
+            .stage("empty", b"obsolete")
+            .unwrap()
+            .publish()
+            .unwrap();
+        cache.stage("keep", b"other").unwrap().publish().unwrap();
+        let staged = cache.stage("docs", b"replacement").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(cache.file("docs"))
+            .unwrap();
+        assert!(staged.publish().is_err());
+        assert!(cache.discard("docs").is_err());
+        // A second root became empty while the first remained locked.
+        cache.discard("empty").unwrap();
+        drop(lock);
+        let reopened = FolderCache::beside(&config);
+        assert!(
+            reopened.read("docs", 16).is_err(),
+            "superseded cache was readable"
+        );
+        assert!(reopened.recover().unwrap());
+        assert!(!reopened.file("docs").exists());
+        assert!(!reopened.file("empty").exists());
+        assert_eq!(reopened.read("keep", 16).unwrap(), b"other");
+        reopened
+            .stage("docs", b"current")
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert_eq!(reopened.read("docs", 16).unwrap(), b"current");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_clear_is_finished_before_any_snapshot_can_be_restored() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("settings");
+        let cache = FolderCache::beside(&config);
+        cache.enable().unwrap();
+        cache.stage("docs", b"old").unwrap().publish().unwrap();
+        cache.stage("other", b"old").unwrap().publish().unwrap();
+        let unrelated = cache.directory().join("unrelated");
+        fs::write(&unrelated, b"unchanged").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(cache.file("docs"))
+            .unwrap();
+        assert!(cache.clear(false).is_err());
+        drop(lock);
+        let reopened = FolderCache::beside(&config);
+        assert!(reopened.recover().unwrap());
+        for id in ["docs", "other"] {
+            assert!(
+                reopened.read(id, 16).is_err(),
+                "an interrupted clear restored {id}"
+            );
+        }
+        assert_eq!(fs::read(unrelated).unwrap(), b"unchanged");
+        reopened
+            .stage("next", b"current")
+            .unwrap()
+            .publish()
+            .unwrap();
+        assert!(reopened.recover().unwrap());
+        assert_eq!(reopened.read("next", 16).unwrap(), b"current");
+    }
     #[test]
     fn late_writes_cannot_cross_the_settings_lock_lifetime() {
         let dir = tempfile::tempdir().unwrap();

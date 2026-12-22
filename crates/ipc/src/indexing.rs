@@ -20,7 +20,7 @@ pub(super) struct IndexJob {
 }
 
 pub(super) struct Publication {
-    staged: Option<ffinder_index_store::folder_cache::StagedFolder>,
+    staged: Option<io::Result<ffinder_index_store::folder_cache::StagedFolder>>,
     pub(super) complete: bool,
     root: Option<FolderRootStatus>,
     generation: SnapshotGeneration,
@@ -129,10 +129,11 @@ impl IndexJob {
             && indexed_entries > 0
             && (!self.persisted || engine.generation() == self.generation)
         {
-            self.cache.as_ref().and_then(|cache| {
-                engine
+            self.cache.as_ref().map(|cache| {
+                let bytes = engine
                     .encode_folder(id, &self.cache_identity())
-                    .and_then(|bytes| cache.stage(id, &bytes).ok())
+                    .ok_or(io::ErrorKind::FileTooLarge)?;
+                cache.stage(id, &bytes)
             })
         } else {
             None
@@ -267,14 +268,22 @@ impl ServiceCore {
                 let mut config = config.borrow_mut();
                 if let Some(cache) = config.cache.clone() {
                     let needs_snapshot = complete && indexed_entries > 0;
-                    if needs_snapshot && staged.is_some_and(|file| file.publish().is_ok()) {
+                    let saved = staged.map(|result| result.and_then(|file| file.publish()));
+                    if matches!(saved, Some(Ok(()))) {
                         config.persisted.insert(id.to_owned());
                     } else {
                         config.persisted.remove(id);
                         if needs_snapshot {
-                            root.detail
-                                .get_or_insert_default()
-                                .push_str(" | snapshot unavailable; will retry");
+                            let detail = match saved {
+                                Some(Err(error)) if error.kind() == io::ErrorKind::StorageFull => {
+                                    " | snapshot unavailable: disk full. Free space and rebuild this folder."
+                                }
+                                Some(Err(error)) if error.kind() == io::ErrorKind::FileTooLarge => {
+                                    " | snapshot unavailable: exceeds cache size limit. Choose a smaller folder."
+                                }
+                                _ => " | snapshot unavailable; will retry",
+                            };
+                            root.detail.get_or_insert_default().push_str(detail);
                         }
                         if cache.discard(id).is_err() {
                             root.detail
@@ -479,6 +488,49 @@ mod recovery_tests {
         (dir, cache, service)
     }
 
+    #[test]
+    fn disk_full_keeps_new_rows_live_and_retries_durable_publication() {
+        let (dir, cache, service) = setup();
+        std::fs::write(dir.path().join("docs/new.txt"), "test").unwrap();
+        let mut publication = service
+            .prepare_update("files", IndexAction::Reconcile)
+            .unwrap()
+            .run(&FolderScanCancellation::new())
+            .unwrap();
+        publication.staged = Some(Err(io::ErrorKind::StorageFull.into()));
+        let IpcResponse::FolderRootReconciled {
+            root,
+            indexed_entries,
+            ..
+        } = service.finish_update("files", Ok(publication))
+        else {
+            panic!("live result lost")
+        };
+        assert_eq!(indexed_entries, 2);
+        assert!(root.detail.unwrap().contains("disk full"));
+        assert_eq!(
+            service
+                .query_engine
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .documents()
+                .count(),
+            2
+        );
+        assert!(cache.read("files", 1_000_000).is_err());
+        let generation = *service.generation.borrow();
+        service.run_update("files", IndexAction::Reconcile);
+        assert_eq!(*service.generation.borrow(), generation);
+        let reopened = open(&dir.path().join("settings"));
+        assert!(matches!(
+            reopened.run_update("files", IndexAction::Restore),
+            IpcResponse::FolderRootReconciled {
+                indexed_entries: 2,
+                ..
+            }
+        ));
+    }
     #[test]
     fn damaged_marker_never_silently_orphans_cached_paths_on_removal() {
         let (dir, cache, service) = setup();

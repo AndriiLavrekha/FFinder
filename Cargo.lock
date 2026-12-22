@@ -1031,6 +1031,7 @@ dependencies = [
  "ffinder-ipc",
  "ffinder-service-host",
  "raw-window-handle",
+ "tempfile",
  "winresource",
 ]
 

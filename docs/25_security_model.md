@@ -42,7 +42,9 @@ The profile data model is local-only and does not grant index access. GUI and CL
 
 The default cache is enabled only for the conventional local Windows profile location verified through the Known Folder API and a check for redirected directories. Other configuration locations must opt in. Settings discloses the actual directory. The cache inherits filesystem access protection. It is not encrypted by FFinder. Anyone able to read it can learn indexed names and paths. No file contents, queries, bookmarks or search history are stored in the snapshots.
 
-The snapshot checksum detects accidental damage. It does not authenticate the writer. Cached results are provisional. A background scan replaces restored postings even when the file metadata appears unchanged. Disabling caching removes managed snapshots and keeps the disabled policy outside the cache directory. Clearing is ordinary filesystem deletion, with no promise of secure erasure or backup removal.
+The snapshot checksum detects accidental damage. It does not authenticate the writer. Cached results are provisional. A background scan replaces restored postings even when the file metadata appears unchanged. Disabling caching requests deletion of managed snapshots and keeps the disabled policy outside the cache directory. Clearing is ordinary filesystem deletion, with no promise of secure erasure or backup removal.
+
+A blocked deletion can leave metadata on disk. A recorded clear or disable prevents restoration during cleanup. Individual invalidation markers prevent restoration of superseded snapshots. If Windows refuses both recording and deletion, an older snapshot may survive. Retry failed operations.
 
 ## Diagnostics
 

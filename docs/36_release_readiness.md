@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 11 local preview
+
+See [crash recovery](40_crash_recovery.md) for restart, storage fault and cleanup evidence. Preview 11 remains private and unsigned.
+
 ## Phase 10 local preview
 
 See [folder indexing and persistence](39_index_scalability_and_persistence.md) for the new coverage limits, user cache controls, privacy policy and measured startup times. Preview 10 remains unsigned and private.

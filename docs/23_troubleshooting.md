@@ -89,6 +89,12 @@ Actions:
 - Confirm the current user is allowed to perform the requested operation.
 - Remember search and administrative actions are separate authorization surfaces.
 
+## Cache cleanup failed
+
+A program holding a snapshot open can delay deletion. Close the program holding the file, free space if needed, and retry the same cache action in Settings. Restart FFinder to resume recorded cleanup. Check the cache setting again. Clear cache allows a later scan to rebuild snapshots. Choose Disable and clear to keep them off.
+
+Leave the recovery markers in place. Indexed names and paths can remain on disk until deletion succeeds. If the original operation could not record its intent, retry it even after restarting.
+
 ## Unsigned Artifact Warning
 
 Windows may warn when running unsigned preview binaries. Verify `SHA256SUMS.txt` and use only artifacts from the project release page or local builds you created yourself.

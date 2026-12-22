@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -28,7 +29,6 @@ use ffinder_ipc::{
     ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
 };
 
-pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
 pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
 
@@ -48,8 +48,8 @@ impl ServiceHostConfig {
     {
         let mut args = args.into_iter().map(Into::into);
         let _program_name = args.next();
-        let mut pipe_name = DEFAULT_PIPE_NAME.to_owned();
-        let mut folder_root_config_path = default_folder_root_config_path();
+        let mut pipe_name = None;
+        let mut folder_root_config_path = None;
         let mut request_limit = None;
         let mut windows_service = false;
 
@@ -57,12 +57,15 @@ impl ServiceHostConfig {
             let arg = os_string_to_string(arg)?;
             match arg.as_str() {
                 "--pipe" => {
-                    pipe_name = os_string_to_string(take_required_value(&mut args, "--pipe")?)?;
-                    validate_pipe_name(&pipe_name)?;
+                    let value = os_string_to_string(take_required_value(&mut args, "--pipe")?)?;
+                    validate_pipe_name(&value)?;
+                    pipe_name = Some(value);
                 }
                 "--folder-root-config" => {
-                    folder_root_config_path =
-                        PathBuf::from(take_required_value(&mut args, "--folder-root-config")?);
+                    folder_root_config_path = Some(PathBuf::from(take_required_value(
+                        &mut args,
+                        "--folder-root-config",
+                    )?));
                 }
                 "--request-limit" => {
                     let raw_limit =
@@ -76,7 +79,17 @@ impl ServiceHostConfig {
             }
         }
 
-        validate_pipe_name(&pipe_name)?;
+        let pipe_name = match pipe_name {
+            Some(name) => name,
+            None => NamedPipeName::for_current_user()
+                .map_err(|_| ServiceHostConfigError::MissingUserIdentity)?
+                .segment()
+                .to_owned(),
+        };
+        let folder_root_config_path = match folder_root_config_path {
+            Some(path) => path,
+            None => default_folder_root_config_path()?,
+        };
         Ok(Self {
             pipe_name,
             folder_root_config_path,
@@ -108,6 +121,8 @@ impl ServiceHostConfig {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceHostConfigError {
+    MissingUserIdentity,
+    MissingUserProfile,
     MissingValue(&'static str),
     UnknownArgument(String),
     InvalidUtf8Argument,
@@ -118,6 +133,13 @@ pub enum ServiceHostConfigError {
 impl fmt::Display for ServiceHostConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingUserIdentity => {
+                write!(formatter, "cannot identify the current Windows user")
+            }
+            Self::MissingUserProfile => write!(
+                formatter,
+                "LOCALAPPDATA must specify an absolute user directory"
+            ),
             Self::MissingValue(flag) => write!(formatter, "missing value for {flag}"),
             Self::UnknownArgument(argument) => write!(formatter, "unknown argument {argument}"),
             Self::InvalidUtf8Argument => write!(formatter, "argument is not valid UTF-8"),
@@ -159,6 +181,7 @@ impl ServiceHostReport {
 
 #[derive(Debug)]
 pub enum ServiceHostError {
+    ConfigurationLock(std::io::Error),
     ServiceCore(IpcError),
     Transport(PipeTransportError),
     FolderWatcher(FolderWatcherPollError),
@@ -168,6 +191,10 @@ pub enum ServiceHostError {
 impl fmt::Display for ServiceHostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ConfigurationLock(error) => write!(
+                formatter,
+                "cannot exclusively open folder settings: {error}"
+            ),
             Self::ServiceCore(error) => {
                 write!(formatter, "service core initialization failed: {error:?}")
             }
@@ -180,6 +207,56 @@ impl fmt::Display for ServiceHostError {
     }
 }
 
+struct HostSession {
+    pipe_name: NamedPipeName,
+    folder_root_config_path: PathBuf,
+    service: ServiceCore,
+    _pipe_guard: ffinder_ipc::PipeReservation,
+    _config_guard: std::fs::File,
+}
+
+impl HostSession {
+    fn open(config: &ServiceHostConfig) -> Result<Self, ServiceHostError> {
+        let pipe_name =
+            NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+        let pipe_guard = pipe_name
+            .reserve_host()
+            .map_err(ServiceHostError::Transport)?;
+        let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+        if let Some(parent) = folder_root_config_path.parent() {
+            std::fs::create_dir_all(parent).map_err(ServiceHostError::ConfigurationLock)?;
+        }
+        // The configuration itself is replaced atomically. Keep a separate
+        // stable handle, with no Windows sharing, across those replacements.
+        let mut lock_path = folder_root_config_path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        let config_guard = options
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+            .map_err(ServiceHostError::ConfigurationLock)?;
+        let service = ServiceCore::with_folder_root_config_file(
+            ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
+            ServiceLimits::default(),
+            folder_root_config_path.clone(),
+        )
+        .map_err(ServiceHostError::ServiceCore)?;
+        Ok(Self {
+            pipe_name,
+            folder_root_config_path,
+            service,
+            _pipe_guard: pipe_guard,
+            _config_guard: config_guard,
+        })
+    }
+}
 impl Error for ServiceHostError {}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -984,13 +1061,8 @@ pub fn run_service_role(role_args: &[String]) -> i32 {
         }
     };
     if config.windows_service() {
-        return match run_windows_service(config) {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("ffinder service runtime error: {error}");
-                1
-            }
-        };
+        eprintln!("ffinder service: machine service mode is disabled in this per-user release");
+        return 2;
     }
     if let Some(request_count) = config.request_limit() {
         // Explicit --request-limit keeps the bounded dev/test loop.
@@ -1065,14 +1137,13 @@ pub fn run_service_host_until_shutdown(
     policy: ShutdownPolicy,
     stop: &StopSignal,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     service.set_shutdown_policy(policy);
     let requests_served = NamedPipeDevServer::serve_until_stopped(&pipe_name, &service, stop)
         .map_err(ServiceHostError::Transport)?;
@@ -1164,67 +1235,45 @@ pub fn run_service_host_autonomous(
     stop: &StopSignal,
     limits: AutonomousLimits,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     service.set_shutdown_policy(policy);
 
-    // Discover configured roots through the same IPC contract clients use.
-    let roots = match service.handle_request(ClientIdentity::service(), IpcRequest::FolderRoots) {
-        IpcResponse::FolderRoots { roots } => roots,
-        _ => Vec::new(),
-    };
-
-    // Restart recovery: force-reconcile every configured root so changes
-    // made while the service was stopped are incorporated immediately.
-    for root in &roots {
-        let _ = service.handle_request(
-            ClientIdentity::service(),
-            IpcRequest::FolderRootReconcile {
-                id: root.id.clone(),
-                force: true,
-            },
-        );
-    }
-
-    // Watcher hosting: open each root's thread-hosted watcher individually
-    // so one unavailable root cannot disable watching for the others.
-    let mut watchers: Vec<ThreadedFolderWatcherRuntime> = Vec::new();
-    for root in &roots {
-        match ThreadedFolderWatcherRuntime::start_for_roots(vec![(
-            root.id.clone(),
-            PathBuf::from(&root.path),
-        )]) {
-            Ok(watcher) => watchers.push(watcher),
-            Err(_) => {
-                let _ = service.handle_request(
-                    ClientIdentity::service(),
-                    IpcRequest::FolderRootWatchEvent {
-                        id: root.id.clone(),
-                        kind: FolderRootWatchEventKind::Offline,
-                        path: root.path.clone(),
-                    },
-                );
-            }
-        }
-    }
-
+    let roots = service.folder_root_paths();
+    let mut watchers = BTreeMap::new();
     let mut scheduler = FolderReconciliationScheduler::new(
-        roots.iter().map(|root| root.id.clone()).collect(),
+        roots.keys().cloned().collect(),
         limits.reconcile_interval_ticks().max(1),
     );
+    // Startup scans run independently. Registration prompts a catch-up scan.
+    for (id, path) in roots {
+        start_root_watcher(&mut watchers, &service, id, path);
+    }
+    for id in scheduler
+        .take_due_roots(0, FolderReconciliationTickLimits::new(usize::MAX))
+        .map_err(ServiceHostError::FolderReconciliation)?
+    {
+        service.queue_folder_scan(id);
+    }
     let mut tick_index = 0_u64;
     let mut tick = |service: &ServiceCore| {
-        // Event-driven freshness: roots that a watcher just marked stale are
-        // force-reconciled on this tick instead of waiting for the periodic
-        // schedule (which remains the missed-event safety net).
-        let mut prompt_roots: Vec<String> = Vec::new();
-        for watcher in &mut watchers {
+        tick_index = tick_index.saturating_add(1);
+        for (id, path) in service.take_folder_root_changes() {
+            if let Some(mut watcher) = watchers.remove(&id) {
+                watcher.retire();
+            }
+            scheduler.remove_root(&id);
+            if let Some(path) = path {
+                scheduler.request_scan(&id, tick_index);
+                start_root_watcher(&mut watchers, service, id, path);
+            }
+        }
+        for watcher in watchers.values_mut() {
             if let Ok(report) = dispatch_folder_watcher_poll_once(
                 watcher,
                 service,
@@ -1234,31 +1283,24 @@ pub fn run_service_host_autonomous(
                 for response in report.responses() {
                     if let IpcResponse::FolderRootChanged { root } = response
                         && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
-                        && !prompt_roots.contains(&root.id)
                     {
-                        prompt_roots.push(root.id.clone());
+                        scheduler.request_scan(&root.id, tick_index);
                     }
                 }
             }
         }
-        for root_id in prompt_roots {
-            let _ = service.handle_request(
-                ClientIdentity::service(),
-                IpcRequest::FolderRootReconcile {
-                    id: root_id,
-                    force: true,
-                },
-            );
+        if let Ok(due) = scheduler.take_due_roots(tick_index, limits.tick_limits().reconciliation())
+        {
+            for id in due {
+                if !watchers.contains_key(&id)
+                    && let Some(path) = service.folder_root_paths().remove(&id)
+                {
+                    start_root_watcher(&mut watchers, service, id.clone(), path);
+                }
+                service.queue_folder_scan(id);
+            }
         }
-        let _ = scheduler.dispatch_due_reconciliations(
-            service,
-            ClientIdentity::service(),
-            tick_index,
-            limits.tick_limits().reconciliation(),
-        );
-        tick_index = tick_index.wrapping_add(1);
     };
-
     let requests_served = NamedPipeDevServer::serve_until_stopped_with_tick(
         &pipe_name,
         &service,
@@ -1268,8 +1310,8 @@ pub fn run_service_host_autonomous(
     )
     .map_err(ServiceHostError::Transport)?;
 
-    for mut watcher in watchers {
-        watcher.stop();
+    for watcher in watchers.values_mut() {
+        watcher.retire();
     }
 
     Ok(ServiceHostReport {
@@ -1278,18 +1320,40 @@ pub fn run_service_host_autonomous(
     })
 }
 
+fn start_root_watcher(
+    watchers: &mut BTreeMap<String, ThreadedFolderWatcherRuntime>,
+    service: &ServiceCore,
+    id: String,
+    path: PathBuf,
+) {
+    match ThreadedFolderWatcherRuntime::start_background(id.clone(), path.clone()) {
+        Ok(watcher) => {
+            watchers.insert(id, watcher);
+        }
+        Err(_) => {
+            service.handle_request(
+                ClientIdentity::service(),
+                IpcRequest::FolderRootWatchEvent {
+                    id,
+                    kind: FolderRootWatchEventKind::Offline,
+                    path: path.to_string_lossy().into_owned(),
+                },
+            );
+        }
+    }
+}
+
 pub fn run_service_host_request_count(
     config: ServiceHostConfig,
     request_count: usize,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     let requests_served =
         NamedPipeDevServer::serve_request_count(&pipe_name, &service, request_count)
             .map_err(ServiceHostError::Transport)?;
@@ -1310,14 +1374,13 @@ pub fn run_service_host_request_count_with_folder_runtime<W>(
 where
     W: FolderWatcherRuntime,
 {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
 
     let mut requests_served = 0;
     while requests_served < request_count {
@@ -1533,22 +1596,13 @@ fn last_runtime_win32_error(operation: &'static str) -> WindowsServiceRuntimeErr
     }
 }
 
-#[must_use]
-pub fn default_folder_root_config_path() -> PathBuf {
-    let base = env_path(["ProgramData", "PROGRAMDATA"])
-        .or_else(|| env_path(["LOCALAPPDATA", "LocalAppData"]))
-        .unwrap_or_else(env::temp_dir);
-    base.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME)
-}
-
-fn env_path<const N: usize>(names: [&str; N]) -> Option<PathBuf> {
-    names
-        .into_iter()
-        .find_map(env::var_os)
-        .filter(|value| !value.is_empty())
+pub fn default_folder_root_config_path() -> Result<PathBuf, ServiceHostConfigError> {
+    let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(ServiceHostConfigError::MissingUserProfile)?;
+    Ok(base.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME))
 }
-
 fn take_required_value<I>(
     args: &mut I,
     flag: &'static str,

@@ -40,7 +40,19 @@ try {
     New-Item -ItemType Directory -Path $fakeTarget -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $fakeTarget "ffinder.exe") -Value "fake unified binary" -NoNewline
 
-    & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild -NoMsi
+    $invalidOut = Join-Path $tempRoot "rejected"
+    $rejected = $false
+    try {
+        & $packageScript -Version "invalid version" -TargetDir $fakeTarget -OutputDir $invalidOut -SkipBuild
+    } catch { $rejected = $true }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "Invalid versions must fail before staging."
+    $rejected = $false
+    try {
+        & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $invalidOut -SkipBuild -ExpectedSignerThumbprint ('A' * 40)
+    } catch { $rejected = $_.Exception.Message -match "signature" }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An unsigned executable must fail the signer gate before staging."
+
+    & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "package-release.ps1 exited with $LASTEXITCODE"
     }
@@ -57,9 +69,16 @@ try {
     $sums = Get-Content -LiteralPath $sumsPath -Raw
     Assert-True ($sums -match [regex]::Escape($zipName)) "Checksum file must include the portable ZIP name."
 
+    foreach ($artifact in @($zipPath,$metadataPath)) {
+        $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        $line = "$digest  $(Split-Path -Leaf $artifact)"
+        Assert-True (($sums -split "\r?\n") -ccontains $line) "Missing or incorrect checksum for $artifact."
+    }
     $metadata = Get-Content -LiteralPath $metadataPath -Raw
+    Assert-True ($metadata -match "access=per-user") "Release must declare the per-user access model."
+    Assert-FileNotExists (Join-Path $outDir "FFinder-$Version-windows-x64.msi")
     Assert-True ($metadata -match "signing=unsigned") "Release metadata must label unsigned artifacts."
-    Assert-True ($metadata -match "msi=not-built") "Release metadata must label MSI as not built when -NoMsi is used."
+    Assert-True ($metadata -match "msi=not-built") "Release metadata must label MSI as not built by default."
     Assert-True ($metadata -match "unified-binary=ffinder\.exe") "Release metadata must label the unified binary."
     Assert-True ($metadata -match "service-installer=not-included") "Release metadata must label service installation as not included."
     Assert-True ($metadata -match "msvc-runtime=bundled-in-bin") "Release metadata must label the bundled MSVC runtime."
@@ -106,7 +125,7 @@ try {
     Assert-True ($knownLimitations -match "MSI") "Known limitations must mention MSI status."
 
     # ---- MSI installer ----
-    # The default (no -NoMsi) build must emit a configurable .msi whose
+    # The experimental test fixture must emit a configurable .msi whose
     # database carries the install mechanics. Skip cleanly when the WiX CLI
     # is not installed so the ZIP assertions above still gate on any machine.
     $wix = Get-Command wix -ErrorAction SilentlyContinue
@@ -115,7 +134,7 @@ try {
     }
     else {
         $msiOutDir = Join-Path $tempRoot "artifacts-msi"
-        & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $msiOutDir -SkipBuild
+        & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $msiOutDir -SkipBuild -TestMsi
         if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
             throw "package-release.ps1 (MSI mode) exited with $LASTEXITCODE"
         }

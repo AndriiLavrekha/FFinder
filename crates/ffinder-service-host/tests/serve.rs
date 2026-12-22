@@ -191,3 +191,48 @@ fn service_host_runs_folder_runtime_tick_before_serving_request() {
     let _ = std::fs::remove_file(config_path);
     let _ = std::fs::remove_dir_all(root_dir);
 }
+
+#[cfg(windows)]
+#[test]
+fn second_host_cannot_share_a_pipe_or_settings_even_between_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = format!("ffinder-lease-{}", std::process::id());
+    let config = |pipe: &str, file: &str| {
+        ServiceHostConfig::from_args([
+            "host",
+            "--pipe",
+            pipe,
+            "--folder-root-config",
+            dir.path().join(file).to_str().unwrap(),
+        ])
+        .unwrap()
+    };
+    let first = config(&pipe, "main");
+    let stop = StopSignal::new().unwrap();
+    let signal = stop.clone();
+    let host = std::thread::spawn(move || {
+        run_service_host_until_shutdown(first, ShutdownPolicy::Deny, &signal)
+    });
+    let name = NamedPipeName::new(&pipe).unwrap();
+    NamedPipeTransport::send_request(&name, ClientIdentity::service(), IpcRequest::Status).unwrap();
+    let mut rejected = Vec::new();
+    for contender in [
+        config(&pipe, "other"),
+        config(&format!("{pipe}-other"), "main"),
+    ] {
+        let signal = StopSignal::new().unwrap();
+        let other_stop = signal.clone();
+        let other = std::thread::spawn(move || {
+            run_service_host_until_shutdown(contender, ShutdownPolicy::Deny, &other_stop)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        signal.signal();
+        rejected.push(other.join().unwrap().is_err());
+    }
+    stop.signal();
+    host.join().unwrap().unwrap();
+    assert_eq!(rejected, [true, true]);
+    let stopped = StopSignal::new().unwrap();
+    stopped.signal();
+    run_service_host_until_shutdown(config(&pipe, "main"), ShutdownPolicy::Deny, &stopped).unwrap();
+}

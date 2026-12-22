@@ -1,5 +1,7 @@
 # Release and Distribution Plan
 
+> Current preview scope supersedes the older installed-service design below. Only the private per-user ZIP ships. See [the security model](25_security_model.md) and [the release checklist](24_alpha_release_checklist.md).
+
 Status: accepted baseline
 
 FFinder will be hosted as a public GitHub repository and distributed through GitHub Releases.
@@ -23,66 +25,28 @@ The repository owner is `AndriiLavrekha`.
 
 ### Windows binaries
 
-Each public release should attach:
-
-- portable ZIP: `FFinder-<version>-windows-x64.zip`;
-- installer: `FFinder-<version>-windows-x64.msi`;
-- checksum file: `SHA256SUMS.txt`;
-- release notes with known limitations, upgrade notes, and security posture.
-
-Pre-alpha builds may provide only the portable ZIP while installer work is still unstable.
-
-Current Phase 09 packaging provides a repeatable portable ZIP path through:
+The private preview ships one portable x64 ZIP containing the unified executable, runtime libraries and documentation. No machine service or MSI is offered. The WiX database fixture remains a developer check.
 
 ```powershell
 .\scripts\test-release-packaging.ps1
-.\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi
+.\scripts\package-release.ps1 -Version 0.0.0-private-preview.7 -NoMsi
 ```
 
-The package script emits `FFinder-<version>-windows-x64.zip`, `FFinder-<version>-windows-x64.msi`, `SHA256SUMS.txt`, and `RELEASE-METADATA.txt` (the MSI is skipped with `-NoMsi`). The portable ZIP places the MSVC runtime DLLs beside the Windows binaries so a clean machine does not need a separately installed VC++ runtime. The metadata file labels preview artifacts as unsigned, records `msvc-runtime=bundled-in-bin`, and records `msi=built` (or `msi=not-built` with `-NoMsi`).
+The version must be a numeric three-part version with an optional prerelease or build suffix. The script validates it before constructing staging paths. It builds with Cargo.lock, writes the executable SHA-256 and signature status into RELEASE-METADATA.txt and records checksums for both the ZIP and the external metadata.
 
-## Installer Strategy
+## Signing and trust
 
-The installer is a per-machine MSI built with the WiX v5 Toolset from
-`installer/Package.wxs` and `installer/ConfigDlg.wxs`. The build machine
-needs the `wix` dotnet tool (pinned `5.0.2`) plus the UI and Util
-extensions; `package-release.ps1` builds the MSI by default and fails with
-installation guidance if the tool is missing (`-NoMsi` builds the ZIP
-only). The MSI database is validated in `scripts/test-release-packaging.ps1`.
+The private build is unsigned. An official release requires an approved signing identity. Sign and timestamp the final executable in the publisher's secure signing environment, then stage the already signed executable with a separately approved certificate thumbprint. Keep private keys out of this repository, command arguments and release artifacts.
 
-Installer responsibilities (all realized as MSI configuration checkboxes):
+```powershell
+.\scripts\package-release.ps1 -Version $version -SkipBuild -TargetDir $signedBinaryDirectory -ExpectedSignerThumbprint $approvedThumbprint
+```
 
-- install the FFinder service (auto-start or demand-start);
-- install the unified `ffinder.exe`;
-- add the CLI to the system PATH only when the user ticks the box;
-- register the tray at login for the installing user;
-- create a Start-menu shortcut and an optional launch-on-exit;
-- create standard uninstall entries (major-upgrade aware);
-- avoid collecting telemetry or enabling remote APIs.
-
-Portable ZIP responsibilities:
-
-- include the single unified `ffinder.exe` (CLI, tray/HUD, and service roles in one binary);
-- include `README`, `LICENSE`, `NOTICE`, and checksum instructions;
-- avoid installing the service automatically.
-
-## Signing and Trust
-
-Public alpha should use signed binaries and a signed installer when practical. Unsigned pre-alpha builds are acceptable only if release notes clearly state that Windows may show warnings.
-
-Every release must include SHA-256 checksums. Release automation should generate checksums in CI and upload them with the artifacts.
+This gate checks Windows trust, an exact signer thumbprint and a timestamp certificate on the source and staged executable. It never signs a file. The thumbprint identifies the certificate. Artifact hashes use SHA-256. Verify again after extraction. A checksum distributed alongside a ZIP does not establish publisher identity.
 
 ## GitHub Release Automation
 
-Recommended CI shape:
-
-1. Run formatting, linting, tests, and Windows integration tests.
-2. Build release binaries on Windows.
-3. Build portable ZIP.
-4. Build MSI after installer project exists.
-5. Generate `SHA256SUMS.txt`.
-6. Attach artifacts to a draft GitHub Release.
-7. Publish only after manual review of release notes and artifacts.
+The release workflow stages preview artifacts for manual review with read-only repository permissions. The version is passed as data and validated by the packaging script. No signing key, automatic publication or installer upload is configured. Keep the public release on hold until [the checklist](24_alpha_release_checklist.md) is satisfied.
 
 ## Versioning
 

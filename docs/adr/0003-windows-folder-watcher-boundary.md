@@ -38,3 +38,9 @@ The adapter uses documented Windows APIs only. It opens directory handles with `
 - Unit tests must cover action mapping, malformed `FILE_NOTIFY_INFORMATION` records, watcher config validation, and deterministic dispatch through `ServiceCore`.
 - Live watcher tests must be `#[ignore]` unless they are proven reliable on the current machine.
 - `scripts/verify-rust.ps1`, focused daemon tests, focused daemon clippy, and `rtk git diff --check` must pass before merging.
+
+## 2026-12-21 amendment for startup and cancellation
+
+The threaded host must finish registering its first directory read before returning to callers. Starting a worker thread alone lost the first create event in workspace verification. Use the existing Windows boundary with generated windows-sys bindings. Open each directory for overlapped I/O, submit one read at a time and notify startup after submission. Keep the aligned buffer and OVERLAPPED live in the worker until completion. The directory handle itself is the wait object because it has exactly one outstanding operation. On stop or wait error, cancel and drain before releasing memory. The public single-poll API still waits for its result.
+
+References are [GetOverlappedResultEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresultex) and [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex). Repeat immediate-create and quiet shutdown tests before release.

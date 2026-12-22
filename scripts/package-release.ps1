@@ -1,6 +1,11 @@
 param(
     [Parameter(Mandatory = $true)]
+    [ValidateLength(5,96)]
+    [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?(?:\+[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?\z')]
     [string]$Version,
+
+    [ValidatePattern('\A[0-9A-Fa-f]{40}\z')]
+    [string]$ExpectedSignerThumbprint,
 
     [string]$TargetDir,
 
@@ -8,10 +13,14 @@ param(
 
     [switch]$SkipBuild,
 
-    [switch]$NoMsi
+    [switch]$NoMsi,
+    [switch]$TestMsi
 )
 
 $ErrorActionPreference = "Stop"
+if ($TestMsi -and (-not $SkipBuild -or $NoMsi)) {
+    throw "TestMsi requires SkipBuild and cannot be combined with NoMsi."
+}
 
 function Copy-RequiredFile {
     param(
@@ -61,12 +70,28 @@ if (-not $SkipBuild) {
     $env:RUSTC = (& rustup which rustc).Trim()
     $env:RUSTDOC = (& rustup which rustdoc).Trim()
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target/stable-msvc"
-    & rustup run stable cargo build --release -p ffinder-app
+    & rustup run stable cargo build --locked --release -p ffinder-app
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
 }
 
+$executable = Join-Path $TargetDir "ffinder.exe"
+$signature = Get-AuthenticodeSignature -LiteralPath $executable
+$signing = "unsigned"
+if ($signature.Status -eq 'Valid') {
+    $signing = "authenticode"
+}
+if ($ExpectedSignerThumbprint) {
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint -or
+        $null -eq $signature.TimeStamperCertificate) {
+        throw "The executable needs a valid timestamped Authenticode signature from the expected signer."
+    }
+} elseif ($signature.SignerCertificate -and $signature.Status -ne 'Valid') {
+    throw "Invalid executable signature. Refusing to stage this build."
+}
+$sourceHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
 $packageName = "FFinder-$Version-windows-x64"
 $stagingRoot = Join-Path $OutputDir "staging"
 $packageRoot = Join-Path $stagingRoot $packageName
@@ -84,7 +109,17 @@ if (Test-Path -LiteralPath $zipPath) {
 New-Item -ItemType Directory -Path (Join-Path $packageRoot "bin") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $packageRoot "docs") -Force | Out-Null
 
-Copy-RequiredFile -Source (Join-Path $TargetDir "ffinder.exe") -Destination (Join-Path $packageRoot "bin/ffinder.exe")
+$stagedExe = Join-Path $packageRoot "bin/ffinder.exe"
+Copy-RequiredFile -Source $executable -Destination $stagedExe
+if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $sourceHash) {
+    throw "Executable changed during staging."
+}
+if ($ExpectedSignerThumbprint) {
+    $stagedSignature = Get-AuthenticodeSignature -LiteralPath $stagedExe
+    if ($stagedSignature.Status -ne 'Valid' -or $stagedSignature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint -or $null -eq $stagedSignature.TimeStamperCertificate) {
+        throw "Staged executable signature failed verification."
+    }
+}
 
 $msvcRuntimeFiles = @(
     "vcruntime140.dll",
@@ -122,12 +157,12 @@ foreach ($docFile in @(
 
 Copy-RequiredFile -Source (Join-Path $repoRoot "docs/release-notes-template.md") -Destination (Join-Path $packageRoot "RELEASE-NOTES-TEMPLATE.md")
 
-# ---- MSI installer (default; -NoMsi skips) ----
+# ---- Experimental MSI database fixture only ----
 # Built from the fully staged package root before the ZIP is compressed and
 # before the metadata file is written into the package.
 $msiPath = Join-Path $OutputDir "$packageName.msi"
 $msiBuilt = $false
-if (-not $NoMsi) {
+if ($TestMsi -and -not $NoMsi) {
     $wix = Get-Command wix -ErrorAction SilentlyContinue
     if ($null -eq $wix) {
         throw @"
@@ -173,7 +208,9 @@ $metadata = @(
     "version=$Version",
     "target=windows-x64",
     "package=portable-zip",
-    "signing=unsigned",
+    "access=per-user",
+    "signing=$signing",
+    "executable-sha256=$($sourceHash.ToLowerInvariant())",
     "msi=$(if ($msiBuilt) { 'built' } else { 'not-built' })",
     "unified-binary=ffinder.exe",
     "service-installer=$(if ($msiBuilt) { 'msi' } else { 'not-included' })",
@@ -185,7 +222,7 @@ Set-Content -LiteralPath $metadataPath -Value ($metadata -join "`n") -NoNewline
 
 Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -Force
 
-$checksumArtifacts = @($zipPath)
+$checksumArtifacts = @($zipPath, $metadataPath)
 if ($msiBuilt) {
     $checksumArtifacts += $msiPath
 }

@@ -57,17 +57,24 @@ ffinder folders remove <id> [--output human|json|csv]
 ffinder folders rebuild <id> --force [--output human|json|csv]
 ```
 
-Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; add/remove does not start a recursive scan.
+Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; the request returns before any recursive scan. The service stages and syncs a sibling file, then atomically replaces the config before publishing the edit. A failed save leaves the prior in-memory settings in effect.
 
 `folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher baseline guarantees exist.
 
-The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. The service-host crate has a bounded injectable folder runtime tick hook covered by named-pipe tests and a fail-closed startup policy: default and injected-tick modes never auto-start a runtime, while autonomous mode rejects the synchronous Windows watcher and requires configured roots. Automatic startup is reserved for a dedicated future folder-runtime phase after a nonblocking watcher exists and live evidence is accepted. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
+The autonomous host starts directory watchers in the background. It queues startup scans immediately and schedules a catch-up scan once the first Windows read is armed. Unavailable roots retry on their own workers. Retiring a root signals its old worker to release its handles without waiting on the request loop. A blocked OS open can outlive host shutdown in a process that stays running.
+
+Each two-second tick admits up to four roots in oldest-due order. Periodic checks are 150 ticks apart. Above 64 buffered notifications for one root, an overflow marker requests a rescan. A single worker scans and builds a replacement generation. Changes during that scan can queue one follow-up per root. Searches continue against the published generation. Removing a root invalidates older builds and cancels outstanding searches.
+
+## Coverage and recovery
+
+The scanner indexes at most 100,000 entries per root and descends up to 64 directory levels. Either limit marks published results partial. Modification date filters use UTC. An offline report publishes an empty set for the affected root. An I/O error during traversal keeps the prior generation and reports failure. A successful scan leaves freshness marked stale because a complete traversal cannot guarantee uninterrupted watcher coverage.
+
+Check `ffinder folders` or `ffinder diagnostics collect --output json` for scan activity and the UTC time, count and duration of the last complete scan. A failed, offline or partial traversal leaves the prior successful observation intact. The optional `.health` checkpoint is matched to the saved config by modification time, length and root position. Treat it as diagnostic evidence only. If unavailable, the service continues indexing and reports that history is unavailable.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
 ## Deferred
 
-- Nonblocking watcher implementation and autonomous service-mode runtime startup after live validation.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

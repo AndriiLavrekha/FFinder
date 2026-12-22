@@ -8,11 +8,11 @@
 //! Win32 unsafe boundary (documented APIs only): RegisterClassW,
 //! CreateWindowExW, DefWindowProcW, GetMessageW, TranslateMessage,
 //! DispatchMessageW, PostMessageW, PostQuitMessage, DestroyWindow,
-//! SetWindowLongPtrW/GetWindowLongPtrW, LoadIconW, Shell_NotifyIconW,
+//! SetWindowLongPtrW/GetWindowLongPtrW, LoadImageW, Shell_NotifyIconW,
 //! CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
 //! SetForegroundWindow, GetCursorPos. The taskbar icon is removed with
-//! NIM_DELETE before the window is destroyed. Verified manually and by the
-//! clean-VM smoke; the logic layer is unit-tested in `tray.rs`.
+//! NIM_DELETE before the window is destroyed. Verify the shell on Windows
+//! alongside the controller tests.
 
 #![cfg(windows)]
 
@@ -43,6 +43,8 @@ struct TrayShellState {
     events: Sender<TrayEvent>,
     menu: TrayMenuSnapshot,
     wake: Box<dyn Fn() + Send>,
+    taskbar_created: u32,
+    retries_left: std::cell::Cell<u8>,
 }
 
 impl TrayShell {
@@ -54,7 +56,19 @@ impl TrayShell {
         menu: TrayMenuSnapshot,
         wake: Box<dyn Fn() + Send>,
     ) -> Result<Self, String> {
-        let state = Box::new(TrayShellState { events, menu, wake });
+        // SAFETY: the UTF-16 message name is terminated and valid for this call.
+        let taskbar_created =
+            unsafe { tray_sys::RegisterWindowMessageW(wide_null("TaskbarCreated").as_ptr()) };
+        if taskbar_created == 0 {
+            return Err("cannot register Explorer restart notification".into());
+        }
+        let state = Box::new(TrayShellState {
+            events,
+            menu,
+            wake,
+            taskbar_created,
+            retries_left: std::cell::Cell::new(0),
+        });
         let (hwnd_tx, hwnd_rx) = std::sync::mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("ffinder-tray-shell".to_owned())
@@ -89,12 +103,12 @@ impl TrayShell {
     }
 }
 
-fn tray_thread_main(state: Box<TrayShellState>, hwnd_tx: &Sender<Result<usize, String>>) {
+fn tray_thread_main(mut state: Box<TrayShellState>, hwnd_tx: &Sender<Result<usize, String>>) {
     let class_name = wide_null("FFinderTrayWindow");
     // SAFETY: module handle for the current process; class registration and
     // window creation use storage that outlives the calls. The state pointer
     // is passed as lpParam, attached to the window in WM_NCCREATE, and
-    // reclaimed exactly once in WM_DESTROY.
+    // borrowed only while the owning box lives on this thread.
     unsafe {
         let module = tray_sys::GetModuleHandleW(std::ptr::null());
         let class = tray_sys::WndClassW {
@@ -112,24 +126,23 @@ fn tray_thread_main(state: Box<TrayShellState>, hwnd_tx: &Sender<Result<usize, S
         // Re-registration in the same process returns ERROR_CLASS_ALREADY_EXISTS;
         // treat that as success so a restarted tray in-process keeps working.
         let _ = tray_sys::RegisterClassW(&class);
-        let state_ptr = Box::into_raw(state);
+        let state_ptr = std::ptr::from_mut(state.as_mut());
+        // Explorer sends TaskbarCreated to top-level windows only.
         let hwnd = tray_sys::CreateWindowExW(
-            0,
+            tray_sys::WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             class_name.as_ptr(),
+            tray_sys::WS_POPUP,
             0,
             0,
             0,
             0,
-            0,
-            tray_sys::HWND_MESSAGE,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             module,
             state_ptr.cast(),
         );
         if hwnd.is_null() {
-            // Window creation failed: reclaim the state box and report.
-            drop(Box::from_raw(state_ptr));
             let _ = hwnd_tx.send(Err(format!(
                 "CreateWindowExW failed with Win32 error {}",
                 tray_sys::GetLastError()
@@ -189,6 +202,15 @@ unsafe extern "system" fn tray_window_proc(
                 }
                 0
             }
+            tray_sys::WM_TIMER if wparam == RESTORE_TIMER => {
+                if let Some(state) = shell_state(hwnd)
+                    && state.retries_left.get() > 0
+                {
+                    state.retries_left.set(state.retries_left.get() - 1);
+                    restore_icon(hwnd, state);
+                }
+                0
+            }
             tray_sys::WM_CLOSE => {
                 remove_tray_icon(hwnd);
                 let _ = tray_sys::DestroyWindow(hwnd);
@@ -199,9 +221,17 @@ unsafe extern "system" fn tray_window_proc(
                     as *mut TrayShellState;
                 if !state.is_null() {
                     tray_sys::SetWindowLongPtrW(hwnd, tray_sys::GWLP_USERDATA, 0);
-                    drop(Box::from_raw(state));
                 }
                 tray_sys::PostQuitMessage(0);
+                0
+            }
+            _ if message >= 0xc000
+                && shell_state(hwnd).is_some_and(|s| s.taskbar_created == message) =>
+            {
+                if let Some(state) = shell_state(hwnd) {
+                    state.retries_left.set(3);
+                    restore_icon(hwnd, state);
+                }
                 0
             }
             _ => tray_sys::DefWindowProcW(hwnd, message, wparam, lparam),
@@ -270,9 +300,33 @@ unsafe fn show_context_menu(hwnd: tray_sys::Hwnd, state: &TrayShellState) {
     }
 }
 
+const RESTORE_TIMER: usize = 2;
+
+unsafe fn restore_icon(hwnd: tray_sys::Hwnd, state: &TrayShellState) {
+    // SAFETY: the tray procedure owns hwnd and its state. A null callback
+    // routes the timer back to WM_TIMER, without a second state pointer.
+    unsafe {
+        tray_sys::KillTimer(hwnd, RESTORE_TIMER);
+        if notify_icon(hwnd, tray_sys::NIM_MODIFY) || add_tray_icon(hwnd) {
+            state.retries_left.set(0);
+            deliver(state, TrayEvent::IconRestored);
+        } else if state.retries_left.get() == 0
+            || tray_sys::SetTimer(hwnd, RESTORE_TIMER, 1000, None) == 0
+        {
+            state.retries_left.set(0);
+            deliver(state, TrayEvent::IconUnavailable);
+        }
+    }
+}
+
 unsafe fn add_tray_icon(hwnd: tray_sys::Hwnd) -> bool {
+    // SAFETY: caller owns the live tray window.
+    unsafe { notify_icon(hwnd, tray_sys::NIM_ADD) }
+}
+
+unsafe fn notify_icon(hwnd: tray_sys::Hwnd, operation: u32) -> bool {
     // SAFETY: NOTIFYICONDATAW is fully initialized (zeroed then populated);
-    // IDI_APPLICATION is a stock icon owned by the system.
+    // Resource 1 is embedded by build.rs. LR_SHARED keeps ownership with Windows.
     unsafe {
         let mut data = std::mem::zeroed::<tray_sys::NotifyIconDataW>();
         data.cb_size = std::mem::size_of::<tray_sys::NotifyIconDataW>() as u32;
@@ -280,12 +334,23 @@ unsafe fn add_tray_icon(hwnd: tray_sys::Hwnd) -> bool {
         data.id = TRAY_ICON_ID;
         data.flags = tray_sys::NIF_MESSAGE | tray_sys::NIF_ICON | tray_sys::NIF_TIP;
         data.callback_message = TRAY_CALLBACK_MESSAGE;
-        data.icon = tray_sys::LoadIconW(std::ptr::null_mut(), tray_sys::IDI_APPLICATION);
-        let tip = "FFinder";
+        let module = tray_sys::GetModuleHandleW(std::ptr::null());
+        data.icon = tray_sys::LoadImageW(
+            module,
+            std::ptr::without_provenance::<u16>(1),
+            tray_sys::IMAGE_ICON,
+            tray_sys::GetSystemMetrics(tray_sys::SM_CXSMICON),
+            tray_sys::GetSystemMetrics(tray_sys::SM_CYSMICON),
+            tray_sys::LR_SHARED,
+        );
+        if data.icon.is_null() {
+            return false;
+        }
+        let tip = "FFinder — Click to search. Right-click for options.";
         for (slot, unit) in data.tip.iter_mut().zip(tip.encode_utf16()) {
             *slot = unit;
         }
-        tray_sys::Shell_NotifyIconW(tray_sys::NIM_ADD, &mut data) != 0
+        tray_sys::Shell_NotifyIconW(operation, &mut data) != 0
     }
 }
 
@@ -300,8 +365,53 @@ unsafe fn remove_tray_icon(hwnd: tray_sys::Hwnd) {
     }
 }
 
+pub(crate) fn detach_private_console() {
+    let mut processes = [0u32; 2];
+    // SAFETY: valid storage for two PIDs. Never detach a shared terminal.
+    unsafe {
+        if tray_sys::GetConsoleProcessList(processes.as_mut_ptr(), 2) == 1 {
+            tray_sys::FreeConsole();
+        }
+    }
+}
+
 fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Hidden winit windows may receive no redraws. Keep the existing tray
+/// heartbeat alive so it can process the next show signal and child exit.
+pub(crate) fn install_hidden_wake(
+    window: raw_window_handle::WindowHandle<'_>,
+    interval: std::time::Duration,
+) -> Result<(), std::io::Error> {
+    let raw_window_handle::RawWindowHandle::Win32(handle) = window.as_raw() else {
+        return Err(std::io::Error::other("expected a Windows HUD"));
+    };
+    // SAFETY: called during creation on the HUD thread with a live HWND.
+    // The timer is owned by that window and removed when it is destroyed.
+    let timer = unsafe {
+        tray_sys::SetTimer(
+            handle.hwnd.get() as tray_sys::Hwnd,
+            0x4646494e,
+            interval.as_millis() as u32,
+            Some(hidden_wake),
+        )
+    };
+    if timer == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn hidden_wake(hwnd: tray_sys::Hwnd, _msg: u32, _id: usize, _time: u32) {
+    // SAFETY: USER32 supplies the window that owns this timer. No Rust
+    // references cross the callback. Post rather than reenter the event loop.
+    unsafe {
+        if tray_sys::IsWindowVisible(hwnd) == 0 {
+            tray_sys::PostMessageW(hwnd, tray_sys::WM_PAINT, 0, 0);
+        }
+    }
 }
 
 mod tray_sys {
@@ -309,6 +419,9 @@ mod tray_sys {
 
     pub type Hwnd = *mut c_void;
 
+    pub const WM_TIMER: u32 = 0x0113;
+    pub const NIM_MODIFY: u32 = 1;
+    pub const WM_PAINT: u32 = 0x000F;
     pub const WM_APP: u32 = 0x8000;
     pub const WM_CLOSE: u32 = 0x0010;
     pub const WM_DESTROY: u32 = 0x0002;
@@ -317,7 +430,8 @@ mod tray_sys {
     pub const WM_RBUTTONUP: u32 = 0x0205;
     pub const WM_CONTEXTMENU: u32 = 0x007B;
     pub const GWLP_USERDATA: i32 = -21;
-    pub const HWND_MESSAGE: Hwnd = -3_isize as Hwnd;
+    pub const WS_EX_TOOLWINDOW: u32 = 0x80;
+    pub const WS_POPUP: u32 = 0x80000000;
     pub const MF_STRING: u32 = 0x0000;
     pub const MF_GRAYED: u32 = 0x0001;
     pub const TPM_RETURNCMD: u32 = 0x0100;
@@ -327,7 +441,10 @@ mod tray_sys {
     pub const NIF_MESSAGE: u32 = 0x0001;
     pub const NIF_ICON: u32 = 0x0002;
     pub const NIF_TIP: u32 = 0x0004;
-    pub const IDI_APPLICATION: *const u16 = 32512 as *const u16;
+    pub const IMAGE_ICON: u32 = 1;
+    pub const SM_CXSMICON: i32 = 49;
+    pub const SM_CYSMICON: i32 = 50;
+    pub const LR_SHARED: u32 = 0x8000;
 
     #[repr(C)]
     pub struct WndClassW {
@@ -396,6 +513,8 @@ mod tray_sys {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        pub fn GetConsoleProcessList(buffer: *mut u32, count: u32) -> u32;
+        pub fn FreeConsole() -> i32;
         pub fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
         pub fn GetLastError() -> u32;
     }
@@ -426,12 +545,29 @@ mod tray_sys {
         ) -> i32;
         pub fn TranslateMessage(lpMsg: *const Msg) -> i32;
         pub fn DispatchMessageW(lpMsg: *const Msg) -> isize;
+        pub fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
+        pub fn SetTimer(
+            hwnd: Hwnd,
+            id: usize,
+            millis: u32,
+            callback: Option<unsafe extern "system" fn(Hwnd, u32, usize, u32)>,
+        ) -> usize;
+        pub fn IsWindowVisible(hwnd: Hwnd) -> i32;
         pub fn PostMessageW(hWnd: Hwnd, msg: u32, wParam: usize, lParam: isize) -> i32;
         pub fn PostQuitMessage(nExitCode: i32);
         pub fn DestroyWindow(hWnd: Hwnd) -> i32;
         pub fn SetWindowLongPtrW(hWnd: Hwnd, nIndex: i32, dwNewLong: isize) -> isize;
         pub fn GetWindowLongPtrW(hWnd: Hwnd, nIndex: i32) -> isize;
-        pub fn LoadIconW(hInstance: *mut c_void, lpIconName: *const u16) -> *mut c_void;
+        pub fn LoadImageW(
+            module: *mut c_void,
+            name: *const u16,
+            kind: u32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> *mut c_void;
+        pub fn GetSystemMetrics(index: i32) -> i32;
+        pub fn RegisterWindowMessageW(name: *const u16) -> u32;
         pub fn CreatePopupMenu() -> *mut c_void;
         pub fn AppendMenuW(
             hMenu: *mut c_void,
@@ -456,5 +592,39 @@ mod tray_sys {
     #[link(name = "shell32")]
     unsafe extern "system" {
         pub fn Shell_NotifyIconW(dwMessage: u32, lpData: *mut NotifyIconDataW) -> i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires an interactive Windows notification area"]
+    fn native_tray_recovers_its_own_icon_and_routes_a_click() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shell =
+            TrayShell::spawn(tx, Arc::new(Mutex::new(Vec::new())), Box::new(|| {})).unwrap();
+        let hwnd = shell.hwnd as tray_sys::Hwnd;
+        // SAFETY: this test owns the tray instance and addresses only
+        // its own window. All messages have integral payloads.
+        let result = unsafe {
+            remove_tray_icon(hwnd);
+            let taskbar = tray_sys::RegisterWindowMessageW(wide_null("TaskbarCreated").as_ptr());
+            let posted = tray_sys::PostMessageW(hwnd, taskbar, 0, 0);
+            let restored = rx.recv_timeout(std::time::Duration::from_secs(6));
+            let click = tray_sys::PostMessageW(
+                hwnd,
+                TRAY_CALLBACK_MESSAGE,
+                TRAY_ICON_ID as usize,
+                tray_sys::WM_LBUTTONUP as isize,
+            );
+            let clicked = rx.recv_timeout(std::time::Duration::from_secs(2));
+            (posted, restored, click, clicked)
+        };
+        shell.shutdown();
+        assert_ne!(result.0, 0);
+        assert_eq!(result.1, Ok(TrayEvent::IconRestored));
+        assert_ne!(result.2, 0);
+        assert_eq!(result.3, Ok(TrayEvent::IconClicked));
     }
 }

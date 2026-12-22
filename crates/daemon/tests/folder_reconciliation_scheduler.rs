@@ -71,36 +71,36 @@ fn reconciliation_scheduler_dispatches_due_roots_through_service_core_with_force
 }
 
 #[test]
-fn reconciliation_scheduler_enforces_tick_limit_without_dispatching_unbounded_work() {
-    let service = ServiceCore::new(
-        ServiceState::ready(SnapshotGeneration::new(60), vec![r"C:\".to_owned()], vec![])
-            .with_folder_roots(vec![
-                FolderRootStatus::stale("one", "D:/one", "scan required"),
-                FolderRootStatus::stale("two", "D:/two", "scan required"),
-            ]),
-    );
-    let mut scheduler =
-        FolderReconciliationScheduler::new(vec!["one".to_owned(), "two".to_owned()], 10);
-
-    let error = scheduler
-        .dispatch_due_reconciliations(
-            &service,
-            ClientIdentity::service(),
-            0,
-            FolderReconciliationTickLimits::new(1),
-        )
-        .expect_err("oversized due set is rejected");
-
-    assert_eq!(
-        error,
-        FolderReconciliationError::DueRootLimitExceeded {
-            max_roots_per_tick: 1,
-            due_roots: 2,
+fn scheduler_shares_the_budget_even_when_scans_fail_and_early_roots_are_due_again() {
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![],
+    ));
+    for count in [5, 9] {
+        let ids: Vec<_> = (0..count).map(|id| id.to_string()).collect();
+        let mut scheduler = FolderReconciliationScheduler::new(ids.clone(), 1);
+        for (tick, expected) in ids.chunks(4).enumerate() {
+            let due = scheduler.next_due_roots(tick as u64, 4).unwrap();
+            assert!(due.starts_with(expected));
+            let report = scheduler
+                .dispatch_due_reconciliations(
+                    &service,
+                    ClientIdentity::service(),
+                    tick as u64,
+                    FolderReconciliationTickLimits::new(4),
+                )
+                .unwrap();
+            assert_eq!(report.roots_dispatched(), 4);
+            assert!(
+                report
+                    .responses()
+                    .iter()
+                    .all(|r| matches!(r, IpcResponse::Error { .. }))
+            );
         }
-    );
-    assert_eq!(scheduler.next_due_roots(0, 4).unwrap(), vec!["one", "two"]);
+    }
 }
-
 #[test]
 fn reconciliation_scheduler_rejects_zero_interval_or_tick_limit() {
     assert_eq!(

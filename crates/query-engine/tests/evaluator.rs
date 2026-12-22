@@ -50,7 +50,13 @@ fn evaluator_matches_literals_fields_negation_and_paging() {
         page,
         SearchResultPage::new(
             SnapshotGeneration::new(7),
-            vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
+            vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs").with_metadata(
+                    ItemKind::File,
+                    120,
+                    20260701
+                )
+            ],
             None
         )
     );
@@ -131,10 +137,13 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
         first,
         SearchResultPage::new(
             SnapshotGeneration::new(9),
-            vec![SearchResultRow::new(
-                ItemId::new(1),
-                "C:/src/archive/report.txt"
-            )],
+            vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/archive/report.txt").with_metadata(
+                    ItemKind::File,
+                    10,
+                    20260701
+                )
+            ],
             Some(1)
         )
     );
@@ -146,10 +155,13 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
         second,
         SearchResultPage::new(
             SnapshotGeneration::new(9),
-            vec![SearchResultRow::new(
-                ItemId::new(2),
-                "C:/src/archive/notes.txt"
-            )],
+            vec![
+                SearchResultRow::new(ItemId::new(2), "C:/src/archive/notes.txt").with_metadata(
+                    ItemKind::File,
+                    20,
+                    20260702
+                )
+            ],
             None
         )
     );
@@ -185,7 +197,8 @@ fn evaluator_preserves_folder_root_source_in_result_rows() {
             ItemId::new(1),
             "D:/shared/report.txt",
             SearchResultSource::folder_root("folder-root-1"),
-        )]
+        )
+        .with_metadata(ItemKind::File, 10, 20260701)]
     );
     assert_eq!(
         page.rows()[0].source(),
@@ -236,10 +249,13 @@ fn evaluator_matches_bounded_regex_against_name_and_path_with_cancellation() {
 
     assert_eq!(
         page.rows(),
-        &[SearchResultRow::new(
-            ItemId::new(1),
-            "C:/reports/report-2026.txt"
-        )]
+        &[
+            SearchResultRow::new(ItemId::new(1), "C:/reports/report-2026.txt").with_metadata(
+                ItemKind::File,
+                10,
+                20260701
+            )
+        ]
     );
 
     let token = CancellationToken::with_check_budget(1);
@@ -305,4 +321,47 @@ fn v1_query_benchmark_reports_enforce_deterministic_operation_budgets() {
     assert_eq!(large.matched_documents, 4096);
     assert_eq!(large.evaluated_documents, 4096);
     assert_eq!(large.max_evaluated_documents, 4096);
+}
+
+#[test]
+fn absent_trigram_avoids_visiting_the_whole_corpus() {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(1),
+        ffinder_query_engine::synthetic_corpus("medium"),
+    );
+    let (_, metrics) = ffinder_query_engine::evaluate_query_with_metrics(
+        &engine,
+        &parse_query("zzzzz").unwrap(),
+        PageRequest::new(0, 10),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(metrics.evaluated_documents, 0);
+}
+
+#[test]
+fn repeated_trigrams_across_name_and_path_do_not_duplicate_paginated_results() {
+    let documents = (1..=12)
+        .map(|id| {
+            SearchDocument::new(
+                ItemId::new(id),
+                format!("C:/aaaaa/aaaaa-{id}.txt"),
+                format!("aaaaa-{id}.txt"),
+                ItemKind::File,
+                1,
+                20240101,
+            )
+        })
+        .collect();
+    let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    let query = parse_query("aaaaa ext:txt -aaaaa-3").unwrap();
+    let page = evaluate_query(
+        &engine,
+        &query,
+        PageRequest::new(2, 3),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(page.item_ids(), [4, 5, 6].map(ItemId::new));
+    assert_eq!(page.next_offset(), Some(5));
 }

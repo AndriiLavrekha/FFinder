@@ -38,7 +38,7 @@ fn unknown_first_argument_falls_through_to_cli_with_full_args() {
 }
 
 #[test]
-fn empty_args_fall_through_to_cli() {
+fn opening_the_executable_starts_the_tray_and_shows_search() {
     let full = args(&["ffinder.exe"]);
-    assert_eq!(parse_role(&full), AppRole::Cli(full.clone()));
+    assert_eq!(parse_role(&full), AppRole::Tray);
 }

@@ -9,9 +9,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::null_mut;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -270,7 +270,7 @@ impl WindowsFolderWatcherConfig {
         watch_subtree: bool,
         buffer_size_bytes: usize,
     ) -> Result<Self, WindowsFolderWatcherError> {
-        if buffer_size_bytes == 0 {
+        if buffer_size_bytes == 0 || buffer_size_bytes > u32::MAX as usize {
             return Err(WindowsFolderWatcherError::InvalidBufferSize { buffer_size_bytes });
         }
         Ok(Self {
@@ -307,6 +307,7 @@ pub enum WindowsFolderWatcherError {
     InvalidBufferSize { buffer_size_bytes: usize },
     InvalidWindowsString { field: &'static str },
     UnsupportedPlatform,
+    WorkerUnavailable,
     Win32 { operation: &'static str, code: u32 },
     Parse(FileNotifyParseError),
 }
@@ -317,12 +318,13 @@ impl fmt::Display for WindowsFolderWatcherError {
             Self::InvalidBufferSize { .. } => {
                 write!(
                     formatter,
-                    "folder watcher buffer size must be greater than zero"
+                    "folder watcher buffer size must fit a nonzero DWORD"
                 )
             }
             Self::InvalidWindowsString { field } => {
                 write!(formatter, "{field} contains an embedded NUL")
             }
+            Self::WorkerUnavailable => write!(formatter, "folder watcher worker unavailable"),
             Self::UnsupportedPlatform => {
                 write!(formatter, "Windows folder watcher runtime is Windows-only")
             }
@@ -364,30 +366,82 @@ impl WindowsFolderWatcherRuntime {
     pub fn poll_once_result(
         &mut self,
     ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
-        let mut buffer = vec![0_u8; self.config.buffer_size_bytes()];
-        let mut bytes_returned = 0_u32;
-        // SAFETY: `self.handle.raw` is an open directory handle; `buffer` is
-        // valid writable storage for `buffer.len()` bytes; `bytes_returned`
-        // points to initialized writable storage; no OVERLAPPED pointer is
-        // supplied, so this is a synchronous call.
+        self.poll_interruptible(&AtomicBool::new(false), &mut None)
+    }
+
+    #[cfg(windows)]
+    fn poll_interruptible(
+        &mut self,
+        stop: &AtomicBool,
+        ready: &mut Option<mpsc::SyncSender<()>>,
+    ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
+        let size = self.config.buffer_size_bytes();
+        let mut buffer = vec![0_u32; size.div_ceil(4)];
+        let mut bytes_returned = 0u32;
+        let mut operation = watcher_sys::OVERLAPPED::default();
+        let op = std::ptr::addr_of_mut!(operation);
+        // SAFETY: this worker owns the directory handle and has one active
+        // read. The DWORD-aligned buffer and operation stay in this frame
+        // until completion, including cancellation on every error path.
         let ok = unsafe {
             watcher_sys::ReadDirectoryChangesW(
                 self.handle.raw,
-                buffer.as_mut_ptr().cast::<c_void>(),
-                buffer.len() as u32,
-                if self.config.watch_subtree() { 1 } else { 0 },
+                buffer.as_mut_ptr().cast(),
+                size as u32,
+                self.config.watch_subtree().into(),
                 watcher_sys::FILE_NOTIFY_CHANGE_FILE_NAME
                     | watcher_sys::FILE_NOTIFY_CHANGE_DIR_NAME
                     | watcher_sys::FILE_NOTIFY_CHANGE_SIZE
                     | watcher_sys::FILE_NOTIFY_CHANGE_LAST_WRITE,
-                &mut bytes_returned,
                 null_mut(),
+                op,
                 None,
             )
-        } != 0;
-        if !ok {
+        };
+        if ok == 0 {
             return Err(last_watcher_win32_error("ReadDirectoryChangesW"));
         }
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(());
+        }
+        loop {
+            // SAFETY: the sole outstanding operation uses the directory
+            // handle for signaling. No reference into its buffer is live.
+            if unsafe {
+                watcher_sys::GetOverlappedResultEx(self.handle.raw, op, &mut bytes_returned, 50, 0)
+            } != 0
+            {
+                break;
+            }
+            let error = last_watcher_win32_error("GetOverlappedResultEx");
+            if matches!(
+                error,
+                WindowsFolderWatcherError::Win32 {
+                    code: watcher_sys::WAIT_TIMEOUT | watcher_sys::ERROR_IO_INCOMPLETE,
+                    ..
+                }
+            ) && !stop.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+            // SAFETY: cancellation may race completion. Always wait for
+            // terminal completion before releasing the two backing buffers.
+            unsafe {
+                watcher_sys::CancelIoEx(self.handle.raw, op);
+                watcher_sys::GetOverlappedResult(self.handle.raw, op, &mut bytes_returned, 1);
+            }
+            return Err(error);
+        }
+        if bytes_returned as usize > size {
+            return Err(WindowsFolderWatcherError::InvalidBufferSize {
+                buffer_size_bytes: size,
+            });
+        }
+        // SAFETY: the read has finished and the checked length fits the
+        // initialized allocation. Parsing never borrows beyond this scope.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), bytes_returned as usize)
+        };
         if bytes_returned == 0 {
             return Ok(vec![FolderWatcherEvent::new(
                 self.config.root_id().to_owned(),
@@ -398,7 +452,7 @@ impl WindowsFolderWatcherRuntime {
         parse_file_notify_information(
             self.config.root_id().to_owned(),
             self.config.root_path().clone(),
-            &buffer[..bytes_returned as usize],
+            bytes,
         )
         .map_err(WindowsFolderWatcherError::Parse)
     }
@@ -430,18 +484,18 @@ const THREADED_WATCHER_DEFAULT_DRAIN: usize = 64;
 
 /// Thread-hosted nonblocking watcher runtime.
 ///
-/// One dedicated thread per configured root runs the blocking synchronous
+/// One dedicated thread per configured root runs the interruptible
 /// `ReadDirectoryChangesW` adapter and forwards parsed events through a
-/// channel, so `poll_once`/`poll_available_events` drain without blocking.
+/// bounded queue per root, so `poll_once`/`poll_available_events` drain without blocking.
 /// This satisfies the autonomous startup gate's nonblocking-watcher
 /// requirement. An offline root keeps its thread alive: the offline event is
 /// forwarded, then the thread retries reopening the root with a fixed
 /// backoff until it recovers or the runtime stops.
 pub struct ThreadedFolderWatcherRuntime {
-    receiver: mpsc::Receiver<FolderWatcherEvent>,
+    pending: Arc<Mutex<VecDeque<FolderWatcherEvent>>>,
     stop: Arc<AtomicBool>,
     workers: Vec<thread::JoinHandle<()>>,
-    exited: mpsc::Receiver<()>,
+    registration: Option<(WindowsFolderWatcherConfig, mpsc::Receiver<()>)>,
 }
 
 impl ThreadedFolderWatcherRuntime {
@@ -450,10 +504,11 @@ impl ThreadedFolderWatcherRuntime {
     pub fn start_for_roots(
         roots: Vec<(String, PathBuf)>,
     ) -> Result<Self, WindowsFolderWatcherError> {
-        let (sender, receiver) = mpsc::channel();
-        let (exit_sender, exited) = mpsc::channel();
+        let pending = Arc::new(Mutex::new(VecDeque::new()));
+
         let stop = Arc::new(AtomicBool::new(false));
-        let mut workers = Vec::new();
+        // Complete fallible opens before launching any worker threads.
+        let mut opened = Vec::with_capacity(roots.len());
         for (root_id, root_path) in roots {
             let config = WindowsFolderWatcherConfig::new(
                 root_id,
@@ -462,57 +517,109 @@ impl ThreadedFolderWatcherRuntime {
                 THREADED_WATCHER_BUFFER_BYTES,
             )?;
             let watcher = WindowsFolderWatcherRuntime::open(config.clone())?;
-            let sender = sender.clone();
-            let exit_sender = exit_sender.clone();
-            let stop = Arc::clone(&stop);
-            workers.push(thread::spawn(move || {
-                run_threaded_watcher_loop(config, watcher, &sender, &stop);
-                let _ = exit_sender.send(());
-            }));
+            opened.push((config, watcher));
         }
-        Ok(Self {
-            receiver,
+        let mut runtime = Self {
+            pending,
             stop,
-            workers,
-            exited,
-        })
+            workers: Vec::with_capacity(opened.len()),
+            registration: None,
+        };
+        for (config, watcher) in opened {
+            let registered = runtime.spawn_worker(config, Some(watcher))?;
+            registered
+                .recv()
+                .map_err(|_| WindowsFolderWatcherError::WorkerUnavailable)?;
+        }
+        Ok(runtime)
     }
 
-    /// Drains up to `max_events` already-delivered events without blocking.
+    /// The serving thread must not wait for a slow filesystem open. An
+    /// Online event after registration closes the startup scan race.
+    pub fn start_background(id: String, path: PathBuf) -> Result<Self, WindowsFolderWatcherError> {
+        let config =
+            WindowsFolderWatcherConfig::new(id, path, true, THREADED_WATCHER_BUFFER_BYTES)?;
+        let mut runtime = Self {
+            pending: Arc::new(Mutex::new(VecDeque::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: Vec::new(),
+            registration: None,
+        };
+        let registered = runtime.spawn_worker(config.clone(), None)?;
+        runtime.registration = Some((config, registered));
+        Ok(runtime)
+    }
+
+    fn spawn_worker(
+        &mut self,
+        config: WindowsFolderWatcherConfig,
+        opened: Option<WindowsFolderWatcherRuntime>,
+    ) -> Result<mpsc::Receiver<()>, WindowsFolderWatcherError> {
+        let pending = Arc::clone(&self.pending);
+        let stop = Arc::clone(&self.stop);
+        let (ready, registered) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .spawn(move || {
+                let watcher = if let Some(watcher) = opened {
+                    watcher
+                } else {
+                    let mut reported = false;
+                    loop {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        if let Ok(watcher) = WindowsFolderWatcherRuntime::open(config.clone()) {
+                            if reported {
+                                pending
+                                    .lock()
+                                    .unwrap()
+                                    .retain(|event| event.root_id() != config.root_id());
+                            }
+                            break watcher;
+                        }
+                        if !reported {
+                            enqueue_watcher_events(
+                                &mut pending.lock().unwrap(),
+                                &config,
+                                vec![FolderWatcherEvent::new(
+                                    config.root_id(),
+                                    FolderRootWatchEventKind::Offline,
+                                    config.root_path().clone(),
+                                )],
+                            );
+                            reported = true;
+                        }
+                        thread::park_timeout(THREADED_WATCHER_OFFLINE_RETRY);
+                    }
+                };
+                run_threaded_watcher_loop(config, watcher, &pending, &stop, ready);
+            })
+            .map_err(|_| WindowsFolderWatcherError::WorkerUnavailable)?;
+        self.workers.push(worker);
+        Ok(registered)
+    }
+
+    /// Workers own all their handles and buffers. Retirement only signals
+    /// them; an outstanding OS directory open cannot hold up the IPC loop.
+    pub fn retire(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for worker in self.workers.drain(..) {
+            worker.thread().unpark();
+        }
+    }
+    /// Drains up to `max_events` without waiting for filesystem I/O.
     #[must_use]
     pub fn poll_available_events(&self, max_events: usize) -> Vec<FolderWatcherEvent> {
-        let mut events = Vec::new();
-        while events.len() < max_events {
-            match self.receiver.try_recv() {
-                Ok(event) => events.push(event),
-                Err(_) => break,
-            }
-        }
-        events
+        let mut pending = self.pending.lock().unwrap();
+        let count = max_events.min(pending.len());
+        pending.drain(..count).collect()
     }
 
-    /// Signals watcher threads to stop, cancels their in-flight synchronous
-    /// directory reads, and joins them.
-    ///
-    /// `CancelSynchronousIo` only cancels an operation that is already in
-    /// flight; a worker that was between polls when the cancel landed would
-    /// block again on its next `ReadDirectoryChangesW`. The cancel is
-    /// therefore retried until every worker has confirmed its exit through
-    /// the exit channel.
+    /// Each worker cancels and drains its own directory read before exit.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let mut remaining = self.workers.len();
-        while remaining > 0 {
-            for worker in &self.workers {
-                cancel_thread_synchronous_io(worker);
-            }
-            match self.exited.recv_timeout(Duration::from_millis(100)) {
-                Ok(()) => remaining -= 1,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
         for worker in self.workers.drain(..) {
+            worker.thread().unpark();
             let _ = worker.join();
         }
     }
@@ -520,65 +627,165 @@ impl ThreadedFolderWatcherRuntime {
 
 impl Drop for ThreadedFolderWatcherRuntime {
     fn drop(&mut self) {
-        self.stop();
+        self.retire();
     }
 }
 
 impl FolderWatcherRuntime for ThreadedFolderWatcherRuntime {
     fn poll_once(&mut self) -> Vec<FolderWatcherEvent> {
+        if let Some((config, registered)) = &self.registration
+            && registered.try_recv().is_ok()
+        {
+            let mut queue = self.pending.lock().unwrap();
+            if !queue
+                .iter()
+                .any(|e| e.kind() == FolderRootWatchEventKind::Offline)
+            {
+                enqueue_watcher_events(
+                    &mut queue,
+                    config,
+                    vec![FolderWatcherEvent::new(
+                        config.root_id(),
+                        FolderRootWatchEventKind::Online,
+                        config.root_path().clone(),
+                    )],
+                );
+            }
+            self.registration = None;
+        }
         self.poll_available_events(THREADED_WATCHER_DEFAULT_DRAIN)
+    }
+}
+
+/// One worker produces batches for one root. Once detail is lost, a single
+/// rescan covers all subsequent edits until the consumer takes the marker.
+fn enqueue_watcher_events(
+    pending: &mut VecDeque<FolderWatcherEvent>,
+    config: &WindowsFolderWatcherConfig,
+    events: Vec<FolderWatcherEvent>,
+) {
+    let same_root = |event: &FolderWatcherEvent| event.root_id() == config.root_id();
+    let queued = pending.iter().filter(|event| same_root(event));
+    let marker = events.iter().find_map(|event| match event.kind() {
+        kind @ (FolderRootWatchEventKind::Offline
+        | FolderRootWatchEventKind::Online
+        | FolderRootWatchEventKind::Overflow) => Some(kind),
+        _ => None,
+    });
+    let kind = if let Some(kind) = marker {
+        kind
+    } else if queued
+        .clone()
+        .any(|event| event.kind() == FolderRootWatchEventKind::Overflow)
+    {
+        return;
+    } else if queued.count() + events.len() > THREADED_WATCHER_DEFAULT_DRAIN {
+        FolderRootWatchEventKind::Overflow
+    } else {
+        pending.extend(events);
+        return;
+    };
+    pending.retain(|event| !same_root(event));
+    pending.push_back(FolderWatcherEvent::new(
+        config.root_id(),
+        kind,
+        config.root_path().clone(),
+    ));
+}
+
+#[cfg(test)]
+mod watcher_backlog_tests {
+    use super::*;
+
+    #[test]
+    fn overflow_preserves_other_roots_and_resumes_after_drain() {
+        let config = WindowsFolderWatcherConfig::new(
+            "busy".to_owned(),
+            PathBuf::from("C:/busy"),
+            true,
+            THREADED_WATCHER_BUFFER_BYTES,
+        )
+        .unwrap();
+        let event = |id: &str| {
+            FolderWatcherEvent::new(id, FolderRootWatchEventKind::Created, PathBuf::from("file"))
+        };
+        let mut pending = VecDeque::from([event("quiet")]);
+        enqueue_watcher_events(
+            &mut pending,
+            &config,
+            vec![event("busy"); THREADED_WATCHER_DEFAULT_DRAIN],
+        );
+        assert_eq!(pending.len(), THREADED_WATCHER_DEFAULT_DRAIN + 1);
+        for _ in 0..100 {
+            enqueue_watcher_events(&mut pending, &config, vec![event("busy")]);
+        }
+        assert_eq!(pending.pop_front(), Some(event("quiet")));
+        assert_eq!(
+            pending.pop_front().unwrap().kind(),
+            FolderRootWatchEventKind::Overflow
+        );
+        assert!(pending.is_empty());
+        enqueue_watcher_events(&mut pending, &config, vec![event("busy")]);
+        assert_eq!(pending.pop_front(), Some(event("busy")));
     }
 }
 
 fn run_threaded_watcher_loop(
     config: WindowsFolderWatcherConfig,
     mut watcher: WindowsFolderWatcherRuntime,
-    sender: &mpsc::Sender<FolderWatcherEvent>,
+    pending: &Mutex<VecDeque<FolderWatcherEvent>>,
     stop: &AtomicBool,
+    ready: mpsc::SyncSender<()>,
 ) {
+    let mut ready = Some(ready);
     while !stop.load(Ordering::SeqCst) {
+        #[cfg(windows)]
+        let events = watcher
+            .poll_interruptible(stop, &mut ready)
+            .unwrap_or_else(|_| {
+                vec![FolderWatcherEvent::new(
+                    config.root_id(),
+                    FolderRootWatchEventKind::Offline,
+                    config.root_path().clone(),
+                )]
+            });
+        #[cfg(not(windows))]
         let events = watcher.poll_once();
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(());
+        }
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let mut offline = false;
-        for event in events {
-            offline = offline || event.kind() == FolderRootWatchEventKind::Offline;
-            if sender.send(event).is_err() {
-                return;
-            }
-        }
+        let offline = events
+            .iter()
+            .any(|e| e.kind() == FolderRootWatchEventKind::Offline);
+        enqueue_watcher_events(&mut pending.lock().unwrap(), &config, events);
         if offline {
             // Root unavailable: retry with backoff, reopening the directory
             // handle, and exit promptly once stop is requested.
             loop {
-                thread::sleep(THREADED_WATCHER_OFFLINE_RETRY);
+                thread::park_timeout(THREADED_WATCHER_OFFLINE_RETRY);
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
                 if let Ok(reopened) = WindowsFolderWatcherRuntime::open(config.clone()) {
                     watcher = reopened;
+                    enqueue_watcher_events(
+                        &mut pending.lock().unwrap(),
+                        &config,
+                        vec![FolderWatcherEvent::new(
+                            config.root_id(),
+                            FolderRootWatchEventKind::Online,
+                            config.root_path().clone(),
+                        )],
+                    );
                     break;
                 }
             }
         }
     }
 }
-
-#[cfg(windows)]
-fn cancel_thread_synchronous_io(worker: &thread::JoinHandle<()>) {
-    use std::os::windows::io::AsRawHandle;
-    // SAFETY: the raw handle belongs to a live JoinHandle owned by the
-    // caller; CancelSynchronousIo only requests cancellation of that
-    // thread's in-flight synchronous I/O, and failure (nothing pending to
-    // cancel) is intentionally ignored.
-    unsafe {
-        let _ = watcher_sys::CancelSynchronousIo(worker.as_raw_handle().cast());
-    }
-}
-
-#[cfg(not(windows))]
-fn cancel_thread_synchronous_io(_worker: &thread::JoinHandle<()>) {}
 
 #[cfg(windows)]
 struct DirectoryHandle {
@@ -608,7 +815,7 @@ impl DirectoryHandle {
                     | watcher_sys::FILE_SHARE_DELETE,
                 null_mut(),
                 watcher_sys::OPEN_EXISTING,
-                watcher_sys::FILE_FLAG_BACKUP_SEMANTICS,
+                watcher_sys::FILE_FLAG_BACKUP_SEMANTICS | watcher_sys::FILE_FLAG_OVERLAPPED,
                 null_mut(),
             )
         };
@@ -906,8 +1113,9 @@ where
         });
     }
 
-    let events = runtime.poll_once();
+    let mut events = runtime.poll_once();
     let events_polled = events.len();
+    events.retain(|event| !service.is_health_file(event.path()));
     let root_paths = service.folder_root_paths();
 
     // Beyond the limit the batch is truncated, so we know changes were lost.
@@ -998,14 +1206,7 @@ const fn full_reconcile_event_kind(reason: FullReconcileReason) -> FolderRootWat
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FolderReconciliationError {
-    InvalidLimit {
-        name: &'static str,
-        value: u64,
-    },
-    DueRootLimitExceeded {
-        max_roots_per_tick: usize,
-        due_roots: usize,
-    },
+    InvalidLimit { name: &'static str, value: u64 },
 }
 
 impl fmt::Display for FolderReconciliationError {
@@ -1014,13 +1215,6 @@ impl fmt::Display for FolderReconciliationError {
             Self::InvalidLimit { name, .. } => {
                 write!(formatter, "{name} must be greater than zero")
             }
-            Self::DueRootLimitExceeded {
-                max_roots_per_tick,
-                due_roots,
-            } => write!(
-                formatter,
-                "{due_roots} folder roots are due, exceeding per-tick limit {max_roots_per_tick}"
-            ),
         }
     }
 }
@@ -1082,6 +1276,22 @@ impl FolderReconciliationScheduler {
         })
     }
 
+    /// Bring a scan forward without losing the place of an overdue root.
+    pub fn request_scan(&mut self, id: &str, now_tick: u64) {
+        if let Some(root) = self.roots.iter_mut().find(|root| root.id == id) {
+            root.next_due_tick = root.next_due_tick.min(now_tick);
+        } else {
+            self.roots.push(ScheduledFolderRoot {
+                id: id.to_owned(),
+                next_due_tick: now_tick,
+            });
+        }
+    }
+
+    pub fn remove_root(&mut self, id: &str) {
+        self.roots.retain(|root| root.id != id);
+    }
+
     pub fn next_due_roots(
         &self,
         now_tick: u64,
@@ -1093,21 +1303,35 @@ impl FolderReconciliationScheduler {
                 value: max_roots_per_tick as u64,
             });
         }
-        let due = self
+        let mut due: Vec<_> = self
             .roots
             .iter()
             .filter(|root| root.next_due_tick <= now_tick)
+            .collect();
+        due.sort_by_key(|root| root.next_due_tick);
+        Ok(due
+            .into_iter()
+            .take(max_roots_per_tick)
             .map(|root| root.id.clone())
-            .collect::<Vec<_>>();
-        if due.len() > max_roots_per_tick {
-            return Err(FolderReconciliationError::DueRootLimitExceeded {
-                max_roots_per_tick,
-                due_roots: due.len(),
-            });
+            .collect())
+    }
+
+    /// Transfer the oldest due roots to the caller, which owns dispatch.
+    pub fn take_due_roots(
+        &mut self,
+        now_tick: u64,
+        limits: FolderReconciliationTickLimits,
+    ) -> Result<Vec<String>, FolderReconciliationError> {
+        let due = self.next_due_roots(now_tick, limits.max_roots_per_tick())?;
+        for root in self
+            .roots
+            .iter_mut()
+            .filter(|root| due.iter().any(|id| id == &root.id))
+        {
+            root.next_due_tick = now_tick.saturating_add(self.interval_ticks);
         }
         Ok(due)
     }
-
     pub fn dispatch_due_reconciliations(
         &mut self,
         service: &ServiceCore,
@@ -1115,7 +1339,7 @@ impl FolderReconciliationScheduler {
         now_tick: u64,
         limits: FolderReconciliationTickLimits,
     ) -> Result<FolderReconciliationTickReport, FolderReconciliationError> {
-        let due = self.next_due_roots(now_tick, limits.max_roots_per_tick())?;
+        let due = self.take_due_roots(now_tick, limits)?;
         let mut responses = Vec::with_capacity(due.len());
         for id in &due {
             responses.push(service.handle_request(
@@ -1125,13 +1349,6 @@ impl FolderReconciliationScheduler {
                     force: true,
                 },
             ));
-        }
-        for root in self
-            .roots
-            .iter_mut()
-            .filter(|root| due.iter().any(|id| id == &root.id))
-        {
-            root.next_due_tick = now_tick.saturating_add(self.interval_ticks);
         }
         Ok(FolderReconciliationTickReport {
             roots_considered: due.len(),
@@ -1552,46 +1769,11 @@ fn manifest_for_generation(
 
 #[cfg(windows)]
 mod watcher_sys {
-    use std::ffi::c_void;
-
-    pub const INVALID_HANDLE_VALUE: *mut c_void = -1_isize as *mut c_void;
-    pub const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
-    pub const FILE_SHARE_READ: u32 = 0x0000_0001;
-    pub const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-    pub const FILE_SHARE_DELETE: u32 = 0x0000_0004;
-    pub const OPEN_EXISTING: u32 = 0x0000_0003;
-    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    pub const FILE_NOTIFY_CHANGE_FILE_NAME: u32 = 0x0000_0001;
-    pub const FILE_NOTIFY_CHANGE_DIR_NAME: u32 = 0x0000_0002;
-    pub const FILE_NOTIFY_CHANGE_SIZE: u32 = 0x0000_0008;
-    pub const FILE_NOTIFY_CHANGE_LAST_WRITE: u32 = 0x0000_0010;
-
-    pub type LpoverlappedCompletionRoutine =
-        Option<unsafe extern "system" fn(u32, u32, *mut c_void)>;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        pub fn CreateFileW(
-            lpFileName: *const u16,
-            dwDesiredAccess: u32,
-            dwShareMode: u32,
-            lpSecurityAttributes: *mut c_void,
-            dwCreationDisposition: u32,
-            dwFlagsAndAttributes: u32,
-            hTemplateFile: *mut c_void,
-        ) -> *mut c_void;
-        pub fn ReadDirectoryChangesW(
-            hDirectory: *mut c_void,
-            lpBuffer: *mut c_void,
-            nBufferLength: u32,
-            bWatchSubtree: i32,
-            dwNotifyFilter: u32,
-            lpBytesReturned: *mut u32,
-            lpOverlapped: *mut c_void,
-            lpCompletionRoutine: LpoverlappedCompletionRoutine,
-        ) -> i32;
-        pub fn CloseHandle(hObject: *mut c_void) -> i32;
-        pub fn GetLastError() -> u32;
-        pub fn CancelSynchronousIo(hThread: *mut c_void) -> i32;
-    }
+    pub use windows_sys::Win32::{
+        Foundation::{
+            CloseHandle, ERROR_IO_INCOMPLETE, GetLastError, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+        },
+        Storage::FileSystem::*,
+        System::IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED},
+    };
 }

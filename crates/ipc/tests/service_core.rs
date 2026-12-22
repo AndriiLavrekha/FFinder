@@ -518,7 +518,13 @@ fn service_core_runs_search_against_phase03_query_engine() {
         response,
         IpcResponse::Search {
             generation: SnapshotGeneration::new(5),
-            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs").with_metadata(
+                    ItemKind::File,
+                    100,
+                    20260703
+                )
+            ],
             next_offset: None,
         }
     );
@@ -589,7 +595,10 @@ fn service_core_cancellation_contract_is_explicit() {
         }),
     );
 
-    assert_eq!(cancelled, IpcResponse::Cancelled);
+    assert_eq!(
+        cancelled.error_code(),
+        Some(IpcErrorCode::CancellationNotFound)
+    );
 
     let missing = service.handle_request(
         ClientIdentity::local_user("S-1-5-21-test"),
@@ -748,4 +757,125 @@ fn handle_request_never_grants_admin_authorization() {
         }
     );
     assert!(!service.shutdown_requested());
+}
+
+#[test]
+fn failed_config_replacements_leave_add_and_remove_retryable() {
+    let path = temp_ipc_path("retry.config");
+    let load = || {
+        ServiceCore::with_folder_root_config_file(
+            ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+            ServiceLimits::default(),
+            path.clone(),
+        )
+        .unwrap()
+    };
+    let service = load();
+    let send = |request| service.handle_request(ClientIdentity::service(), request);
+    let add = |id: &str| IpcRequest::FolderRootAdd {
+        id: id.into(),
+        path: format!("D:/folders/{id}"),
+    };
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        send(add("docs")).error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+    std::fs::remove_dir(&path).unwrap();
+    assert!(service.folder_root_paths().is_empty());
+    assert!(matches!(
+        send(add("docs")),
+        IpcResponse::FolderRootChanged { .. }
+    ));
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let remove = IpcRequest::FolderRootRemove { id: "docs".into() };
+    assert_eq!(
+        send(remove.clone()).error_code(),
+        Some(IpcErrorCode::PermissionDenied)
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    assert_eq!(service.folder_root_paths(), load().folder_root_paths());
+    assert!(matches!(
+        send(add("other")),
+        IpcResponse::FolderRootChanged { .. }
+    ));
+    assert_eq!(load().folder_root_paths().len(), 2);
+    assert!(matches!(
+        send(remove),
+        IpcResponse::FolderRootRemoved { .. }
+    ));
+    assert_eq!(load().folder_root_paths().len(), 1);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn rejects_ambiguous_folder_roots_before_persisting_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("roots");
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+        ServiceLimits::default(),
+        file.clone(),
+    )
+    .unwrap();
+    for path in [
+        "",
+        "relative",
+        "C:drive-relative",
+        r"\current-drive",
+        "C:/bad\0path",
+        r"\\.\PhysicalDrive0",
+    ] {
+        let response = service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "docs".into(),
+                path: path.into(),
+            },
+        );
+        assert_eq!(
+            response.error_code(),
+            Some(IpcErrorCode::InvalidQuery),
+            "{path:?}"
+        );
+    }
+    assert!(service.folder_root_paths().is_empty());
+    assert!(!file.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn invalid_saved_path_stays_removable_without_being_watched_or_scanned() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("roots");
+    std::fs::write(&file, "ffinder-folder-roots-v1\nroot\told\trelative\nend\n").unwrap();
+    let service = ServiceCore::with_folder_root_config_file(
+        ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+        ServiceLimits::default(),
+        file.clone(),
+    )
+    .unwrap();
+    let send = |req| service.handle_request(ClientIdentity::service(), req);
+    assert!(service.folder_root_paths().is_empty());
+    let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+        panic!("missing roots")
+    };
+    assert_eq!(roots[0].freshness, FolderRootFreshness::Offline);
+    assert_eq!(
+        send(IpcRequest::FolderRootReconcile {
+            id: "old".into(),
+            force: true
+        })
+        .error_code(),
+        Some(IpcErrorCode::InvalidQuery)
+    );
+    assert!(matches!(
+        send(IpcRequest::FolderRootRemove { id: "old".into() }),
+        IpcResponse::FolderRootRemoved { .. }
+    ));
+    assert!(!std::fs::read_to_string(file).unwrap().contains("relative"));
 }

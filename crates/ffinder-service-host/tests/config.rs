@@ -38,15 +38,26 @@ fn service_host_config_rejects_missing_folder_root_config_value() {
 
 #[test]
 fn default_folder_root_config_path_uses_project_owned_file_name() {
-    let path = default_folder_root_config_path();
+    let path = default_folder_root_config_path().unwrap();
 
-    assert!(path.ends_with(PathBuf::from("FFinder").join("folder-roots.ffroots")));
+    assert_eq!(
+        path,
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+            .join("FFinder")
+            .join("folder-roots.ffroots")
+    );
 }
 
 #[test]
 fn default_pipe_name_matches_gui_and_cli_default() {
     let config = ServiceHostConfig::from_args(["ffinder-service-host"]).expect("default config");
-    assert_eq!(config.pipe_name(), "ffinder-service");
+    assert_eq!(
+        config.pipe_name(),
+        format!(
+            "ffinder-user-{}",
+            ffinder_ipc::current_process_user_sid().unwrap()
+        )
+    );
 }
 
 #[test]

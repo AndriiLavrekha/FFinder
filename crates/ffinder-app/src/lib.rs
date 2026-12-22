@@ -25,7 +25,7 @@ pub enum AppRole {
 pub fn parse_role(args: &[String]) -> AppRole {
     match args.get(1).map(String::as_str) {
         Some("service") => AppRole::Service(args[2..].to_vec()),
-        Some("tray") => AppRole::Tray,
+        None | Some("tray") => AppRole::Tray,
         Some("gui") => AppRole::Gui,
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
         _ => AppRole::Cli(args.to_vec()),
@@ -69,7 +69,10 @@ impl std::error::Error for AdminUsageError {}
 pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageError> {
     match args.first().map(String::as_str) {
         Some("shutdown") => {
-            let mut pipe = ffinder_service_host::DEFAULT_PIPE_NAME.to_string();
+            let mut pipe = ffinder_ipc::NamedPipeName::for_current_user()
+                .map_err(|_| AdminUsageError("cannot identify the current Windows user".into()))?
+                .segment()
+                .to_owned();
             let mut rest = args[1..].iter();
             while let Some(argument) = rest.next() {
                 match argument.as_str() {
@@ -172,20 +175,14 @@ pub fn run_admin_command(command: AdminCommand) -> i32 {
                 }
             }
         }
-        AdminCommand::ServiceInstall { auto_start } => run_service_lifecycle(
-            ffinder_service_host::ServiceLifecycleAction::Install,
-            if auto_start {
-                ffinder_service_host::ServiceStartMode::Auto
-            } else {
-                ffinder_service_host::ServiceStartMode::Demand
-            },
-        ),
+        AdminCommand::ServiceInstall { .. } | AdminCommand::ServiceStart => {
+            eprintln!(
+                "ffinder admin: machine service installation and startup are disabled in this per-user release"
+            );
+            2
+        }
         AdminCommand::ServiceUninstall => run_service_lifecycle(
             ffinder_service_host::ServiceLifecycleAction::Uninstall,
-            ffinder_service_host::ServiceStartMode::Demand,
-        ),
-        AdminCommand::ServiceStart => run_service_lifecycle(
-            ffinder_service_host::ServiceLifecycleAction::Start,
             ffinder_service_host::ServiceStartMode::Demand,
         ),
         AdminCommand::ServiceStop => run_service_lifecycle(
@@ -258,7 +255,13 @@ fn run_service_lifecycle(
     let plan = match plan_service_lifecycle_action_with_start_mode(
         action,
         exe,
-        default_folder_root_config_path(),
+        match default_folder_root_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("ffinder admin: {error}");
+                return 1;
+            }
+        },
         start_mode,
     ) {
         Ok(plan) => plan,

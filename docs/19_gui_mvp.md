@@ -7,17 +7,22 @@ The GUI is a local Windows desktop client for the FFinder service inside the uni
 ## Run
 
 ```powershell
-ffinder tray   # tray icon + search window; closing the window hides it
+ffinder        # opens search with the tray icon
+ffinder tray   # quiet tray startup
 ffinder gui    # plain window without a tray (compatibility/diagnostics)
 ```
 
-The GUI expects the local service named pipe `ffinder-service`. If the service is not running, a banner reports the disconnected state and the client retries automatically with doubling backoff (1 s to 30 s); service-backed actions are disabled until it reconnects. Under `ffinder tray` in portable mode, the tray starts and supervises the service itself. The GUI does not perform privileged indexing work.
+The GUI uses the current Windows account’s private named pipe. If the background process is missing, start `ffinder tray` under the same account.
 
 See `docs/35_unified_app_shell.md` for tray menu behavior, hide-on-close, single instance, and shutdown authorization.
 
 ## Search
 
-The first screen is the search workspace. Enter an MVP query such as:
+Search runs automatically 120 ms after the last edit in both the tray window and the standalone GUI. Each edit cancels the previous search, clears its selection and starts a new first page. While the worker finishes a superseded request, the GUI keeps only the newest pending query. Clearing the field cancels the timer and the request. Enter and Search skip the delay. Stop cancels either pending or running work. Saved filters run on selection.
+
+A visible, completed search checks for a new index generation every three seconds. When the index changes, the GUI refreshes the first page in the background. The selected path stays highlighted if it is still on that page. Pending edits and cancelled searches take priority. The service connection retry schedule remains separate. Queries interrupted by service unavailability can resume after reconnecting.
+
+Try a filename and extension filter together.
 
 ```text
 src ext:rs
@@ -27,11 +32,11 @@ The result table shows:
 
 - name, derived from the returned path;
 - path, returned by IPC search rows;
-- size, modified, and kind columns, currently shown as `unknown` until richer result metadata is added to the service contract;
+- indexed size in bytes, modification date in UTC and item kind, with a dash for folder size and `unknown` for legacy rows missing metadata,
 - source, which identifies volume or folder-root origin when the service provides it;
 - actions to open the file, open its containing folder, or copy the path.
 
-The table uses paged IPC responses and a virtualized `egui_extras` table. Name and path columns can be sorted locally without refetching.
+The virtualized table supports horizontal scrolling and local sorting by name or path. Select a row to enable **Open**, **Show in folder** and **Copy path** above the table. Hover over clipped cells to read their full values. Pages from different index generations cannot be combined. If the index changes while paging, search again.
 
 ## Status And Freshness
 
@@ -57,7 +62,7 @@ The **connection state** covers the client's relationship with the service. Each
 
 `Starting` and `Rebuilding` keep actions enabled because the service does answer requests; results may be incomplete and the banner says so. `Disconnected` and `PermissionDenied` both auto-retry on a doubling backoff capped at 30 seconds — permission can be regained, so denial is retried, but never at the initial one-second rate.
 
-**Root advisories** are separate and per-root, derived from each root's reported freshness. A `stale` root advises a rebuild; an `offline` root advises reconnecting the drive or share, or removing the root. A connection with one offline root stays `Connected`, and only that root is flagged. Both layers are derived from the existing status, folder-root, and IPC error values; there is no second status protocol.
+The header shows the configured folder count and any offline count. Click it for scrollable Diagnostics. Each folder shows its path, freshness and available scan details. An offline folder does not disconnect the service. In Settings, the folder ID and absolute path fields stay above the scrollable list of folders and preferences.
 
 ## Keyboard-First Result Actions
 
@@ -70,11 +75,11 @@ Results can be driven entirely from the keyboard:
 | `Ctrl+Enter` | Open the containing folder |
 | `Ctrl+C` | Copy the highlighted path |
 
-Selection starts empty, so the first `Down` lands on the first row. `Enter` while the search box has focus still runs the search — the activating keys apply only once focus has left the box. The `Open`, `Folder`, and `Copy` row buttons select the row and then run the identical action, so mouse and keyboard share one path.
+The first Down selects the first result. Enter in the search field runs the query immediately. File shortcuts are suppressed while typing or waiting for a search. Editing the query or removing a folder clears results and disarms the previous selection.
 
 Sorting moves rows, so the highlight follows the selected *file* rather than its old row index. Loading another page keeps the current highlight; running a new search clears it.
 
-Actions run through the existing Explorer and clipboard boundaries. A failure — an access denial, a deleted file — is reported as actionable feedback beneath the table instead of failing silently.
+Actions use the installed Windows Explorer executable and the egui clipboard. Launch requests require an absolute filesystem path. A launch failure produces feedback above the results.
 
 Reopening the HUD after hiding it restores focus to the search box and retains the previous results and highlight, so a hidden HUD resumes where it left off. Closing the window continues to hide rather than exit.
 
@@ -86,13 +91,7 @@ Profile files use the project-owned versioned `FFINDER-USER-PROFILE` text format
 
 ## Metadata Warning
 
-On startup the GUI shows the accepted MVP system-wide metadata warning:
-
-```text
-FFinder MVP uses local system-wide metadata mode. Results may include file names and paths from indexed local volumes for clients allowed to query the service. This mode is not ACL-aware and is intended for trusted single-user or developer machines.
-```
-
-This warning remains visible until accepted for the current process. Persistent first-run settings are deferred to packaging/settings phases.
+The GUI explains that processes under the same account can see indexed metadata. Search does not recheck file permissions for each result.
 
 ## Current Limits
 

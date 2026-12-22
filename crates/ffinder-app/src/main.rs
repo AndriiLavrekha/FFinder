@@ -8,7 +8,7 @@ fn main() {
         }
         #[cfg(windows)]
         AppRole::Tray => {
-            std::process::exit(ffinder_app::tray_app::run_tray_app());
+            std::process::exit(ffinder_app::tray_app::run_tray_app(args.len() == 1));
         }
         #[cfg(not(windows))]
         AppRole::Tray => {
@@ -26,7 +26,7 @@ fn main() {
             Err(error) => {
                 eprintln!("ffinder admin: {error}");
                 eprintln!(
-                    "usage: ffinder admin shutdown [--pipe <segment>] | service install [--auto-start] | service uninstall|start|stop | startup enable|disable|status"
+                    "usage: ffinder admin shutdown [--pipe <segment>] | service uninstall|stop | startup enable|disable|status"
                 );
                 std::process::exit(2);
             }

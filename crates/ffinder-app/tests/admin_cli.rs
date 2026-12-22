@@ -9,7 +9,10 @@ fn admin_shutdown_parses_with_default_and_explicit_pipe() {
     assert_eq!(
         parse_admin_command(&args(&["shutdown"])).expect("default parse"),
         AdminCommand::Shutdown {
-            pipe: "ffinder-service".to_string()
+            pipe: format!(
+                "ffinder-user-{}",
+                ffinder_ipc::current_process_user_sid().unwrap()
+            )
         }
     );
     assert_eq!(
@@ -71,4 +74,16 @@ fn admin_startup_commands_parse() {
     );
     assert!(parse_admin_command(&args(&["startup"])).is_err());
     assert!(parse_admin_command(&args(&["startup", "explode"])).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_user_profile_never_falls_back_to_shared_settings() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ffinder"))
+        .args(["service", "--request-limit", "1"])
+        .env_remove("LOCALAPPDATA")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("LOCALAPPDATA"));
 }

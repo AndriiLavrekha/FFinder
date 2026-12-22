@@ -14,3 +14,5 @@ path = "src/lib.rs"
 ffinder-core-model = { path = "../core-model" }
 ffinder-folder-index = { path = "../folder-index" }
 ffinder-query-engine = { path = "../query-engine" }
+tempfile = "3.27"
+chrono = { version = "0.4", default-features = false, features = ["std"] }

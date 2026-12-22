@@ -34,7 +34,14 @@ fn recursive_scan_indexes_files_and_directories_with_folder_source() {
     assert!(report.offline_reason.is_none());
     assert_eq!(report.documents.len(), 1);
     assert_eq!(report.documents[0].item_id(), ItemId::new(1));
-    assert!(report.documents[0].path().ends_with("docs/report.txt"));
+    assert_eq!(
+        report.documents[0].path(),
+        fixture
+            .path()
+            .join("docs/report.txt")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
     assert_eq!(
         report.documents[0].source(),
         &SearchResultSource::folder_root("folder-root-1")
@@ -142,4 +149,52 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+#[test]
+fn scan_uses_real_utc_dates_and_reports_depth_truncation_without_skipping_siblings() {
+    use ffinder_query_engine::{
+        CancellationToken, PageRequest, QueryEngine, evaluate_query, parse_query,
+    };
+    let fixture = TestDir::new("dated_files");
+    fixture.write_file("deep/skipped.txt", "x");
+    for (name, seconds) in [("before.txt", 1709164799), ("leap.txt", 1709164800)] {
+        fixture.write_file(name, "data");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(fixture.path().join(name))
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let config = FolderRootConfig::new(
+        FolderRootId::new("dated").unwrap(),
+        fixture.path().to_owned(),
+    );
+    let report = scan_folder_root(
+        &config,
+        &FolderScanOptions {
+            max_depth: 0,
+            max_entries: 10,
+        },
+        &FolderScanCancellation::new(),
+    )
+    .unwrap();
+    let engine = QueryEngine::build(
+        ffinder_core_model::SnapshotGeneration::new(1),
+        report.documents,
+    );
+    for (date, expected) in [("2024-02-28", "before.txt"), ("2024-02-29", "leap.txt")] {
+        let query = parse_query(&format!("type:file modified:{date}..{date}")).unwrap();
+        let page = evaluate_query(
+            &engine,
+            &query,
+            PageRequest::new(0, 10),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(page.rows().len(), 1);
+        assert!(page.rows()[0].path().ends_with(expected));
+    }
+    assert!(report.limit_reached);
 }

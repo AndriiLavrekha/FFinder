@@ -1,8 +1,8 @@
 //! Query language and search engine boundaries for FFinder.
 
-use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use regex::{Regex, RegexBuilder};
@@ -668,28 +668,44 @@ impl SearchDocument {
 pub struct QueryEngine {
     generation: SnapshotGeneration,
     documents: Vec<SearchDocument>,
-    trigram_index: HashMap<String, BTreeSet<usize>>,
-    extension_index: HashMap<String, BTreeSet<usize>>,
+    trigram_index: HashMap<String, Vec<usize>>,
+    extension_index: HashMap<String, Vec<usize>>,
 }
 
 impl QueryEngine {
     #[must_use]
+    pub fn documents(&self) -> &[SearchDocument] {
+        &self.documents
+    }
+
+    #[must_use]
     pub fn build(generation: SnapshotGeneration, documents: Vec<SearchDocument>) -> Self {
-        let mut trigram_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
-        let mut extension_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
+        let mut trigram_index: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut extension_index: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, document) in documents.iter().enumerate() {
             for trigram in trigrams(&document.normalized_name)
                 .into_iter()
                 .chain(trigrams(&document.normalized_path))
             {
-                trigram_index.entry(trigram).or_default().insert(index);
+                // Documents arrive in index order. A trigram shared by
+                // the path and name needs one posting, not two.
+                let list = trigram_index.entry(trigram).or_default();
+                if list.last() != Some(&index) {
+                    list.push(index);
+                }
             }
             if !document.extension.is_empty() {
                 extension_index
                     .entry(document.extension.clone())
                     .or_default()
-                    .insert(index);
+                    .push(index);
             }
+        }
+        for list in trigram_index
+            .values_mut()
+            .chain(extension_index.values_mut())
+        {
+            list.shrink_to_fit();
         }
         Self {
             generation,
@@ -715,12 +731,39 @@ impl PageRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchResultRow {
+    metadata: Option<ResultMetadata>,
     item_id: ItemId,
     path: String,
     source: SearchResultSource,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResultMetadata {
+    pub kind: ItemKind,
+    pub size_bytes: u64,
+    pub modified_yyyymmdd: u32,
+}
+
 impl SearchResultRow {
+    #[must_use]
+    pub fn with_metadata(
+        mut self,
+        kind: ItemKind,
+        size_bytes: u64,
+        modified_yyyymmdd: u32,
+    ) -> Self {
+        self.metadata = Some(ResultMetadata {
+            kind,
+            size_bytes,
+            modified_yyyymmdd,
+        });
+        self
+    }
+    #[must_use]
+    pub fn metadata(&self) -> Option<ResultMetadata> {
+        self.metadata
+    }
+
     #[must_use]
     pub fn new(item_id: ItemId, path: impl Into<String>) -> Self {
         Self::new_with_source(item_id, path, SearchResultSource::Unknown)
@@ -736,6 +779,7 @@ impl SearchResultRow {
             item_id,
             path: path.into(),
             source,
+            metadata: None,
         }
     }
 
@@ -818,41 +862,43 @@ impl SearchResultPage {
 
 #[derive(Debug, Default)]
 pub struct CancellationToken {
-    cancelled: Cell<bool>,
-    remaining_checks: Cell<Option<usize>>,
+    cancelled: AtomicBool,
+    remaining_checks: Option<AtomicUsize>,
 }
 
 impl CancellationToken {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cancelled: Cell::new(false),
-            remaining_checks: Cell::new(None),
+            cancelled: AtomicBool::new(false),
+            remaining_checks: None,
         }
     }
 
     #[must_use]
     pub const fn with_check_budget(checks: usize) -> Self {
         Self {
-            cancelled: Cell::new(false),
-            remaining_checks: Cell::new(Some(checks)),
+            cancelled: AtomicBool::new(false),
+            remaining_checks: Some(AtomicUsize::new(checks)),
         }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.set(true);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     fn check(&self) -> Result<(), QueryEvaluationError> {
-        if self.cancelled.get() {
+        if self.cancelled.load(Ordering::Relaxed) {
             return Err(QueryEvaluationError::Cancelled);
         }
-        if let Some(remaining) = self.remaining_checks.get() {
-            if remaining == 0 {
-                self.cancelled.set(true);
-                return Err(QueryEvaluationError::Cancelled);
-            }
-            self.remaining_checks.set(Some(remaining - 1));
+        if let Some(remaining) = &self.remaining_checks
+            && remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_sub(1)
+                })
+                .is_err()
+        {
+            return Err(QueryEvaluationError::Cancelled);
         }
         Ok(())
     }
@@ -880,53 +926,74 @@ pub fn evaluate_query_with_metrics(
 ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
     let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
-    let mut candidate_indexes = None;
+    // Borrow sorted posting lists. Unindexed predicates use a range over
+    // the corpus and never allocate a set of every document ID.
+    let mut lists: Vec<&[usize]> = Vec::new();
     for predicate in query.predicates() {
         cancellation.check()?;
-        if matches!(predicate, QueryPredicate::Not(_)) {
+        match predicate {
+            QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
+                for trigram in trigrams(&normalize_path(value)) {
+                    lists.push(
+                        engine
+                            .trigram_index
+                            .get(&trigram)
+                            .map_or(&[], Vec::as_slice),
+                    );
+                }
+            }
+            QueryPredicate::Field(FieldPredicate::Extension(value)) => {
+                let key = normalize_text(value.trim_start_matches('.'));
+                lists.push(engine.extension_index.get(&key).map_or(&[], Vec::as_slice));
+            }
+            _ => {}
+        }
+    }
+    lists.retain(|list| list.len() != engine.documents.len());
+    lists.sort_unstable_by_key(|list| list.len());
+    let mut rows = Vec::new();
+    let mut matched = 0usize;
+    let mut regex_cache = HashMap::new();
+    let count = lists
+        .first()
+        .map_or(engine.documents.len(), |list| list.len());
+    for position in 0..count {
+        cancellation.check()?;
+        let index = lists.first().map_or(position, |list| list[position]);
+        if lists
+            .iter()
+            .skip(1)
+            .any(|list| list.binary_search(&index).is_err())
+        {
             continue;
         }
-        let candidates = candidates_for_predicate(engine, predicate);
-        candidate_indexes = Some(match candidate_indexes {
-            Some(existing) => intersect_sets(&existing, &candidates),
-            None => candidates,
-        });
-    }
-
-    let mut ordered = candidate_indexes
-        .unwrap_or_else(|| (0..engine.documents.len()).collect::<BTreeSet<_>>())
-        .into_iter()
-        .collect::<Vec<_>>();
-    let mut retained = Vec::new();
-    let mut regex_cache = HashMap::new();
-    for index in ordered.drain(..) {
-        cancellation.check()?;
         metrics.evaluated_documents += 1;
-        if query.predicates().iter().all(|predicate| {
-            predicate_matches(predicate, &engine.documents[index], &mut regex_cache)
-        }) {
-            retained.push(index);
-        }
-    }
-    ordered = retained;
-
-    let end = page.offset.saturating_add(page.limit).min(ordered.len());
-    let rows = if page.offset >= ordered.len() {
-        Vec::new()
-    } else {
-        ordered[page.offset..end]
+        let document = &engine.documents[index];
+        if !query
+            .predicates()
             .iter()
-            .map(|index| {
-                let document = &engine.documents[*index];
+            .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))
+        {
+            continue;
+        }
+        if matched >= page.offset && rows.len() < page.limit {
+            rows.push(
                 SearchResultRow::new_with_source(
                     document.item_id(),
                     document.path(),
                     document.source().clone(),
                 )
-            })
-            .collect()
-    };
-    let next_offset = (end < ordered.len()).then_some(end);
+                .with_metadata(
+                    document.kind,
+                    document.size_bytes,
+                    document.modified_yyyymmdd,
+                ),
+            );
+        }
+        matched += 1;
+    }
+    let end = page.offset.saturating_add(page.limit);
+    let next_offset = (end < matched).then_some(end);
     Ok((
         SearchResultPage::new(engine.generation, rows, next_offset),
         metrics,
@@ -936,27 +1003,6 @@ pub fn evaluate_query_with_metrics(
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct QueryEvaluationMetrics {
     pub evaluated_documents: usize,
-}
-
-fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) -> BTreeSet<usize> {
-    match predicate {
-        QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-            let normalized = normalize_path(value);
-            trigrams(&normalized)
-                .into_iter()
-                .filter_map(|trigram| engine.trigram_index.get(&trigram).cloned())
-                .reduce(|left, right| intersect_sets(&left, &right))
-                .unwrap_or_else(|| (0..engine.documents.len()).collect())
-        }
-        QueryPredicate::Regex(_) => (0..engine.documents.len()).collect(),
-        QueryPredicate::Field(FieldPredicate::Extension(value)) => engine
-            .extension_index
-            .get(&normalize_text(value.trim_start_matches('.')))
-            .cloned()
-            .unwrap_or_default(),
-        QueryPredicate::Field(_) => (0..engine.documents.len()).collect(),
-        QueryPredicate::Not(_) => (0..engine.documents.len()).collect(),
-    }
 }
 
 fn predicate_matches(
@@ -1009,10 +1055,6 @@ fn regex_predicate_matches(
         .get(predicate.pattern())
         .expect("regex cache entry must exist after insertion");
     regex.is_match(&document.normalized_name) || regex.is_match(&document.normalized_path)
-}
-
-fn intersect_sets(left: &BTreeSet<usize>, right: &BTreeSet<usize>) -> BTreeSet<usize> {
-    left.intersection(right).copied().collect()
 }
 
 pub fn synthetic_corpus(size: &str) -> Vec<SearchDocument> {

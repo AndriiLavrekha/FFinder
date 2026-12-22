@@ -135,6 +135,7 @@ fn autonomous_service_indexes_newly_created_files_and_recovers_on_restart() {
     assert!(report.requests_served() >= 1);
 
     let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(config_path.with_extension("ffroots.health"));
     let _ = std::fs::remove_dir_all(&root_dir);
 }
 
@@ -249,5 +250,296 @@ fn watcher_events_trigger_prompt_reconcile_despite_long_schedule() {
     server.join().expect("server thread joins");
 
     let _ = std::fs::remove_file(&config_path);
+    let _ = std::fs::remove_file(config_path.with_extension("ffroots.health"));
     let _ = std::fs::remove_dir_all(&root_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn live_edits_scan_watch_remove_and_reuse_a_root_without_restart() {
+    use ffinder_daemon::{FolderReconciliationTickLimits, FolderWatcherPollLimits};
+    use ffinder_service_host::FolderRuntimeTickLimits;
+    let unique = format!(
+        "ffinder-live-edit-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let base = std::env::temp_dir().join(&unique);
+    let pipe = NamedPipeName::new(&unique).unwrap();
+    let config = ServiceHostConfig::from_args([
+        "ffinder-service-host",
+        "--pipe",
+        &unique,
+        "--folder-root-config",
+        base.join("config").to_str().unwrap(),
+    ])
+    .unwrap();
+    let limits = AutonomousLimits::new(
+        Duration::from_millis(100),
+        FolderRuntimeTickLimits::new(
+            FolderWatcherPollLimits::new(8),
+            FolderReconciliationTickLimits::new(4),
+        ),
+        10_000,
+    );
+    let policy = ShutdownPolicy::RequireOwnerSid(current_process_user_sid().unwrap());
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(config, policy, &StopSignal::new().unwrap(), limits).unwrap()
+    });
+    let send =
+        |req| NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), req).unwrap();
+    let count = |needle: &str| match send(IpcRequest::Search(SearchRequest {
+        query: needle.into(),
+        page: PageSpec {
+            offset: 0,
+            limit: 10,
+        },
+        cancellation_id: None,
+    })) {
+        IpcResponse::Search { rows, .. } => rows.len(),
+        other => panic!("search failed {other:?}"),
+    };
+    let wait = |needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while count(needle) == 0 {
+            assert!(Instant::now() < deadline, "missing {needle}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    assert!(matches!(send(IpcRequest::Status), IpcResponse::Status(_)));
+    for name in ["first", "second"] {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let initial = format!("{name}initial.txt");
+        let renamed = format!("{name}renamed.txt");
+        std::fs::write(dir.join(&initial), b"").unwrap();
+        assert!(matches!(
+            send(IpcRequest::FolderRootAdd {
+                id: "docs".into(),
+                path: dir.to_string_lossy().into_owned()
+            }),
+            IpcResponse::FolderRootChanged { .. }
+        ));
+        wait(&initial);
+        std::fs::rename(dir.join(&initial), dir.join(&renamed)).unwrap();
+        wait(&renamed);
+        assert_eq!(count(&initial), 0);
+        assert!(matches!(
+            send(IpcRequest::FolderRootRemove { id: "docs".into() }),
+            IpcResponse::FolderRootRemoved { .. }
+        ));
+        assert_eq!(count(&renamed), 0);
+    }
+    assert_eq!(send(IpcRequest::Shutdown), IpcResponse::ShutdownAccepted);
+    server.join().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn startup_serves_status_before_publishing_a_large_scan() {
+    let name = format!("ffinder-startup-{}", std::process::id());
+    let base = std::env::temp_dir().join(format!(
+        "{name}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = base.join("root");
+    std::fs::create_dir_all(&dir).unwrap();
+    for index in 0..1200 {
+        std::fs::write(dir.join(format!("project-report-{index}.txt")), b"").unwrap();
+    }
+    let file = base.join("config");
+    std::fs::write(
+        &file,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tdocs\t{}\nend\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let pipe = NamedPipeName::new(&name).unwrap();
+    let config = ServiceHostConfig::from_args([
+        "host",
+        "--pipe",
+        &name,
+        "--folder-root-config",
+        file.to_str().unwrap(),
+    ])
+    .unwrap();
+    let stop = StopSignal::new().unwrap();
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(
+            config,
+            ShutdownPolicy::Deny,
+            &server_stop,
+            AutonomousLimits::production(),
+        )
+        .unwrap()
+    });
+    let send =
+        |req| NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), req).unwrap();
+    let IpcResponse::Status(first) = send(IpcRequest::Status) else {
+        panic!("missing status")
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let IpcResponse::Search { rows, .. } = send(IpcRequest::Search(SearchRequest {
+            query: "project-report-1199".into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        })) && rows.len() == 1
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "startup scan did not publish");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+        panic!("missing coverage")
+    };
+    stop.signal();
+    server.join().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+    assert_eq!(first.generation.unwrap().get(), 1);
+    let detail = roots[0].detail.as_deref().unwrap();
+    assert!(
+        detail.contains("1200 entries") && detail.contains("last complete scan"),
+        "{detail}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn restart_keeps_last_success_for_an_offline_root_without_storing_private_paths() {
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("sensitive-folder");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("private.txt"), b"").unwrap();
+    let file = base.path().join("roots");
+    std::fs::write(
+        &file,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tsensitive-id\t{}\nend\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let name = format!("ffinder-history-{}", std::process::id());
+    let pipe = NamedPipeName::new(&name).unwrap();
+    let run = || {
+        let config = ServiceHostConfig::from_args([
+            "host",
+            "--pipe",
+            &name,
+            "--folder-root-config",
+            file.to_str().unwrap(),
+        ])
+        .unwrap();
+        let stop = StopSignal::new().unwrap();
+        let signal = stop.clone();
+        let server = std::thread::spawn(move || {
+            run_service_host_autonomous(
+                config,
+                ShutdownPolicy::Deny,
+                &signal,
+                AutonomousLimits::production(),
+            )
+            .unwrap()
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let detail = loop {
+            let IpcResponse::FolderRoots { roots } = NamedPipeTransport::send_request(
+                &pipe,
+                ClientIdentity::service(),
+                IpcRequest::FolderRoots,
+            )
+            .unwrap() else {
+                panic!("missing roots")
+            };
+            let text = roots[0].detail.clone().unwrap();
+            if !text.contains("scanning") && !text.contains("queued") {
+                break text;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        stop.signal();
+        server.join().unwrap();
+        detail
+    };
+    assert!(run().contains("last complete scan"));
+    std::fs::rename(&dir, base.path().join("elsewhere")).unwrap();
+    let offline = run();
+    assert!(
+        offline.contains("last complete scan") && offline.contains("1 entry"),
+        "{offline}"
+    );
+    let sidecar = base.path().join("roots.health");
+    let stored = std::fs::read_to_string(&sidecar).unwrap();
+    assert!(!stored.contains("sensitive") && !stored.contains("private.txt"));
+    std::fs::write(&sidecar, b"corrupt").unwrap();
+    assert!(!run().contains("last complete scan"));
+}
+
+#[cfg(windows)]
+#[test]
+fn watched_config_directory_settles_despite_different_path_case() {
+    let base = tempfile::tempdir().unwrap();
+    let config_file = base.path().join("settings");
+    let root = base.path().to_string_lossy().to_ascii_uppercase();
+    std::fs::write(
+        &config_file,
+        format!("ffinder-folder-roots-v1\nroot\tdocs\t{root}\nend\n"),
+    )
+    .unwrap();
+    let name = format!("ffinder-config-idle-{}", std::process::id());
+    let config = ServiceHostConfig::from_args([
+        "host",
+        "--pipe",
+        &name,
+        "--folder-root-config",
+        config_file.to_str().unwrap(),
+    ])
+    .unwrap();
+    let pipe = NamedPipeName::new(&name).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let signal = stop.clone();
+    let limits = AutonomousLimits::new(
+        Duration::from_millis(75),
+        AutonomousLimits::production().tick_limits(),
+        1000,
+    );
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(config, ShutdownPolicy::Deny, &signal, limits).unwrap()
+    });
+    let generation = || {
+        let IpcResponse::Status(response) =
+            NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status)
+                .unwrap()
+        else {
+            panic!("missing status")
+        };
+        response.generation.unwrap().get()
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while generation() < 3 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let before = generation();
+    std::thread::sleep(Duration::from_millis(650));
+    let after = generation();
+    stop.signal();
+    server.join().unwrap();
+    assert_eq!(before, after);
 }

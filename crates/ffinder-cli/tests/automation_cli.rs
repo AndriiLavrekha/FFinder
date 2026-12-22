@@ -1137,3 +1137,30 @@ fn status_command_can_use_real_named_pipe_dev_server() {
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stdout.contains("generation=77\n"));
 }
+
+#[cfg(windows)]
+#[test]
+fn cli_enforces_search_deadline_against_a_live_service() {
+    use ffinder_ipc::{NamedPipeDevServer, NamedPipeName, StopSignal};
+    let pipe = NamedPipeName::new(format!("ffinder-timeout-{}", std::process::id())).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![],
+    ));
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop).unwrap()
+    });
+    let mut client = RealIpcClient::with_pipe_name(pipe);
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "file", "--timeout-ms", "0"],
+        unused_scan,
+        &mut client,
+    );
+    stop.signal();
+    server.join().unwrap();
+    assert_eq!(outcome.exit_code, EXIT_CANCELLED);
+}

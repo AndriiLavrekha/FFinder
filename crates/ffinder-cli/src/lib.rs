@@ -33,7 +33,6 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 const DEFAULT_PROFILE_HISTORY_LIMIT: usize = 50;
-const DEFAULT_SERVICE_PIPE_SEGMENT: &str = "ffinder-service";
 const DEFAULT_CLI_CANCELLATION_ID: &str = "cli-search-1";
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 1024 * 1024;
 
@@ -182,6 +181,14 @@ impl CliServiceError {
 
 pub trait CliIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError>;
+    fn send_search(
+        &mut self,
+        request: SearchRequest,
+        _timeout_ms: Option<u64>,
+        _signal: &dyn CliCancellationSignal,
+    ) -> Result<IpcResponse, CliServiceError> {
+        self.send(IpcRequest::Search(request))
+    }
 }
 
 pub trait CliCancellationSignal {
@@ -202,7 +209,7 @@ impl CliCancellationSignal for NoCancellationSignal {
 }
 
 pub struct CtrlCSignal {
-    cancellation_id: &'static str,
+    cancellation_id: String,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -216,7 +223,7 @@ impl CtrlCSignal {
         .map_err(|error| CliError::internal(format!("install Ctrl+C handler failed: {error}")))?;
 
         Ok(Self {
-            cancellation_id: DEFAULT_CLI_CANCELLATION_ID,
+            cancellation_id: format!("cli-search-{}", std::process::id()),
             cancelled,
         })
     }
@@ -224,7 +231,7 @@ impl CtrlCSignal {
 
 impl CliCancellationSignal for CtrlCSignal {
     fn cancellation_id(&self) -> Option<&str> {
-        Some(self.cancellation_id)
+        Some(&self.cancellation_id)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -243,7 +250,7 @@ impl RealIpcClient {
     }
 
     pub fn default_local_service() -> Result<Self, CliError> {
-        let pipe_name = NamedPipeName::new(DEFAULT_SERVICE_PIPE_SEGMENT).map_err(|error| {
+        let pipe_name = NamedPipeName::for_current_user().map_err(|error| {
             CliError::internal(format!("invalid default service pipe name: {error:?}"))
         })?;
         Ok(Self { pipe_name })
@@ -251,6 +258,54 @@ impl RealIpcClient {
 }
 
 impl CliIpcClient for RealIpcClient {
+    fn send_search(
+        &mut self,
+        request: SearchRequest,
+        timeout_ms: Option<u64>,
+        signal: &dyn CliCancellationSignal,
+    ) -> Result<IpcResponse, CliServiceError> {
+        use std::time::{Duration, Instant};
+        let Some(id) = request.cancellation_id.clone() else {
+            return self.send(IpcRequest::Search(request));
+        };
+        if timeout_ms == Some(0) {
+            return Err(CliServiceError::timed_out(id));
+        }
+        let mut client = Self::with_pipe_name(self.pipe_name.clone());
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let start = Instant::now();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(client.send(IpcRequest::Search(request)));
+            })
+            .map_err(|e| CliServiceError::transport(e.to_string()))?;
+        loop {
+            let poll = Duration::from_millis(20);
+            let remaining = timeout_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(start.elapsed()))
+                .unwrap_or(poll);
+            if remaining.is_zero() {
+                return Err(CliServiceError::timed_out(id));
+            }
+            if signal.is_cancelled() {
+                let _ = self.send(IpcRequest::Cancel(CancelRequest {
+                    cancellation_id: id,
+                }));
+                return Ok(IpcResponse::Error {
+                    code: IpcErrorCode::SearchCancelled,
+                    message: "search cancelled by Ctrl+C".into(),
+                });
+            }
+            match rx.recv_timeout(poll.min(remaining)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CliServiceError::transport("search worker stopped"));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError> {
         NamedPipeTransport::send_request(
             &self.pipe_name,
@@ -1111,9 +1166,10 @@ fn run_search<C: CliIpcClient>(
         return outcome;
     }
 
-    let cancellation_id = timeout_ms
-        .map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned())
-        .or_else(|| cancellation_signal.cancellation_id().map(str::to_owned));
+    let cancellation_id = cancellation_signal
+        .cancellation_id()
+        .map(str::to_owned)
+        .or_else(|| timeout_ms.map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned()));
     if cancellation_signal.is_cancelled() {
         if let Some(cancellation_id) = cancellation_id {
             let _ = client.send(IpcRequest::Cancel(CancelRequest { cancellation_id }));
@@ -1125,13 +1181,13 @@ fn run_search<C: CliIpcClient>(
         };
     }
 
-    let request = IpcRequest::Search(SearchRequest {
+    let request = SearchRequest {
         query: query.to_owned(),
         page: PageSpec { offset, limit },
-        cancellation_id: cancellation_id.clone(),
-    });
+        cancellation_id,
+    };
 
-    match client.send(request) {
+    match client.send_search(request, timeout_ms, cancellation_signal) {
         Ok(IpcResponse::Search {
             generation,
             rows,

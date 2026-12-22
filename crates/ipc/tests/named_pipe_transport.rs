@@ -53,15 +53,10 @@ fn pipe_frames_roundtrip_and_reject_truncated_or_oversized_payloads() {
 
 #[test]
 fn default_pipe_security_descriptor_is_explicit_project_owned_sddl() {
-    let descriptor = PipeSecurityDescriptor::default_local_service();
+    let descriptor = PipeSecurityDescriptor::default_local_service().unwrap();
 
-    assert_eq!(
-        descriptor.sddl(),
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)"
-    );
-    assert!(descriptor.allows_local_system());
-    assert!(descriptor.allows_builtin_administrators());
-    assert!(descriptor.allows_authenticated_users_read_write());
+    let sid = ffinder_ipc::current_process_user_sid().unwrap();
+    assert_eq!(descriptor.sddl(), format!("O:{sid}D:P(A;;GA;;;{sid})"));
 }
 
 #[cfg(windows)]
@@ -160,7 +155,13 @@ fn named_pipe_transport_roundtrips_search_request() {
         response,
         IpcResponse::Search {
             generation: SnapshotGeneration::new(19),
-            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs").with_metadata(
+                    ItemKind::File,
+                    100,
+                    20260703
+                )
+            ],
             next_offset: None,
         }
     );
@@ -272,7 +273,10 @@ fn dev_server_serves_multiple_requests_then_stops_cleanly() {
         }),
     )
     .expect("client receives cancel response");
-    assert_eq!(cancel, IpcResponse::Cancelled);
+    assert_eq!(
+        cancel.error_code(),
+        Some(ffinder_ipc::IpcErrorCode::CancellationNotFound)
+    );
 
     assert_eq!(server.join().expect("server thread joins"), 2);
 }
@@ -594,4 +598,269 @@ fn unique_suffix() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos()
+}
+
+#[cfg(windows)]
+#[test]
+fn clients_cannot_fabricate_internal_watcher_events() {
+    let pipe = NamedPipeName::new(format!("ffinder-test-{}", unique_suffix())).unwrap();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        NamedPipeTransport::serve_one(&server_pipe, &service).unwrap();
+    });
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::service(),
+        IpcRequest::FolderRootWatchEvent {
+            id: "docs".into(),
+            path: "".into(),
+            kind: ffinder_ipc::FolderRootWatchEventKind::Offline,
+        },
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        response.error_code(),
+        Some(ffinder_ipc::IpcErrorCode::PermissionDenied)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn cancel_interrupts_an_active_search_on_another_connection() {
+    let pipe = unique_pipe_name();
+    let stop = StopSignal::new().unwrap();
+    let doc = SearchDocument::new(
+        ItemId::new(1),
+        "C:/src/report.txt",
+        "report.txt",
+        ItemKind::File,
+        1,
+        20240229,
+    );
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![doc; 10000],
+    ));
+    let server = {
+        let pipe = pipe.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            NamedPipeDevServer::serve_until_stopped(&pipe, &service, &stop).unwrap()
+        })
+    };
+    let send =
+        |req| NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), req).unwrap();
+    assert!(matches!(send(IpcRequest::Status), IpcResponse::Status(_)));
+    let search = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || {
+            NamedPipeTransport::send_request(
+                &pipe,
+                ClientIdentity::service(),
+                IpcRequest::Search(SearchRequest {
+                    // Keep the search active across a client reconnect even on
+                    // optimized builds where a type-only scan takes under 1 ms.
+                    query: "regex:report ".repeat(128),
+                    page: PageSpec {
+                        offset: 0,
+                        limit: 10,
+                    },
+                    cancellation_id: Some("running".into()),
+                }),
+            )
+            .unwrap()
+        })
+    };
+    let cancel = || {
+        send(IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "running".into(),
+        }))
+    };
+    let mut accepted = false;
+    while !search.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        if cancel() == IpcResponse::Cancelled {
+            accepted = true;
+            break;
+        }
+    }
+    let result = search.join().unwrap();
+    let late = cancel();
+    stop.signal();
+    server.join().unwrap();
+    assert!(accepted);
+    assert_eq!(result.error_code(), Some(IpcErrorCode::SearchCancelled));
+    assert_eq!(late.error_code(), Some(IpcErrorCode::CancellationNotFound));
+}
+
+#[cfg(windows)]
+#[test]
+fn stalled_request_does_not_prevent_the_next_client_from_getting_status() {
+    check_stalled_peer(&[32, 0, 0, 0, 1]);
+}
+
+#[cfg(windows)]
+#[test]
+fn unread_reply_does_not_prevent_the_next_client_from_getting_status() {
+    let request = ffinder_ipc::IpcEnvelope::request(
+        ffinder_ipc::RequestId::new(1),
+        ClientIdentity::service(),
+        IpcRequest::Status,
+    );
+    check_stalled_peer(&PipeFrame::encode(&request.encode()).unwrap());
+}
+
+#[cfg(windows)]
+fn check_stalled_peer(frame: &[u8]) {
+    let pipe = unique_pipe_name();
+    let stop = StopSignal::new().unwrap();
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        let service = search_service(SnapshotGeneration::new(2));
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop).unwrap()
+    });
+    let mut stalled = connect_raw_client(&pipe);
+    stalled.write_all(frame).unwrap();
+    let next =
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status);
+    if PipeFrame::decode(frame).is_ok() {
+        // Closing the server instance must leave its completed reply readable
+        // even after a later request was served on another instance.
+        use std::io::Read;
+        let mut length = [0u8; 4];
+        stalled.read_exact(&mut length).unwrap();
+        let size = u32::from_le_bytes(length) as usize;
+        assert!(size <= PipeFrame::MAX_PAYLOAD_BYTES);
+        let mut payload = vec![0u8; size];
+        stalled.read_exact(&mut payload).unwrap();
+        assert!(matches!(
+            ffinder_ipc::IpcEnvelope::decode(&payload)
+                .unwrap()
+                .payload(),
+            ffinder_ipc::IpcPayload::Response(IpcResponse::Status(_))
+        ));
+    }
+    drop(stalled);
+    stop.signal();
+    server.join().unwrap();
+    assert!(matches!(next, Ok(IpcResponse::Status(_))), "{next:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_search_receives_legacy_rows_on_the_same_pipe() {
+    use std::io::Read;
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(1));
+    let name = pipe.clone();
+    let server =
+        std::thread::spawn(move || NamedPipeTransport::serve_one(&name, &service).unwrap());
+    let mut raw = connect_raw_client(&pipe);
+    let mut request = ffinder_ipc::IpcEnvelope::request(
+        ffinder_ipc::RequestId::new(2),
+        ClientIdentity::service(),
+        IpcRequest::Search(SearchRequest {
+            query: "main.rs".into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    )
+    .encode();
+    request[0] = 2;
+    raw.write_all(&PipeFrame::encode(&request).unwrap())
+        .unwrap();
+    let mut length = [0u8; 4];
+    raw.read_exact(&mut length).unwrap();
+    let mut bytes = vec![0u8; u32::from_le_bytes(length) as usize];
+    raw.read_exact(&mut bytes).unwrap();
+    server.join().unwrap();
+    let reply = ffinder_ipc::IpcEnvelope::decode(&bytes).unwrap();
+    assert_eq!(reply.version(), 2);
+    let ffinder_ipc::IpcPayload::Response(IpcResponse::Search { rows, .. }) = reply.payload()
+    else {
+        panic!("expected search reply")
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn large_search_pages_fit_the_frame_and_resume_at_the_first_omitted_row() {
+    let pipe = unique_pipe_name();
+    let name = pipe.clone();
+    let doc = SearchDocument::new(
+        ItemId::new(1),
+        format!("C:/{}/sample.txt", "long".repeat(90)),
+        "sample.txt",
+        ItemKind::File,
+        42,
+        20240229,
+    );
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(2),
+        vec![],
+        vec![doc; 300],
+    ));
+    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&name, &service));
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::service(),
+        IpcRequest::Search(SearchRequest {
+            query: "sample".into(),
+            page: PageSpec {
+                offset: 10,
+                limit: 290,
+            },
+            cancellation_id: None,
+        }),
+    );
+    let _ = server.join().unwrap();
+    let IpcResponse::Search {
+        rows, next_offset, ..
+    } = response.unwrap()
+    else {
+        panic!("expected partial page")
+    };
+    assert!(!rows.is_empty() && rows.len() < 290);
+    assert_eq!(next_offset, Some(10 + rows.len()));
+}
+
+#[cfg(windows)]
+#[test]
+fn unwinding_a_tick_releases_the_pending_accept_before_rebinding() {
+    let pipe = unique_pipe_name();
+    let name = pipe.clone();
+    let panicked = std::thread::spawn(move || {
+        let service = search_service(SnapshotGeneration::new(1));
+        let _ = NamedPipeDevServer::serve_until_stopped_with_tick(
+            &name,
+            &service,
+            &StopSignal::new().unwrap(),
+            std::time::Duration::from_millis(20),
+            &mut |_| panic!("simulated tick failure"),
+        );
+    })
+    .join();
+    assert!(panicked.is_err());
+    let name = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&name, &search_service(SnapshotGeneration::new(2))).unwrap()
+    });
+    assert!(matches!(
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status),
+        Ok(IpcResponse::Status(_))
+    ));
+    server.join().unwrap();
 }

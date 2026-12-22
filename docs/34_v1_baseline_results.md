@@ -1,6 +1,6 @@
 # V1 Baseline Results
 
-Status: one named-hardware capture recorded; performance-gate review pending
+Status: deterministic gates and two local timed runs recorded. Release thresholds remain under review.
 
 Use `scripts/measure-v1-baseline.ps1` to capture named-hardware evidence for the deterministic V1 regression suite.
 
@@ -30,3 +30,93 @@ The script writes:
 The captured gates were query budget, regex budget, profile-format roundtrip, and file-list-format roundtrip. This confirms the local harness on the named machine; it does not establish wall-clock latency or memory consumption budgets.
 
 No performance release gate has been accepted yet. Do not turn this machine's metadata or deterministic gate result into wall-clock or memory thresholds until representative workload measurements are reviewed.
+
+## Windows folder service baseline, 2026-12-21
+
+Run from the repository root with the stable MSVC toolchain. This opt-in test creates and cleans up 100,000 empty temporary files. Use a local disk with available space.
+
+```powershell
+$env:CARGO_TARGET_DIR = "target/stable-msvc"
+$env:RUSTC = (& rustup which rustc).Trim()
+rustup run stable cargo test --release -p ffinder-service-host --test folder_baseline -- --ignored --nocapture
+```
+
+Measured on Windows 11 Pro, AMD Ryzen 9 5900HX, 64 GiB class machine. The optimized [test harness](../crates/ffinder-service-host/tests/folder_baseline.rs) uses a real Windows watcher, production reconciliation settings and local named pipes in one test process. Search latency includes IPC and excludes GUI drawing. The fixture is one flat folder. The stopwatch starts after file creation. The initial scan is observed through polling. Each run issues 50 warm single-match searches, renames one file and repeats searches while waiting for the new name. The old name must disappear.
+
+| Metric | First run | After query and index disposal changes |
+| --- | ---: | ---: |
+| First status | 11 ms | 11 ms |
+| Initial file searchable | 2,124 ms | 1,889 ms |
+| Warm p95 | 32.001 ms | 16.050 ms |
+| During refresh p95 | 218.483 ms | 16.100 ms |
+| Rename visible | 3,340 ms | 3,978 ms |
+| Stop and join | 224 ms | 286 ms |
+| Peak working set of test process | 359.1 MiB | 356.5 MiB |
+
+Nearest-rank p95 during refresh used 16 and 32 samples respectively. The first p95 is the slowest sample. Windows PeakWorkingSet64 was sampled using Get-Process on the folder_baseline test process every 250 ms. Measurements include fixture and client overhead. Workspace verification overlapped part of the second run. Each run has only one rename and stop sample. Hardware load and the two-second tick phase affect timing. These results do not demonstrate sustained memory stability, broader workload latency, or a release guarantee.
+
+### Raw observations
+
+```text
+status_ms=11
+initial_index_ms=2124
+warm_us=[30853, 31304, 31529, 31672, 31244, 31588, 30889, 30773, 30998, 30834, 30897, 30865, 31469, 30845, 30495, 31511, 31564, 32001, 31138, 30997, 31192, 30132, 32114, 31155, 45439, 31160, 31140, 29509, 30354, 31686, 31178, 30885, 30817, 30332, 31275, 31487, 31269, 31242, 30801, 30785, 30777, 31388, 30338, 31026, 30619, 31172, 30356, 31223, 31216, 31111]
+warm_p95_us=32001
+rename_visible_ms=3340
+refresh_search_us=[30555, 30515, 31809, 47226, 46790, 46116, 31558, 30375, 31358, 31881, 30994, 30443, 31667, 30090, 31033, 218483]
+refresh_p95_us=218483
+stop_ms=224
+
+status_ms=11
+initial_index_ms=1889
+warm_us=[15240, 15212, 15981, 15304, 15025, 14773, 15986, 15731, 14868, 15159, 16050, 15129, 15531, 15725, 15973, 16043, 16020, 15318, 15511, 15459, 15536, 15622, 15581, 15864, 15810, 15474, 14829, 15590, 16092, 15134, 15875, 15345, 15542, 15723, 14671, 16050, 15148, 15252, 14864, 15277, 15843, 16228, 14740, 15473, 15431, 15176, 15384, 15697, 15670, 15797]
+warm_p95_us=16050
+rename_visible_ms=3978
+refresh_search_us=[16574, 14972, 15737, 15272, 16100, 15770, 15050, 15304, 15385, 15268, 15484, 15582, 15518, 15786, 15516, 16015, 15785, 15088, 14827, 15038, 15630, 16049, 15416, 15264, 14927, 15093, 15698, 15400, 15315, 15659, 15796, 15546]
+refresh_p95_us=16100
+stop_ms=286
+```
+
+## Phase 4 memory and churn checks, 2026-12-21
+
+On the same Windows machine, the 100,000-file harness measured a peak working set of 200,314,880 bytes (191.0 MiB), about 46% below the preceding 356.5 MiB measurement. This run followed the posting-list and query allocation changes and preceded the persistent health checkpoint and tray changes. Timing varies between runs. First indexed results took 2.521 s, up from 1.889 s. Warm search p95 was 16.061 ms, refresh search p95 was 16.063 ms, one rename took 2.608 s to appear and stop took 56 ms. The harness includes the host and client in one process.
+
+### Repeat the endurance check
+
+Run from the repository root in PowerShell. Use the first command for a short test or the second for the eight-hour run. The script runs in the foreground. Keep Windows awake and leave the session open.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 75
+powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 28800
+```
+
+The [script](../scripts/test-folder-endurance.ps1) runs an optimized [host test](../crates/ffinder-service-host/tests/folder_endurance.rs) with a dedicated named pipe, temporary configuration, nine local folders and three simultaneous search clients. It creates, rewrites, renames, deletes and replaces synthetic files. Three clients must agree with the filesystem inventory within 30 seconds of each change batch. The run finishes the current cycle before stopping. Normal completion cleans up the fixture. The script saves cycle metrics and periodic working-set samples under `artifacts/endurance/`. The process can exit before the last memory sample is collected.
+
+The first short test exposed extra separators in Windows drive paths. After correction, the 75-second run completed 13 cycles and 798 client searches with all 216 paths matching at every convergence checkpoint. Worst convergence was 6.237 s. Shutdown took 357 ms. A separate 10-second wrapper verification completed two cycles and recorded memory samples. No overnight run was started. This comparison covers filenames and paths, not file contents.
+
+### Phase 4 raw observations
+
+```text
+status_ms=11
+initial_index_ms=2521
+warm_us=[15368, 15452, 15966, 15066, 14923, 16019, 16019, 15483, 15560, 15332, 15537, 15291, 15497, 16061, 14871, 15822, 16068, 15983, 15031, 16107, 15312, 15216, 15732, 15624, 15536, 15202, 15798, 14987, 14743, 15083, 15633, 15514, 15750, 14959, 15646, 15740, 14683, 15510, 15552, 15042, 15806, 15809, 15120, 15305, 15618, 15008, 15615, 15559, 15018, 15797]
+warm_p95_us=16061
+rename_visible_ms=2608
+refresh_search_us=[15232, 15509, 15268, 14915, 15310, 15941, 15665, 15017, 15831, 16063, 15395, 15526, 15055, 15861, 15698, 15359, 16074, 15279, 15623, 16009, 15255]
+refresh_p95_us=16063
+stop_ms=56
+cycle=1 elapsed_s=6 convergence_ms=6140 rows=216 client_searches=66
+cycle=2 elapsed_s=12 convergence_ms=6181 rows=216 client_searches=132
+cycle=3 elapsed_s=18 convergence_ms=5969 rows=216 client_searches=192
+cycle=4 elapsed_s=24 convergence_ms=5941 rows=216 client_searches=240
+cycle=5 elapsed_s=30 convergence_ms=6158 rows=216 client_searches=297
+cycle=6 elapsed_s=36 convergence_ms=6045 rows=216 client_searches=360
+cycle=7 elapsed_s=42 convergence_ms=5788 rows=216 client_searches=420
+cycle=8 elapsed_s=48 convergence_ms=6090 rows=216 client_searches=483
+cycle=9 elapsed_s=54 convergence_ms=6237 rows=216 client_searches=549
+cycle=10 elapsed_s=60 convergence_ms=6019 rows=216 client_searches=612
+cycle=11 elapsed_s=66 convergence_ms=6149 rows=216 client_searches=672
+cycle=12 elapsed_s=72 convergence_ms=5792 rows=216 client_searches=732
+cycle=13 elapsed_s=78 convergence_ms=6125 rows=216 client_searches=798
+cycles=13 worst_ms=6237 stop_ms=357 searches=798
+```

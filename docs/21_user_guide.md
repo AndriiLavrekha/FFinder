@@ -4,21 +4,9 @@ Status: pre-alpha packaging guide
 
 FFinder is a local Windows file metadata search project. Current builds are preview artifacts for testing the CLI, GUI, IPC, and metadata-indexing boundaries. They are not production or enterprise releases.
 
-## MSI Installer (recommended)
+## Before starting
 
-`FFinder-<version>-windows-x64.msi` is the recommended install. Double-click
-it (or run `msiexec /i FFinder-<version>-windows-x64.msi`), accept the UAC
-prompt, and use the configuration page to tick what you want:
-
-- install the background service and start it automatically at boot;
-- start the FFinder tray at login;
-- add FFinder to the system PATH;
-- create a Start-menu shortcut;
-- launch the tray immediately when setup finishes.
-
-Uninstall from Settings > Apps or `msiexec /x`. The MSI is unsigned, so
-Windows may warn; verify it against `SHA256SUMS.txt`. Admin/silent-install
-details are in `docs/22_admin_guide.md`.
+Use a standard Windows account. Each account gets separate search settings in `%LOCALAPPDATA%\FFinder`. This version ignores older machine-wide settings in `%ProgramData%`. Review and add the folders you want in Settings. It leaves any older installation and its data untouched.
 
 ## Portable ZIP
 
@@ -28,15 +16,14 @@ The portable package (no installer) contains:
 - the required MSVC runtime DLLs beside the executable;
 - license, notice, security, release notes, and operational documentation.
 
-To try a portable build:
+### Launch and tray controls
 
-1. Extract `FFinder-<version>-windows-x64.zip` to a local folder.
-2. Open PowerShell in the extracted folder.
-3. Run `.\bin\ffinder.exe tray` — the tray icon appears, and in portable mode the tray starts the background service for you automatically.
-4. Click the tray icon (or run `.\bin\ffinder.exe tray` again) to open the search window. Closing the window hides it; the tray and the service keep running.
-5. Optional: `.\bin\ffinder.exe admin startup enable` makes the tray start at your next login. `.\bin\ffinder.exe gui` opens a plain window without a tray.
+1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
+2. In **Settings**, add a folder. Search results show file size in bytes, UTC modification date and type. Folders show a dash for size.
+3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
+4. Right-click the icon for **Diagnostics**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
 
-To stop the background service explicitly, use the tray's "Shut down server" entry or `.\bin\ffinder.exe admin shutdown` (same user for the portable service; elevated for an installed service).
+For quiet startup, run `.\bin\ffinder.exe tray`. For optional sign-in startup, run `.\bin\ffinder.exe admin startup enable`. The explicit `gui` command opens a standalone window without a tray.
 
 ## Searching
 
@@ -46,7 +33,11 @@ The CLI search command is:
 .\bin\ffinder.exe search "src ext:rs" --limit 50 --output human
 ```
 
-The GUI provides a search box, result table, status display, settings/diagnostics surface, and explicit local system-wide metadata warning. If the service is not available, CLI and GUI clients show service-unavailable messaging rather than indexing directly.
+When no folders are configured, select **Add a folder** to open Settings. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. You can also choose a saved filter or try **PDF files**, **Folders**, or **Over 1 MiB**.
+
+**Enter** or **Search** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field clears results. Select a result to enable **Open**, **Show in folder** and **Copy path**. Hover over a shortened path to read it in full.
+
+Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
 
 Regex matching is available for filename/path metadata through an explicit `regex:` query term:
 
@@ -60,8 +51,7 @@ Regex patterns are capped at 128 bytes, parsed before evaluation, and remain can
 
 In the results list: `Down`/`Up` move the highlight, `Enter` opens the
 highlighted file, `Ctrl+Enter` opens its containing folder, and `Ctrl+C`
-copies its path. `Enter` while typing in the search box still starts the
-search. Failures are shown beneath the results rather than failing silently.
+copies its path. Editing the query clears the previous selection. If the index changes between result pages, repeat the search to avoid mixing snapshots.
 
 Hiding the search window keeps your results and highlight; reopening it from
 the tray puts the caret back in the search box.
@@ -74,24 +64,13 @@ Folder fallback state can be inspected with:
 .\bin\ffinder.exe folders --output human
 ```
 
-The Settings view can add a root (choose a unique root ID and folder path),
-remove a root, refresh the service-reported list, and explicitly rebuild one
-root. These controls only send the existing local-service IPC requests; they
-do not edit configuration or scan folders from the GUI process. Root actions
-are unavailable while the service is disconnected, and errors explain whether
-to reconnect, refresh/correct the input, or verify permissions before retrying.
+In **Settings**, enter a short, unique folder ID and an absolute path such as `C:\Projects`. Use **Rebuild** to scan a folder again or **Remove** to stop indexing it. Removing a folder from FFinder leaves your files on disk intact. An invalid path retained from an older configuration can be removed and re-added with an absolute path.
 
-The service returns each root's `freshness` and optional detail text. `stale`
-and `offline` are retained verbatim so a reason such as a watcher overflow or
-an unavailable share remains visible. The service does not yet persist a last
-successful-reconcile timestamp, so the GUI intentionally does not invent one;
-a service-authoritative health timeline is scheduled for the diagnostics work.
+Select the folder count or **Diagnostics** to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
 
-A `stale` or `offline` root raises a per-root advisory naming that root and its
-safe next action — rebuild the root, or reconnect the drive/share or remove the
-root. Advisories are separate from the connection banner: one offline root does
-not put the whole session into a disconnected state, and search over the other
-roots keeps working.
+A partial scan covers at most 100,000 entries and 64 directory levels. Choose smaller roots if a limit is reported. If a scan fails, check folder permissions and retry. A missing root can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
+
+If a folder is offline, reconnect it and refresh. Other folders remain searchable. A completed scan can still be marked stale when recent changes have yet to be verified.
 
 ## Diagnostics
 

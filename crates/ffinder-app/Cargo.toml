@@ -20,3 +20,9 @@ ffinder-cli = { path = "../ffinder-cli" }
 ffinder-gui = { path = "../ffinder-gui" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-service-host = { path = "../ffinder-service-host" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }

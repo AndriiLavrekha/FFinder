@@ -14,7 +14,9 @@ pub fn default_profile_path(
     local_app_data_root: impl AsRef<Path>,
 ) -> Result<PathBuf, ProfilePathError> {
     let local_app_data_root = local_app_data_root.as_ref();
-    if local_app_data_root.as_os_str().is_empty() {
+    if local_app_data_root.as_os_str().is_empty()
+        || (cfg!(windows) && !local_app_data_root.is_absolute())
+    {
         return Err(ProfilePathError::MissingLocalAppDataRoot);
     }
     Ok(local_app_data_root

@@ -1,6 +1,6 @@
 # FFinder
 
-FFinder is an independent, open-source Windows file indexing and search project. The goal is fast local filename and path search through a privileged indexing service, unprivileged GUI/CLI clients, crash-safe snapshots, and documented public Windows APIs.
+FFinder is an independent, open-source Windows file search project. A background process indexes folders selected by the current Windows user.
 
 FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everything, Microsoft, or any other file-search product vendor.
 
@@ -8,7 +8,7 @@ FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everythi
 
 Status: pre-alpha implementation workspace.
 
-The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contracts, NTFS/USN foundations, folder fallback foundations, and a repeatable portable release packaging path. Production Windows service installation and MSI packaging are not implemented yet.
+Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. Add a local folder in Settings. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
 
 ## MVP Direction
 
@@ -19,7 +19,7 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - Rust core, service, CLI, and GUI.
 - `egui`/`eframe` for the MVP GUI.
 - Named-pipe IPC between service and clients.
-- Explicit local system-wide metadata mode with user warnings.
+- A private named pipe and folder configuration for each Windows account.
 - No content indexing, remote API, AI, public plugin SDK, or enterprise ACL-aware claims in MVP.
 
 ## Repository Layout
@@ -37,14 +37,14 @@ The repository contains the Rust workspace, CLI, GUI MVP, IPC/service-core contr
 - `crates/v2-advanced/` - Phase 11 capability/threat-model/opt-in gate foundation.
 - `.github/workflows/` - CI baseline.
 - `installer/` - WiX v5 sources for the per-machine MSI installer.
-- `scripts/package-release.ps1` - portable ZIP + MSI release packaging script.
+- `scripts/package-release.ps1` builds the portable ZIP. WiX sources are retained for developer database tests.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
 
 ## Build From Source
 
 Prerequisites:
 
-- Rust stable toolchain.
+- Rust stable with the MSVC toolchain and a Windows SDK containing the resource compiler. The `winresource` build dependency embeds the multi-size FFinder icon in the executable.
 - Windows is the target platform for real implementation work.
 
 Commands:
@@ -79,7 +79,7 @@ Artifacts are written under `artifacts/release/`:
 - `SHA256SUMS.txt`
 - `RELEASE-METADATA.txt`
 
-Current packages are unsigned portable previews. MSI installer output is not built yet because the repository does not have a production Windows service executable or installer project.
+The ZIP is unsigned. Verify its checksum before running it.
 
 ## Project Decisions
 

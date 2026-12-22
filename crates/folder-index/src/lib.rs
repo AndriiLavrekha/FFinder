@@ -1,15 +1,14 @@
 //! Folder indexing fallback boundaries for FFinder.
 
-use std::cell::Cell;
+use chrono::{DateTime, Datelike, Utc};
 use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind};
 use ffinder_query_engine::{SearchDocument, SearchResultSource};
-
-const FALLBACK_MODIFIED_YYYYMMDD: u32 = 19700101;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderRootId(String);
@@ -327,23 +326,23 @@ impl Default for FolderScanOptions {
 
 #[derive(Debug, Default)]
 pub struct FolderScanCancellation {
-    cancelled: Cell<bool>,
+    cancelled: AtomicBool,
 }
 
 impl FolderScanCancellation {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cancelled: Cell::new(false),
+            cancelled: AtomicBool::new(false),
         }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.set(true);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     fn check(&self) -> Result<(), FolderScanError> {
-        if self.cancelled.get() {
+        if self.cancelled.load(Ordering::Relaxed) {
             Err(FolderScanError::Cancelled)
         } else {
             Ok(())
@@ -461,7 +460,8 @@ struct FolderScanner<'a> {
 impl FolderScanner<'_> {
     fn scan_dir(&mut self, dir: &Path, depth: usize) -> Result<(), FolderScanError> {
         self.cancellation.check()?;
-        if self.limit_reached || depth > self.options.max_depth {
+        if depth > self.options.max_depth {
+            self.limit_reached = true;
             return Ok(());
         }
         let entries = fs::read_dir(dir).map_err(|source| FolderScanError::Io {
@@ -497,11 +497,11 @@ impl FolderScanner<'_> {
             })?;
             if metadata.is_dir() {
                 if self.should_include(&relative, &name) {
-                    self.push_document(&path, &name, ItemKind::Directory, 0);
+                    self.push_document(&path, &name, ItemKind::Directory, &metadata)?;
                 }
                 self.scan_dir(&path, depth + 1)?;
             } else if metadata.is_file() && self.should_include(&relative, &name) {
-                self.push_document(&path, &name, ItemKind::File, metadata.len());
+                self.push_document(&path, &name, ItemKind::File, &metadata)?;
             }
         }
         Ok(())
@@ -523,17 +523,36 @@ impl FolderScanner<'_> {
             .any(|rule| rule.matches(relative, name))
     }
 
-    fn push_document(&mut self, path: &Path, name: &str, kind: ItemKind, size_bytes: u64) {
+    fn push_document(
+        &mut self,
+        path: &Path,
+        name: &str,
+        kind: ItemKind,
+        metadata: &fs::Metadata,
+    ) -> Result<(), FolderScanError> {
+        let modified = metadata.modified().map_err(|source| FolderScanError::Io {
+            operation: "modified",
+            path: path.to_owned(),
+            source,
+        })?;
+        let date = DateTime::<Utc>::from(modified);
+        let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
+        let size_bytes = if metadata.is_file() {
+            metadata.len()
+        } else {
+            0
+        };
         self.documents.push(SearchDocument::new_with_source(
             ItemId::new(self.next_item_id),
             slash_path(path),
             name,
             kind,
             size_bytes,
-            FALLBACK_MODIFIED_YYYYMMDD,
+            yyyymmdd,
             SearchResultSource::folder_root(self.config.id.as_str()),
         ));
         self.next_item_id += 1;
+        Ok(())
     }
 }
 
@@ -595,8 +614,8 @@ fn relative_slash_path(root: &Path, path: &Path) -> String {
 }
 
 fn slash_path(path: &Path) -> String {
-    path.components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/")
+    // Preserve drive and UNC prefixes. Joining components inserts extra
+    // separators around the standalone Windows RootDir component.
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }

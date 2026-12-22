@@ -147,3 +147,9 @@ fn default_profile_path_uses_local_app_data_project_directory() {
         ProfilePathError::MissingLocalAppDataRoot
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn relative_profile_base_never_writes_preferences_to_the_working_directory() {
+    assert!(default_profile_path("untrusted-relative").is_err());
+}

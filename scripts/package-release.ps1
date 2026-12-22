@@ -13,11 +13,16 @@ param(
 
     [switch]$SkipBuild,
 
+    [switch]$Official,
     [switch]$NoMsi,
     [switch]$TestMsi
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'publisher-signature.ps1')
+if ($Official -and (-not $ExpectedSignerThumbprint -or -not $SkipBuild -or $TestMsi)) {
+    throw "Official packaging requires a pre-signed executable, SkipBuild and ExpectedSignerThumbprint. Test MSIs are excluded."
+}
 if ($TestMsi -and (-not $SkipBuild -or $NoMsi)) {
     throw "TestMsi requires SkipBuild and cannot be combined with NoMsi."
 }
@@ -107,16 +112,12 @@ if (-not $SkipBuild) {
 $executable = Join-Path $TargetDir "ffinder.exe"
 $signature = Get-AuthenticodeSignature -LiteralPath $executable
 $signing = "unsigned"
-if ($signature.Status -eq 'Valid') {
-    $signing = "authenticode"
-}
 if ($ExpectedSignerThumbprint) {
-    if ($signature.Status -ne 'Valid' -or
-        $signature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint -or
-        $null -eq $signature.TimeStamperCertificate) {
-        throw "The executable needs a valid timestamped Authenticode signature from the expected signer."
-    }
-} elseif ($signature.SignerCertificate -and $signature.Status -ne 'Valid') {
+    Assert-PublisherSignature -Signature $signature -Thumbprint $ExpectedSignerThumbprint
+    $signing = "authenticode"
+} elseif ($signature.Status -eq 'Valid') {
+    $signing = "authenticode"
+} elseif ($signature.SignerCertificate) {
     throw "Invalid executable signature. Refusing to stage this build."
 }
 $sourceHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash
@@ -149,10 +150,7 @@ if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $sourceHas
     throw "Executable changed during staging."
 }
 if ($ExpectedSignerThumbprint) {
-    $stagedSignature = Get-AuthenticodeSignature -LiteralPath $stagedExe
-    if ($stagedSignature.Status -ne 'Valid' -or $stagedSignature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint -or $null -eq $stagedSignature.TimeStamperCertificate) {
-        throw "Staged executable signature failed verification."
-    }
+    Assert-PublisherSignature -Signature (Get-AuthenticodeSignature -LiteralPath $stagedExe) -Thumbprint $ExpectedSignerThumbprint
 }
 
 $msvcRuntimeFiles = @(
@@ -227,6 +225,7 @@ $metadata = @(
     "package=portable-zip",
     "access=per-user",
     "signing=$signing",
+    "channel=$(if ($Official) { 'signed-candidate' } else { 'private-preview' })",
     "executable-sha256=$($sourceHash.ToLowerInvariant())",
     "msi=$(if ($msiBuilt) { 'built' } else { 'not-built' })",
     "unified-binary=ffinder.exe",
@@ -234,6 +233,9 @@ $metadata = @(
     "msvc-runtime=bundled-in-bin",
     "telemetry=none"
 )
+if ($ExpectedSignerThumbprint) {
+    $metadata += "signer-thumbprint=$($ExpectedSignerThumbprint.ToUpperInvariant())"
+}
 if ($msiBuilt) {
     $metadata += "msi-purpose=local-test-only", "msi-product-version=$numericVersion", "msi-signing=unsigned"
 }
@@ -242,6 +244,33 @@ Set-Content -LiteralPath $metadataPath -Value ($metadata -join "`n") -NoNewline
 
 Compress-Archive -LiteralPath $packageRoot -DestinationPath $zipPath -Force
 
+if ($ExpectedSignerThumbprint) {
+    # Verify the exact payload delivered to users before producing checksums.
+    $verifyRoot = Join-Path $stagingRoot ("verify-" + [guid]::NewGuid().ToString("N"))
+    try {
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $verifyRoot
+        $extracted = Join-Path $verifyRoot "$packageName/bin"
+        $archivedExe = Join-Path $extracted 'ffinder.exe'
+        if ((Get-FileHash -LiteralPath $archivedExe).Hash -ne $sourceHash) {
+            throw "Archived executable differs from the signed source."
+        }
+        Assert-PublisherSignature -Signature (Get-AuthenticodeSignature -LiteralPath $archivedExe) -Thumbprint $ExpectedSignerThumbprint
+        foreach ($file in $msvcRuntimeFiles) {
+            $runtime = Get-AuthenticodeSignature -LiteralPath (Join-Path $extracted $file)
+            if ($runtime.Status -ne 'Valid' -or $runtime.SignatureType -ne 'Authenticode' -or
+                $null -eq $runtime.TimeStamperCertificate -or $runtime.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+                throw "Invalid Microsoft runtime signature for $file."
+            }
+        }
+    } catch {
+        Remove-Item -LiteralPath $zipPath -Force
+        throw
+    } finally {
+        if (Test-Path -LiteralPath $verifyRoot) {
+            Remove-Item -LiteralPath $verifyRoot -Recurse -Force
+        }
+    }
+}
 $checksumArtifacts = @($zipPath, $metadataPath)
 if ($msiBuilt) {
     $checksumArtifacts += $msiPath

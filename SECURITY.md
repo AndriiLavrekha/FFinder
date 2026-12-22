@@ -12,14 +12,13 @@ Report issues privately through GitHub private vulnerability reporting or GitHub
 
 Do not disclose security issues publicly until the project has had a reasonable chance to assess and respond.
 
-## MVP Security Posture
+## Current Windows preview
 
-- FFinder uses explicit local system-wide metadata mode in MVP.
-- MVP is not ACL-aware enterprise search.
-- Filename and path metadata may reveal sensitive information.
-- First-run or installer flows must warn users before enabling the service.
-- Search permission and administrative permission must be separate.
-- Remote API and content indexing are disabled or absent in MVP.
+- FFinder indexes selected locations for the current Windows account. The background process can start before setup. New locations are added when you confirm the selection or explicitly add folders.
+- Any process running as that user can search indexed metadata, change locations or request shutdown. Run FFinder without elevation. The preview has no separate administrator role for folder management.
+- FFinder does not recheck file permissions on each result. A file name or path can remain visible until the next scan. Keep sensitive locations excluded and review the cache location in Settings.
+- Cached names and paths inherit directory permissions. Use **Disable and clear** to stop persistence and request deletion. Check cleanup errors before assuming deletion succeeded.
+- Support bundles can include folder paths and the account SID. Review them before sharing. There is no remote search API, content indexing or telemetry in this preview.
 
 ## Security Design References
 

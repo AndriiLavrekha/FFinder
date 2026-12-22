@@ -50,9 +50,45 @@ fn owns_executable(marker: &str, executable: &Path) -> bool {
             .eq_ignore_ascii_case(Path::new(marker).as_os_str())
 }
 
+// The per-user MSI reserves this location. A missing marker there is
+// ambiguous and must never authorize changing the portable Run value.
+fn installed_copy(executable: &Path, local: &Path, marker: Option<&str>) -> Result<bool, String> {
+    let expected = local.join(r"Programs\FFinder\bin\ffinder.exe");
+    // Resolve only the executable and the known local path. Do not follow
+    // arbitrary paths from the registry, which might point to a network share.
+    let in_install_dir = if executable
+        .as_os_str()
+        .eq_ignore_ascii_case(expected.as_os_str())
+    {
+        true
+    } else {
+        match expected.canonicalize() {
+            Ok(reserved) => {
+                let current = executable
+                    .canonicalize()
+                    .map_err(|e| format!("Cannot resolve running application: {e}"))?;
+                reserved
+                    .as_os_str()
+                    .eq_ignore_ascii_case(current.as_os_str())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("Cannot verify the installation path: {error}")),
+        }
+    };
+    let registered = marker.is_some_and(|path| {
+        owns_executable(path, executable) || (in_install_dir && owns_executable(path, &expected))
+    });
+    if in_install_dir != registered {
+        return Err("Inconsistent installation path. Repair the installation or move the portable copy outside the reserved FFinder install directory.".into());
+    }
+    Ok(registered)
+}
+
 pub(super) fn configure(executable: &Path, desired: Option<bool>) -> Result<Option<bool>, String> {
     let installed = registry_string("Software\\FFinder\\Installer", "Application")?;
-    if !installed.is_some_and(|path| owns_executable(&path, executable)) {
+    let local =
+        dirs::data_local_dir().ok_or("Cannot verify the per-user installation directory")?;
+    if !installed_copy(executable, &local, installed.as_deref())? {
         return Ok(None);
     }
     // Resolve the product from our fixed Application component, never from
@@ -105,7 +141,10 @@ pub(super) fn configure(executable: &Path, desired: Option<bool>) -> Result<Opti
         r"Software\Microsoft\Windows\CurrentVersion\Run",
         "FFinderInstalledTray",
     )?;
-    verify_registration(executable, enabled, command.as_deref())?;
+    let registered = installed
+        .as_deref()
+        .ok_or("Missing installer registration")?;
+    verify_registration(Path::new(registered), enabled, command.as_deref())?;
     Ok(Some(enabled))
 }
 
@@ -144,6 +183,33 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn damaged_install_marker_cannot_redirect_changes_to_portable_startup() {
+        let local = Path::new(r"C:\Users\Example\AppData\Local");
+        let installed = local.join(r"Programs\FFinder\bin\ffinder.exe");
+        let portable = Path::new(r"D:\portable\bin\ffinder.exe");
+        assert!(installed_copy(&installed, local, None).is_err());
+        assert!(installed_copy(&installed, local, portable.to_str()).is_err());
+        assert!(installed_copy(portable, local, portable.to_str()).is_err());
+        assert!(installed_copy(&installed, local, installed.to_str()).unwrap());
+        assert!(!installed_copy(portable, local, installed.to_str()).unwrap());
+        assert!(!installed_copy(portable, local, None).unwrap());
+    }
+
+    #[test]
+    fn extended_windows_path_cannot_bypass_a_missing_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join(r"Programs\FFinder\bin\ffinder.exe");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"fixture").unwrap();
+        let alternate = executable.canonicalize().unwrap();
+        assert!(installed_copy(&alternate, temp.path(), None).is_err());
+        assert!(installed_copy(&alternate, temp.path(), executable.to_str()).unwrap());
+        let portable = temp.path().join("portable.exe");
+        std::fs::write(&portable, b"fixture").unwrap();
+        assert!(!installed_copy(&portable, temp.path(), executable.to_str()).unwrap());
+    }
+
     #[test]
     fn only_the_registered_executable_uses_the_installer_feature() {
         let marker = r"C:\Users\Example\Programs\FFinder\bin\ffinder.exe";

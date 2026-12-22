@@ -43,6 +43,11 @@ try {
     $invalidOut = Join-Path $tempRoot "rejected"
     $rejected = $false
     try {
+        & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $invalidOut -SkipBuild -Official
+    } catch { $rejected = $_.Exception.Message -match "ExpectedSignerThumbprint" }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An official package requires a publisher pin."
+    $rejected = $false
+    try {
         & $packageScript -Version "invalid version" -TargetDir $fakeTarget -OutputDir $invalidOut -SkipBuild
     } catch { $rejected = $true }
     Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "Invalid versions must fail before staging."
@@ -89,6 +94,24 @@ try {
     Assert-FileExists (Join-Path $packageRoot "bin/ffinder.exe")
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-gui.exe")
     Assert-FileNotExists (Join-Path $packageRoot "bin/ffinder-service-host.exe")
+
+    $policy = Get-Content -LiteralPath (Join-Path $packageRoot 'SECURITY.md') -Raw
+    Assert-True ($policy -match 'current Windows account' -and $policy -notmatch 'system-wide metadata mode') "Packaged policy must describe per-user indexing."
+    Assert-True ($metadata -match 'channel=private-preview') "Default packages must be marked private."
+    # Use a signed dependency only to test signature validation, never as the publisher identity.
+    . (Join-Path $PSScriptRoot 'publisher-signature.ps1')
+    $signed = Get-AuthenticodeSignature -LiteralPath (Join-Path $packageRoot 'bin/vcruntime140.dll')
+    $testPin = $signed.SignerCertificate.Thumbprint
+    Assert-PublisherSignature -Signature $signed -Thumbprint $testPin
+    $rejected = $false
+    try { Assert-PublisherSignature -Signature $signed -Thumbprint ('A' * 40) }
+    catch { $rejected = $_.Exception.Message -match 'signature' }
+    Assert-True $rejected "A trusted signature with a different signer must fail."
+    $noTimestamp = [pscustomobject]@{Status=$signed.Status; SignatureType=$signed.SignatureType; SignerCertificate=$signed.SignerCertificate; TimeStamperCertificate=$null}
+    $rejected = $false
+    try { Assert-PublisherSignature -Signature $noTimestamp -Thumbprint $testPin }
+    catch { $rejected = $_.Exception.Message -match 'signature' }
+    Assert-True $rejected "A missing timestamp must fail."
 
     # Compare every staged file with the extracted ZIP, including metadata.
     $sourceTree = Join-Path $outDir "staging/FFinder-$Version-windows-x64"

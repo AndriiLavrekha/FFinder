@@ -75,7 +75,7 @@ Sensitive data:
 
 Recommended design:
 
-- Windows service performs volume-level indexing.
+- The current preview runs a per-user background process for selected folders and drives. Machine-wide indexing remains out of scope.
 - GUI/CLI run as normal user.
 - IPC boundary handles authorization.
 - Service exposes narrow commands.
@@ -110,15 +110,14 @@ Modes:
 
 Recommended default:
 
-- MVP uses explicit local system-wide metadata mode with an explicit warning during setup/first run. This mode is suitable for trusted single-user or developer machines, not enterprise multi-user claims.
+- The preview uses personal index mode. Processes under the same Windows account share access to the index.
 - ACL-aware mode as a major security feature before enterprise claims.
 
 MVP requirements:
 
 - The first-run flow must state that indexed filenames and paths can be visible to local clients authorized to query the service.
 - The Phase 07 GUI shows this warning at startup and requires an in-process acknowledgement before it disappears. Persistent first-run storage remains a later packaging/settings concern.
-- Search permission and administrative permission must be separate.
-- Rebuild, settings mutation, diagnostics export, and future remote access require explicit authorization gates.
+- Current folder management and search share the same user boundary. A future multi-user service would require separate authorization for administrative actions. Remote access is disabled.
 - Logs and diagnostic bundles must avoid dumping full result sets by default.
 - Schema may store security descriptor fingerprints where practical, but query-time ACL filtering is not an MVP claim.
 

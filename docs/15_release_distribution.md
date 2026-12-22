@@ -39,10 +39,25 @@ The version must be a numeric three-part version with an optional prerelease or 
 The private build is unsigned. An official release requires an approved signing identity. Sign and timestamp the final executable in the publisher's secure signing environment, then stage the already signed executable with a separately approved certificate thumbprint. Keep private keys out of this repository, command arguments and release artifacts.
 
 ```powershell
-.\scripts\package-release.ps1 -Version $version -SkipBuild -TargetDir $signedBinaryDirectory -ExpectedSignerThumbprint $approvedThumbprint
+.\scripts\package-release.ps1 -Version $version -Official -SkipBuild -TargetDir $signedBinaryDirectory -ExpectedSignerThumbprint $approvedThumbprint
 ```
 
-This gate checks Windows trust, an exact signer thumbprint and a timestamp certificate on the source and staged executable. It never signs a file. The thumbprint identifies the certificate. Artifact hashes use SHA-256. Verify again after extraction. A checksum distributed alongside a ZIP does not establish publisher identity.
+This gate checks Windows trust, an embedded Authenticode signature, an exact signer thumbprint and a timestamp certificate on the source, staged and extracted executable. It checks the bundled Microsoft runtime signatures after extraction. The official path rejects test installers and requires a pre-signed input. Default output is marked private-preview. The gate never signs a file. The thumbprint identifies the certificate. Artifact hashes use SHA-256. Verify again after extraction. A checksum distributed alongside a ZIP does not establish publisher identity.
+
+### Publisher handoff
+
+Before signing, obtain a named review of the exact source revision and record the unsigned executable hash. Copy that approved build into an isolated signing directory. For a Windows user-store certificate, use the SDK SignTool path, approved public certificate thumbprint and publisher-approved RFC 3161 endpoint. For managed signing, use the organization's signing provider instead. Never include a key or token in the handoff.
+
+```powershell
+$exe = Join-Path $signedBinaryDirectory 'ffinder.exe'
+if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $reviewedHash) { throw 'Reviewed build mismatch' }
+& $signTool sign /sha1 $approvedThumbprint /fd SHA256 /tr $timestampUrl /td SHA256 $exe
+if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamp failed' }
+& $signTool verify /pa /all /tw $exe
+if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
+```
+
+SignTool's `/sha1` identifies the certificate by thumbprint. The file and timestamp digests use SHA-256. Run the official packaging command above with the reviewed version. Recheck the resulting ZIP on a clean Windows system, record the new hashes and repeat the application smoke tests. MSI fixtures remain excluded from public release.
 
 ## GitHub Release Automation
 

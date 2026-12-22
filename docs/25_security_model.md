@@ -18,11 +18,11 @@ Older machine services are outside this policy. No shared configuration is migra
 
 ## Updates And Distribution
 
-Current Phase 09 packages are unsigned portable preview artifacts unless release metadata says otherwise. Every public artifact must include SHA-256 checksums.
+Current private previews are unsigned portable ZIPs. A signed candidate requires an approved publisher certificate, a trusted timestamp and verification of the extracted executable. Every public artifact must include SHA-256 checksums.
 
 Future public alpha requirements:
 
-- signed binaries and installer when practical;
+- verified signatures on the executable and any installer before public distribution;
 - clear unsigned labels when signing is unavailable;
 - release notes with known limitations;
 - no telemetry unless a future decision explicitly approves it;

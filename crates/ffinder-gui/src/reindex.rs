@@ -68,12 +68,19 @@ impl FFinderGuiApp {
                 "No locations configured.".into()
             } else if run.warnings.is_empty() {
                 format!(
-                    "Reindex complete. {} locations, {} entries.",
-                    run.total, run.entries
+                    "Reindex complete. {} {}, {} {}.",
+                    run.total,
+                    if run.total == 1 {
+                        "location"
+                    } else {
+                        "locations"
+                    },
+                    run.entries,
+                    if run.entries == 1 { "entry" } else { "entries" }
                 )
             } else {
                 format!(
-                    "Reindex finished with warnings. {} of {} locations need attention.\n{}",
+                    "Reindex finished with warnings for {} of {} locations.\n{}",
                     run.warnings.len(),
                     run.total,
                     run.warnings.join("\n")

@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 15 local preview
+
+See [desktop usability and accessibility](44_desktop_qualification.md) for the isolated Windows checks, keyboard and zoom fixes, and outstanding assistive technology tests.
+
 ## Phase 14 local preview
 
 See [Reindex and larger indexes](43_reindex_and_scale.md) for all-location cleanup, memory estimates and the synthetic two-million-row test.

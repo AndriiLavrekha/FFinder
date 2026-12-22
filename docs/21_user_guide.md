@@ -69,9 +69,9 @@ Regex patterns are capped at 128 bytes, parsed before evaluation, and remain can
 
 ### Keyboard Shortcuts
 
-In the results list: `Down`/`Up` move the highlight, `Enter` opens the
-highlighted file, `Ctrl+Enter` opens its containing folder, and `Ctrl+C`
-copies its path. Editing the query clears the previous selection. If the index changes between result pages, repeat the search to avoid mixing snapshots.
+Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box. Editing the query clears the selection. If the index changes between result pages, repeat the search to avoid mixing snapshots.
+
+When your chosen columns do not fit, FFinder stacks the visible fields for each result. Widen the window or reduce the configured column widths to restore the table. Hover over truncated text to read it in full.
 
 Hiding the search window keeps your results and highlight; reopening it from
 the tray puts the caret back in the search box.

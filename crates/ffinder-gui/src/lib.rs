@@ -106,6 +106,19 @@ pub struct GuiSearchResult {
     pub source_text: String,
 }
 
+impl GuiSearchResult {
+    fn value(&self, column: GuiResultColumn) -> &str {
+        match column {
+            GuiResultColumn::Name => &self.name,
+            GuiResultColumn::Path => &self.path,
+            GuiResultColumn::Size => &self.size_text,
+            GuiResultColumn::Modified => &self.modified_text,
+            GuiResultColumn::Kind => &self.kind_text,
+            GuiResultColumn::Source => &self.source_text,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GuiSavedFilter {
     pub name: String,
@@ -2196,7 +2209,10 @@ impl FFinderGuiApp {
                     ui.spinner();
                 }
                 if self.state.actions_enabled() {
-                    let summary = self.state.folder_summary();
+                    let summary = self
+                        .state
+                        .folder_summary()
+                        .replace(" folder", "\u{a0}folder");
                     let color = if self
                         .state
                         .folder_roots
@@ -2222,20 +2238,23 @@ impl FFinderGuiApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
             ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-            self.render_connection_banner(ui);
-            self.render_metadata_warning(ui);
-            match self.state.panel {
-                GuiPanel::Search => self.render_search(ui),
-                GuiPanel::Settings => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("settings")
-                        .show(ui, |ui| self.render_settings(ui));
+            let panel = self.state.panel;
+            let mut content = |ui: &mut egui::Ui| {
+                self.render_connection_banner(ui);
+                self.render_metadata_warning(ui);
+                match panel {
+                    GuiPanel::Search => self.render_search(ui),
+                    GuiPanel::Settings => self.render_settings(ui),
+                    GuiPanel::Diagnostics => self.render_diagnostics(ui),
                 }
-                GuiPanel::Diagnostics => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("diagnostics")
-                        .show(ui, |ui| self.render_diagnostics(ui));
-                }
+            };
+            if panel == GuiPanel::Search && ui.available_height() >= 340.0 {
+                content(ui);
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("panel", panel as u8))
+                    .auto_shrink([false, false])
+                    .show(ui, content);
             }
         });
         self.refresh_live_results(ctx);
@@ -2258,9 +2277,15 @@ impl FFinderGuiApp {
 
 impl FFinderGuiApp {
     fn observe_window_geometry(&mut self, ctx: &egui::Context) {
-        let geometry = ctx
-            .input(|input| input.viewport().outer_rect)
-            .and_then(window_geometry_from_egui_rect);
+        // Restore the outer position but only the client area size. Zoom changes
+        // egui points without resizing the native window.
+        let zoom = ctx.zoom_factor();
+        let geometry = ctx.input(|input| {
+            let viewport = input.viewport();
+            let origin = viewport.outer_rect?.min * zoom;
+            let size = viewport.inner_rect?.size() * zoom;
+            window_geometry_from_egui_rect(egui::Rect::from_min_size(origin, size))
+        });
         let Some(geometry) = geometry else {
             return;
         };
@@ -2342,6 +2367,7 @@ impl FFinderGuiApp {
             let response = accessible(
                 ui.add(
                     egui::TextEdit::singleline(&mut self.state.search_text)
+                        .id(egui::Id::new("search_input"))
                         .hint_text("Search filenames and paths")
                         .margin(egui::Margin::symmetric(8, 6))
                         .desired_width((ui.available_width() - 158.0).max(54.0)),
@@ -2357,8 +2383,19 @@ impl FFinderGuiApp {
                     self.pending_search = Some((due, 0));
                 }
             }
-            if self.state.take_search_focus_request() {
+            if self.state.take_search_focus_request()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 response.request_focus();
+                response.scroll_to_me(None);
+            }
+            if response.has_focus()
+                && !self.state.search_results.is_empty()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)
+                })
+            {
+                response.surrender_focus();
             }
             // Enter can submit the query and surrender focus in the same frame.
             search_box_focused = response.has_focus() || response.lost_focus();
@@ -2444,7 +2481,9 @@ impl FFinderGuiApp {
         }
         ui.horizontal_wrapped(|ui| {
             let count = self.state.search_results.len();
-            ui.strong(if count == 1 {
+            ui.strong(if let Some(index) = self.state.selected_result() {
+                format!("{} of {count}", index + 1)
+            } else if count == 1 {
                 "1 result".into()
             } else {
                 format!("{count} results")
@@ -2481,9 +2520,14 @@ impl FFinderGuiApp {
             ui.colored_label(ui.visuals().error_fg_color, issue);
         }
         ui.separator();
-        egui::ScrollArea::horizontal()
-            .id_salt("result_columns")
-            .show(ui, |ui| self.render_result_table(ui));
+        // In short windows the outer panel can also scroll. Reveal the
+        // actual table viewport after the table scrolls to the selected row.
+        let reveal = self.scroll_to_selection;
+        let start = ui.cursor().min;
+        self.render_results(ui);
+        if reveal {
+            ui.scroll_to_rect(egui::Rect::from_min_max(start, ui.min_rect().max), None);
+        }
     }
     /// Keyboard-first result actions. Arrow keys always move the highlight;
     /// the activating keys are ignored while the search box has focus so
@@ -2495,7 +2539,8 @@ impl FFinderGuiApp {
                 input.key_pressed(egui::Key::ArrowUp),
                 input.key_pressed(egui::Key::Enter),
                 input.key_pressed(egui::Key::Enter) && input.modifiers.command,
-                input.key_pressed(egui::Key::C) && input.modifiers.command,
+                (input.key_pressed(egui::Key::C) && input.modifiers.command)
+                    || input.events.contains(&egui::Event::Copy),
             )
         });
         if down || up {
@@ -2528,8 +2573,7 @@ impl FFinderGuiApp {
         }
     }
 
-    fn render_result_table(&mut self, ui: &mut egui::Ui) {
-        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
+    fn render_results(&mut self, ui: &mut egui::Ui) {
         let columns: Vec<_> = self
             .state
             .result_columns
@@ -2541,6 +2585,94 @@ impl FFinderGuiApp {
             ui.label("Enable at least one result column in Settings.");
             return;
         }
+        let required = columns
+            .iter()
+            .map(|column| column.width().max(70) as f32 + ui.spacing().item_spacing.x)
+            .sum::<f32>();
+        if required > ui.available_width() {
+            self.render_compact_results(ui, &columns);
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("result_columns")
+                .show(ui, |ui| self.render_result_table(ui, columns));
+        }
+    }
+
+    fn render_compact_results(&mut self, ui: &mut egui::Ui, columns: &[GuiResultColumnPreference]) {
+        let visible = |kind| columns.iter().any(|column| column.column() == kind);
+        let name = visible(GuiResultColumn::Name);
+        let path = visible(GuiResultColumn::Path);
+        let metadata: Vec<_> = columns
+            .iter()
+            .map(|column| column.column())
+            .filter(|kind| !matches!(kind, GuiResultColumn::Name | GuiResultColumn::Path))
+            .collect();
+        if name || path {
+            ui.horizontal(|ui| {
+                ui.label("Sort by");
+                if name && ui.button("Name").clicked() {
+                    self.state
+                        .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+                }
+                if path && ui.button("Path").clicked() {
+                    self.state
+                        .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
+                }
+            });
+        }
+        let lines = usize::from(name) + usize::from(path) + usize::from(!metadata.is_empty());
+        let height =
+            (ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 3.0) * lines as f32 + 4.0;
+        let mut table = TableBuilder::new(ui)
+            .id_salt("compact_results")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::remainder().clip(true));
+        if std::mem::take(&mut self.scroll_to_selection)
+            && let Some(index) = self.state.selected_result()
+        {
+            table = table.scroll_to_row(index, None);
+        }
+        table.body(|body| {
+            body.rows(height, self.state.search_results.len(), |mut row| {
+                let index = row.index();
+                row.set_selected(self.state.selected_result() == Some(index));
+                let result = &self.state.search_results[index];
+                row.col(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        if name {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&result.name).strong())
+                                    .truncate()
+                                    .selectable(false),
+                            )
+                            .on_hover_text(&result.name);
+                        }
+                        if path {
+                            ui.add(egui::Label::new(&result.path).truncate().selectable(false))
+                                .on_hover_text(&result.path);
+                        }
+                        if !metadata.is_empty() {
+                            let summary = metadata
+                                .iter()
+                                .map(|kind| result.value(*kind))
+                                .collect::<Vec<_>>()
+                                .join("   ·   ");
+                            ui.add(egui::Label::new(&summary).truncate().selectable(false))
+                                .on_hover_text(summary);
+                        }
+                    });
+                });
+                if row.response().clicked() {
+                    self.state.select_result(index);
+                }
+            })
+        });
+    }
+
+    fn render_result_table(&mut self, ui: &mut egui::Ui, columns: Vec<GuiResultColumnPreference>) {
+        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
@@ -2597,14 +2729,7 @@ impl FFinderGuiApp {
                     let result = &self.state.search_results[index];
                     for column in &columns {
                         row.col(|ui| {
-                            let value = match column.column() {
-                                GuiResultColumn::Name => &result.name,
-                                GuiResultColumn::Path => &result.path,
-                                GuiResultColumn::Size => &result.size_text,
-                                GuiResultColumn::Modified => &result.modified_text,
-                                GuiResultColumn::Kind => &result.kind_text,
-                                GuiResultColumn::Source => &result.source_text,
-                            };
+                            let value = result.value(column.column());
                             ui.add(egui::Label::new(value).truncate().selectable(false))
                                 .on_hover_text(value);
                         });
@@ -3219,7 +3344,15 @@ mod qualification {
                     .iter()
                     .map(|(_, n)| n)
                     .find(|n| n.role() == role && n.label() == Some(label))
-                    .unwrap_or_else(|| panic!("missing {label} at {scale}"));
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing {label} at {scale}: {:?}",
+                            tree.nodes
+                                .iter()
+                                .map(|(_, n)| (n.role(), n.label(), n.value()))
+                                .collect::<Vec<_>>()
+                        )
+                    });
                 let bounds = node.bounds().expect("control bounds");
                 assert!(
                     bounds.x0 >= 0.0
@@ -3442,6 +3575,76 @@ mod responsiveness {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| app.render_frame(ctx));
+    }
+
+    #[test]
+    fn keyboard_moves_between_query_and_compact_results_at_multiple_scales() {
+        for scale in [1.0, 1.5, 2.0] {
+            let (mut app, _calls, _release) = app(false);
+            app.last_refresh_attempt = Some(std::time::Instant::now());
+            app.state.search_results = vec![GuiSearchResult {
+                name: "atlas.txt".into(),
+                path: "C:/test/atlas.txt".into(),
+                size_text: "9 B".into(),
+                modified_text: "2026-12-22".into(),
+                kind_text: "File".into(),
+                source_text: "fixture".into(),
+            }];
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let frame = |app: &mut FFinderGuiApp, key: Option<egui::Key>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 720.0) / scale,
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                if let Some(key) = key {
+                    input.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                ctx.run(input, |ctx| app.render_frame(ctx))
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+            };
+            frame(&mut app, None);
+            let search = egui::Id::new("search_input");
+            assert!(ctx.memory(|m| m.has_focus(search)));
+            frame(&mut app, Some(egui::Key::ArrowDown));
+            assert_eq!(app.state.selected_result(), Some(0));
+            assert!(!ctx.memory(|m| m.has_focus(search)));
+            let tree = frame(&mut app, Some(egui::Key::Escape));
+            assert!(ctx.memory(|m| m.has_focus(search)));
+            for label in [
+                "atlas.txt",
+                "C:/test/atlas.txt",
+                "9 B   ·   2026-12-22   ·   File   ·   fixture",
+            ] {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(|n| n.role() == egui::accesskit::Role::Label && n.value() == Some(label))
+                    .unwrap_or_else(|| panic!("missing {label} at {scale}"));
+                let bounds = node.bounds().unwrap();
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= 800.0 / f64::from(scale),
+                    "{label}: {bounds:?}"
+                );
+            }
+        }
     }
 
     #[test]

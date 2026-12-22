@@ -6,9 +6,6 @@ use std::{env, fs, path::Path};
 
 use ffinder_alpha_triage::{AlphaIssue, AlphaIssueCategory, AlphaIssueSeverity, AlphaTriageReport};
 use ffinder_core_model::{FileKey, SnapshotGeneration};
-use ffinder_diagnostics::{
-    DiagnosticEventKind, DiagnosticReason, DiagnosticSubject, HealthTimeline,
-};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
     IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
@@ -36,7 +33,6 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const PHASE01_SCAN_MAX_BATCHES: usize = 4;
 const DEFAULT_SEARCH_LIMIT: usize = 50;
 const DEFAULT_PROFILE_HISTORY_LIMIT: usize = 50;
-const DEFAULT_SERVICE_PIPE_SEGMENT: &str = "ffinder-service";
 const DEFAULT_CLI_CANCELLATION_ID: &str = "cli-search-1";
 const MAX_DIAGNOSTIC_LOG_BYTES: u64 = 1024 * 1024;
 
@@ -185,6 +181,14 @@ impl CliServiceError {
 
 pub trait CliIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError>;
+    fn send_search(
+        &mut self,
+        request: SearchRequest,
+        _timeout_ms: Option<u64>,
+        _signal: &dyn CliCancellationSignal,
+    ) -> Result<IpcResponse, CliServiceError> {
+        self.send(IpcRequest::Search(request))
+    }
 }
 
 pub trait CliCancellationSignal {
@@ -205,7 +209,7 @@ impl CliCancellationSignal for NoCancellationSignal {
 }
 
 pub struct CtrlCSignal {
-    cancellation_id: &'static str,
+    cancellation_id: String,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -219,7 +223,7 @@ impl CtrlCSignal {
         .map_err(|error| CliError::internal(format!("install Ctrl+C handler failed: {error}")))?;
 
         Ok(Self {
-            cancellation_id: DEFAULT_CLI_CANCELLATION_ID,
+            cancellation_id: format!("cli-search-{}", std::process::id()),
             cancelled,
         })
     }
@@ -227,7 +231,7 @@ impl CtrlCSignal {
 
 impl CliCancellationSignal for CtrlCSignal {
     fn cancellation_id(&self) -> Option<&str> {
-        Some(self.cancellation_id)
+        Some(&self.cancellation_id)
     }
 
     fn is_cancelled(&self) -> bool {
@@ -246,7 +250,7 @@ impl RealIpcClient {
     }
 
     pub fn default_local_service() -> Result<Self, CliError> {
-        let pipe_name = NamedPipeName::new(DEFAULT_SERVICE_PIPE_SEGMENT).map_err(|error| {
+        let pipe_name = NamedPipeName::for_current_user().map_err(|error| {
             CliError::internal(format!("invalid default service pipe name: {error:?}"))
         })?;
         Ok(Self { pipe_name })
@@ -254,6 +258,54 @@ impl RealIpcClient {
 }
 
 impl CliIpcClient for RealIpcClient {
+    fn send_search(
+        &mut self,
+        request: SearchRequest,
+        timeout_ms: Option<u64>,
+        signal: &dyn CliCancellationSignal,
+    ) -> Result<IpcResponse, CliServiceError> {
+        use std::time::{Duration, Instant};
+        let Some(id) = request.cancellation_id.clone() else {
+            return self.send(IpcRequest::Search(request));
+        };
+        if timeout_ms == Some(0) {
+            return Err(CliServiceError::timed_out(id));
+        }
+        let mut client = Self::with_pipe_name(self.pipe_name.clone());
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let start = Instant::now();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(client.send(IpcRequest::Search(request)));
+            })
+            .map_err(|e| CliServiceError::transport(e.to_string()))?;
+        loop {
+            let poll = Duration::from_millis(20);
+            let remaining = timeout_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(start.elapsed()))
+                .unwrap_or(poll);
+            if remaining.is_zero() {
+                return Err(CliServiceError::timed_out(id));
+            }
+            if signal.is_cancelled() {
+                let _ = self.send(IpcRequest::Cancel(CancelRequest {
+                    cancellation_id: id,
+                }));
+                return Ok(IpcResponse::Error {
+                    code: IpcErrorCode::SearchCancelled,
+                    message: "search cancelled by Ctrl+C".into(),
+                });
+            }
+            match rx.recv_timeout(poll.min(remaining)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(CliServiceError::transport("search worker stopped"));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, CliServiceError> {
         NamedPipeTransport::send_request(
             &self.pipe_name,
@@ -1027,14 +1079,14 @@ fn run_diagnostics_collect<C: CliIpcClient>(client: &mut C, output: OutputMode) 
         return outcome;
     }
 
-    let (status, folder_roots, timeline) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
 
     CliOutcome {
         exit_code: EXIT_SUCCESS,
-        stdout: render_diagnostics_collect(&status, &folder_roots, &timeline, output),
+        stdout: render_diagnostics_collect(&status, &folder_roots, output),
         stderr: String::new(),
     }
 }
@@ -1044,12 +1096,10 @@ fn run_diagnostics_repair_plan<C: CliIpcClient>(client: &mut C, output: OutputMo
         return outcome;
     }
 
-    let (status, folder_roots) = match collect_diagnostics_base_state(client, output) {
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
-
-    let _ = collect_diagnostics_timeline(client, output);
 
     let actions = repair_actions_for_state(&status, &folder_roots);
     CliOutcome {
@@ -1069,12 +1119,12 @@ fn run_diagnostics_bundle<C: CliIpcClient>(
         return outcome;
     }
 
-    let (status, folder_roots, timeline) = match collect_diagnostics_state(client, output) {
+    let (status, folder_roots) = match collect_diagnostics_state(client, output) {
         Ok(state) => state,
         Err(outcome) => return outcome,
     };
 
-    match write_diagnostics_bundle(output_dir, &status, &folder_roots, &timeline, include_logs) {
+    match write_diagnostics_bundle(output_dir, &status, &folder_roots, include_logs) {
         Ok(files) => CliOutcome {
             exit_code: EXIT_SUCCESS,
             stdout: render_diagnostics_bundle(output_dir, files, output),
@@ -1085,16 +1135,6 @@ fn run_diagnostics_bundle<C: CliIpcClient>(
 }
 
 fn collect_diagnostics_state<C: CliIpcClient>(
-    client: &mut C,
-    output: OutputMode,
-) -> Result<(StatusResponse, Vec<FolderRootStatus>, HealthTimeline), CliOutcome> {
-    let (status, folder_roots) = collect_diagnostics_base_state(client, output)?;
-    let timeline = collect_diagnostics_timeline(client, output)?;
-
-    Ok((status, folder_roots, timeline))
-}
-
-fn collect_diagnostics_base_state<C: CliIpcClient>(
     client: &mut C,
     output: OutputMode,
 ) -> Result<(StatusResponse, Vec<FolderRootStatus>), CliOutcome> {
@@ -1113,17 +1153,6 @@ fn collect_diagnostics_base_state<C: CliIpcClient>(
     Ok((status, folder_roots))
 }
 
-fn collect_diagnostics_timeline<C: CliIpcClient>(
-    client: &mut C,
-    output: OutputMode,
-) -> Result<HealthTimeline, CliOutcome> {
-    match client.send(IpcRequest::DiagnosticsTimeline) {
-        Ok(IpcResponse::DiagnosticsTimeline { timeline }) => Ok(timeline),
-        Ok(response) => Err(ipc_response_outcome(response, output)),
-        Err(error) => Err(service_error_outcome(error, output)),
-    }
-}
-
 fn run_search<C: CliIpcClient>(
     client: &mut C,
     query: &str,
@@ -1137,9 +1166,10 @@ fn run_search<C: CliIpcClient>(
         return outcome;
     }
 
-    let cancellation_id = timeout_ms
-        .map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned())
-        .or_else(|| cancellation_signal.cancellation_id().map(str::to_owned));
+    let cancellation_id = cancellation_signal
+        .cancellation_id()
+        .map(str::to_owned)
+        .or_else(|| timeout_ms.map(|_| DEFAULT_CLI_CANCELLATION_ID.to_owned()));
     if cancellation_signal.is_cancelled() {
         if let Some(cancellation_id) = cancellation_id {
             let _ = client.send(IpcRequest::Cancel(CancelRequest { cancellation_id }));
@@ -1151,13 +1181,13 @@ fn run_search<C: CliIpcClient>(
         };
     }
 
-    let request = IpcRequest::Search(SearchRequest {
+    let request = SearchRequest {
         query: query.to_owned(),
         page: PageSpec { offset, limit },
-        cancellation_id: cancellation_id.clone(),
-    });
+        cancellation_id,
+    };
 
-    match client.send(request) {
+    match client.send_search(request, timeout_ms, cancellation_signal) {
         Ok(IpcResponse::Search {
             generation,
             rows,
@@ -1675,11 +1705,36 @@ fn render_folder_rebuilt(
 fn render_diagnostics_collect(
     status: &StatusResponse,
     roots: &[FolderRootStatus],
-    timeline: &HealthTimeline,
     output: OutputMode,
 ) -> String {
     match output {
-        OutputMode::Human => render_diagnostics_collect_human(status, roots, timeline),
+        OutputMode::Human => format!(
+            concat!(
+                "status=ok\n",
+                "command=diagnostics collect\n",
+                "health={health}\n",
+                "generation={generation}\n",
+                "volumes={volumes}\n",
+                "folder_roots={folder_roots}\n",
+                "dirty_volumes={dirty_volumes}\n",
+                "stale_folder_roots={stale_folder_roots}\n",
+                "client_sid={client_sid}\n"
+            ),
+            health = health_text(status.health),
+            generation = optional_generation_text(status.generation),
+            volumes = status.volume_statuses.len(),
+            folder_roots = roots.len(),
+            dirty_volumes = status
+                .volume_statuses
+                .iter()
+                .filter(|volume| volume.dirty_reason.is_some())
+                .count(),
+            stale_folder_roots = roots
+                .iter()
+                .filter(|root| root.freshness != FolderRootFreshness::Fresh)
+                .count(),
+            client_sid = status.client_sid,
+        ),
         OutputMode::Json => {
             let volumes = status
                 .volume_statuses
@@ -1697,22 +1752,20 @@ fn render_diagnostics_collect(
                     "{{\"status\":\"ok\",\"command\":\"diagnostics collect\",",
                     "\"health\":\"{health}\",\"generation\":{generation},",
                     "\"volumes\":[{volumes}],\"folder_roots\":[{folder_roots}],",
-                    "\"client_sid\":{client_sid},\"health_timeline\":{health_timeline}}}\n"
+                    "\"client_sid\":{client_sid}}}\n"
                 ),
                 health = health_text(status.health),
                 generation = optional_generation_json(status.generation),
                 volumes = volumes,
                 folder_roots = folder_roots,
                 client_sid = json_string(&status.client_sid),
-                health_timeline = json_health_timeline(timeline),
             )
         }
         OutputMode::Csv => {
-            let mut output =
-                "kind,name,freshness,detail,timestamp_ms,subject,reason,root_id\n".to_owned();
+            let mut output = "kind,name,freshness,detail\n".to_owned();
             for volume in &status.volume_statuses {
                 output.push_str(&format!(
-                    "volume,{},{},{},,,,\n",
+                    "volume,{},{},{}\n",
                     csv_field(&volume.root),
                     freshness_text(volume.freshness),
                     csv_field(volume.dirty_reason.as_deref().unwrap_or(""))
@@ -1720,90 +1773,16 @@ fn render_diagnostics_collect(
             }
             for root in roots {
                 output.push_str(&format!(
-                    "folder_root,{},{},{},,,,\n",
+                    "folder_root,{},{},{}\n",
                     csv_field(&root.id),
                     folder_freshness_text(root.freshness),
                     csv_field(root.detail.as_deref().unwrap_or(""))
-                ));
-            }
-            for event in timeline.events() {
-                let (subject, root_id) = diagnostic_subject_fields(event.subject());
-                output.push_str(&format!(
-                    "timeline_event,{},{},,{},{},{},{}\n",
-                    diagnostic_event_kind_text(event.kind()),
-                    "",
-                    event.timestamp_ms(),
-                    subject,
-                    diagnostic_reason_text(event.reason()),
-                    root_id.map_or_else(String::new, |root_id| root_id.to_string()),
-                ));
-            }
-            for (root_id, timestamp_ms) in timeline.successful_reconciles() {
-                output.push_str(&format!(
-                    "successful_reconcile,,,,{timestamp_ms},folder_root,,{}\n",
-                    root_id.slot()
                 ));
             }
             output
         }
         OutputMode::Paths => String::new(),
     }
-}
-
-fn render_diagnostics_collect_human(
-    status: &StatusResponse,
-    roots: &[FolderRootStatus],
-    timeline: &HealthTimeline,
-) -> String {
-    let mut rendered = format!(
-        concat!(
-            "status=ok\n",
-            "command=diagnostics collect\n",
-            "health={health}\n",
-            "generation={generation}\n",
-            "volumes={volumes}\n",
-            "folder_roots={folder_roots}\n",
-            "dirty_volumes={dirty_volumes}\n",
-            "stale_folder_roots={stale_folder_roots}\n",
-            "client_sid={client_sid}\n",
-            "health_events={health_events}\n",
-            "successful_reconciles={successful_reconciles}\n"
-        ),
-        health = health_text(status.health),
-        generation = optional_generation_text(status.generation),
-        volumes = status.volume_statuses.len(),
-        folder_roots = roots.len(),
-        dirty_volumes = status
-            .volume_statuses
-            .iter()
-            .filter(|volume| volume.dirty_reason.is_some())
-            .count(),
-        stale_folder_roots = roots
-            .iter()
-            .filter(|root| root.freshness != FolderRootFreshness::Fresh)
-            .count(),
-        client_sid = status.client_sid,
-        health_events = timeline.events().len(),
-        successful_reconciles = timeline.successful_reconciles().len(),
-    );
-    for event in timeline.events() {
-        let (subject, root_id) = diagnostic_subject_fields(event.subject());
-        rendered.push_str(&format!(
-            "health_event timestamp_ms={} kind={} subject={} root_id={} reason={}\n",
-            event.timestamp_ms(),
-            diagnostic_event_kind_text(event.kind()),
-            subject,
-            root_id.map_or_else(String::new, |root_id| root_id.to_string()),
-            diagnostic_reason_text(event.reason()),
-        ));
-    }
-    for (root_id, timestamp_ms) in timeline.successful_reconciles() {
-        rendered.push_str(&format!(
-            "successful_reconcile root_id={} timestamp_ms={timestamp_ms}\n",
-            root_id.slot()
-        ));
-    }
-    rendered
 }
 
 fn render_diagnostics_bundle(output_dir: &str, files: usize, output: OutputMode) -> String {
@@ -2089,7 +2068,6 @@ fn write_diagnostics_bundle(
     output_dir: &str,
     status: &StatusResponse,
     roots: &[FolderRootStatus],
-    timeline: &HealthTimeline,
     include_logs: &[String],
 ) -> Result<usize, CliError> {
     let output_dir = Path::new(output_dir);
@@ -2101,15 +2079,10 @@ fn write_diagnostics_bundle(
     let service_state_path = output_dir.join("service-state.json");
     fs::write(
         service_state_path,
-        render_diagnostics_collect(status, roots, timeline, OutputMode::Json),
+        render_diagnostics_collect(status, roots, OutputMode::Json),
     )
     .map_err(|error| {
         CliError::internal(format!("write diagnostics service state failed: {error}"))
-    })?;
-
-    let health_timeline_path = output_dir.join("health-timeline.json");
-    fs::write(health_timeline_path, render_health_timeline(timeline)).map_err(|error| {
-        CliError::internal(format!("write diagnostics health timeline failed: {error}"))
     })?;
 
     let copied_logs = copy_diagnostic_logs(output_dir, include_logs)?;
@@ -2117,7 +2090,7 @@ fn write_diagnostics_bundle(
         CliError::internal(format!("write diagnostics manifest failed: {error}"))
     })?;
 
-    Ok(3 + copied_logs.len())
+    Ok(2 + copied_logs.len())
 }
 
 fn copy_diagnostic_logs(
@@ -2195,87 +2168,11 @@ fn diagnostics_bundle_manifest(log_files: &[String]) -> String {
         "includes_profile\tfalse\n",
         "telemetry\tnone\n",
         "service_state\tservice-state.json\n",
-        "health_timeline\thealth-timeline.json\n",
     ));
     for log_file in log_files {
         manifest.push_str(&format!("log_file\t{log_file}\n"));
     }
     manifest
-}
-
-fn render_health_timeline(timeline: &HealthTimeline) -> String {
-    format!("{}\n", json_health_timeline(timeline))
-}
-
-fn json_health_timeline(timeline: &HealthTimeline) -> String {
-    let events = timeline
-        .events()
-        .iter()
-        .map(|event| {
-            format!(
-                "{{\"timestamp_ms\":{},\"kind\":{},\"subject\":{},\"reason\":{}}}",
-                event.timestamp_ms(),
-                json_string(diagnostic_event_kind_text(event.kind())),
-                json_diagnostic_subject(event.subject()),
-                json_string(diagnostic_reason_text(event.reason())),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let successful_reconciles = timeline
-        .successful_reconciles()
-        .iter()
-        .map(|(root_id, timestamp_ms)| {
-            format!(
-                "{{\"root_id\":{},\"timestamp_ms\":{timestamp_ms}}}",
-                root_id.slot()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{{\"events\":[{events}],\"successful_reconciles\":[{successful_reconciles}]}}")
-}
-
-fn diagnostic_event_kind_text(kind: DiagnosticEventKind) -> &'static str {
-    match kind {
-        DiagnosticEventKind::ServiceStarted => "service_started",
-        DiagnosticEventKind::ServiceStopped => "service_stopped",
-        DiagnosticEventKind::IpcDenied => "ipc_denied",
-        DiagnosticEventKind::WatcherFailed => "watcher_failed",
-        DiagnosticEventKind::ReconciliationSucceeded => "reconciliation_succeeded",
-        DiagnosticEventKind::ReconciliationFailed => "reconciliation_failed",
-        DiagnosticEventKind::PortableChildRestarted => "portable_child_restarted",
-    }
-}
-
-fn json_diagnostic_subject(subject: &DiagnosticSubject) -> String {
-    match subject {
-        DiagnosticSubject::Service => "{\"kind\":\"service\"}".to_owned(),
-        DiagnosticSubject::FolderRoot(root_id) => {
-            format!(
-                "{{\"kind\":\"folder_root\",\"root_id\":{}}}",
-                root_id.slot()
-            )
-        }
-        DiagnosticSubject::PortableChild => "{\"kind\":\"portable_child\"}".to_owned(),
-    }
-}
-
-fn diagnostic_subject_fields(subject: &DiagnosticSubject) -> (&'static str, Option<u64>) {
-    match subject {
-        DiagnosticSubject::Service => ("service", None),
-        DiagnosticSubject::FolderRoot(root_id) => ("folder_root", Some(root_id.slot())),
-        DiagnosticSubject::PortableChild => ("portable_child", None),
-    }
-}
-
-fn diagnostic_reason_text(reason: DiagnosticReason) -> &'static str {
-    match reason {
-        DiagnosticReason::None => "none",
-        DiagnosticReason::AccessDenied => "access_denied",
-        DiagnosticReason::WatcherUnavailable => "watcher_unavailable",
-        DiagnosticReason::ReconciliationFailed => "reconciliation_failed",
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2719,7 +2616,6 @@ fn exit_code_for_ipc_error(code: IpcErrorCode) -> i32 {
         IpcErrorCode::PermissionDenied => EXIT_PERMISSION_DENIED,
         IpcErrorCode::SearchCancelled | IpcErrorCode::CancellationNotFound => EXIT_CANCELLED,
         IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => EXIT_USAGE,
-        IpcErrorCode::Overloaded => EXIT_SERVICE_UNAVAILABLE,
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => EXIT_INTERNAL_ERROR,
     }
 }
@@ -2736,7 +2632,6 @@ fn ipc_error_text(code: IpcErrorCode) -> &'static str {
         IpcErrorCode::PermissionDenied => "permission_denied",
         IpcErrorCode::AlreadyExists => "already_exists",
         IpcErrorCode::NotFound => "not_found",
-        IpcErrorCode::Overloaded => "service_unavailable",
     }
 }
 

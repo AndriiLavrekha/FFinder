@@ -27,6 +27,12 @@ Implemented in the first Phase 08 checkpoint:
 - CLI `ffinder folders` list/add/remove/rebuild commands over negotiated IPC;
 - GUI settings/diagnostics state for folder roots.
 
+## Drive setup
+
+The graphical setup sends a single FolderSetup request (protocol 4, tag 14) containing up to 64 new locations and 128 shared exclusion rules. The service validates the batch and persists it in one atomic configuration replacement before scheduling scans. Use the same preview for both ends. Older services cannot process this request. The legacy single-folder command remains available.
+
+Windows exclusions use lowercase matching. An unreadable child directory or missing metadata produces partial coverage while readable siblings remain searchable. A partial traversal cannot publish a complete restart snapshot. A root has a maximum of 2,000,000 entries and depth 64. All roots share an estimated 768 MiB index budget. A drive can exhaust this budget before another finishes. A selected drive does not guarantee complete coverage.
+
 ## Rules
 
 The first rule model is intentionally small and project-owned:
@@ -57,17 +63,26 @@ ffinder folders remove <id> [--output human|json|csv]
 ffinder folders rebuild <id> --force [--output human|json|csv]
 ```
 
-Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; add/remove does not start a recursive scan.
+Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; the request returns before any recursive scan. The service stages and syncs a sibling file, then atomically replaces the config before publishing the edit. A failed save leaves the prior in-memory settings in effect.
 
 `folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. Rebuilt roots remain `stale` until watcher baseline guarantees exist.
 
-The service IPC contract also includes watcher event intake and forced reconciliation for watcher hosts. A watch event marks a configured root stale or offline and does not change search rows by itself. The daemon crate now has bounded, testable watcher poll/dispatch and reconciliation scheduler boundaries that feed existing `ServiceCore` requests, plus a Windows `ReadDirectoryChangesW` adapter boundary. The service-host crate has a bounded injectable folder runtime tick hook covered by named-pipe tests and a fail-closed startup policy: default and injected-tick modes never auto-start a runtime, while autonomous mode rejects the synchronous Windows watcher and requires configured roots. Automatic startup is reserved for a dedicated future folder-runtime phase after a nonblocking watcher exists and live evidence is accepted. Reconciliation runs the scanner again for one root, replaces that root's rows, returns the new generation and indexed-entry count, and keeps the root stale until a future production watcher baseline can prove freshness.
+The autonomous host starts directory watchers in the background. It queues startup scans immediately and schedules a catch-up scan once the first Windows read is armed. Unavailable roots retry on their own workers. Retiring a root signals its old worker to release its handles without waiting on the request loop. A blocked OS open can outlive host shutdown in a process that stays running.
+
+Each two-second tick admits up to four roots in oldest-due order. Periodic checks are 150 ticks apart. Above 64 buffered notifications for one root, an overflow marker requests a rescan. A single worker scans and builds a replacement generation. Changes during that scan can queue one follow-up per root. Searches continue against the published generation. Removing a root invalidates older builds and cancels outstanding searches.
+
+## Coverage and recovery
+
+The scanner admits up to 2,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for document strings, posting lists and map storage across roots. This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
+
+An offline report publishes an empty set for the affected root. An I/O error keeps prior results and reports failure. A partial scan reports its coverage limit and does not replace the last complete scan timestamp. Cached results stay stale until checked. See the user guide for privacy and cache controls.
+
+Check `ffinder folders` or `ffinder diagnostics collect --output json` for scan activity and the UTC time, count and duration of the last complete scan. A failed, offline or partial traversal leaves the prior successful observation intact. The optional `.health` checkpoint is matched to the saved config by modification time, length and root position. Treat it as diagnostic evidence only. If unavailable, the service continues indexing and reports that history is unavailable.
 
 Search JSON and CSV output includes source identity. Path-only output remains one path per line.
 
 ## Deferred
 
-- Nonblocking watcher implementation and autonomous service-mode runtime startup after live validation.
 - Network-share manual behavior checks.
 - Installer/service lifecycle.
 - Content indexing.

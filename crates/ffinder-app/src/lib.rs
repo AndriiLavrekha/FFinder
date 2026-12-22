@@ -1,5 +1,7 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
+#[cfg(windows)]
+mod installed_startup;
 pub mod single_instance;
 pub mod startup_registry;
 pub mod tray;
@@ -7,19 +9,6 @@ pub mod tray;
 pub mod tray_app;
 #[cfg(windows)]
 pub mod tray_shell;
-
-/// Sends the fixed portable-child restart diagnostic through the tray's
-/// established service client. The tray controller remains pure and only the
-/// shell action executor invokes this function.
-pub fn notify_portable_restart<C: ffinder_gui::GuiIpcClient + ?Sized>(
-    client: &mut C,
-) -> Result<ffinder_ipc::IpcRequest, ffinder_gui::GuiServiceError> {
-    ffinder_gui::send_request_after_negotiation(
-        client,
-        ffinder_ipc::IpcRequest::PortableChildRestarted,
-    )?;
-    Ok(ffinder_ipc::IpcRequest::PortableChildRestarted)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {
@@ -38,7 +27,7 @@ pub enum AppRole {
 pub fn parse_role(args: &[String]) -> AppRole {
     match args.get(1).map(String::as_str) {
         Some("service") => AppRole::Service(args[2..].to_vec()),
-        Some("tray") => AppRole::Tray,
+        None | Some("tray") => AppRole::Tray,
         Some("gui") => AppRole::Gui,
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
         _ => AppRole::Cli(args.to_vec()),
@@ -48,11 +37,16 @@ pub fn parse_role(args: &[String]) -> AppRole {
 /// Parsed administrative command from the arguments after `admin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCommand {
+    Cache(ffinder_service_host::CacheAction),
     /// Send the authorized IPC `Shutdown` request to the service pipe.
-    Shutdown { pipe: String },
+    Shutdown {
+        pipe: String,
+    },
     /// Register the Windows service (elevated); `--auto-start` selects
     /// automatic start at boot instead of demand start.
-    ServiceInstall { auto_start: bool },
+    ServiceInstall {
+        auto_start: bool,
+    },
     /// Remove the Windows service registration (elevated).
     ServiceUninstall,
     /// Start the installed Windows service (elevated).
@@ -82,7 +76,10 @@ impl std::error::Error for AdminUsageError {}
 pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageError> {
     match args.first().map(String::as_str) {
         Some("shutdown") => {
-            let mut pipe = ffinder_service_host::DEFAULT_PIPE_NAME.to_string();
+            let mut pipe = ffinder_ipc::NamedPipeName::for_current_user()
+                .map_err(|_| AdminUsageError("cannot identify the current Windows user".into()))?
+                .segment()
+                .to_owned();
             let mut rest = args[1..].iter();
             while let Some(argument) = rest.next() {
                 match argument.as_str() {
@@ -131,6 +128,20 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
             Some(other) => Err(AdminUsageError(format!("unknown service command: {other}"))),
             None => Err(AdminUsageError("missing service command".to_string())),
         },
+        Some("cache") if args.len() == 2 => {
+            use ffinder_service_host::CacheAction;
+            Ok(AdminCommand::Cache(match args[1].as_str() {
+                "status" => CacheAction::Status,
+                "enable" => CacheAction::Enable,
+                "disable" => CacheAction::Disable,
+                "clear" => CacheAction::Clear,
+                _ => {
+                    return Err(AdminUsageError(
+                        "expected cache status, enable, disable or clear".into(),
+                    ));
+                }
+            }))
+        }
         Some("startup") => match args.get(1).map(String::as_str) {
             Some("enable") => Ok(AdminCommand::StartupEnable),
             Some("disable") => Ok(AdminCommand::StartupDisable),
@@ -148,6 +159,30 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
 /// unavailable, 6 permission denied).
 pub fn run_admin_command(command: AdminCommand) -> i32 {
     match command {
+        AdminCommand::Cache(action) => {
+            let path = match ffinder_service_host::default_folder_root_config_path() {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("ffinder admin: {error}");
+                    return 2;
+                }
+            };
+            match ffinder_service_host::manage_folder_cache(&path, action) {
+                Ok(enabled) => {
+                    println!(
+                        "folder-cache={}",
+                        if enabled { "enabled" } else { "disabled" }
+                    );
+                    0
+                }
+                Err(error) => {
+                    eprintln!(
+                        "ffinder admin: {error}. Stop the tray and service before changing cache settings."
+                    );
+                    1
+                }
+            }
+        }
         AdminCommand::Shutdown { pipe } => {
             let pipe_name = match ffinder_ipc::NamedPipeName::new(&pipe) {
                 Ok(pipe_name) => pipe_name,
@@ -185,72 +220,51 @@ pub fn run_admin_command(command: AdminCommand) -> i32 {
                 }
             }
         }
-        AdminCommand::ServiceInstall { auto_start } => run_service_lifecycle(
-            ffinder_service_host::ServiceLifecycleAction::Install,
-            if auto_start {
-                ffinder_service_host::ServiceStartMode::Auto
-            } else {
-                ffinder_service_host::ServiceStartMode::Demand
-            },
-        ),
+        AdminCommand::ServiceInstall { .. } | AdminCommand::ServiceStart => {
+            eprintln!(
+                "ffinder admin: machine service installation and startup are disabled in this per-user release"
+            );
+            2
+        }
         AdminCommand::ServiceUninstall => run_service_lifecycle(
             ffinder_service_host::ServiceLifecycleAction::Uninstall,
-            ffinder_service_host::ServiceStartMode::Demand,
-        ),
-        AdminCommand::ServiceStart => run_service_lifecycle(
-            ffinder_service_host::ServiceLifecycleAction::Start,
             ffinder_service_host::ServiceStartMode::Demand,
         ),
         AdminCommand::ServiceStop => run_service_lifecycle(
             ffinder_service_host::ServiceLifecycleAction::Stop,
             ffinder_service_host::ServiceStartMode::Demand,
         ),
-        AdminCommand::StartupEnable => {
-            let Ok(exe) = std::env::current_exe() else {
-                eprintln!("ffinder admin: current executable path is unavailable");
-                return 1;
-            };
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.enable(&exe.to_string_lossy()) {
-                Ok(()) => {
-                    println!("ffinder admin: tray startup registration enabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup enable failed: {error}");
-                    1
-                }
-            }
+        AdminCommand::StartupEnable => run_startup(Some(true)),
+        AdminCommand::StartupDisable => run_startup(Some(false)),
+        AdminCommand::StartupStatus => run_startup(None),
+    }
+}
+
+fn run_startup(desired: Option<bool>) -> i32 {
+    let result = (|| -> Result<bool, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if let Some(enabled) = installed_startup::configure(&exe, desired)? {
+            return Ok(enabled);
         }
-        AdminCommand::StartupDisable => {
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.disable() {
-                Ok(()) => {
-                    println!("ffinder admin: tray startup registration disabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup disable failed: {error}");
-                    1
-                }
-            }
+        let registry = startup_registry::StartupRegistry::for_tray();
+        match desired {
+            Some(true) => registry.enable(exe.to_str().ok_or("Invalid executable path")?),
+            Some(false) => registry.disable(),
+            None => return registry.status().map_err(|e| e.to_string()),
         }
-        AdminCommand::StartupStatus => {
-            let registry = startup_registry::StartupRegistry::for_tray();
-            match registry.status() {
-                Ok(true) => {
-                    println!("ffinder admin: tray startup registration is enabled");
-                    0
-                }
-                Ok(false) => {
-                    println!("ffinder admin: tray startup registration is disabled");
-                    0
-                }
-                Err(error) => {
-                    eprintln!("ffinder admin: startup status failed: {error}");
-                    1
-                }
-            }
+        .map_err(|e| e.to_string())?;
+        registry.status().map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(enabled) => {
+            let state = if enabled { "enabled" } else { "disabled" };
+            println!("ffinder admin: tray startup registration is {state}");
+            0
+        }
+        Err(error) => {
+            eprintln!("ffinder admin: startup operation failed: {error}");
+            1
         }
     }
 }
@@ -271,7 +285,13 @@ fn run_service_lifecycle(
     let plan = match plan_service_lifecycle_action_with_start_mode(
         action,
         exe,
-        default_folder_root_config_path(),
+        match default_folder_root_config_path() {
+            Ok(path) => path,
+            Err(error) => {
+                eprintln!("ffinder admin: {error}");
+                return 1;
+            }
+        },
         start_mode,
     ) {
         Ok(plan) => plan,

@@ -1,3 +1,4 @@
+pub mod folder_cache;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};

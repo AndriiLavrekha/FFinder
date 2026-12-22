@@ -6,25 +6,29 @@ The `ffinder` CLI is a scriptable client surface inside the single unified execu
 
 ## Role Subcommands
 
-The first argument can select an application role instead of a CLI verb (see `docs/35_unified_app_shell.md`):
+With no arguments, `ffinder` opens search and registers the tray icon. `ffinder tray` starts quietly. Both restore an existing tray window. Other arguments select a role or CLI verb.
 
 ```powershell
-ffinder service [--pipe <segment>] [--folder-root-config <path>] [--request-limit <n>] [--windows-service]
+ffinder service [--pipe <segment>] [--folder-root-config <path>] [--request-limit <n>]
 ffinder tray
 ffinder gui
 ffinder admin shutdown [--pipe <segment>]
-ffinder admin service install [--auto-start]
 ffinder admin service uninstall
-ffinder admin service start
 ffinder admin service stop
 ffinder admin startup enable
 ffinder admin startup disable
 ffinder admin startup status
+ffinder admin cache status
+ffinder admin cache enable
+ffinder admin cache clear
+ffinder admin cache disable
 ```
 
-`admin service` commands require an elevated prompt; `admin shutdown` against an installed service requires elevation, while the portable user-process service accepts it from the same user. Admin exit codes follow the CLI table: 0 success, 2 usage, 3 service unavailable, 6 permission denied.
+Use admin shutdown under the account that started the background process. Machine service installation and startup are disabled. The stop and uninstall commands remain available for cleanup of earlier installations and require elevation.
 
-Before service-backed commands run, the CLI negotiates the IPC protocol version with the service. A version mismatch is reported as a stable machine-readable error instead of falling through to command execution.
+The standard per-user profile enables caching by default. Check `admin cache status` at any time. Use Settings for live changes. For CLI changes, exit the tray and stop the service first. The admin tool locks the default settings file while it changes the preference. Clear removes the saved indexes but preserves the setting. Disable also keeps caching off on future launches. Enable permits the next complete scan to write snapshots.
+
+IPC version 4 adds cache controls and returns the storage directory. Version 3 added indexed size, UTC modification date and item kind. The new service replies to older requests in their original format. Stop older processes before upgrading. Large pages may contain fewer rows than requested. Resume at the returned `next_offset` and repeat the query if its generation changes.
 
 ## Commands
 
@@ -101,7 +105,7 @@ ffinder file-list import .\files.fflist --output json
 
 ## Cancellation
 
-`search` supports timeout and Ctrl+C cancellation. Timeout cancellation uses `--timeout-ms`; Ctrl+C is captured by the CLI's console handler. Cancellation-aware search requests include a cancellation ID, and the CLI sends a service `Cancel` request when cancellation is observed.
+`search` uses `--timeout-ms` to bound the wait for search results after negotiation. Zero requests immediate cancellation. Ctrl+C and timeout send a cancellation request for the active search. Connection setup and delivery of the cancellation can take additional time. Completed searches no longer accept cancellation. `modified:` filters compare the file's UTC modification date.
 
 ## Bounded Regex Queries
 

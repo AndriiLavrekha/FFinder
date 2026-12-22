@@ -1,8 +1,12 @@
 //! Query language and search engine boundaries for FFinder.
 
-use std::cell::Cell;
+mod folder_snapshot;
+pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
+
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use regex::{Regex, RegexBuilder};
@@ -588,14 +592,14 @@ fn prefixed_negation_token(token: &LexToken) -> Option<LexToken> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchDocument {
     item_id: ItemId,
-    path: String,
-    normalized_path: String,
-    normalized_name: String,
-    extension: String,
+    path: Box<str>,
+    normalized_path: Box<str>,
+    // Filesystem rows use the final path component. Other sources can supply an alias.
+    alias: Option<Box<str>>,
     kind: ItemKind,
     size_bytes: u64,
     modified_yyyymmdd: u32,
-    source: SearchResultSource,
+    source: Arc<SearchResultSource>,
 }
 
 impl SearchDocument {
@@ -627,24 +631,21 @@ impl SearchDocument {
         kind: ItemKind,
         size_bytes: u64,
         modified_yyyymmdd: u32,
-        source: SearchResultSource,
+        source: impl Into<Arc<SearchResultSource>>,
     ) -> Self {
-        let normalized_name = normalize_text(name.as_ref());
-        let path = path.as_ref().to_owned();
-        let extension = normalized_name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_default();
+        let path = path.as_ref();
+        let normalized_path = normalize_path(path).into_boxed_str();
+        let alias = (path.rsplit(['/', '\\']).next() != Some(name.as_ref()))
+            .then(|| normalize_text(name.as_ref()).into_boxed_str());
         Self {
             item_id,
-            normalized_path: normalize_path(&path),
-            path,
-            normalized_name,
-            extension,
+            normalized_path,
+            path: path.into(),
+            alias,
             kind,
             size_bytes,
             modified_yyyymmdd,
-            source,
+            source: source.into(),
         }
     }
 
@@ -659,40 +660,238 @@ impl SearchDocument {
     }
 
     #[must_use]
-    pub const fn source(&self) -> &SearchResultSource {
+    pub fn source(&self) -> &SearchResultSource {
         &self.source
     }
+
+    fn normalized_name(&self) -> &str {
+        self.alias
+            .as_deref()
+            .unwrap_or_else(|| self.normalized_path.rsplit('/').next().unwrap_or_default())
+    }
+
+    fn extension(&self) -> &str {
+        self.normalized_name()
+            .rsplit_once('.')
+            .map_or("", |(_, ext)| ext)
+    }
+
+    /// Approximate retained row, normalized strings and posting offsets.
+    #[must_use]
+    pub fn index_cost(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.path.len()
+            + self.normalized_path.len() * 5
+            + self.alias.as_deref().map_or(0, |name| name.len() * 5)
+            + 64
+    }
 }
+
+pub const INDEX_BYTES_BUDGET: usize = 768 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct QueryEngine {
     generation: SnapshotGeneration,
+    partitions: Vec<Arc<Partition>>,
+}
+
+/// An immutable, source-local index. Queries share it between generations.
+#[derive(Debug)]
+struct Partition {
+    estimated_bytes: usize,
+    provisional: bool,
     documents: Vec<SearchDocument>,
-    trigram_index: HashMap<String, BTreeSet<usize>>,
-    extension_index: HashMap<String, BTreeSet<usize>>,
+    trigram_index: HashMap<String, Vec<u32>>,
+    extension_index: HashMap<String, Vec<u32>>,
 }
 
 impl QueryEngine {
     #[must_use]
+    pub fn generation(&self) -> SnapshotGeneration {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn available_budget(&self, id: &str) -> usize {
+        self.partitions
+            .iter()
+            .filter(|part| part.folder_id() != Some(id))
+            .fold(INDEX_BYTES_BUDGET, |budget, part| {
+                budget.saturating_sub(part.estimated_bytes)
+            })
+    }
+
+    pub fn documents(&self) -> impl Iterator<Item = &SearchDocument> {
+        self.partitions
+            .iter()
+            .flat_map(|part| part.documents.iter())
+    }
+
+    #[must_use]
     pub fn build(generation: SnapshotGeneration, documents: Vec<SearchDocument>) -> Self {
-        let mut trigram_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
-        let mut extension_index: HashMap<String, BTreeSet<usize>> = HashMap::new();
-        for (index, document) in documents.iter().enumerate() {
-            for trigram in trigrams(&document.normalized_name)
-                .into_iter()
-                .chain(trigrams(&document.normalized_path))
+        if documents.len() <= u32::MAX as usize
+            && let Some(first) = documents.first()
+            && documents.iter().all(|doc| doc.source == first.source)
+        {
+            return Self {
+                generation,
+                partitions: vec![Arc::new(Partition::build(documents))],
+            };
+        }
+        let mut partitions = Vec::new();
+        // Keep input order even if callers interleave roots. Posting offsets
+        // are local to each run, so a 32-bit offset never truncates an ID.
+        let mut run: Vec<SearchDocument> = Vec::new();
+        for doc in documents {
+            if run.len() == u32::MAX as usize
+                || run.last().is_some_and(|last| last.source != doc.source)
             {
-                trigram_index.entry(trigram).or_default().insert(index);
+                partitions.push(Arc::new(Partition::build(std::mem::take(&mut run))));
             }
-            if !document.extension.is_empty() {
-                extension_index
-                    .entry(document.extension.clone())
-                    .or_default()
-                    .insert(index);
-            }
+            run.push(doc);
+        }
+        if !run.is_empty() {
+            partitions.push(Arc::new(Partition::build(run)));
         }
         Self {
             generation,
+            partitions,
+        }
+    }
+
+    #[must_use]
+    pub fn within_budget(&self) -> bool {
+        self.partitions
+            .iter()
+            .map(|p| p.estimated_bytes)
+            .sum::<usize>()
+            <= INDEX_BYTES_BUDGET
+    }
+
+    #[must_use]
+    pub fn folder_documents(&self, id: &str) -> Option<&[SearchDocument]> {
+        self.partitions
+            .iter()
+            .find(|p| p.folder_id() == Some(id))
+            .map(|p| p.documents.as_slice())
+    }
+
+    /// Replace or remove a folder while retaining the other roots and
+    /// the first position of this folder in the result ordering.
+    #[must_use]
+    pub fn replace_folder(
+        &self,
+        generation: SnapshotGeneration,
+        id: &str,
+        documents: Vec<SearchDocument>,
+    ) -> Self {
+        let mut matches = self
+            .partitions
+            .iter()
+            .filter(|part| part.folder_id() == Some(id));
+        let identical = match matches.next() {
+            None => documents.is_empty(),
+            Some(part) => {
+                !part.provisional && part.documents == documents && matches.next().is_none()
+            }
+        };
+        if identical {
+            return self.clone();
+        }
+        self.rebuild_folder(generation, id, documents)
+    }
+
+    #[must_use]
+    pub fn rebuild_folder(
+        &self,
+        generation: SnapshotGeneration,
+        id: &str,
+        documents: Vec<SearchDocument>,
+    ) -> Self {
+        let mut partitions = Vec::with_capacity(self.partitions.len() + 1);
+        let mut position = None;
+        for part in &self.partitions {
+            if part.folder_id() == Some(id) {
+                position.get_or_insert(partitions.len());
+            } else {
+                partitions.push(Arc::clone(part));
+            }
+        }
+        if !documents.is_empty() {
+            let at = position.unwrap_or(partitions.len());
+            partitions.splice(at..at, Self::build(generation, documents).partitions);
+        }
+        Self {
+            generation,
+            partitions,
+        }
+    }
+}
+
+impl Partition {
+    fn folder_id(&self) -> Option<&str> {
+        match self.documents.first()?.source() {
+            SearchResultSource::FolderRoot { id } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn retained_bytes(
+        documents: &Vec<SearchDocument>,
+        trigrams: &HashMap<String, Vec<u32>>,
+        extensions: &HashMap<String, Vec<u32>>,
+    ) -> usize {
+        let rows = documents.capacity() * std::mem::size_of::<SearchDocument>()
+            + documents
+                .iter()
+                .map(|doc| {
+                    doc.path.len()
+                        + doc.normalized_path.len()
+                        + doc.alias.as_deref().map_or(0, str::len)
+                })
+                .sum::<usize>();
+        let maps = [trigrams, extensions]
+            .iter()
+            .map(|index| {
+                index.capacity() * 80
+                    + index
+                        .iter()
+                        .map(|(key, list)| key.capacity() + list.capacity() * 4)
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+        rows + maps
+    }
+
+    fn build(documents: Vec<SearchDocument>) -> Self {
+        let mut trigram_index: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut extension_index: HashMap<String, Vec<u32>> = HashMap::new();
+        for (index, document) in documents.iter().enumerate() {
+            let index = index as u32;
+            let mut keys = trigrams(&document.normalized_path);
+            if let Some(alias) = &document.alias {
+                keys.extend(trigrams(alias));
+            }
+            for trigram in keys {
+                trigram_index.entry(trigram).or_default().push(index);
+            }
+            let extension = document.extension();
+            if !extension.is_empty() {
+                extension_index
+                    .entry(extension.to_owned())
+                    .or_default()
+                    .push(index);
+            }
+        }
+        for list in trigram_index
+            .values_mut()
+            .chain(extension_index.values_mut())
+        {
+            list.shrink_to_fit();
+        }
+        Self {
+            estimated_bytes: Self::retained_bytes(&documents, &trigram_index, &extension_index),
+            provisional: false,
             documents,
             trigram_index,
             extension_index,
@@ -715,12 +914,39 @@ impl PageRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchResultRow {
+    metadata: Option<ResultMetadata>,
     item_id: ItemId,
     path: String,
     source: SearchResultSource,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResultMetadata {
+    pub kind: ItemKind,
+    pub size_bytes: u64,
+    pub modified_yyyymmdd: u32,
+}
+
 impl SearchResultRow {
+    #[must_use]
+    pub fn with_metadata(
+        mut self,
+        kind: ItemKind,
+        size_bytes: u64,
+        modified_yyyymmdd: u32,
+    ) -> Self {
+        self.metadata = Some(ResultMetadata {
+            kind,
+            size_bytes,
+            modified_yyyymmdd,
+        });
+        self
+    }
+    #[must_use]
+    pub fn metadata(&self) -> Option<ResultMetadata> {
+        self.metadata
+    }
+
     #[must_use]
     pub fn new(item_id: ItemId, path: impl Into<String>) -> Self {
         Self::new_with_source(item_id, path, SearchResultSource::Unknown)
@@ -736,6 +962,7 @@ impl SearchResultRow {
             item_id,
             path: path.into(),
             source,
+            metadata: None,
         }
     }
 
@@ -818,41 +1045,43 @@ impl SearchResultPage {
 
 #[derive(Debug, Default)]
 pub struct CancellationToken {
-    cancelled: Cell<bool>,
-    remaining_checks: Cell<Option<usize>>,
+    cancelled: AtomicBool,
+    remaining_checks: Option<AtomicUsize>,
 }
 
 impl CancellationToken {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cancelled: Cell::new(false),
-            remaining_checks: Cell::new(None),
+            cancelled: AtomicBool::new(false),
+            remaining_checks: None,
         }
     }
 
     #[must_use]
     pub const fn with_check_budget(checks: usize) -> Self {
         Self {
-            cancelled: Cell::new(false),
-            remaining_checks: Cell::new(Some(checks)),
+            cancelled: AtomicBool::new(false),
+            remaining_checks: Some(AtomicUsize::new(checks)),
         }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.set(true);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     fn check(&self) -> Result<(), QueryEvaluationError> {
-        if self.cancelled.get() {
+        if self.cancelled.load(Ordering::Relaxed) {
             return Err(QueryEvaluationError::Cancelled);
         }
-        if let Some(remaining) = self.remaining_checks.get() {
-            if remaining == 0 {
-                self.cancelled.set(true);
-                return Err(QueryEvaluationError::Cancelled);
-            }
-            self.remaining_checks.set(Some(remaining - 1));
+        if let Some(remaining) = &self.remaining_checks
+            && remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_sub(1)
+                })
+                .is_err()
+        {
+            return Err(QueryEvaluationError::Cancelled);
         }
         Ok(())
     }
@@ -880,53 +1109,81 @@ pub fn evaluate_query_with_metrics(
 ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
     let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
-    let mut candidate_indexes = None;
-    for predicate in query.predicates() {
-        cancellation.check()?;
-        if matches!(predicate, QueryPredicate::Not(_)) {
-            continue;
-        }
-        let candidates = candidates_for_predicate(engine, predicate);
-        candidate_indexes = Some(match candidate_indexes {
-            Some(existing) => intersect_sets(&existing, &candidates),
-            None => candidates,
-        });
-    }
-
-    let mut ordered = candidate_indexes
-        .unwrap_or_else(|| (0..engine.documents.len()).collect::<BTreeSet<_>>())
-        .into_iter()
-        .collect::<Vec<_>>();
-    let mut retained = Vec::new();
+    let mut rows = Vec::new();
+    let mut matched = 0usize;
     let mut regex_cache = HashMap::new();
-    for index in ordered.drain(..) {
-        cancellation.check()?;
-        metrics.evaluated_documents += 1;
-        if query.predicates().iter().all(|predicate| {
-            predicate_matches(predicate, &engine.documents[index], &mut regex_cache)
-        }) {
-            retained.push(index);
+    for partition in &engine.partitions {
+        // Borrow sorted posting lists. Unindexed predicates use a range over
+        // the corpus and never allocate a set of every document ID.
+        let mut lists: Vec<&[u32]> = Vec::new();
+        for predicate in query.predicates() {
+            cancellation.check()?;
+            match predicate {
+                QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
+                    for trigram in trigrams(&normalize_path(value)) {
+                        lists.push(
+                            partition
+                                .trigram_index
+                                .get(&trigram)
+                                .map_or(&[], Vec::as_slice),
+                        );
+                    }
+                }
+                QueryPredicate::Field(FieldPredicate::Extension(value)) => {
+                    let key = normalize_text(value.trim_start_matches('.'));
+                    lists.push(
+                        partition
+                            .extension_index
+                            .get(&key)
+                            .map_or(&[], Vec::as_slice),
+                    );
+                }
+                _ => {}
+            }
+        }
+        lists.retain(|list| list.len() != partition.documents.len());
+        lists.sort_unstable_by_key(|list| list.len());
+        let count = lists
+            .first()
+            .map_or(partition.documents.len(), |list| list.len());
+        for position in 0..count {
+            cancellation.check()?;
+            let index = lists.first().map_or(position as u32, |list| list[position]);
+            if lists
+                .iter()
+                .skip(1)
+                .any(|list| list.binary_search(&index).is_err())
+            {
+                continue;
+            }
+            metrics.evaluated_documents += 1;
+            let document = &partition.documents[index as usize];
+            if !query
+                .predicates()
+                .iter()
+                .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))
+            {
+                continue;
+            }
+            if matched >= page.offset && rows.len() < page.limit {
+                rows.push(
+                    SearchResultRow::new_with_source(
+                        document.item_id(),
+                        document.path(),
+                        document.source().clone(),
+                    )
+                    .with_metadata(
+                        document.kind,
+                        document.size_bytes,
+                        document.modified_yyyymmdd,
+                    ),
+                );
+            }
+            matched += 1;
         }
     }
-    ordered = retained;
-
-    let end = page.offset.saturating_add(page.limit).min(ordered.len());
-    let rows = if page.offset >= ordered.len() {
-        Vec::new()
-    } else {
-        ordered[page.offset..end]
-            .iter()
-            .map(|index| {
-                let document = &engine.documents[*index];
-                SearchResultRow::new_with_source(
-                    document.item_id(),
-                    document.path(),
-                    document.source().clone(),
-                )
-            })
-            .collect()
-    };
-    let next_offset = (end < ordered.len()).then_some(end);
+    let end = page.offset.saturating_add(page.limit);
+    let next_offset = (end < matched).then_some(end);
     Ok((
         SearchResultPage::new(engine.generation, rows, next_offset),
         metrics,
@@ -938,27 +1195,6 @@ pub struct QueryEvaluationMetrics {
     pub evaluated_documents: usize,
 }
 
-fn candidates_for_predicate(engine: &QueryEngine, predicate: &QueryPredicate) -> BTreeSet<usize> {
-    match predicate {
-        QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-            let normalized = normalize_path(value);
-            trigrams(&normalized)
-                .into_iter()
-                .filter_map(|trigram| engine.trigram_index.get(&trigram).cloned())
-                .reduce(|left, right| intersect_sets(&left, &right))
-                .unwrap_or_else(|| (0..engine.documents.len()).collect())
-        }
-        QueryPredicate::Regex(_) => (0..engine.documents.len()).collect(),
-        QueryPredicate::Field(FieldPredicate::Extension(value)) => engine
-            .extension_index
-            .get(&normalize_text(value.trim_start_matches('.')))
-            .cloned()
-            .unwrap_or_default(),
-        QueryPredicate::Field(_) => (0..engine.documents.len()).collect(),
-        QueryPredicate::Not(_) => (0..engine.documents.len()).collect(),
-    }
-}
-
 fn predicate_matches(
     predicate: &QueryPredicate,
     document: &SearchDocument,
@@ -967,12 +1203,12 @@ fn predicate_matches(
     match predicate {
         QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
             let normalized = normalize_path(value);
-            document.normalized_name.contains(&normalized)
+            document.normalized_name().contains(&normalized)
                 || document.normalized_path.contains(&normalized)
         }
         QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
         QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-            document.extension == normalize_text(value.trim_start_matches('.'))
+            document.extension() == normalize_text(value.trim_start_matches('.'))
         }
         QueryPredicate::Field(FieldPredicate::Path(value)) => {
             document.normalized_path.contains(&normalize_path(value))
@@ -1008,11 +1244,7 @@ fn regex_predicate_matches(
     let regex = regex_cache
         .get(predicate.pattern())
         .expect("regex cache entry must exist after insertion");
-    regex.is_match(&document.normalized_name) || regex.is_match(&document.normalized_path)
-}
-
-fn intersect_sets(left: &BTreeSet<usize>, right: &BTreeSet<usize>) -> BTreeSet<usize> {
-    left.intersection(right).copied().collect()
+    regex.is_match(document.normalized_name()) || regex.is_match(&document.normalized_path)
 }
 
 pub fn synthetic_corpus(size: &str) -> Vec<SearchDocument> {
@@ -1081,7 +1313,7 @@ pub fn benchmark_synthetic_corpus_with_budget(
     .ok()?;
     Some(QueryBenchmarkReport {
         corpus: size.to_owned(),
-        documents: engine.documents.len(),
+        documents: engine.documents().count(),
         sample_query: "file ext:txt type:file".to_owned(),
         matched_documents: page.rows.len(),
         evaluated_documents: metrics.evaluated_documents,
@@ -1124,7 +1356,7 @@ fn benchmark_regex_synthetic_corpus_with_budget(
     .ok()?;
     Some(QueryBenchmarkReport {
         corpus: size.to_owned(),
-        documents: engine.documents.len(),
+        documents: engine.documents().count(),
         sample_query: r#"regex:"^file-[0-9]+\.txt$" type:file"#.to_owned(),
         matched_documents: page.rows.len(),
         evaluated_documents: metrics.evaluated_documents,
@@ -1151,4 +1383,185 @@ fn trigrams(value: &str) -> BTreeSet<String> {
         .windows(3)
         .map(|window| window.iter().collect::<String>())
         .collect()
+}
+
+#[cfg(test)]
+mod folder_partitions {
+    use super::*;
+    #[test]
+    fn compact_rows_preserve_explicit_names_and_extension_matches() {
+        let engine = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![
+                SearchDocument::new(
+                    ItemId::new(1),
+                    "C:/folder/source.txt",
+                    "Alias.PDF",
+                    ItemKind::File,
+                    7,
+                    20261222,
+                ),
+                SearchDocument::new(
+                    ItemId::new(2),
+                    r"C:\folder\Résumé.PDF",
+                    "Résumé.PDF",
+                    ItemKind::File,
+                    7,
+                    20261222,
+                ),
+            ],
+        );
+        for (text, expected) in [("alias ext:pdf", 1), ("résumé ext:pdf", 2)] {
+            let result = evaluate_query(
+                &engine,
+                &parse_query(text).unwrap(),
+                PageRequest::new(0, 5),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(result.item_ids(), [ItemId::new(expected)]);
+        }
+    }
+
+    fn file(root: &str, name: &str) -> SearchDocument {
+        SearchDocument::new_with_source(
+            ItemId::new(1),
+            format!("C:/{root}/{name}"),
+            name,
+            ItemKind::File,
+            7,
+            20261222,
+            SearchResultSource::folder_root(root),
+        )
+    }
+    fn paths(index: &QueryEngine, offset: usize, limit: usize) -> (Vec<String>, Option<usize>) {
+        let page = evaluate_query(
+            index,
+            &parse_query("ext:txt -hidden").unwrap(),
+            PageRequest::new(offset, limit),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        (
+            page.rows().iter().map(|r| r.path().to_owned()).collect(),
+            page.next_offset(),
+        )
+    }
+    #[test]
+    fn interleaved_root_fragments_are_replaced_together_and_empty_noops_keep_generation() {
+        let old = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![
+                file("a", "first.txt"),
+                file("b", "other.txt"),
+                file("a", "last.txt"),
+            ],
+        );
+        let updated = old.replace_folder(
+            SnapshotGeneration::new(2),
+            "a",
+            vec![file("a", "first.txt")],
+        );
+        assert_eq!(
+            paths(&updated, 0, 10).0,
+            vec!["C:/a/first.txt", "C:/b/other.txt"]
+        );
+        let unchanged = updated.replace_folder(SnapshotGeneration::new(3), "offline", Vec::new());
+        assert_eq!(unchanged.generation(), updated.generation());
+    }
+    #[test]
+    fn folder_snapshot_roundtrips_queries_and_rejects_mismatched_metadata() {
+        let engine = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![file("a", "report.txt"), file("b", "other.txt")],
+        );
+        let data = engine.encode_folder("a", "config a").unwrap();
+        let empty = QueryEngine::build(SnapshotGeneration::new(2), Vec::new());
+        let load = |bytes: &[u8], config: &str| {
+            empty.restore_folder(
+                SnapshotGeneration::new(3),
+                "a",
+                std::path::Path::new("C:/a"),
+                config,
+                bytes,
+                1_000_000,
+            )
+        };
+        let restored = load(&data, "config a").unwrap();
+        assert_eq!(
+            paths(&restored, 0, 10),
+            (vec!["C:/a/report.txt".into()], None)
+        );
+        let query = parse_query("report size:7 modified:2026-12-22").unwrap();
+        assert_eq!(
+            evaluate_query(
+                &restored,
+                &query,
+                PageRequest::new(0, 20),
+                &CancellationToken::new()
+            )
+            .unwrap()
+            .rows()
+            .len(),
+            1
+        );
+        assert!(load(&data, "other config").is_none());
+        for len in 0..data.len() {
+            assert!(load(&data[..len], "config a").is_none());
+        }
+        let mut bad = data.clone();
+        let mid = bad.len() / 2;
+        bad[mid] ^= 1;
+        assert!(load(&bad, "config a").is_none());
+        assert!(
+            empty
+                .restore_folder(
+                    SnapshotGeneration::new(4),
+                    "a",
+                    std::path::Path::new("C:/other"),
+                    "config a",
+                    &data,
+                    1_000_000
+                )
+                .is_none()
+        );
+    }
+    #[test]
+    fn updating_one_root_keeps_other_indexes_and_existing_readers_intact() {
+        let old = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![
+                file("a", "old.txt"),
+                file("b", "hidden.txt"),
+                file("b", "other.txt"),
+            ],
+        );
+        let updated =
+            old.replace_folder(SnapshotGeneration::new(2), "a", vec![file("a", "new.txt")]);
+        assert!(std::sync::Arc::ptr_eq(
+            &old.partitions[1],
+            &updated.partitions[1]
+        ));
+        assert_eq!(paths(&old, 0, 1), (vec!["C:/a/old.txt".into()], Some(1)));
+        assert_eq!(
+            paths(&updated, 0, 1),
+            (vec!["C:/a/new.txt".into()], Some(1))
+        );
+        assert_eq!(paths(&updated, 1, 1), (vec!["C:/b/other.txt".into()], None));
+        let unchanged =
+            updated.replace_folder(SnapshotGeneration::new(3), "a", vec![file("a", "new.txt")]);
+        assert!(std::sync::Arc::ptr_eq(
+            &updated.partitions[0],
+            &unchanged.partitions[0]
+        ));
+        assert_eq!(unchanged.generation(), updated.generation());
+        let forced =
+            updated.rebuild_folder(SnapshotGeneration::new(4), "a", vec![file("a", "new.txt")]);
+        assert!(!Arc::ptr_eq(&forced.partitions[0], &updated.partitions[0]));
+        let removed = updated.replace_folder(SnapshotGeneration::new(4), "a", vec![]);
+        assert_eq!(
+            paths(&removed, 0, 10),
+            (vec!["C:/b/other.txt".into()], None)
+        );
+    }
 }

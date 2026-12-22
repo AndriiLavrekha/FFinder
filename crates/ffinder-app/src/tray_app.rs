@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use ffinder_gui::{FFinderGuiApp, GuiIpcClient, RealGuiIpcClient};
+use ffinder_gui::{FFinderGuiApp, RealGuiIpcClient};
 use ffinder_ipc::{ClientIdentity, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport};
 
 use crate::single_instance::{SingleInstance, TRAY_SINGLE_INSTANCE_NAME};
@@ -27,7 +27,8 @@ const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const FRAME_WAKE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Runs the tray role; returns a process exit code.
-pub fn run_tray_app() -> i32 {
+pub fn run_tray_app(show_on_launch: bool) -> i32 {
+    crate::tray_shell::detach_private_console();
     let instance = match SingleInstance::acquire(TRAY_SINGLE_INSTANCE_NAME) {
         Ok(instance) => instance,
         Err(error) => {
@@ -41,14 +42,7 @@ pub fn run_tray_app() -> i32 {
         return 0;
     }
 
-    let mode = if ffinder_service_host::windows_service_is_installed(
-        ffinder_service_host::DEFAULT_SERVICE_NAME,
-    ) {
-        TrayServiceMode::Installed
-    } else {
-        TrayServiceMode::Portable
-    };
-    let controller = TrayController::with_mode(mode);
+    let controller = TrayController::with_mode(TrayServiceMode::Portable);
 
     let (event_tx, event_rx) = mpsc::channel();
     let menu: TrayMenuSnapshot = Arc::new(Mutex::new(Vec::new()));
@@ -72,8 +66,8 @@ pub fn run_tray_app() -> i32 {
         }
     };
 
-    let client: Box<dyn GuiIpcClient> = match RealGuiIpcClient::default_local_service() {
-        Ok(client) => Box::new(client),
+    let client = match RealGuiIpcClient::default_local_service() {
+        Ok(client) => client,
         Err(error) => {
             eprintln!("ffinder tray: IPC client setup failed: {error:?}");
             shell.shutdown();
@@ -81,34 +75,29 @@ pub fn run_tray_app() -> i32 {
         }
     };
     let (status_tx, status_rx) = mpsc::channel();
-    let app = TrayHudApp {
+    let mut app = TrayHudApp {
         gui: FFinderGuiApp::new(client),
         controller,
         events: event_rx,
         status_results: status_rx,
         status_tx,
+        probe_epoch: 0,
         menu,
         instance,
         shell: Some(shell),
         child: None,
-        pending_spawn: Some(Instant::now()),
+        initial_probe: true,
+        pending_spawn: None,
         next_status_poll: Instant::now(),
         exiting: false,
+        missing_icon: false,
     };
-    // Portable mode spawns the service immediately at startup; installed
-    // mode only probes (the service is expected to be running or started
-    // through the elevation helper).
-    let app = if mode == TrayServiceMode::Installed {
-        TrayHudApp {
-            pending_spawn: None,
-            ..app
-        }
-    } else {
-        app
-    };
-
+    if show_on_launch {
+        app.gui.on_hud_shown();
+    }
     let mut viewport = egui::ViewportBuilder::default()
-        .with_visible(false)
+        .with_icon(ffinder_gui::app_icon())
+        .with_visible(show_on_launch)
         .with_title("FFinder");
     if let Some(geometry) = app.gui.initial_window_geometry() {
         viewport = viewport
@@ -124,6 +113,8 @@ pub fn run_tray_app() -> i32 {
         "FFinder",
         options,
         Box::new(move |cc| {
+            use raw_window_handle::HasWindowHandle;
+            crate::tray_shell::install_hidden_wake(cc.window_handle()?, FRAME_WAKE_INTERVAL)?;
             if let Ok(mut slot) = creation_ctx.lock() {
                 *slot = Some(cc.egui_ctx.clone());
             }
@@ -142,15 +133,18 @@ struct TrayHudApp {
     gui: FFinderGuiApp,
     controller: TrayController,
     events: Receiver<TrayEvent>,
-    status_results: Receiver<ServiceState>,
-    status_tx: Sender<ServiceState>,
+    status_results: Receiver<(u64, TrayEvent)>,
+    status_tx: Sender<(u64, TrayEvent)>,
+    probe_epoch: u64,
     menu: TrayMenuSnapshot,
     instance: SingleInstance,
     shell: Option<TrayShell>,
     child: Option<std::process::Child>,
+    initial_probe: bool,
     pending_spawn: Option<Instant>,
     next_status_poll: Instant,
     exiting: bool,
+    missing_icon: bool,
 }
 
 impl eframe::App for TrayHudApp {
@@ -167,9 +161,34 @@ impl eframe::App for TrayHudApp {
         }
 
         while let Ok(event) = self.events.try_recv() {
+            if event == TrayEvent::IconUnavailable {
+                self.missing_icon = true;
+            }
+            if event == TrayEvent::IconRestored {
+                self.missing_icon = false;
+            }
             self.dispatch(event, ctx);
         }
-        while let Ok(state) = self.status_results.try_recv() {
+        while let Ok((epoch, event)) = self.status_results.try_recv() {
+            if epoch != self.probe_epoch {
+                continue;
+            }
+            let TrayEvent::StatusPollCompleted(state) = event else {
+                self.probe_epoch = self.probe_epoch.wrapping_add(1);
+                self.dispatch(event, ctx);
+                continue;
+            };
+            // Exit tray intentionally leaves the service running. Reattach
+            // before considering a new child, including after a tray crash.
+            if std::mem::take(&mut self.initial_probe) && state == ServiceState::Unavailable {
+                self.pending_spawn = Some(Instant::now());
+            }
+            if matches!(state, ServiceState::Running { .. })
+                && self.child.is_none()
+                && self.controller.service_state() != ServiceState::Restarting
+            {
+                self.pending_spawn = None;
+            }
             self.dispatch(TrayEvent::StatusPollCompleted(state), ctx);
         }
 
@@ -182,12 +201,11 @@ impl eframe::App for TrayHudApp {
             self.dispatch(TrayEvent::ChildServiceExited, ctx);
         }
         if let Some(due) = self.pending_spawn
+            && self.child.is_none()
             && Instant::now() >= due
         {
             self.pending_spawn = None;
-            if self.spawn_portable_service() {
-                self.dispatch(TrayEvent::PortableServiceSpawned, ctx);
-            }
+            self.spawn_portable_service();
         }
 
         if Instant::now() >= self.next_status_poll {
@@ -195,6 +213,17 @@ impl eframe::App for TrayHudApp {
             self.spawn_status_probe(ctx);
         }
 
+        if self.missing_icon {
+            egui::TopBottomPanel::top("tray_recovery").show(ctx, |ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Windows could not restore the tray icon. Exit the tray and reopen FFinder.",
+                );
+                if ui.button("Exit tray").clicked() {
+                    self.execute(TrayAction::ExitTray, ctx);
+                }
+            });
+        }
         self.publish_menu();
         eframe::App::update(&mut self.gui, ctx, frame);
         ctx.request_repaint_after(FRAME_WAKE_INTERVAL);
@@ -203,8 +232,14 @@ impl eframe::App for TrayHudApp {
 
 impl TrayHudApp {
     fn dispatch(&mut self, event: TrayEvent, ctx: &egui::Context) {
+        let previous = self.controller.service_state();
         for action in self.controller.handle_event(event) {
             self.execute(action, ctx);
+        }
+        if self.controller.service_state() != previous
+            || matches!(event, TrayEvent::ShutdownFinished(_))
+        {
+            self.gui.refresh_status();
         }
     }
 
@@ -217,6 +252,7 @@ impl TrayHudApp {
                 // immediately typeable; results and selection are retained.
                 self.gui.on_hud_shown();
             }
+            TrayAction::ShowDiagnostics => self.gui.show_diagnostics(),
             TrayAction::HideHud => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 self.gui.on_hud_hidden();
@@ -228,24 +264,19 @@ impl TrayHudApp {
             TrayAction::SpawnServiceAfter(delay) => {
                 self.pending_spawn = Some(Instant::now() + delay);
             }
-            TrayAction::NotifyPortableChildRestart => {
-                std::thread::spawn(|| match RealGuiIpcClient::default_local_service() {
-                    Ok(mut client) => {
-                        if let Err(error) = crate::notify_portable_restart(&mut client) {
-                            eprintln!(
-                                "ffinder tray: portable restart notification failed: {error:?}"
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("ffinder tray: portable restart client setup failed: {error:?}");
-                    }
-                });
-            }
             TrayAction::SendIpcShutdown => {
+                self.pending_spawn = None;
+                self.probe_epoch = self.probe_epoch.wrapping_add(1);
+                self.initial_probe = false;
+                let epoch = self.probe_epoch;
+                let results = self.status_tx.clone();
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = send_service_request(IpcRequest::Shutdown);
+                    let accepted = matches!(
+                        send_service_request(IpcRequest::Shutdown),
+                        Ok(IpcResponse::ShutdownAccepted)
+                    );
+                    let _ = results.send((epoch, TrayEvent::ShutdownFinished(accepted)));
                     ctx.request_repaint();
                 });
             }
@@ -267,29 +298,38 @@ impl TrayHudApp {
         }
     }
 
-    fn spawn_portable_service(&mut self) -> bool {
+    fn spawn_portable_service(&mut self) {
         if self.controller.mode() != TrayServiceMode::Portable || self.child.is_some() {
-            return false;
+            return;
         }
-        match std::env::current_exe()
-            .map(|exe| std::process::Command::new(exe).arg("service").spawn())
-        {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        match std::env::current_exe().map(|exe| {
+            std::process::Command::new(exe)
+                .creation_flags(CREATE_NO_WINDOW)
+                .arg("service")
+                .spawn()
+        }) {
             Ok(Ok(child)) => {
                 self.child = Some(child);
-                true
             }
             Ok(Err(error)) => {
                 eprintln!("ffinder tray: service spawn failed: {error}");
-                false
             }
             Err(error) => {
                 eprintln!("ffinder tray: current_exe failed: {error}");
-                false
             }
         }
     }
 
     fn spawn_status_probe(&self, ctx: &egui::Context) {
+        if matches!(
+            self.controller.service_state(),
+            ServiceState::ShuttingDown | ServiceState::Restarting
+        ) {
+            return;
+        }
+        let epoch = self.probe_epoch;
         let results = self.status_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -299,7 +339,7 @@ impl TrayHudApp {
                 },
                 _ => ServiceState::Unavailable,
             };
-            let _ = results.send(state);
+            let _ = results.send((epoch, TrayEvent::StatusPollCompleted(state)));
             ctx.request_repaint();
         });
     }
@@ -325,6 +365,7 @@ fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
     match item {
         TrayMenuItem::ShowHud => "Show search window".to_string(),
         TrayMenuItem::HideHud => "Hide search window".to_string(),
+        TrayMenuItem::Diagnostics => "Diagnostics".to_string(),
         TrayMenuItem::RefreshReconnect => "Refresh connection".to_string(),
         TrayMenuItem::ServiceStatusLabel => controller.status_label(),
         TrayMenuItem::StartService => "Start service".to_string(),
@@ -337,8 +378,8 @@ fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
 fn send_service_request(
     request: IpcRequest,
 ) -> Result<IpcResponse, ffinder_ipc::PipeTransportError> {
-    let pipe = NamedPipeName::new(ffinder_service_host::DEFAULT_PIPE_NAME)?;
-    let sid = ffinder_ipc::current_process_user_sid().unwrap_or_else(|_| "S-1-0-0".to_string());
+    let pipe = NamedPipeName::for_current_user()?;
+    let sid = ffinder_ipc::current_process_user_sid()?;
     NamedPipeTransport::send_request(&pipe, ClientIdentity::local_user(sid), request)
 }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 #[cfg(windows)]
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
@@ -22,60 +23,20 @@ use ffinder_daemon::{
     FolderWatcherPollReport, FolderWatcherRuntime, ThreadedFolderWatcherRuntime,
     dispatch_folder_watcher_poll_once,
 };
-use ffinder_diagnostics::{DiagnosticReason, HealthTimeline, HealthTimelineStore};
 use ffinder_ipc::{
-    ClientIdentity, ConcurrentServerLimits, FolderRootWatchEventKind, IpcError, IpcRequest,
-    IpcResponse, NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError,
-    ServiceCore, ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
+    ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
+    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError, ServiceCore,
+    ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
 };
 
-pub const DEFAULT_PIPE_NAME: &str = "ffinder-service";
 pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
 const FOLDER_ROOT_CONFIG_FILE_NAME: &str = "folder-roots.ffroots";
-const HEALTH_TIMELINE_FILE_NAME: &str = "health-timeline.ffdiag";
-
-/// Limits governing bounded concurrent named-pipe serving by the host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ServiceHostLimits {
-    concurrent_server: ConcurrentServerLimits,
-}
-
-impl ServiceHostLimits {
-    #[must_use]
-    pub const fn new(concurrent_server: ConcurrentServerLimits) -> Self {
-        Self { concurrent_server }
-    }
-
-    /// Production bounds match the transport's finite default values.
-    #[must_use]
-    pub fn production() -> Self {
-        Self::new(ConcurrentServerLimits::default())
-    }
-
-    /// Small bounded values suitable for host integration tests.
-    #[must_use]
-    pub const fn for_tests() -> Self {
-        Self::new(ConcurrentServerLimits::for_tests())
-    }
-
-    #[must_use]
-    pub const fn concurrent_server(&self) -> ConcurrentServerLimits {
-        self.concurrent_server
-    }
-}
-
-impl Default for ServiceHostLimits {
-    fn default() -> Self {
-        Self::production()
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServiceHostConfig {
     pipe_name: String,
     folder_root_config_path: PathBuf,
     request_limit: Option<usize>,
-    limits: ServiceHostLimits,
     windows_service: bool,
 }
 
@@ -87,45 +48,29 @@ impl ServiceHostConfig {
     {
         let mut args = args.into_iter().map(Into::into);
         let _program_name = args.next();
-        let mut pipe_name = DEFAULT_PIPE_NAME.to_owned();
-        let mut folder_root_config_path = default_folder_root_config_path();
+        let mut pipe_name = None;
+        let mut folder_root_config_path = None;
         let mut request_limit = None;
-        let production_limits = ServiceHostLimits::production();
-        let mut max_active_connections = production_limits
-            .concurrent_server()
-            .max_active_connections();
-        let mut max_queued_requests = production_limits.concurrent_server().max_queued_requests();
         let mut windows_service = false;
 
         while let Some(arg) = args.next() {
             let arg = os_string_to_string(arg)?;
             match arg.as_str() {
                 "--pipe" => {
-                    pipe_name = os_string_to_string(take_required_value(&mut args, "--pipe")?)?;
-                    validate_pipe_name(&pipe_name)?;
+                    let value = os_string_to_string(take_required_value(&mut args, "--pipe")?)?;
+                    validate_pipe_name(&value)?;
+                    pipe_name = Some(value);
                 }
                 "--folder-root-config" => {
-                    folder_root_config_path =
-                        PathBuf::from(take_required_value(&mut args, "--folder-root-config")?);
+                    folder_root_config_path = Some(PathBuf::from(take_required_value(
+                        &mut args,
+                        "--folder-root-config",
+                    )?));
                 }
                 "--request-limit" => {
                     let raw_limit =
                         os_string_to_string(take_required_value(&mut args, "--request-limit")?)?;
                     request_limit = Some(parse_request_limit(&raw_limit)?);
-                }
-                "--max-active-connections" => {
-                    let raw_limit = os_string_to_string(take_required_value(
-                        &mut args,
-                        "--max-active-connections",
-                    )?)?;
-                    max_active_connections = parse_max_active_connections(&raw_limit)?;
-                }
-                "--max-queued-requests" => {
-                    let raw_limit = os_string_to_string(take_required_value(
-                        &mut args,
-                        "--max-queued-requests",
-                    )?)?;
-                    max_queued_requests = parse_max_queued_requests(&raw_limit)?;
                 }
                 "--windows-service" => {
                     windows_service = true;
@@ -134,15 +79,21 @@ impl ServiceHostConfig {
             }
         }
 
-        validate_pipe_name(&pipe_name)?;
-        let concurrent_server =
-            ConcurrentServerLimits::new(max_active_connections, max_queued_requests)
-                .expect("positive host configuration limits are valid");
+        let pipe_name = match pipe_name {
+            Some(name) => name,
+            None => NamedPipeName::for_current_user()
+                .map_err(|_| ServiceHostConfigError::MissingUserIdentity)?
+                .segment()
+                .to_owned(),
+        };
+        let folder_root_config_path = match folder_root_config_path {
+            Some(path) => path,
+            None => default_folder_root_config_path()?,
+        };
         Ok(Self {
             pipe_name,
             folder_root_config_path,
             request_limit,
-            limits: ServiceHostLimits::new(concurrent_server),
             windows_service,
         })
     }
@@ -163,11 +114,6 @@ impl ServiceHostConfig {
     }
 
     #[must_use]
-    pub const fn limits(&self) -> ServiceHostLimits {
-        self.limits
-    }
-
-    #[must_use]
     pub const fn windows_service(&self) -> bool {
         self.windows_service
     }
@@ -175,18 +121,25 @@ impl ServiceHostConfig {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceHostConfigError {
+    MissingUserIdentity,
+    MissingUserProfile,
     MissingValue(&'static str),
     UnknownArgument(String),
     InvalidUtf8Argument,
     InvalidPipeName(String),
     InvalidRequestLimit(String),
-    InvalidMaxActiveConnections(String),
-    InvalidMaxQueuedRequests(String),
 }
 
 impl fmt::Display for ServiceHostConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingUserIdentity => {
+                write!(formatter, "cannot identify the current Windows user")
+            }
+            Self::MissingUserProfile => write!(
+                formatter,
+                "LOCALAPPDATA must specify an absolute user directory"
+            ),
             Self::MissingValue(flag) => write!(formatter, "missing value for {flag}"),
             Self::UnknownArgument(argument) => write!(formatter, "unknown argument {argument}"),
             Self::InvalidUtf8Argument => write!(formatter, "argument is not valid UTF-8"),
@@ -200,18 +153,6 @@ impl fmt::Display for ServiceHostConfigError {
                 write!(
                     formatter,
                     "invalid request limit {limit}; expected a positive integer"
-                )
-            }
-            Self::InvalidMaxActiveConnections(limit) => {
-                write!(
-                    formatter,
-                    "invalid max active connections {limit}; expected a positive integer"
-                )
-            }
-            Self::InvalidMaxQueuedRequests(limit) => {
-                write!(
-                    formatter,
-                    "invalid max queued requests {limit}; expected a positive integer"
                 )
             }
         }
@@ -240,6 +181,8 @@ impl ServiceHostReport {
 
 #[derive(Debug)]
 pub enum ServiceHostError {
+    ConfigurationLock(std::io::Error),
+    FolderCache(std::io::Error),
     ServiceCore(IpcError),
     Transport(PipeTransportError),
     FolderWatcher(FolderWatcherPollError),
@@ -249,6 +192,11 @@ pub enum ServiceHostError {
 impl fmt::Display for ServiceHostError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::FolderCache(error) => write!(formatter, "folder cache operation failed: {error}"),
+            Self::ConfigurationLock(error) => write!(
+                formatter,
+                "cannot exclusively open folder settings: {error}"
+            ),
             Self::ServiceCore(error) => {
                 write!(formatter, "service core initialization failed: {error:?}")
             }
@@ -261,6 +209,126 @@ impl fmt::Display for ServiceHostError {
     }
 }
 
+struct HostSession {
+    pipe_name: NamedPipeName,
+    folder_root_config_path: PathBuf,
+    service: ServiceCore,
+    _pipe_guard: ffinder_ipc::PipeReservation,
+    _config_guard: std::sync::Arc<std::fs::File>,
+}
+
+fn lock_settings(folder_root_config_path: &Path) -> Result<std::fs::File, ServiceHostError> {
+    if let Some(parent) = folder_root_config_path.parent() {
+        std::fs::create_dir_all(parent).map_err(ServiceHostError::ConfigurationLock)?;
+    }
+    // The configuration itself is replaced atomically. Keep a separate
+    // stable handle, with no Windows sharing, across those replacements.
+    let mut lock_path = folder_root_config_path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let config_guard = options
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(ServiceHostError::ConfigurationLock)?;
+    Ok(config_guard)
+}
+
+pub use ffinder_ipc::CacheAction;
+
+#[cfg(windows)]
+fn default_cache_allowed(config: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let (Some(home), Some(local)) = (dirs::home_dir(), dirs::data_local_dir()) else {
+        return false;
+    };
+    let expected = local.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME);
+    if !matches!(home.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        || !local
+            .as_os_str()
+            .eq_ignore_ascii_case(home.join("AppData").join("Local").as_os_str())
+        || !config
+            .as_os_str()
+            .eq_ignore_ascii_case(expected.as_os_str())
+    {
+        return false;
+    }
+    // Redirected profiles and reparse points require explicit opt-in.
+    expected
+        .ancestors()
+        .skip(1)
+        .all(|path| match std::fs::symlink_metadata(path) {
+            Ok(info) => info.is_dir() && info.file_attributes() & 0x400 == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
+}
+
+#[cfg(not(windows))]
+fn default_cache_allowed(_config: &Path) -> bool {
+    false
+}
+
+/// Changes are serialized with the same exclusive settings guard as the host.
+/// A status query is read-only and can run while the service is active.
+pub fn manage_folder_cache(config: &Path, action: CacheAction) -> Result<bool, ServiceHostError> {
+    let cache = ffinder_index_store::folder_cache::FolderCache::beside(config)
+        .with_profile_default(default_cache_allowed(config));
+    if action == CacheAction::Status {
+        return cache
+            .policy()
+            .map(|value| value.unwrap_or_else(|| default_cache_allowed(config)))
+            .map_err(ServiceHostError::FolderCache);
+    }
+    let _guard = lock_settings(config)?;
+    match action {
+        CacheAction::Enable => cache.enable(),
+        CacheAction::Disable => cache.clear(true),
+        CacheAction::Clear => cache.clear(false),
+        CacheAction::Status => unreachable!(),
+    }
+    .map_err(ServiceHostError::FolderCache)?;
+    cache
+        .policy()
+        .map(|value| value.unwrap_or_else(|| default_cache_allowed(config)))
+        .map_err(ServiceHostError::FolderCache)
+}
+impl HostSession {
+    fn open(config: &ServiceHostConfig) -> Result<Self, ServiceHostError> {
+        let pipe_name =
+            NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
+        let pipe_guard = pipe_name
+            .reserve_host()
+            .map_err(ServiceHostError::Transport)?;
+        let folder_root_config_path = config.folder_root_config_path().to_path_buf();
+        let config_guard = std::sync::Arc::new(lock_settings(&folder_root_config_path)?);
+        // Avoid reusing a page generation after restarting the host.
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        let mut service = ServiceCore::with_profile_cache(
+            ServiceState::ready(SnapshotGeneration::new(epoch), Vec::new(), Vec::new()),
+            ServiceLimits::default(),
+            folder_root_config_path.clone(),
+            default_cache_allowed(&folder_root_config_path),
+        )
+        .map_err(ServiceHostError::ServiceCore)?;
+        service.bind_cache_owner(&config_guard);
+        Ok(Self {
+            pipe_name,
+            folder_root_config_path,
+            service,
+            _pipe_guard: pipe_guard,
+            _config_guard: config_guard,
+        })
+    }
+}
 impl Error for ServiceHostError {}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1065,13 +1133,8 @@ pub fn run_service_role(role_args: &[String]) -> i32 {
         }
     };
     if config.windows_service() {
-        return match run_windows_service(config) {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("ffinder service runtime error: {error}");
-                1
-            }
-        };
+        eprintln!("ffinder service: machine service mode is disabled in this per-user release");
+        return 2;
     }
     if let Some(request_count) = config.request_limit() {
         // Explicit --request-limit keeps the bounded dev/test loop.
@@ -1146,22 +1209,16 @@ pub fn run_service_host_until_shutdown(
     policy: ShutdownPolicy,
     stop: &StopSignal,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     service.set_shutdown_policy(policy);
-    let requests_served = NamedPipeDevServer::serve_until_stopped_concurrent(
-        &pipe_name,
-        &service,
-        stop,
-        config.limits().concurrent_server(),
-    )
-    .map_err(ServiceHostError::Transport)?;
+    let requests_served = NamedPipeDevServer::serve_until_stopped(&pipe_name, &service, stop)
+        .map_err(ServiceHostError::Transport)?;
 
     Ok(ServiceHostReport {
         requests_served,
@@ -1250,77 +1307,45 @@ pub fn run_service_host_autonomous(
     stop: &StopSignal,
     limits: AutonomousLimits,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let health_timeline_path =
-        health_timeline_path_for_folder_root_config(&folder_root_config_path);
-    let health_timeline = load_health_timeline_for_startup(&health_timeline_path);
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
-    service.enable_persisted_diagnostics(health_timeline, health_timeline_path);
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     service.set_shutdown_policy(policy);
-    service.record_service_started(current_timestamp_ms());
 
-    // Discover configured roots through the same IPC contract clients use.
-    let roots = match service.handle_request(ClientIdentity::service(), IpcRequest::FolderRoots) {
-        IpcResponse::FolderRoots { roots } => roots,
-        _ => Vec::new(),
-    };
-
-    // Restart recovery: force-reconcile every configured root so changes
-    // made while the service was stopped are incorporated immediately.
-    for root in &roots {
-        let _ = service.handle_request(
-            ClientIdentity::service(),
-            IpcRequest::FolderRootReconcile {
-                id: root.id.clone(),
-                force: true,
-            },
-        );
-    }
-
-    // Watcher hosting: open each root's thread-hosted watcher individually
-    // so one unavailable root cannot disable watching for the others.
-    let mut watchers: Vec<ThreadedFolderWatcherRuntime> = Vec::new();
-    for root in &roots {
-        match ThreadedFolderWatcherRuntime::start_for_roots(vec![(
-            root.id.clone(),
-            PathBuf::from(&root.path),
-        )]) {
-            Ok(watcher) => watchers.push(watcher),
-            Err(_) => {
-                service.record_watcher_failure(
-                    &root.id,
-                    DiagnosticReason::WatcherUnavailable,
-                    current_timestamp_ms(),
-                );
-                let _ = service.handle_request(
-                    ClientIdentity::service(),
-                    IpcRequest::FolderRootWatchEvent {
-                        id: root.id.clone(),
-                        kind: FolderRootWatchEventKind::Offline,
-                        path: root.path.clone(),
-                    },
-                );
-            }
-        }
-    }
-
+    let roots = service.folder_root_paths();
+    let mut watchers = BTreeMap::new();
     let mut scheduler = FolderReconciliationScheduler::new(
-        roots.iter().map(|root| root.id.clone()).collect(),
+        roots.keys().cloned().collect(),
         limits.reconcile_interval_ticks().max(1),
     );
+    // Startup scans run independently. Registration prompts a catch-up scan.
+    for (id, path) in roots {
+        start_root_watcher(&mut watchers, &service, id, path);
+    }
+    for id in scheduler
+        .take_due_roots(0, FolderReconciliationTickLimits::new(usize::MAX))
+        .map_err(ServiceHostError::FolderReconciliation)?
+    {
+        service.queue_folder_scan(id);
+    }
     let mut tick_index = 0_u64;
     let mut tick = |service: &ServiceCore| {
-        // Event-driven freshness: roots that a watcher just marked stale are
-        // force-reconciled on this tick instead of waiting for the periodic
-        // schedule (which remains the missed-event safety net).
-        let mut prompt_roots: Vec<String> = Vec::new();
-        for watcher in &mut watchers {
+        tick_index = tick_index.saturating_add(1);
+        for (id, path) in service.take_folder_root_changes() {
+            if let Some(mut watcher) = watchers.remove(&id) {
+                watcher.retire();
+            }
+            scheduler.remove_root(&id);
+            if let Some(path) = path {
+                scheduler.request_scan(&id, tick_index);
+                start_root_watcher(&mut watchers, service, id, path);
+            }
+        }
+        for watcher in watchers.values_mut() {
             if let Ok(report) = dispatch_folder_watcher_poll_once(
                 watcher,
                 service,
@@ -1330,46 +1355,36 @@ pub fn run_service_host_autonomous(
                 for response in report.responses() {
                     if let IpcResponse::FolderRootChanged { root } = response
                         && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
-                        && !prompt_roots.contains(&root.id)
                     {
-                        prompt_roots.push(root.id.clone());
+                        scheduler.request_scan(&root.id, tick_index);
                     }
                 }
             }
         }
-        for root_id in prompt_roots {
-            let _ = service.handle_request(
-                ClientIdentity::service(),
-                IpcRequest::FolderRootReconcile {
-                    id: root_id,
-                    force: true,
-                },
-            );
+        if let Ok(due) = scheduler.take_due_roots(tick_index, limits.tick_limits().reconciliation())
+        {
+            for id in due {
+                if !watchers.contains_key(&id)
+                    && let Some(path) = service.folder_root_paths().remove(&id)
+                {
+                    start_root_watcher(&mut watchers, service, id.clone(), path);
+                }
+                service.queue_folder_scan(id);
+            }
         }
-        let _ = scheduler.dispatch_due_reconciliations(
-            service,
-            ClientIdentity::service(),
-            tick_index,
-            limits.tick_limits().reconciliation(),
-        );
-        tick_index = tick_index.wrapping_add(1);
     };
-
-    let serving_result = NamedPipeDevServer::serve_until_stopped_concurrent_with_tick(
+    let requests_served = NamedPipeDevServer::serve_until_stopped_with_tick(
         &pipe_name,
         &service,
         stop,
-        config.limits().concurrent_server(),
         limits.tick_interval(),
         &mut tick,
-    );
+    )
+    .map_err(ServiceHostError::Transport)?;
 
-    for mut watcher in watchers {
-        watcher.stop();
+    for watcher in watchers.values_mut() {
+        watcher.retire();
     }
-
-    let requests_served = serving_result.map_err(ServiceHostError::Transport)?;
-    service.record_service_stopped(current_timestamp_ms());
 
     Ok(ServiceHostReport {
         requests_served,
@@ -1377,18 +1392,40 @@ pub fn run_service_host_autonomous(
     })
 }
 
+fn start_root_watcher(
+    watchers: &mut BTreeMap<String, ThreadedFolderWatcherRuntime>,
+    service: &ServiceCore,
+    id: String,
+    path: PathBuf,
+) {
+    match ThreadedFolderWatcherRuntime::start_background(id.clone(), path.clone()) {
+        Ok(watcher) => {
+            watchers.insert(id, watcher);
+        }
+        Err(_) => {
+            service.handle_request(
+                ClientIdentity::service(),
+                IpcRequest::FolderRootWatchEvent {
+                    id,
+                    kind: FolderRootWatchEventKind::Offline,
+                    path: path.to_string_lossy().into_owned(),
+                },
+            );
+        }
+    }
+}
+
 pub fn run_service_host_request_count(
     config: ServiceHostConfig,
     request_count: usize,
 ) -> Result<ServiceHostReport, ServiceHostError> {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
     let requests_served =
         NamedPipeDevServer::serve_request_count(&pipe_name, &service, request_count)
             .map_err(ServiceHostError::Transport)?;
@@ -1409,14 +1446,13 @@ pub fn run_service_host_request_count_with_folder_runtime<W>(
 where
     W: FolderWatcherRuntime,
 {
-    let pipe_name = NamedPipeName::new(config.pipe_name()).map_err(ServiceHostError::Transport)?;
-    let folder_root_config_path = config.folder_root_config_path().to_path_buf();
-    let service = ServiceCore::with_folder_root_config_file(
-        ServiceState::ready(SnapshotGeneration::new(1), Vec::new(), Vec::new()),
-        ServiceLimits::default(),
-        folder_root_config_path.clone(),
-    )
-    .map_err(ServiceHostError::ServiceCore)?;
+    let HostSession {
+        pipe_name,
+        folder_root_config_path,
+        service,
+        _pipe_guard,
+        _config_guard,
+    } = HostSession::open(&config)?;
 
     let mut requests_served = 0;
     while requests_served < request_count {
@@ -1632,52 +1668,13 @@ fn last_runtime_win32_error(operation: &'static str) -> WindowsServiceRuntimeErr
     }
 }
 
-#[must_use]
-pub fn default_folder_root_config_path() -> PathBuf {
-    let base = env_path(["ProgramData", "PROGRAMDATA"])
-        .or_else(|| env_path(["LOCALAPPDATA", "LocalAppData"]))
-        .unwrap_or_else(env::temp_dir);
-    base.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME)
-}
-
-/// Default persistent diagnostics store in the same service data directory as
-/// the folder-root configuration.
-#[must_use]
-pub fn default_health_timeline_path() -> PathBuf {
-    health_timeline_path_for_folder_root_config(&default_folder_root_config_path())
-}
-
-fn health_timeline_path_for_folder_root_config(folder_root_config_path: &Path) -> PathBuf {
-    folder_root_config_path.with_file_name(HEALTH_TIMELINE_FILE_NAME)
-}
-
-fn load_health_timeline_for_startup(path: &Path) -> HealthTimeline {
-    match HealthTimelineStore::load(path) {
-        Ok(timeline) => timeline,
-        Err(_) => {
-            eprintln!(
-                "ffinder service diagnostics history is unavailable; starting with an empty timeline; inspect the service data directory before retrying"
-            );
-            HealthTimeline::new()
-        }
-    }
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
-fn env_path<const N: usize>(names: [&str; N]) -> Option<PathBuf> {
-    names
-        .into_iter()
-        .find_map(env::var_os)
-        .filter(|value| !value.is_empty())
+pub fn default_folder_root_config_path() -> Result<PathBuf, ServiceHostConfigError> {
+    let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(ServiceHostConfigError::MissingUserProfile)?;
+    Ok(base.join("FFinder").join(FOLDER_ROOT_CONFIG_FILE_NAME))
 }
-
 fn take_required_value<I>(
     args: &mut I,
     flag: &'static str,
@@ -1714,27 +1711,6 @@ fn parse_request_limit(value: &str) -> Result<usize, ServiceHostConfigError> {
         return Err(ServiceHostConfigError::InvalidRequestLimit(
             value.to_owned(),
         ));
-    }
-    Ok(limit)
-}
-
-fn parse_max_active_connections(value: &str) -> Result<usize, ServiceHostConfigError> {
-    parse_positive_limit(value, ServiceHostConfigError::InvalidMaxActiveConnections)
-}
-
-fn parse_max_queued_requests(value: &str) -> Result<usize, ServiceHostConfigError> {
-    parse_positive_limit(value, ServiceHostConfigError::InvalidMaxQueuedRequests)
-}
-
-fn parse_positive_limit(
-    value: &str,
-    invalid: fn(String) -> ServiceHostConfigError,
-) -> Result<usize, ServiceHostConfigError> {
-    let limit = value
-        .parse::<usize>()
-        .map_err(|_| invalid(value.to_owned()))?;
-    if limit == 0 {
-        return Err(invalid(value.to_owned()));
     }
     Ok(limit)
 }

@@ -5,6 +5,27 @@
 
 use std::collections::{HashMap, HashSet};
 
+/// Check that a path identifies a filesystem location independently of
+/// the process working directory. Windows device namespaces are excluded.
+#[must_use]
+pub fn is_absolute_filesystem_path(path: &std::path::Path) -> bool {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute()
+            && matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(),
+                Prefix::Disk(_) | Prefix::UNC(..) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..)))
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
 /// Dense internal identifier for an indexed item row.
 ///
 /// `ItemId` is not a stable external identity and must not be serialized as a

@@ -2,15 +2,17 @@
 
 use std::{fs, io::Write, path::Path, process::Command};
 
+mod reindex;
+mod setup;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
-    IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
-    PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth, StatusResponse,
-    VolumeFreshness, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CacheAction, CancelRequest, ClientIdentity, FolderRootFreshness,
+    FolderRootStatus, IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport,
+    PageSpec, PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth,
+    StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SearchResultSource;
 use ffinder_user_profile::{
@@ -19,9 +21,9 @@ use ffinder_user_profile::{
     UserProfileSettings, WindowGeometry, default_profile_path,
 };
 
-pub const DEFAULT_GUI_PIPE_SEGMENT: &str = "ffinder-service";
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
-pub const SYSTEM_WIDE_METADATA_WARNING: &str = "FFinder MVP uses local system-wide metadata mode. Results may include file names and paths from indexed local volumes for clients allowed to query the service. This mode is not ACL-aware and is intended for trusted single-user or developer machines.";
+const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
+pub const METADATA_PRIVACY_WARNING: &str = "Apps running under your Windows account can search indexed filenames and paths. Search is not ACL-aware. Review Index cache in Settings to control saved file metadata. Run FFinder without elevation.";
 
 pub trait GuiIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError>;
@@ -57,6 +59,7 @@ impl GuiServiceError {
     }
 }
 
+#[derive(Clone)]
 pub struct RealGuiIpcClient {
     pipe_name: NamedPipeName,
 }
@@ -68,7 +71,7 @@ impl RealGuiIpcClient {
     }
 
     pub fn default_local_service() -> Result<Self, GuiServiceError> {
-        let pipe_name = NamedPipeName::new(DEFAULT_GUI_PIPE_SEGMENT).map_err(|error| {
+        let pipe_name = NamedPipeName::for_current_user().map_err(|error| {
             GuiServiceError::transport(format!("invalid default service pipe name: {error:?}"))
         })?;
         Ok(Self { pipe_name })
@@ -101,6 +104,19 @@ pub struct GuiSearchResult {
     pub modified_text: String,
     pub kind_text: String,
     pub source_text: String,
+}
+
+impl GuiSearchResult {
+    fn value(&self, column: GuiResultColumn) -> &str {
+        match column {
+            GuiResultColumn::Name => &self.name,
+            GuiResultColumn::Path => &self.path,
+            GuiResultColumn::Size => &self.size_text,
+            GuiResultColumn::Modified => &self.modified_text,
+            GuiResultColumn::Kind => &self.kind_text,
+            GuiResultColumn::Source => &self.source_text,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -214,7 +230,7 @@ impl GuiRootAdvisoryKind {
     #[must_use]
     pub const fn next_action(self) -> &'static str {
         match self {
-            Self::Stale => "Rebuild this root to pick up missed changes",
+            Self::Stale => "If files are missing, refresh the folder status before rebuilding.",
             Self::Offline => "Reconnect the drive or share, or remove this root",
         }
     }
@@ -269,6 +285,7 @@ pub struct FFinderGuiState {
     service_issue: Option<GuiServiceIssue>,
     search_issue: Option<GuiSearchIssue>,
     search_results: Vec<GuiSearchResult>,
+    result_generation: Option<SnapshotGeneration>,
     next_offset: Option<usize>,
     is_searching: bool,
     active_cancellation_id: Option<String>,
@@ -307,6 +324,7 @@ impl FFinderGuiState {
             service_issue: None,
             search_issue: None,
             search_results: Vec::new(),
+            result_generation: None,
             next_offset: None,
             is_searching: false,
             active_cancellation_id: None,
@@ -389,6 +407,9 @@ impl FFinderGuiState {
         shell: &mut S,
         action: GuiResultAction,
     ) {
+        if self.is_searching {
+            return;
+        }
         let Some(path) = self.selected_result_path().map(ToOwned::to_owned) else {
             return;
         };
@@ -405,6 +426,7 @@ impl FFinderGuiState {
     /// The HUD became visible again: put the caret back in the search box so
     /// typing works immediately after a reopen.
     pub const fn on_hud_shown(&mut self) {
+        self.panel = GuiPanel::Search;
         self.search_focus_requested = true;
     }
 
@@ -481,6 +503,37 @@ impl FFinderGuiState {
         self.connection_state.next_action()
     }
 
+    #[must_use]
+    pub fn folder_summary(&self) -> String {
+        let total = self.folder_roots.len();
+        let offline = self
+            .folder_roots
+            .iter()
+            .filter(|root| root.freshness == FolderRootFreshness::Offline)
+            .count();
+        let mut summary = if total == 1 {
+            "1 folder".to_owned()
+        } else {
+            format!("{total} folders")
+        };
+        if offline > 0 {
+            summary.push_str(&format!("  ·  {offline} offline"));
+        }
+        if self.folder_roots.iter().any(|r| {
+            r.detail
+                .as_deref()
+                .is_some_and(|text| text.contains("Showing cached results"))
+        }) {
+            summary.push_str("  ·  Checking cached results");
+        }
+        summary
+    }
+
+    #[must_use]
+    pub fn has_completed_search(&self) -> bool {
+        self.result_generation.is_some()
+    }
+
     /// Per-root advisories for roots the service reports as degraded. These
     /// are independent of [`Self::connection_state`]: a healthy connection can
     /// still carry an offline root.
@@ -518,6 +571,14 @@ impl FFinderGuiState {
     }
 
     fn record_connection_failure(&mut self) {
+        if self.has_completed_search() {
+            self.clear_results();
+            if self.search_issue.is_none() {
+                self.search_issue = Some(GuiSearchIssue::ServiceUnavailable {
+                    message: "Search will resume when the service reconnects.".into(),
+                });
+            }
+        }
         // The first failure waits the initial backoff; consecutive failures
         // double it up to the cap.
         self.retry_backoff = if self.connection_state == ConnectionState::Disconnected {
@@ -558,7 +619,12 @@ impl FFinderGuiState {
             return;
         }
 
-        match client.send(IpcRequest::Status) {
+        self.receive_status(client.send(IpcRequest::Status));
+    }
+
+    fn receive_status(&mut self, response: ServiceReply) {
+        self.service_issue = None;
+        match response {
             Ok(IpcResponse::Status(status)) => {
                 self.record_connection_success(status.health);
                 self.apply_status(status);
@@ -568,9 +634,6 @@ impl FFinderGuiState {
                 if code == IpcErrorCode::PermissionDenied {
                     self.status = None;
                     self.record_permission_denied();
-                } else if code == IpcErrorCode::Overloaded {
-                    self.status = None;
-                    self.record_connection_failure();
                 }
             }
             Ok(_) => {
@@ -607,7 +670,11 @@ impl FFinderGuiState {
             return;
         }
 
-        match client.send(IpcRequest::FolderRoots) {
+        self.receive_roots(client.send(IpcRequest::FolderRoots));
+    }
+
+    fn receive_roots(&mut self, response: ServiceReply) {
+        match response {
             Ok(IpcResponse::FolderRoots { roots }) => {
                 self.folder_roots = roots;
                 self.folder_root_issue = None;
@@ -691,6 +758,17 @@ impl FFinderGuiState {
             return;
         }
 
+        let response = client.send(request.clone());
+        self.receive_folder_action(request, response);
+    }
+
+    fn receive_folder_action(&mut self, request: IpcRequest, response: ServiceReply) {
+        let action = match &request {
+            IpcRequest::FolderRootAdd { .. } => "add",
+            IpcRequest::FolderRootRemove { .. } => "remove",
+            IpcRequest::FolderRootRebuild { .. } => "rebuild",
+            _ => unreachable!(),
+        };
         let (request_kind, requested_id) = match &request {
             IpcRequest::FolderRootAdd { id, .. } => (FolderRootActionKind::Add, id.clone()),
             IpcRequest::FolderRootRemove { id } => (FolderRootActionKind::Remove, id.clone()),
@@ -698,7 +776,7 @@ impl FFinderGuiState {
             _ => unreachable!("folder root action must use a folder root request"),
         };
 
-        match (request_kind, client.send(request)) {
+        match (request_kind, response) {
             (FolderRootActionKind::Add, Ok(IpcResponse::FolderRootChanged { root }))
                 if root.id == requested_id =>
             {
@@ -708,6 +786,12 @@ impl FFinderGuiState {
                 if id == requested_id =>
             {
                 self.folder_roots.retain(|root| root.id != id);
+                // The old generation may contain rows from the removed folder.
+                // Disarm queued replies as well as the current selection.
+                self.active_cancellation_id = None;
+                self.is_searching = false;
+                self.search_issue = None;
+                self.clear_results();
             }
             (FolderRootActionKind::Rebuild, Ok(IpcResponse::FolderRootRebuilt { root, .. }))
                 if root.id == requested_id =>
@@ -777,126 +861,140 @@ impl FFinderGuiState {
         };
     }
 
-    pub fn run_search<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
-        if self.search_text.trim().is_empty() {
-            self.search_issue = Some(GuiSearchIssue::InvalidQuery {
-                message: "enter a search query".to_owned(),
-            });
-            self.search_results.clear();
-            self.selected_result = None;
-            return;
-        }
-
+    fn begin_search<C: GuiIpcClient + ?Sized>(
+        &mut self,
+        client: &mut C,
+        offset: usize,
+    ) -> Option<SearchRequest> {
         if self.active_cancellation_id.is_some() {
             self.cancel_search(client);
         }
-
+        if self.search_text.trim().is_empty() {
+            self.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                message: "enter a search query".into(),
+            });
+            self.clear_results();
+            return None;
+        }
         if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
             self.search_issue = Some(issue);
-            self.search_results.clear();
-            self.selected_result = None;
-            return;
+            if offset == 0 {
+                self.clear_results();
+            }
+            return None;
         }
-
-        let cancellation_id = self.next_cancellation_id();
-        self.is_searching = true;
-        self.active_cancellation_id = Some(cancellation_id.clone());
-        self.search_issue = None;
-
-        let request = IpcRequest::Search(SearchRequest {
-            query: self.search_text.clone(),
-            page: PageSpec {
-                offset: 0,
-                limit: DEFAULT_PAGE_LIMIT,
-            },
-            cancellation_id: Some(cancellation_id),
-        });
-        self.apply_search_response(client.send(request));
+        if offset == 0 {
+            self.clear_results();
+        }
+        Some(self.prepare_search(offset))
     }
 
-    pub fn load_next_page<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
-        let Some(offset) = self.next_offset else {
-            return;
-        };
-        if self.search_text.trim().is_empty() {
-            return;
-        }
-        if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
-            self.search_issue = Some(issue);
-            return;
-        }
-
-        let cancellation_id = self.next_cancellation_id();
+    fn prepare_search(&mut self, offset: usize) -> SearchRequest {
+        let id = self.next_cancellation_id();
+        self.active_cancellation_id = Some(id.clone());
         self.is_searching = true;
-        self.active_cancellation_id = Some(cancellation_id.clone());
-        let request = IpcRequest::Search(SearchRequest {
+        self.search_issue = None;
+        SearchRequest {
             query: self.search_text.clone(),
             page: PageSpec {
                 offset,
                 limit: DEFAULT_PAGE_LIMIT,
             },
-            cancellation_id: Some(cancellation_id),
-        });
-        let previous_len = self.search_results.len();
-        match client.send(request) {
-            Ok(IpcResponse::Search {
-                rows, next_offset, ..
-            }) => {
-                self.search_results
-                    .extend(rows.iter().map(row_to_gui_result));
-                self.apply_sort();
-                self.next_offset = next_offset;
-                self.search_issue = None;
-                // Appending a page must not move the user's highlight.
-                self.clamp_selection();
-            }
-            response => {
-                self.search_results.truncate(previous_len);
-                self.apply_search_response(response);
-            }
+            cancellation_id: Some(id),
         }
-        self.is_searching = false;
-        self.active_cancellation_id = None;
     }
 
+    pub fn run_search<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        if let Some(request) = self.begin_search(client, 0) {
+            self.apply_search_response(client.send(IpcRequest::Search(request)));
+        }
+    }
+
+    pub fn load_next_page<C: GuiIpcClient + ?Sized>(&mut self, client: &mut C) {
+        if let Some(offset) = self.next_offset
+            && let Some(request) = self.begin_search(client, offset)
+        {
+            self.apply_next_page(client.send(IpcRequest::Search(request)));
+        }
+    }
+
+    fn apply_next_page(&mut self, response: Result<IpcResponse, GuiServiceError>) {
+        if !self.is_searching {
+            return;
+        }
+        if let Ok(IpcResponse::Search {
+            generation,
+            rows,
+            next_offset,
+        }) = response
+        {
+            if self.result_generation != Some(generation) {
+                self.clear_results();
+                self.is_searching = false;
+                self.active_cancellation_id = None;
+                self.search_issue = Some(GuiSearchIssue::UnexpectedResponse {
+                    message: "The index changed. Run the search again to get the latest results."
+                        .into(),
+                });
+                return;
+            }
+            self.search_results
+                .extend(rows.iter().map(row_to_gui_result));
+            self.apply_sort();
+            self.next_offset = next_offset;
+            self.search_issue = None;
+            self.clamp_selection();
+            self.is_searching = false;
+            self.active_cancellation_id = None;
+        } else {
+            self.apply_search_response(response);
+        }
+    }
     fn apply_search_response(&mut self, response: Result<IpcResponse, GuiServiceError>) {
+        if !self.is_searching {
+            return;
+        }
         match response {
             Ok(IpcResponse::Search {
-                rows, next_offset, ..
+                generation,
+                rows,
+                next_offset,
             }) => {
+                let selected = self.selected_result_path().map(str::to_owned);
+                self.selected_result = None;
+                self.result_generation = Some(generation);
                 self.search_results = rows.iter().map(row_to_gui_result).collect();
                 self.apply_sort();
                 self.next_offset = next_offset;
                 self.search_issue = None;
-                // A fresh result set invalidates the old highlight.
-                self.selected_result = None;
+                // Only an automatic refresh retains the old rows. Follow
+                // the selected file across reordering, never its row number.
+                self.selected_result = selected
+                    .and_then(|path| self.search_results.iter().position(|row| row.path == path));
             }
             Ok(IpcResponse::Cancelled) => {
                 self.search_issue = Some(GuiSearchIssue::Cancelled);
             }
             Ok(IpcResponse::Error { code, message }) => {
                 self.search_issue = Some(search_issue_from_ipc_error(code, message));
-                self.search_results.clear();
-                self.selected_result = None;
-                self.next_offset = None;
+                self.clear_results();
             }
             Ok(_) => {
                 self.search_issue = Some(GuiSearchIssue::UnexpectedResponse {
                     message: "service returned an unexpected search response".to_owned(),
                 });
-                self.search_results.clear();
-                self.selected_result = None;
-                self.next_offset = None;
+                self.clear_results();
             }
             Err(GuiServiceError::TimedOut { cancellation_id }) => {
                 self.active_cancellation_id = Some(cancellation_id);
                 self.search_issue = Some(GuiSearchIssue::Cancelled);
             }
             Err(error) => {
+                if matches!(error, GuiServiceError::ServiceUnavailable { .. }) {
+                    self.record_connection_failure();
+                }
                 self.search_issue = Some(search_issue_from_service_error(error));
-                self.search_results.clear();
-                self.selected_result = None;
-                self.next_offset = None;
+                self.clear_results();
             }
         }
         self.is_searching = false;
@@ -911,8 +1009,21 @@ impl FFinderGuiState {
         self.search_issue = Some(GuiSearchIssue::Cancelled);
     }
 
+    fn clear_results(&mut self) {
+        self.search_results.clear();
+        self.selected_result = None;
+        self.next_offset = None;
+        self.result_generation = None;
+        self.last_action_issue = None;
+    }
+
     pub fn set_search_text(&mut self, value: impl Into<String>) {
-        self.search_text = value.into();
+        let value = value.into();
+        if self.search_text != value {
+            self.clear_results();
+            self.search_issue = None;
+            self.search_text = value;
+        }
     }
 
     #[must_use]
@@ -1224,7 +1335,11 @@ impl FFinderGuiState {
     }
 
     fn next_cancellation_id(&mut self) -> String {
-        let id = format!("gui-search-{}", self.next_search_number);
+        let id = format!(
+            "gui-search-{}-{}",
+            std::process::id(),
+            self.next_search_number
+        );
         self.next_search_number += 1;
         id
     }
@@ -1393,20 +1508,6 @@ fn negotiate<C: GuiIpcClient + ?Sized>(client: &mut C) -> Result<(), IpcResponse
     }
 }
 
-/// Sends a request only after the GUI protocol negotiation succeeds.
-pub fn send_request_after_negotiation<C: GuiIpcClient + ?Sized>(
-    client: &mut C,
-    request: IpcRequest,
-) -> Result<IpcResponse, GuiServiceError> {
-    match negotiate(client) {
-        Ok(()) => client.send(request),
-        Err(IpcResponseOrServiceError::Service(error)) => Err(error),
-        Err(IpcResponseOrServiceError::Response(_)) => Err(GuiServiceError::transport(
-            "service rejected protocol negotiation",
-        )),
-    }
-}
-
 enum IpcResponseOrServiceError {
     Response(IpcResponse),
     Service(GuiServiceError),
@@ -1433,7 +1534,6 @@ fn service_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiServi
     match code {
         IpcErrorCode::UnsupportedVersion => GuiServiceIssue::UnsupportedVersion { message },
         IpcErrorCode::PermissionDenied => GuiServiceIssue::PermissionDenied { message },
-        IpcErrorCode::Overloaded => GuiServiceIssue::ServiceUnavailable { message },
         _ => GuiServiceIssue::UnexpectedResponse { message },
     }
 }
@@ -1518,7 +1618,6 @@ fn search_issue_from_ipc_error(code: IpcErrorCode, message: String) -> GuiSearch
         IpcErrorCode::UnsupportedVersion | IpcErrorCode::MalformedMessage => {
             GuiSearchIssue::Transport { message }
         }
-        IpcErrorCode::Overloaded => GuiSearchIssue::ServiceUnavailable { message },
         IpcErrorCode::AlreadyExists | IpcErrorCode::NotFound => {
             GuiSearchIssue::UnexpectedResponse { message }
         }
@@ -1536,12 +1635,39 @@ fn search_issue_from_service_error(error: GuiServiceError) -> GuiSearchIssue {
 }
 
 fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchResult {
+    use ffinder_core_model::ItemKind;
+    let (size_text, modified_text, kind_text) = if let Some(metadata) = row.metadata() {
+        let size = if metadata.kind == ItemKind::File {
+            format!("{} B", metadata.size_bytes)
+        } else {
+            "—".to_owned()
+        };
+        let date = metadata.modified_yyyymmdd;
+        let modified = format!(
+            "{:04}-{:02}-{:02}",
+            date / 10000,
+            date / 100 % 100,
+            date % 100
+        );
+        let kind = match metadata.kind {
+            ItemKind::File => "File",
+            ItemKind::Directory => "Folder",
+            ItemKind::Other => "Other",
+        };
+        (size, modified, kind.to_owned())
+    } else {
+        (
+            "unknown".to_owned(),
+            "unknown".to_owned(),
+            "unknown".to_owned(),
+        )
+    };
     GuiSearchResult {
         name: display_name_from_path(row.path()),
         path: row.path().to_owned(),
-        size_text: "unknown".to_owned(),
-        modified_text: "unknown".to_owned(),
-        kind_text: "unknown".to_owned(),
+        size_text,
+        modified_text,
+        kind_text,
         source_text: source_text(row.source()),
     }
 }
@@ -1571,9 +1697,137 @@ fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
     }
 }
 
+fn accessible(response: egui::Response, label: &str) -> egui::Response {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
+    response
+}
+
+type ServiceReply = Result<IpcResponse, GuiServiceError>;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+
+const QUEUED: u8 = 0;
+const DISPATCHED: u8 = 1;
+const CANCELLED: u8 = 2;
+const FINISHED: u8 = 3;
+
+struct Job {
+    request: IpcRequest,
+    stage: Option<Arc<AtomicU8>>,
+}
+
+impl Job {
+    fn run(&self, client: &mut impl GuiIpcClient) -> ServiceReply {
+        if matches!(self.request, IpcRequest::Cancel(_)) {
+            // A cancellation can reach the server just ahead of Search.
+            // Retry only while that same worker is awaiting its response.
+            loop {
+                if self.finished() {
+                    return Ok(IpcResponse::Cancelled);
+                }
+                let result = client.send(self.request.clone());
+                if !matches!(
+                    result,
+                    Ok(IpcResponse::Error {
+                        code: IpcErrorCode::CancellationNotFound,
+                        ..
+                    })
+                ) {
+                    return result;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        if self
+            .stage
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Acquire) == CANCELLED)
+        {
+            return Ok(IpcResponse::Cancelled);
+        }
+        match negotiate(client) {
+            Ok(()) => {}
+            Err(IpcResponseOrServiceError::Service(error)) => return Err(error),
+            Err(IpcResponseOrServiceError::Response(response)) => return Ok(response),
+        }
+        if let Some(stage) = &self.stage
+            && stage
+                .compare_exchange(QUEUED, DISPATCHED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Ok(IpcResponse::Cancelled);
+        }
+        client.send(self.request.clone())
+    }
+    fn finished(&self) -> bool {
+        self.stage
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Acquire) == FINISHED)
+    }
+}
+
+/// Each lane accepts one waiting operation. A slow rebuild cannot block
+/// search or Stop. Only the UI thread applies responses to visible state.
+struct BackgroundClient {
+    requests: std::sync::mpsc::SyncSender<Job>,
+    replies: std::sync::mpsc::Receiver<(IpcRequest, ServiceReply)>,
+}
+
+impl BackgroundClient {
+    fn new(mut client: impl GuiIpcClient + Send + 'static) -> Self {
+        let (requests, rx) = std::sync::mpsc::sync_channel::<Job>(1);
+        let (tx, replies) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let result = job.run(&mut client);
+                if let Some(stage) = &job.stage
+                    && matches!(job.request, IpcRequest::Search(_))
+                {
+                    stage.store(FINISHED, Ordering::Release);
+                }
+                if tx.send((job.request, result)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { requests, replies }
+    }
+    fn submit(&self, request: IpcRequest) -> bool {
+        self.requests
+            .try_send(Job {
+                request,
+                stage: None,
+            })
+            .is_ok()
+    }
+}
+
 pub struct FFinderGuiApp {
     state: FFinderGuiState,
-    client: Box<dyn GuiIpcClient>,
+    control: BackgroundClient,
+    search: BackgroundClient,
+    cancel: BackgroundClient,
+    control_pending: bool,
+    pending_cancels: usize,
+    search_stage: Option<Arc<AtomicU8>>,
+    // The UI owns the newest pending edit. Never queue obsolete text behind
+    // a search that is still negotiating or draining a cancellation.
+    pending_search: Option<(f64, usize)>,
+    observed_generation: Option<SnapshotGeneration>,
+    hud_hidden: bool,
+    retry_cancel: Option<Job>,
+    deferred_refresh: bool,
+    cache_directory: Option<String>,
+    cache_enabled: Option<bool>,
+    cache_notice: Option<String>,
+    setup: Option<setup::Setup>,
+    reindex: Option<reindex::Reindex>,
+    reindex_notice: Option<String>,
+    checked_setup: bool,
     folder_root_id: String,
     folder_root_path: String,
     profile_filter_name: String,
@@ -1581,17 +1835,42 @@ pub struct FFinderGuiApp {
     profile_bookmark_path: String,
     last_refresh_attempt: Option<std::time::Instant>,
     observed_window_geometry: Option<WindowGeometry>,
+    scroll_to_selection: bool,
 }
 
 impl FFinderGuiApp {
     #[must_use]
-    pub fn new(client: Box<dyn GuiIpcClient>) -> Self {
+    pub fn new(client: impl GuiIpcClient + Clone + Send + 'static) -> Self {
         let mut state = FFinderGuiState::new();
         state.load_default_profile_if_available();
+        Self::with_state(client, state)
+    }
+
+    fn with_state(
+        client: impl GuiIpcClient + Clone + Send + 'static,
+        state: FFinderGuiState,
+    ) -> Self {
         let observed_window_geometry = state.window_geometry();
         Self {
             state,
-            client,
+            control: BackgroundClient::new(client.clone()),
+            search: BackgroundClient::new(client.clone()),
+            cancel: BackgroundClient::new(client),
+            control_pending: false,
+            pending_cancels: 0,
+            search_stage: None,
+            pending_search: None,
+            observed_generation: None,
+            hud_hidden: false,
+            retry_cancel: None,
+            deferred_refresh: false,
+            cache_directory: None,
+            cache_enabled: None,
+            cache_notice: None,
+            setup: None,
+            reindex: None,
+            reindex_notice: None,
+            checked_setup: false,
             folder_root_id: String::new(),
             folder_root_path: String::new(),
             profile_filter_name: String::new(),
@@ -1599,6 +1878,7 @@ impl FFinderGuiApp {
             profile_bookmark_path: String::new(),
             last_refresh_attempt: None,
             observed_window_geometry,
+            scroll_to_selection: false,
         }
     }
 
@@ -1609,18 +1889,185 @@ impl FFinderGuiApp {
 
     /// The tray made the HUD visible again.
     pub const fn on_hud_shown(&mut self) {
+        self.hud_hidden = false;
+        // A quiet tray launch may have received the initial root list while hidden.
+        if self.setup.is_some() && matches!(self.state.panel, GuiPanel::Settings) {
+            return;
+        }
         self.state.on_hud_shown();
+    }
+
+    /// Open a live diagnostics view without changing the saved startup panel.
+    pub fn show_diagnostics(&mut self) {
+        self.state.panel = GuiPanel::Diagnostics;
+        self.refresh_status();
     }
 
     /// The tray hid the HUD; state is retained for the next reopen.
     pub const fn on_hud_hidden(&mut self) {
+        self.hud_hidden = true;
         self.state.on_hud_hidden();
     }
 
     pub fn refresh_status(&mut self) {
+        if self.control_pending {
+            self.deferred_refresh = true;
+            return;
+        }
         self.last_refresh_attempt = Some(std::time::Instant::now());
-        self.state
-            .refresh_status_and_folder_roots(self.client.as_mut());
+        self.submit_control(IpcRequest::Status);
+    }
+
+    fn submit_control(&mut self, request: IpcRequest) {
+        if self.control_pending {
+            return;
+        }
+        self.state.folder_root_issue = None;
+        self.control_pending = self.control.submit(request);
+        if !self.control_pending {
+            if self.reindex.take().is_some() {
+                self.reindex_notice = Some("Reindex interrupted. Reconnect and try again.".into());
+            }
+            self.state.record_connection_failure();
+            self.state.service_issue = Some(GuiServiceIssue::Transport {
+                message: "Service worker unavailable. Reopen FFinder.".into(),
+            });
+        }
+    }
+
+    fn cancel_active_search(&mut self) {
+        self.pending_search = None;
+        if let Some(cancellation_id) = self.state.active_cancellation_id.take() {
+            if let Some(stage) = self.search_stage.as_ref().cloned()
+                && stage.swap(CANCELLED, Ordering::AcqRel) == DISPATCHED
+            {
+                // There is only one search worker. When another request has
+                // reached dispatch, any previously deferred cancel is obsolete.
+                self.retry_cancel = Some(Job {
+                    request: IpcRequest::Cancel(CancelRequest { cancellation_id }),
+                    stage: Some(stage),
+                });
+                self.send_pending_cancel();
+            }
+            self.state.is_searching = false;
+            self.state.search_issue = Some(GuiSearchIssue::Cancelled);
+        }
+    }
+
+    fn send_pending_cancel(&mut self) {
+        if let Some(job) = self.retry_cancel.take()
+            && !job.finished()
+        {
+            match self.cancel.requests.try_send(job) {
+                Ok(()) => self.pending_cancels += 1,
+                Err(std::sync::mpsc::TrySendError::Full(job)) => self.retry_cancel = Some(job),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    self.state.search_issue = Some(GuiSearchIssue::Transport {
+                        message: "Cancellation worker unavailable.".into(),
+                    })
+                }
+            }
+        }
+    }
+
+    fn receive_background(&mut self) {
+        while let Ok((_, reply)) = self.cancel.replies.try_recv() {
+            self.pending_cancels = self.pending_cancels.saturating_sub(1);
+            if !matches!(reply, Ok(IpcResponse::Cancelled))
+                && matches!(self.state.search_issue, Some(GuiSearchIssue::Cancelled))
+            {
+                self.state.search_issue = Some(GuiSearchIssue::Transport {
+                    message: "Search dismissed. The service did not confirm cancellation.".into(),
+                });
+            }
+        }
+        self.send_pending_cancel();
+        while let Ok((request, response)) = self.control.replies.try_recv() {
+            self.control_pending = false;
+            if self.reindex.is_some() {
+                self.receive_reindex(request, response);
+                continue;
+            }
+            match request {
+                IpcRequest::Status => {
+                    let success = matches!(response, Ok(IpcResponse::Status(_)));
+                    self.state.receive_status(response);
+                    if success && self.state.actions_enabled() {
+                        self.submit_control(IpcRequest::FolderRoots);
+                    }
+                }
+                IpcRequest::FolderSetup { .. } => match response {
+                    Ok(IpcResponse::FolderRoots { roots }) => {
+                        self.state
+                            .receive_roots(Ok(IpcResponse::FolderRoots { roots }));
+                        self.setup = None;
+                        self.state.on_hud_shown();
+                    }
+                    reply => {
+                        if let Some(setup) = self.setup.as_mut() {
+                            let message = match reply {
+                                Ok(IpcResponse::Error { message, .. }) => message,
+                                _ => "Could not confirm setup. Refresh and check the service version before retrying.".into(),
+                            };
+                            setup.error = Some(message);
+                        }
+                    }
+                },
+                IpcRequest::FolderRoots => {
+                    if !self.checked_setup
+                        && let Ok(IpcResponse::FolderRoots { roots }) = &response
+                    {
+                        self.checked_setup = true;
+                        if roots.is_empty()
+                            && self.state.panel == GuiPanel::Search
+                            && self.state.search_text.is_empty()
+                        {
+                            self.setup = Some(setup::Setup::new(true));
+                            self.state.panel = GuiPanel::Settings;
+                        }
+                    }
+                    self.state.receive_roots(response);
+                    if self.state.panel == GuiPanel::Settings && self.state.actions_enabled() {
+                        self.submit_control(IpcRequest::Cache(CacheAction::Status));
+                    }
+                }
+                IpcRequest::Cache(action) => match response {
+                    Ok(IpcResponse::CacheStatus { enabled, directory }) => {
+                        self.cache_directory = Some(directory);
+                        self.cache_enabled = Some(enabled);
+                        let message = match action {
+                            CacheAction::Enable => {
+                                "Caching enabled. New indexes will be saved after scanning."
+                            }
+                            CacheAction::Disable => "Caching disabled and saved indexes cleared.",
+                            CacheAction::Clear => {
+                                "Cache cleared. The next complete scan can save it again."
+                            }
+                            CacheAction::Status => "",
+                        };
+                        self.cache_notice = (!message.is_empty()).then(|| message.to_owned());
+                    }
+                    Ok(IpcResponse::Error { message, .. }) => self.cache_notice = Some(message),
+                    _ => {
+                        self.cache_enabled = None;
+                        self.cache_notice =
+                            Some("Cache status unavailable. Refresh to try again.".into());
+                    }
+                },
+                other => {
+                    let adding = matches!(other, IpcRequest::FolderRootAdd { .. });
+                    self.state.receive_folder_action(other, response);
+                    if adding && self.state.folder_root_issue().is_none() {
+                        self.folder_root_id.clear();
+                        self.folder_root_path.clear();
+                    }
+                }
+            }
+        }
+        if self.deferred_refresh && !self.control_pending {
+            self.deferred_refresh = false;
+            self.refresh_status();
+        }
     }
 
     /// Auto-retry: while the service is unavailable (or never contacted),
@@ -1636,78 +2083,190 @@ impl FFinderGuiApp {
         }
     }
 
+    fn refresh_live_results(&mut self, ctx: &egui::Context) {
+        if self.hud_hidden
+            || self.state.panel != GuiPanel::Search
+            || self.pending_search.is_some()
+            || self.search_stage.is_some()
+            || !self.state.actions_enabled()
+            || self.state.search_text.trim().is_empty()
+        {
+            return;
+        }
+        match self.state.search_issue {
+            Some(GuiSearchIssue::ServiceUnavailable { .. }) => {
+                self.submit_search(0);
+                ctx.request_repaint();
+                return;
+            }
+            Some(_) => return,
+            None => {}
+        }
+        let Some(displayed) = self.state.result_generation else {
+            return;
+        };
+        // The standalone window has no tray probe. Poll only while a
+        // completed query is visible, and do not interrupt a folder action.
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+        if !self.control_pending
+            && let Some(last) = self.last_refresh_attempt
+        {
+            let remaining = INTERVAL.saturating_sub(last.elapsed());
+            if remaining.is_zero() {
+                self.refresh_status();
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        let Some(current) = self
+            .state
+            .status
+            .as_ref()
+            .and_then(|status| status.generation)
+        else {
+            return;
+        };
+        let previous = self.observed_generation.replace(current);
+        if current != displayed
+            && previous != Some(current)
+            && (previous.is_some() || current > displayed)
+        {
+            self.dispatch_search(0);
+            ctx.request_repaint();
+        }
+    }
+
     fn render_connection_banner(&self, ui: &mut egui::Ui) {
         if let Some(banner) = self.state.connection_banner() {
-            ui.colored_label(egui::Color32::from_rgb(0xC0, 0x60, 0x20), banner);
+            ui.colored_label(ui.visuals().warn_fg_color, banner);
             if let Some(action) = self.state.connection_next_action() {
                 ui.label(action);
             }
             ui.add_space(4.0);
         }
     }
-
-    /// Degraded roots are reported separately from the connection so a single
-    /// offline root does not read as a failed service.
-    fn render_root_advisories(&self, ui: &mut egui::Ui) {
-        let advisories = self.state.root_advisories();
-        if advisories.is_empty() {
-            return;
-        }
-        for advisory in advisories {
-            ui.colored_label(
-                egui::Color32::from_rgb(0xC0, 0x60, 0x20),
-                format!("{}: {}", advisory.path, advisory.message),
-            );
-            ui.label(advisory.next_action);
-        }
-        ui.add_space(4.0);
-    }
 }
 
 impl eframe::App for FFinderGuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.observe_window_geometry(ctx);
+        self.render_frame(ctx);
+    }
+}
+
+impl FFinderGuiApp {
+    fn render_frame(&mut self, ctx: &egui::Context) {
+        self.receive_background();
+        while let Ok((IpcRequest::Search(request), result)) = self.search.replies.try_recv() {
+            self.search_stage = None;
+            if self.state.active_cancellation_id != request.cancellation_id {
+                continue;
+            }
+            if self.state.search_text != request.query {
+                self.state.is_searching = false;
+                self.state.active_cancellation_id = None;
+                self.state.next_offset = None;
+            } else if request.page.offset == 0 {
+                self.state.apply_search_response(result);
+            } else {
+                self.state.apply_next_page(result);
+            }
+        }
         self.drive_auto_retry();
+        if self.control_pending || self.search_stage.is_some() || self.pending_cancels > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("FFinder");
+            ui.add_space(6.0);
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+            ui.horizontal_wrapped(|ui| {
+                for (panel, label) in [
+                    (GuiPanel::Search, "Search"),
+                    (GuiPanel::Settings, "Settings"),
+                    (GuiPanel::Diagnostics, "Diagnostics"),
+                ] {
+                    if ui
+                        .selectable_label(self.state.panel == panel, label)
+                        .clicked()
+                    {
+                        self.state.set_panel(panel);
+                        if panel == GuiPanel::Search {
+                            self.state.on_hud_shown();
+                        } else {
+                            self.refresh_status();
+                        }
+                    }
+                }
                 ui.separator();
                 if ui
-                    .selectable_label(self.state.panel == GuiPanel::Search, "Search")
+                    .add_enabled(!self.control_pending, egui::Button::new("Refresh"))
                     .clicked()
                 {
-                    self.state.set_panel(GuiPanel::Search);
-                }
-                if ui
-                    .selectable_label(self.state.panel == GuiPanel::Settings, "Settings")
-                    .clicked()
-                {
-                    self.state.set_panel(GuiPanel::Settings);
-                }
-                if ui
-                    .selectable_label(self.state.panel == GuiPanel::Diagnostics, "Diagnostics")
-                    .clicked()
-                {
-                    self.state.set_panel(GuiPanel::Diagnostics);
-                }
-                ui.separator();
-                if ui.button("Refresh").clicked() {
                     self.refresh_status();
                 }
+                if self.control_pending {
+                    ui.spinner();
+                }
+                if self.state.actions_enabled() {
+                    let summary = self
+                        .state
+                        .folder_summary()
+                        .replace(" folder", "\u{a0}folder");
+                    let color = if self
+                        .state
+                        .folder_roots
+                        .iter()
+                        .any(|r| r.freshness == FolderRootFreshness::Offline)
+                    {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    if ui
+                        .link(egui::RichText::new(summary).color(color))
+                        .on_hover_text("View folder status")
+                        .clicked()
+                    {
+                        self.show_diagnostics();
+                    }
+                }
             });
+            ui.add_space(6.0);
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            self.render_connection_banner(ui);
-            self.render_root_advisories(ui);
-            self.render_metadata_warning(ui);
-            match self.state.panel {
-                GuiPanel::Search => self.render_search(ui),
-                GuiPanel::Settings => self.render_settings(ui),
-                GuiPanel::Diagnostics => self.render_diagnostics(ui),
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
+            let panel = self.state.panel;
+            let mut content = |ui: &mut egui::Ui| {
+                self.render_connection_banner(ui);
+                self.render_metadata_warning(ui);
+                match panel {
+                    GuiPanel::Search => self.render_search(ui),
+                    GuiPanel::Settings => self.render_settings(ui),
+                    GuiPanel::Diagnostics => self.render_diagnostics(ui),
+                }
+            };
+            if panel == GuiPanel::Search && ui.available_height() >= 340.0 {
+                content(ui);
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("panel", panel as u8))
+                    .auto_shrink([false, false])
+                    .show(ui, content);
             }
         });
-
+        self.refresh_live_results(ctx);
+        if let Some((due, offset)) = self.pending_search {
+            let remaining = due - ctx.input(|i| i.time);
+            if remaining > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            } else if self.search_stage.is_none() {
+                self.submit_search(offset);
+                ctx.request_repaint();
+            }
+        }
         if !self.state.actions_enabled() {
             // Keep frames coming while disconnected so the auto-retry
             // schedule fires without user interaction.
@@ -1718,9 +2277,15 @@ impl eframe::App for FFinderGuiApp {
 
 impl FFinderGuiApp {
     fn observe_window_geometry(&mut self, ctx: &egui::Context) {
-        let geometry = ctx
-            .input(|input| input.viewport().outer_rect)
-            .and_then(window_geometry_from_egui_rect);
+        // Restore the outer position but only the client area size. Zoom changes
+        // egui points without resizing the native window.
+        let zoom = ctx.zoom_factor();
+        let geometry = ctx.input(|input| {
+            let viewport = input.viewport();
+            let origin = viewport.outer_rect?.min * zoom;
+            let size = viewport.inner_rect?.size() * zoom;
+            window_geometry_from_egui_rect(egui::Rect::from_min_size(origin, size))
+        });
         let Some(geometry) = geometry else {
             return;
         };
@@ -1739,64 +2304,231 @@ impl FFinderGuiApp {
             return;
         }
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(SYSTEM_WIDE_METADATA_WARNING);
-            if ui.button("Accept").clicked() {
-                self.state.accept_metadata_warning();
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Search privacy");
+                if ui.button("Got it").clicked() {
+                    self.state.accept_metadata_warning();
+                }
+            });
+            ui.label(METADATA_PRIVACY_WARNING);
         });
         ui.add_space(8.0);
     }
 
+    fn submit_search(&mut self, offset: usize) {
+        self.cancel_active_search();
+        if self.state.search_text.trim().is_empty() {
+            self.state.clear_results();
+            self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                message: "enter a search query".into(),
+            });
+            return;
+        }
+        if self.search_stage.is_some() {
+            self.pending_search = Some((0.0, offset));
+            self.state.search_issue = None;
+            return;
+        }
+        if offset == 0 {
+            self.state.clear_results();
+        }
+        self.observed_generation = self
+            .state
+            .status
+            .as_ref()
+            .and_then(|status| status.generation);
+        self.dispatch_search(offset);
+    }
+
+    fn dispatch_search(&mut self, offset: usize) {
+        let request = self.state.prepare_search(offset);
+        let stage = Arc::new(AtomicU8::new(QUEUED));
+        self.search_stage = Some(Arc::clone(&stage));
+        if self
+            .search
+            .requests
+            .try_send(Job {
+                request: IpcRequest::Search(request),
+                stage: Some(stage),
+            })
+            .is_err()
+        {
+            self.search_stage = None;
+            self.state
+                .apply_search_response(Err(GuiServiceError::transport(
+                    "Search worker busy or unavailable. Retry shortly.",
+                )));
+        }
+    }
     fn render_search(&mut self, ui: &mut egui::Ui) {
         let mut search_box_focused = false;
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.state.search_text)
-                    .desired_width(f32::INFINITY),
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+            let response = accessible(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.search_text)
+                        .id(egui::Id::new("search_input"))
+                        .hint_text("Search filenames and paths")
+                        .margin(egui::Margin::symmetric(8, 6))
+                        .desired_width((ui.available_width() - 158.0).max(54.0)),
+                ),
+                "Search filenames and paths",
             );
-            if self.state.take_search_focus_request() {
-                response.request_focus();
+            if response.changed() {
+                self.cancel_active_search();
+                self.state.clear_results();
+                self.state.search_issue = None;
+                if !self.state.search_text.trim().is_empty() {
+                    let due = ui.input(|i| i.time) + LIVE_SEARCH_DELAY.as_secs_f64();
+                    self.pending_search = Some((due, 0));
+                }
             }
-            search_box_focused = response.has_focus();
+            if self.state.take_search_focus_request()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                response.request_focus();
+                response.scroll_to_me(None);
+            }
+            if response.has_focus()
+                && !self.state.search_results.is_empty()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)
+                })
+            {
+                response.surrender_focus();
+            }
+            // Enter can submit the query and surrender focus in the same frame.
+            search_box_focused = response.has_focus() || response.lost_focus();
             let pressed_enter =
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui.button("Search").clicked() || pressed_enter {
-                self.state.run_search(self.client.as_mut());
+            if ui
+                .add(egui::Button::new("Search").fill(ui.visuals().selection.bg_fill))
+                .clicked()
+                || pressed_enter
+            {
+                self.submit_search(0);
             }
-            if ui.button("Stop").clicked() {
-                self.state.cancel_search(self.client.as_mut());
+            if ui
+                .add_enabled(
+                    self.state.is_searching || self.pending_search.is_some(),
+                    egui::Button::new("Stop"),
+                )
+                .clicked()
+            {
+                self.cancel_active_search();
             }
         });
 
         self.handle_result_keyboard(ui, search_box_focused);
 
         if let Some(issue) = &self.state.search_issue {
-            ui.colored_label(
-                egui::Color32::from_rgb(150, 45, 35),
-                search_issue_text(issue),
-            );
+            ui.colored_label(ui.visuals().error_fg_color, search_issue_text(issue));
         }
         if let Some(issue) = &self.state.service_issue {
-            ui.colored_label(
-                egui::Color32::from_rgb(150, 45, 35),
-                service_issue_text(issue),
-            );
+            ui.colored_label(ui.visuals().error_fg_color, service_issue_text(issue));
         }
 
-        ui.horizontal(|ui| {
-            ui.label(format!("Results: {}", self.state.search_results.len()));
-            if let Some(next_offset) = self.state.next_offset {
-                ui.label(format!("Next page: {next_offset}"));
-                if ui.button("Load More").clicked() {
-                    self.state.load_next_page(self.client.as_mut());
+        if self.state.is_searching {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Searching…");
+            });
+        }
+        if self.state.search_results.is_empty() {
+            if self.state.is_searching
+                || self.pending_search.is_some()
+                || self.state.search_issue.is_some()
+                || !self.state.actions_enabled()
+            {
+                return;
+            }
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                if self.state.folder_roots.is_empty() && self.state.volumes.is_empty() {
+                    ui.heading("Choose a folder to search");
+                    ui.label("Add a local folder in Settings. Indexing starts automatically.");
+                    if ui.button("Add a folder").clicked() {
+                        self.state.set_panel(GuiPanel::Settings);
+                    }
+                } else if self.state.has_completed_search() {
+                    ui.heading("No matches");
+                    ui.label("Try a shorter name or remove a filter.");
+                    if ui.button("Clear search").clicked() {
+                        self.state.set_search_text("");
+                        self.state.on_hud_shown();
+                    }
+                } else {
+                    ui.heading("Find a file or folder");
+                    ui.label("Start typing a name or path to see matching files.");
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let inset = ((ui.available_width() - 306.0) / 2.0).max(0.0);
+                        ui.add_space(inset);
+                        for (label, query) in [
+                            ("PDF files", "ext:pdf"),
+                            ("Folders", "type:folder"),
+                            ("Over 1 MiB", "size:>1048576"),
+                        ] {
+                            if ui.button(label).on_hover_text(query).clicked() {
+                                self.state.set_search_text(query);
+                                self.submit_search(0);
+                            }
+                        }
+                    });
+                }
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let count = self.state.search_results.len();
+            ui.strong(if let Some(index) = self.state.selected_result() {
+                format!("{} of {count}", index + 1)
+            } else if count == 1 {
+                "1 result".into()
+            } else {
+                format!("{count} results")
+            });
+            if let Some(offset) = self.state.next_offset
+                && ui
+                    .add_enabled(!self.state.is_searching, egui::Button::new("Load more"))
+                    .clicked()
+            {
+                self.submit_search(offset);
+            }
+            ui.separator();
+            let selected = self.state.selected_result().is_some() && !self.state.is_searching;
+            for (label, action, shortcut) in [
+                ("Open", GuiResultAction::Open, "Enter"),
+                (
+                    "Show in folder",
+                    GuiResultAction::OpenContainingFolder,
+                    "Ctrl+Enter",
+                ),
+                ("Copy path", GuiResultAction::CopyPath, "Ctrl+C"),
+            ] {
+                if ui
+                    .add_enabled(selected, egui::Button::new(label))
+                    .on_hover_text(shortcut)
+                    .clicked()
+                {
+                    let mut shell = PlatformGuiShell { ctx: ui.ctx() };
+                    self.state.activate_selected_result(&mut shell, action);
                 }
             }
         });
-
+        if let Some(issue) = &self.state.last_action_issue {
+            ui.colored_label(ui.visuals().error_fg_color, issue);
+        }
         ui.separator();
-        self.render_result_table(ui);
+        // In short windows the outer panel can also scroll. Reveal the
+        // actual table viewport after the table scrolls to the selected row.
+        let reveal = self.scroll_to_selection;
+        let start = ui.cursor().min;
+        self.render_results(ui);
+        if reveal {
+            ui.scroll_to_rect(egui::Rect::from_min_max(start, ui.min_rect().max), None);
+        }
     }
-
     /// Keyboard-first result actions. Arrow keys always move the highlight;
     /// the activating keys are ignored while the search box has focus so
     /// Enter there still runs the search.
@@ -1807,16 +2539,23 @@ impl FFinderGuiApp {
                 input.key_pressed(egui::Key::ArrowUp),
                 input.key_pressed(egui::Key::Enter),
                 input.key_pressed(egui::Key::Enter) && input.modifiers.command,
-                input.key_pressed(egui::Key::C) && input.modifiers.command,
+                (input.key_pressed(egui::Key::C) && input.modifiers.command)
+                    || input.events.contains(&egui::Event::Copy),
             )
         });
+        if down || up {
+            self.scroll_to_selection = true;
+        }
         if down {
             self.state.select_next_result();
         }
         if up {
             self.state.select_previous_result();
         }
-        if search_box_focused {
+        if search_box_focused
+            || self.state.is_searching
+            || ui.memory(|memory| memory.focused().is_some())
+        {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -1834,8 +2573,7 @@ impl FFinderGuiApp {
         }
     }
 
-    fn render_result_table(&mut self, ui: &mut egui::Ui) {
-        let row_height = 24.0;
+    fn render_results(&mut self, ui: &mut egui::Ui) {
         let columns: Vec<_> = self
             .state
             .result_columns
@@ -1843,11 +2581,116 @@ impl FFinderGuiApp {
             .copied()
             .filter(GuiResultColumnPreference::is_visible)
             .collect();
-        let mut table = TableBuilder::new(ui).striped(true).resizable(true);
-        for column in &columns {
-            table = table.column(Column::initial(column.width() as f32).at_least(70.0));
+        if columns.is_empty() {
+            ui.label("Enable at least one result column in Settings.");
+            return;
         }
-        table = table.column(Column::initial(170.0).at_least(150.0));
+        let required = columns
+            .iter()
+            .map(|column| column.width().max(70) as f32 + ui.spacing().item_spacing.x)
+            .sum::<f32>();
+        if required > ui.available_width() {
+            self.render_compact_results(ui, &columns);
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("result_columns")
+                .show(ui, |ui| self.render_result_table(ui, columns));
+        }
+    }
+
+    fn render_compact_results(&mut self, ui: &mut egui::Ui, columns: &[GuiResultColumnPreference]) {
+        let visible = |kind| columns.iter().any(|column| column.column() == kind);
+        let name = visible(GuiResultColumn::Name);
+        let path = visible(GuiResultColumn::Path);
+        let metadata: Vec<_> = columns
+            .iter()
+            .map(|column| column.column())
+            .filter(|kind| !matches!(kind, GuiResultColumn::Name | GuiResultColumn::Path))
+            .collect();
+        if name || path {
+            ui.horizontal(|ui| {
+                ui.label("Sort by");
+                if name && ui.button("Name").clicked() {
+                    self.state
+                        .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+                }
+                if path && ui.button("Path").clicked() {
+                    self.state
+                        .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
+                }
+            });
+        }
+        let lines = usize::from(name) + usize::from(path) + usize::from(!metadata.is_empty());
+        let height =
+            (ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 3.0) * lines as f32 + 4.0;
+        let mut table = TableBuilder::new(ui)
+            .id_salt("compact_results")
+            .striped(true)
+            .sense(egui::Sense::click())
+            .column(Column::remainder().clip(true));
+        if std::mem::take(&mut self.scroll_to_selection)
+            && let Some(index) = self.state.selected_result()
+        {
+            table = table.scroll_to_row(index, None);
+        }
+        table.body(|body| {
+            body.rows(height, self.state.search_results.len(), |mut row| {
+                let index = row.index();
+                row.set_selected(self.state.selected_result() == Some(index));
+                let result = &self.state.search_results[index];
+                row.col(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        if name {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&result.name).strong())
+                                    .truncate()
+                                    .selectable(false),
+                            )
+                            .on_hover_text(&result.name);
+                        }
+                        if path {
+                            ui.add(egui::Label::new(&result.path).truncate().selectable(false))
+                                .on_hover_text(&result.path);
+                        }
+                        if !metadata.is_empty() {
+                            let summary = metadata
+                                .iter()
+                                .map(|kind| result.value(*kind))
+                                .collect::<Vec<_>>()
+                                .join("   ·   ");
+                            ui.add(egui::Label::new(&summary).truncate().selectable(false))
+                                .on_hover_text(summary);
+                        }
+                    });
+                });
+                if row.response().clicked() {
+                    self.state.select_result(index);
+                }
+            })
+        });
+    }
+
+    fn render_result_table(&mut self, ui: &mut egui::Ui, columns: Vec<GuiResultColumnPreference>) {
+        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
+        let mut table = TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .sense(egui::Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+        if std::mem::take(&mut self.scroll_to_selection)
+            && let Some(index) = self.state.selected_result()
+        {
+            table = table.scroll_to_row(index, None);
+        }
+        for column in &columns {
+            table = table.column(
+                Column::initial(column.width() as f32)
+                    .at_least(70.0)
+                    .clip(true),
+            );
+        }
+
         table
             .header(row_height, |mut header| {
                 for column in &columns {
@@ -1878,9 +2721,6 @@ impl FFinderGuiApp {
                         }
                     });
                 }
-                header.col(|ui| {
-                    ui.strong("Actions");
-                });
             })
             .body(|body| {
                 body.rows(row_height, self.state.search_results.len(), |mut row| {
@@ -1889,167 +2729,229 @@ impl FFinderGuiApp {
                     let result = &self.state.search_results[index];
                     for column in &columns {
                         row.col(|ui| {
-                            match column.column() {
-                                GuiResultColumn::Name => ui.label(&result.name),
-                                GuiResultColumn::Path => ui.label(&result.path),
-                                GuiResultColumn::Size => ui.label(&result.size_text),
-                                GuiResultColumn::Modified => ui.label(&result.modified_text),
-                                GuiResultColumn::Kind => ui.label(&result.kind_text),
-                                GuiResultColumn::Source => ui.label(&result.source_text),
-                            };
+                            let value = result.value(column.column());
+                            ui.add(egui::Label::new(value).truncate().selectable(false))
+                                .on_hover_text(value);
                         });
                     }
-                    row.col(|ui| {
-                        // Mouse actions select the row first, so they run
-                        // through exactly the same path as the keyboard.
-                        let ctx = ui.ctx().clone();
-                        let mut shell = PlatformGuiShell { ctx: &ctx };
-                        if ui.button("Open").clicked() {
-                            self.state.select_result(index);
-                            self.state
-                                .activate_selected_result(&mut shell, GuiResultAction::Open);
-                        }
-                        if ui.button("Folder").clicked() {
-                            self.state.select_result(index);
-                            self.state.activate_selected_result(
-                                &mut shell,
-                                GuiResultAction::OpenContainingFolder,
-                            );
-                        }
-                        if ui.button("Copy").clicked() {
-                            self.state.select_result(index);
-                            self.state
-                                .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
-                        }
-                    });
+                    if row.response().clicked() {
+                        self.state.select_result(index);
+                    }
                 });
             });
-        if let Some(issue) = &self.state.last_action_issue {
-            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), issue);
-        }
     }
-
     fn render_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Indexed Volumes");
-        if self.state.volumes.is_empty() {
-            ui.label("No indexed volumes reported by the service.");
-        }
-        for volume in &self.state.volumes {
-            ui.horizontal(|ui| {
-                ui.label(&volume.root);
-                ui.label(format!("{:?}", volume.freshness));
-                if let Some(reason) = &volume.dirty_reason {
-                    ui.label(reason);
-                }
+        let actions_enabled = self.state.actions_enabled() && !self.control_pending;
+        if let Some(setup) = &mut self.setup {
+            let mut action = None;
+            ui.add_enabled_ui(!self.control_pending, |ui| {
+                action = setup.render(ui, actions_enabled);
             });
+            if let Some(request) = action {
+                self.submit_control(request);
+            }
+            if ui
+                .add_enabled(!self.control_pending, egui::Button::new("Back to settings"))
+                .clicked()
+            {
+                self.setup = None;
+            }
+            ui.separator();
+        } else {
+            if ui
+                .add_enabled(
+                    actions_enabled,
+                    egui::Button::new("Set up drives, folders and exclusions"),
+                )
+                .clicked()
+            {
+                self.setup = Some(setup::Setup::new(self.state.folder_roots.is_empty()));
+            }
+            self.render_reindex(ui, actions_enabled);
+            ui.separator();
+        }
+        ui.heading("Index cache");
+        ui.label("Save filenames, paths, sizes and dates for faster startup. File contents are never cached.");
+        if let Some(directory) = &self.cache_directory {
+            ui.add(egui::Label::new(directory).wrap().selectable(true));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(enabled) = self.cache_enabled {
+                ui.strong(if enabled { "On" } else { "Off" });
+                let (label, action) = if enabled {
+                    ("Disable and clear", CacheAction::Disable)
+                } else {
+                    ("Enable cache", CacheAction::Enable)
+                };
+                if ui
+                    .add_enabled(actions_enabled, egui::Button::new(label))
+                    .clicked()
+                {
+                    self.submit_control(IpcRequest::Cache(action));
+                }
+                if enabled
+                    && ui
+                        .add_enabled(actions_enabled, egui::Button::new("Clear cache"))
+                        .on_hover_text(
+                            "Keep caching enabled. The next scan can save a new snapshot.",
+                        )
+                        .clicked()
+                {
+                    self.submit_control(IpcRequest::Cache(CacheAction::Clear));
+                }
+            } else if ui
+                .add_enabled(actions_enabled, egui::Button::new("Check cache status"))
+                .clicked()
+            {
+                self.submit_control(IpcRequest::Cache(CacheAction::Status));
+            }
+        });
+        if let Some(notice) = &self.cache_notice {
+            ui.label(notice);
         }
         ui.separator();
-        ui.heading("Folder Roots");
-        ui.label("Manage configured roots through the connected FFinder service.");
-        let actions_enabled = self.state.actions_enabled();
-        if ui
-            .add_enabled(actions_enabled, egui::Button::new("Refresh Folder Roots"))
-            .clicked()
-        {
-            self.state.refresh_folder_roots(self.client.as_mut());
+        if self.setup.is_some() {
+            return;
         }
-        ui.add_enabled_ui(actions_enabled, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Root ID");
-                ui.add(egui::TextEdit::singleline(&mut self.folder_root_id).desired_width(130.0));
-                ui.label("Folder path");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.folder_root_path)
-                        .desired_width(f32::INFINITY),
-                );
-                if ui.button("Add Folder Root").clicked() {
-                    self.state.add_folder_root(
-                        self.client.as_mut(),
-                        self.folder_root_id.clone(),
-                        self.folder_root_path.clone(),
+        ui.heading("Folders");
+        ui.label("Use a short, unique name for each folder. FFinder indexes filenames and paths.");
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.add_enabled_ui(actions_enabled, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Folder ID");
+                    accessible(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.folder_root_id)
+                                .hint_text("e.g. projects")
+                                .desired_width(165.0),
+                        ),
+                        "Folder ID",
                     );
+                });
+                ui.label("Folder path");
+                accessible(
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.folder_root_path)
+                            .hint_text(r"C:\Projects")
+                            .desired_width(f32::INFINITY),
+                    ),
+                    "Folder path",
+                );
+                let ready = !self.folder_root_id.trim().is_empty()
+                    && !self.folder_root_path.trim().is_empty();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Add folder"))
+                    .clicked()
+                {
+                    self.submit_control(IpcRequest::FolderRootAdd {
+                        id: self.folder_root_id.trim().to_owned(),
+                        path: self.folder_root_path.trim().to_owned(),
+                    });
                 }
             });
         });
-        if !actions_enabled {
-            ui.label("Reconnect to the service before managing folder roots.");
+        if self.control_pending {
+            ui.label("Waiting for the service…");
+        } else if !actions_enabled {
+            ui.label("Reconnect to the service before managing folders.");
         }
         if let Some(issue) = self.state.folder_root_issue() {
-            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), issue);
-        }
-        if self.state.folder_roots.is_empty() {
-            ui.label("No folder roots reported by the service.");
+            ui.colored_label(ui.visuals().error_fg_color, issue);
         }
         for root in self.state.folder_roots.clone() {
-            ui.horizontal(|ui| {
-                ui.label(&root.id);
-                ui.label(&root.path);
-                ui.label(format!("{:?}", root.freshness));
-                if let Some(detail) = &root.detail {
-                    ui.label(detail);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&root.id);
+                if root.freshness == FolderRootFreshness::Offline {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Offline");
                 }
-                if ui
-                    .add_enabled(actions_enabled, egui::Button::new("Rebuild Root"))
-                    .clicked()
+                if accessible(
+                    ui.add_enabled(actions_enabled, egui::Button::new("Rebuild")),
+                    &format!("Rebuild {}", root.id),
+                )
+                .clicked()
                 {
-                    self.state
-                        .rebuild_folder_root(self.client.as_mut(), root.id.clone());
+                    self.submit_control(IpcRequest::FolderRootRebuild {
+                        id: root.id.clone(),
+                        force: true,
+                    });
                 }
-                if ui
-                    .add_enabled(actions_enabled, egui::Button::new("Remove Root"))
-                    .clicked()
+                if accessible(
+                    ui.add_enabled(actions_enabled, egui::Button::new("Remove")),
+                    &format!("Remove {}", root.id),
+                )
+                .on_hover_text("Stop indexing this folder. Files on disk are unaffected.")
+                .clicked()
                 {
-                    self.state
-                        .remove_folder_root(self.client.as_mut(), root.id.clone());
+                    self.submit_control(IpcRequest::FolderRootRemove {
+                        id: root.id.clone(),
+                    });
                 }
             });
+            ui.add(egui::Label::new(&root.path).wrap().selectable(true));
         }
+        ui.add_space(8.0);
         ui.separator();
         self.render_profile_settings(ui);
     }
 
     fn render_profile_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Local Profile");
-        ui.horizontal(|ui| {
-            ui.label("File");
+        ui.heading("Local profile");
+        ui.label("Profile file");
+        accessible(
             ui.add(
                 egui::TextEdit::singleline(&mut self.state.profile_path)
                     .desired_width(f32::INFINITY),
-            );
-            if ui.button("Load").clicked() {
-                self.state.load_profile();
-            }
-        });
-        if let Some(issue) = &self.state.profile_issue {
-            ui.colored_label(egui::Color32::from_rgb(150, 45, 35), &issue.message);
+            ),
+            "Profile file",
+        );
+        if ui.button("Load profile").clicked() {
+            self.state.load_profile();
         }
-
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.add(egui::TextEdit::singleline(&mut self.profile_filter_name).desired_width(180.0));
-            if ui.button("Save Current Search").clicked() {
+        if let Some(issue) = &self.state.profile_issue {
+            ui.colored_label(ui.visuals().error_fg_color, &issue.message);
+        }
+        ui.separator();
+        ui.strong("Saved searches");
+        ui.horizontal_wrapped(|ui| {
+            accessible(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.profile_filter_name)
+                        .hint_text("Filter name")
+                        .desired_width(180.0),
+                ),
+                "Filter name",
+            );
+            if ui.button("Save current search").clicked() {
                 self.state
                     .save_current_search_filter(self.profile_filter_name.clone());
             }
         });
-
-        ui.horizontal(|ui| {
-            ui.label("Bookmark");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.profile_bookmark_name).desired_width(150.0),
+        ui.strong("Bookmarks");
+        ui.horizontal_wrapped(|ui| {
+            accessible(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.profile_bookmark_name)
+                        .hint_text("Name")
+                        .desired_width(150.0),
+                ),
+                "Bookmark name",
             );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.profile_bookmark_path)
-                    .desired_width(f32::INFINITY),
+            accessible(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.profile_bookmark_path)
+                        .hint_text("Folder path")
+                        .desired_width(250.0),
+                ),
+                "Bookmark path",
             );
-            if ui.button("Save").clicked() {
+            if ui.button("Save bookmark").clicked() {
                 self.state.save_bookmark(
                     self.profile_bookmark_name.clone(),
                     self.profile_bookmark_path.clone(),
                 );
             }
         });
-
         ui.label(format!("Saved filters: {}", self.state.saved_filters.len()));
         let filters = self.state.saved_filters.clone();
         for filter in filters {
@@ -2057,6 +2959,7 @@ impl FFinderGuiApp {
                 if ui.button("Use").clicked() {
                     self.state.set_search_text(filter.query.clone());
                     self.state.set_panel(GuiPanel::Search);
+                    self.submit_search(0);
                 }
                 ui.label(filter.name);
                 ui.label(filter.query);
@@ -2102,30 +3005,72 @@ impl FFinderGuiApp {
     fn render_diagnostics(&mut self, ui: &mut egui::Ui) {
         ui.heading("Service");
         if let Some(status) = &self.state.status {
-            ui.label(format!("Health: {:?}", status.health));
-            ui.label(format!(
-                "Generation: {}",
-                status
-                    .generation
-                    .map(|generation| generation.get().to_string())
-                    .unwrap_or_else(|| "none".to_owned())
-            ));
-            ui.label(format!("Client SID: {}", status.client_sid));
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("{:?}", status.health));
+                if let Some(generation) = status.generation {
+                    ui.label(format!("Index generation {}", generation.get()));
+                }
+            });
+            ui.collapsing("Windows account details", |ui| {
+                ui.label(format!("Client SID: {}", status.client_sid));
+            });
         } else {
-            ui.label("No status loaded.");
+            ui.label("Waiting for service status.");
         }
         if let Some(issue) = &self.state.service_issue {
-            ui.colored_label(
-                egui::Color32::from_rgb(150, 45, 35),
-                service_issue_text(issue),
-            );
+            ui.colored_label(ui.visuals().error_fg_color, service_issue_text(issue));
+        }
+        for volume in &self.state.volumes {
+            ui.label(format!("{}  ·  {:?}", volume.root, volume.freshness));
+            if let Some(reason) = &volume.dirty_reason {
+                ui.label(reason);
+            }
         }
         ui.separator();
-        ui.heading("Folder Roots");
-        ui.label(format!(
-            "Configured roots: {}",
-            self.state.folder_roots.len()
-        ));
+        ui.heading("Folder status");
+        if self.state.folder_roots.is_empty() && self.state.actions_enabled() {
+            ui.label("Add a folder in Settings to begin indexing.");
+        } else {
+            ui.label("Refresh to check progress. A completed scan can still be marked stale when recent changes are unverified.");
+        }
+        for root in &self.state.folder_roots {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(&root.id);
+                match root.freshness {
+                    FolderRootFreshness::Offline => {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Offline");
+                    }
+                    FolderRootFreshness::Stale => {
+                        ui.label("Freshness unverified");
+                    }
+                    FolderRootFreshness::Fresh => {
+                        ui.label("Up to date");
+                    }
+                }
+            });
+            ui.add(egui::Label::new(&root.path).wrap().selectable(true));
+            if let Some(detail) = &root.detail {
+                for part in detail.split(" | ") {
+                    ui.label(match part {
+                        "reconciliation completed; stale until watcher baseline is active" => {
+                            "Scan complete. New changes may take a moment to appear."
+                        }
+                        "configured; scan required" => "Waiting for the first scan.",
+                        "recursive scan completed; stale until reconciliation" => {
+                            "Rebuild complete. New changes may take a moment to appear."
+                        }
+                        other => other,
+                    });
+                }
+            }
+            if root.freshness == FolderRootFreshness::Offline {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Reconnect the folder and refresh to check recovery.",
+                );
+            }
+        }
     }
 }
 
@@ -2174,10 +3119,22 @@ fn search_issue_text(issue: &GuiSearchIssue) -> &str {
     }
 }
 
+#[cfg(windows)]
+fn explorer_for_result(path: &str) -> Result<Command, String> {
+    if !ffinder_core_model::is_absolute_filesystem_path(Path::new(path)) {
+        return Err("The result has no absolute filesystem path.".into());
+    }
+    let windows = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or("Windows directory is unavailable.")?;
+    Ok(Command::new(windows.join("explorer.exe")))
+}
+
 fn platform_open_file(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        Command::new("explorer")
+        explorer_for_result(path)?
             .arg(path)
             .spawn()
             .map(|_| ())
@@ -2193,7 +3150,7 @@ fn platform_open_file(path: &str) -> Result<(), String> {
 fn platform_open_containing_folder(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
-        Command::new("explorer")
+        explorer_for_result(path)?
             .arg(format!("/select,{path}"))
             .spawn()
             .map(|_| ())
@@ -2206,14 +3163,19 @@ fn platform_open_containing_folder(path: &str) -> Result<(), String> {
     }
 }
 
+#[must_use]
+pub fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/ffinder.png"))
+        .expect("embedded FFinder icon")
+}
+
 /// Runs the plain-window GUI app (previous `ffinder-gui.exe` behavior).
 pub fn run_gui_app() -> eframe::Result {
-    let client: Box<dyn GuiIpcClient> = match RealGuiIpcClient::default_local_service() {
-        Ok(client) => Box::new(client),
-        Err(error) => Box::new(StartupErrorClient { error }),
+    let app = match RealGuiIpcClient::default_local_service() {
+        Ok(client) => FFinderGuiApp::new(client),
+        Err(error) => FFinderGuiApp::new(StartupErrorClient { error }),
     };
-    let app = FFinderGuiApp::new(client);
-    let mut viewport = egui::ViewportBuilder::default();
+    let mut viewport = egui::ViewportBuilder::default().with_icon(app_icon());
     if let Some(geometry) = app.initial_window_geometry() {
         viewport = viewport
             .with_position([geometry.x() as f32, geometry.y() as f32])
@@ -2226,6 +3188,7 @@ pub fn run_gui_app() -> eframe::Result {
     eframe::run_native("FFinder", options, Box::new(move |_cc| Ok(Box::new(app))))
 }
 
+#[derive(Clone)]
 struct StartupErrorClient {
     error: GuiServiceError,
 }
@@ -2236,5 +3199,703 @@ impl GuiIpcClient for StartupErrorClient {
         _request: ffinder_ipc::IpcRequest,
     ) -> Result<ffinder_ipc::IpcResponse, GuiServiceError> {
         Err(self.error.clone())
+    }
+}
+
+#[cfg(test)]
+mod search_completion_tests {
+    use super::*;
+    #[test]
+    fn late_reply_cannot_clear_a_cancelled_search() {
+        let mut state = FFinderGuiState::new();
+        state.mark_search_in_progress_for_test("active");
+        state.cancel_search(&mut StartupErrorClient {
+            error: GuiServiceError::transport("disconnected"),
+        });
+        state.apply_search_response(Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(1),
+            rows: Vec::new(),
+            next_offset: Some(50),
+        }));
+        assert_eq!(state.search_issue(), Some(&GuiSearchIssue::Cancelled));
+        assert_eq!(state.next_offset(), None);
+    }
+}
+
+#[cfg(test)]
+mod indexed_columns {
+    use super::*;
+    use ffinder_core_model::{ItemId, ItemKind};
+    use ffinder_query_engine::{
+        CancellationToken, PageRequest, QueryEngine, SearchDocument, evaluate_query, parse_query,
+    };
+
+    #[test]
+    fn search_displays_indexed_metadata_after_an_ipc_round_trip() {
+        let engine = QueryEngine::build(
+            SnapshotGeneration::new(1),
+            vec![
+                SearchDocument::new(
+                    ItemId::new(1),
+                    "C:/work/item.txt",
+                    "item.txt",
+                    ItemKind::File,
+                    42,
+                    20240229,
+                ),
+                SearchDocument::new(
+                    ItemId::new(2),
+                    "C:/work/items",
+                    "items",
+                    ItemKind::Directory,
+                    0,
+                    20240101,
+                ),
+            ],
+        );
+        let page = evaluate_query(
+            &engine,
+            &parse_query("item").unwrap(),
+            PageRequest::new(0, 10),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let reply = ffinder_ipc::IpcEnvelope::response(
+            ffinder_ipc::RequestId::new(1),
+            IpcResponse::Search {
+                generation: page.generation(),
+                rows: page.rows().to_vec(),
+                next_offset: None,
+            },
+        );
+        let parsed = ffinder_ipc::IpcEnvelope::decode(&reply.encode()).unwrap();
+        let ffinder_ipc::IpcPayload::Response(IpcResponse::Search { rows, .. }) = parsed.payload()
+        else {
+            panic!("expected search")
+        };
+        let file = row_to_gui_result(&rows[0]);
+        assert_eq!(file.size_text, "42 B");
+        assert_eq!(file.modified_text, "2024-02-29");
+        assert_eq!(file.kind_text, "File");
+        let folder = row_to_gui_result(&rows[1]);
+        assert_eq!(folder.kind_text, "Folder");
+        assert_eq!(folder.size_text, "—");
+    }
+}
+
+#[cfg(test)]
+mod qualification {
+    use super::*;
+    use egui::accesskit::Role;
+
+    fn render(panel: GuiPanel, scale: f32) -> egui::accesskit::TreeUpdate {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = FFinderGuiState::new();
+        state.panel = panel;
+        state.connection_state = ConnectionState::Connected;
+        state.folder_roots = (0..9)
+            .map(|id| {
+                FolderRootStatus::stale(
+                    format!("folder-{id}"),
+                    format!("C:/documents/{id}"),
+                    "example",
+                )
+            })
+            .collect();
+        let mut app = FFinderGuiApp::with_state(
+            StartupErrorClient {
+                error: GuiServiceError::transport("unused"),
+            },
+            state,
+        );
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0) / scale,
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        let output = ctx.run(input, |ctx| app.render_frame(ctx));
+        assert_eq!(output.pixels_per_point, scale);
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree")
+    }
+
+    #[test]
+    fn search_and_stop_have_accessible_names_and_fit_at_three_display_scales() {
+        for scale in [1.0, 1.5, 2.0] {
+            let tree = render(GuiPanel::Search, scale);
+            for (role, label) in [
+                (Role::TextInput, "Search filenames and paths"),
+                (Role::Button, "Search"),
+                (Role::Button, "Stop"),
+            ] {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(|n| n.role() == role && n.label() == Some(label))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing {label} at {scale}: {:?}",
+                            tree.nodes
+                                .iter()
+                                .map(|(_, n)| (n.role(), n.label(), n.value()))
+                                .collect::<Vec<_>>()
+                        )
+                    });
+                let bounds = node.bounds().expect("control bounds");
+                assert!(
+                    bounds.x0 >= 0.0
+                        && bounds.y0 >= 0.0
+                        && bounds.x1 <= 1280.0 / f64::from(scale)
+                        && bounds.y1 <= 800.0 / f64::from(scale),
+                    "{label}: {bounds:?} at {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_exposes_identifiable_inputs_and_per_folder_actions() {
+        let tree = render(GuiPanel::Settings, 1.5);
+        for label in [
+            "Folder ID",
+            "Folder path",
+            "Reindex",
+            "Rebuild folder-0",
+            "Remove folder-0",
+            "Profile file",
+            "Filter name",
+            "Bookmark name",
+            "Bookmark path",
+        ] {
+            assert!(
+                tree.nodes.iter().any(|(_, node)| matches!(
+                    node.role(),
+                    Role::TextInput | Role::Button
+                ) && node.label() == Some(label)),
+                "missing {label}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod responsiveness {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    #[derive(Clone)]
+    struct DelayedClient {
+        calls: mpsc::Sender<IpcRequest>,
+        gate: Arc<Mutex<mpsc::Receiver<()>>>,
+        delay_negotiation: bool,
+    }
+    impl GuiIpcClient for DelayedClient {
+        fn send(&mut self, request: IpcRequest) -> ServiceReply {
+            self.calls.send(request.clone()).unwrap();
+            let wait = || {
+                self.gate
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+            };
+            match request {
+                IpcRequest::Negotiate { .. } => {
+                    if self.delay_negotiation {
+                        wait();
+                    }
+                    Ok(IpcResponse::Negotiated {
+                        version: CURRENT_PROTOCOL_VERSION,
+                    })
+                }
+                IpcRequest::Search(_) | IpcRequest::FolderRootRebuild { .. } => {
+                    wait();
+                    Ok(IpcResponse::Cancelled)
+                }
+                IpcRequest::Cancel(_) => Ok(IpcResponse::Cancelled),
+                _ => Err(GuiServiceError::service_unavailable("test service stopped")),
+            }
+        }
+    }
+
+    fn app(
+        delay_negotiation: bool,
+    ) -> (FFinderGuiApp, mpsc::Receiver<IpcRequest>, mpsc::Sender<()>) {
+        let (calls, received) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let client = DelayedClient {
+            calls,
+            gate: Arc::new(Mutex::new(gate)),
+            delay_negotiation,
+        };
+        let mut state = FFinderGuiState::new();
+        state.connection_state = ConnectionState::Connected;
+        state.set_search_text("example");
+        (FFinderGuiApp::with_state(client, state), received, release)
+    }
+
+    #[test]
+    fn reindex_refreshes_the_list_and_forces_each_location_even_after_errors() {
+        let (mut app, _calls, _release) = app(false);
+        let (tx, rx) = mpsc::channel();
+        app.control.replies = rx;
+        let (jobs, pending) = mpsc::sync_channel(1);
+        app.control.requests = jobs;
+        app.start_reindex();
+        app.start_reindex();
+        let list = pending.try_recv().unwrap().request;
+        assert_eq!(list, IpcRequest::FolderRoots);
+        let roots: Vec<_> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| FolderRootStatus::stale(id, format!("C:/{id}"), "configured"))
+            .collect();
+        tx.send((
+            list,
+            Ok(IpcResponse::FolderRoots {
+                roots: roots.clone(),
+            }),
+        ))
+        .unwrap();
+        app.receive_background();
+        for mut root in roots {
+            let request = pending.try_recv().unwrap().request;
+            assert_eq!(
+                request,
+                IpcRequest::FolderRootRebuild {
+                    id: root.id.clone(),
+                    force: true
+                }
+            );
+            assert!(pending.try_recv().is_err());
+            let response = if root.id == "a" {
+                IpcResponse::Error {
+                    code: IpcErrorCode::PermissionDenied,
+                    message: "blocked".into(),
+                }
+            } else {
+                if root.id == "b" {
+                    root.detail = Some("partial coverage".into());
+                }
+                IpcResponse::FolderRootRebuilt {
+                    root,
+                    generation: SnapshotGeneration::new(9),
+                    indexed_entries: 3,
+                }
+            };
+            tx.send((request, Ok(response))).unwrap();
+            app.receive_background();
+        }
+        let notice = app.reindex_notice.unwrap();
+        assert!(
+            notice.contains("2 of 3")
+                && notice.contains("blocked")
+                && notice.contains("partial coverage")
+        );
+        assert!(app.reindex.is_none());
+        assert_eq!(pending.try_recv().unwrap().request, IpcRequest::Status);
+    }
+
+    #[test]
+    fn first_empty_root_list_opens_setup_once_without_submitting_locations() {
+        for empty in [true, false] {
+            let (mut app, _calls, _release) = app(false);
+            app.state.set_search_text("");
+            let (tx, rx) = mpsc::channel();
+            app.control.replies = rx;
+            let (jobs, pending) = mpsc::sync_channel(3);
+            app.control.requests = jobs;
+            let roots = if empty {
+                vec![]
+            } else {
+                vec![FolderRootStatus::stale("existing", "C:/docs", "ready")]
+            };
+            tx.send((
+                IpcRequest::FolderRoots,
+                Ok(IpcResponse::FolderRoots { roots }),
+            ))
+            .unwrap();
+            app.receive_background();
+            assert_eq!(app.setup.is_some(), empty);
+            if empty {
+                app.on_hud_hidden();
+                app.on_hud_shown();
+                assert_eq!(app.state.panel, GuiPanel::Settings);
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                app.last_refresh_attempt = Some(std::time::Instant::now());
+                let output = ctx.run(egui::RawInput::default(), |ctx| app.render_frame(ctx));
+                let tree = output.platform_output.accesskit_update.unwrap();
+                for label in ["Additional folders", "Exclusions", "Back to settings"] {
+                    assert!(
+                        tree.nodes
+                            .iter()
+                            .any(|(_, node)| node.label() == Some(label)),
+                        "missing {label}"
+                    );
+                }
+                assert!(matches!(
+                    pending.try_recv().unwrap().request,
+                    IpcRequest::Cache(CacheAction::Status)
+                ));
+                app.setup = None;
+                app.state.on_hud_shown();
+            }
+            tx.send((
+                IpcRequest::FolderRoots,
+                Ok(IpcResponse::FolderRoots { roots: vec![] }),
+            ))
+            .unwrap();
+            app.receive_background();
+            assert!(app.setup.is_none());
+            assert!(pending.try_recv().is_err());
+        }
+    }
+
+    fn input_frame(app: &mut FFinderGuiApp, ctx: &egui::Context, time: f64, text: &str) {
+        let input = egui::RawInput {
+            time: Some(time),
+            events: if text.is_empty() {
+                vec![]
+            } else {
+                vec![egui::Event::Text(text.into())]
+            },
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_frame(ctx));
+    }
+
+    #[test]
+    fn keyboard_moves_between_query_and_compact_results_at_multiple_scales() {
+        for scale in [1.0, 1.5, 2.0] {
+            let (mut app, _calls, _release) = app(false);
+            app.last_refresh_attempt = Some(std::time::Instant::now());
+            app.state.search_results = vec![GuiSearchResult {
+                name: "atlas.txt".into(),
+                path: "C:/test/atlas.txt".into(),
+                size_text: "9 B".into(),
+                modified_text: "2026-12-22".into(),
+                kind_text: "File".into(),
+                source_text: "fixture".into(),
+            }];
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let frame = |app: &mut FFinderGuiApp, key: Option<egui::Key>| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 720.0) / scale,
+                    )),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                if let Some(key) = key {
+                    input.events.push(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                ctx.run(input, |ctx| app.render_frame(ctx))
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+            };
+            frame(&mut app, None);
+            let search = egui::Id::new("search_input");
+            assert!(ctx.memory(|m| m.has_focus(search)));
+            frame(&mut app, Some(egui::Key::ArrowDown));
+            assert_eq!(app.state.selected_result(), Some(0));
+            assert!(!ctx.memory(|m| m.has_focus(search)));
+            let tree = frame(&mut app, Some(egui::Key::Escape));
+            assert!(ctx.memory(|m| m.has_focus(search)));
+            for label in [
+                "atlas.txt",
+                "C:/test/atlas.txt",
+                "9 B   ·   2026-12-22   ·   File   ·   fixture",
+            ] {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(|n| n.role() == egui::accesskit::Role::Label && n.value() == Some(label))
+                    .unwrap_or_else(|| panic!("missing {label} at {scale}"));
+                let bounds = node.bounds().unwrap();
+                assert!(
+                    bounds.x0 >= 0.0 && bounds.x1 <= 800.0 / f64::from(scale),
+                    "{label}: {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_search_ignores_whitespace_and_stop_discards_the_timer() {
+        let (mut app, calls, _release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.set_search_text("");
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        input_frame(&mut app, &ctx, 0.01, "   ");
+        assert!(app.pending_search.is_none());
+        input_frame(&mut app, &ctx, 0.25, "src");
+        assert!(app.pending_search.is_some());
+        app.cancel_active_search();
+        input_frame(&mut app, &ctx, 1.0, "");
+        assert!(app.pending_search.is_none());
+        assert!(!app.state.is_searching());
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[test]
+    fn live_search_manual_submit_bypasses_the_delay_without_sending_twice() {
+        let (mut app, calls, release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.set_search_text("");
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        input_frame(&mut app, &ctx, 0.01, "a");
+        app.submit_search(0);
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Negotiate { .. }
+        ));
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Search(_)
+        ));
+        input_frame(&mut app, &ctx, 0.30, "");
+        assert!(app.pending_search.is_none());
+        assert!(app.state.is_searching());
+        assert!(calls.try_recv().is_err());
+        release.send(()).unwrap();
+    }
+    #[test]
+    fn live_search_refreshes_when_an_empty_match_set_becomes_outdated() {
+        let (mut app, calls, release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.result_generation = Some(SnapshotGeneration::new(1));
+        app.state.status = Some(GuiStatus {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(1)),
+            client_sid: "test".into(),
+        });
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        assert!(calls.try_recv().is_err());
+        app.state.status.as_mut().unwrap().generation = Some(SnapshotGeneration::new(2));
+        input_frame(&mut app, &ctx, 0.1, "");
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Negotiate { .. }
+        ));
+        let IpcRequest::Search(request) = calls.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("expected refreshed search")
+        };
+        assert_eq!(request.query, "example");
+        assert_eq!(request.page.offset, 0);
+        release.send(()).unwrap();
+    }
+    #[test]
+    fn live_search_retries_a_visible_query_on_reconnect_but_respects_stop() {
+        let (mut app, calls, release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        let ctx = egui::Context::default();
+        app.state.result_generation = Some(SnapshotGeneration::new(1));
+        app.state.record_connection_failure();
+        input_frame(&mut app, &ctx, 0.0, "");
+        assert!(!app.state.has_completed_search());
+        assert!(calls.try_recv().is_err());
+        app.state.record_connection_success(ServiceHealth::Ready);
+        input_frame(&mut app, &ctx, 0.1, "");
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Negotiate { .. }
+        ));
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Search(_)
+        ));
+        app.cancel_active_search();
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Cancel(_)
+        ));
+        release.send(()).unwrap();
+        let _ = app
+            .search
+            .replies
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        app.search_stage = None;
+        app.state.record_connection_failure();
+        input_frame(&mut app, &ctx, 0.2, "");
+        app.state.record_connection_success(ServiceHealth::Ready);
+        input_frame(&mut app, &ctx, 0.3, "");
+        assert!(calls.try_recv().is_err());
+        assert!(matches!(
+            app.state.search_issue(),
+            Some(GuiSearchIssue::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn live_search_preserves_selection_by_path_only_while_present() {
+        let mut state = FFinderGuiState::new();
+        let reply = |generation, paths: &[&str]| {
+            Ok(IpcResponse::Search {
+                generation: SnapshotGeneration::new(generation),
+                rows: paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        ffinder_query_engine::SearchResultRow::new(
+                            ffinder_core_model::ItemId::new(i as u64 + 1),
+                            *path,
+                        )
+                    })
+                    .collect(),
+                next_offset: None,
+            })
+        };
+        state.prepare_search(0);
+        state.apply_search_response(reply(1, &["C:/b.txt"]));
+        state.select_result(0);
+        state.prepare_search(0);
+        state.apply_search_response(reply(2, &["C:/a.txt", "C:/b.txt"]));
+        assert_eq!(state.selected_result_path(), Some("C:/b.txt"));
+        state.prepare_search(0);
+        state.apply_search_response(reply(3, &["C:/a.txt", "C:/c.txt"]));
+        assert_eq!(state.selected_result_path(), None);
+    }
+    #[test]
+    fn live_search_coalesces_typed_filters_without_enter() {
+        let (mut app, calls, release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.set_search_text("");
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        input_frame(&mut app, &ctx, 0.01, "report");
+        input_frame(&mut app, &ctx, 0.08, " ext:");
+        input_frame(&mut app, &ctx, 0.15, "pdf");
+        input_frame(&mut app, &ctx, 0.20, "");
+        assert_eq!(app.state.search_text(), "report ext:pdf");
+        assert!(calls.try_recv().is_err());
+        input_frame(&mut app, &ctx, 0.30, "");
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Negotiate { .. }
+        ));
+        let IpcRequest::Search(request) = calls.recv_timeout(Duration::from_secs(1)).unwrap()
+        else {
+            panic!("expected search")
+        };
+        assert_eq!(request.query, "report ext:pdf");
+        assert_eq!(request.page.offset, 0);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn live_search_cancels_the_old_query_and_keeps_only_the_latest_edit() {
+        let (mut app, calls, release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        app.submit_search(0);
+        let _ = calls.recv_timeout(Duration::from_secs(1)).unwrap();
+        let IpcRequest::Search(first) = calls.recv_timeout(Duration::from_secs(1)).unwrap() else {
+            panic!("expected search")
+        };
+        input_frame(&mut app, &ctx, 0.01, "a");
+        let IpcRequest::Cancel(cancel) = calls.recv_timeout(Duration::from_secs(1)).unwrap() else {
+            panic!("expected cancellation")
+        };
+        assert_eq!(Some(cancel.cancellation_id), first.cancellation_id);
+        input_frame(&mut app, &ctx, 0.20, "");
+        input_frame(&mut app, &ctx, 0.25, "b");
+        input_frame(&mut app, &ctx, 0.45, "");
+        input_frame(&mut app, &ctx, 0.50, "c");
+        release.send(()).unwrap();
+        for i in 0..100 {
+            input_frame(&mut app, &ctx, 0.70 + i as f64 / 100.0, "");
+            if matches!(calls.try_recv(), Ok(IpcRequest::Negotiate { .. })) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let IpcRequest::Search(last) = calls.recv_timeout(Duration::from_secs(1)).unwrap() else {
+            panic!("expected final search")
+        };
+        assert_eq!(last.query, "exampleabc");
+        assert!(app.state.search_issue().is_none());
+        release.send(()).unwrap();
+    }
+    #[test]
+    fn stop_during_negotiation_prevents_search_dispatch() {
+        let (mut app, calls, release) = app(true);
+        app.submit_search(0);
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Negotiate { .. }
+        ));
+        app.cancel_active_search();
+        release.send(()).unwrap();
+        let (_, reply) = app
+            .search
+            .replies
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(reply, Ok(IpcResponse::Cancelled));
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[test]
+    fn stop_reaches_service_while_rebuild_and_search_are_blocked() {
+        let (mut app, calls, release) = app(false);
+        app.submit_control(IpcRequest::FolderRootRebuild {
+            id: "docs".into(),
+            force: true,
+        });
+        app.submit_search(0);
+        let requests = (0..4)
+            .map(|_| calls.recv_timeout(Duration::from_secs(1)).unwrap())
+            .collect::<Vec<_>>();
+        assert!(requests.iter().any(|r| matches!(r, IpcRequest::Search(_))));
+        app.refresh_status();
+        assert!(app.deferred_refresh);
+        app.cancel_active_search();
+        assert!(matches!(
+            calls.recv_timeout(Duration::from_secs(1)).unwrap(),
+            IpcRequest::Cancel(_)
+        ));
+        assert!(!app.state.is_searching());
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while app.state.actions_enabled() {
+            app.receive_background();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.deferred_refresh);
     }
 }

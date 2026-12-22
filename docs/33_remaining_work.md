@@ -6,12 +6,6 @@ This document lists work that is still open after the current verified checkpoin
 
 Implementation plan: [`superpowers/plans/2026-07-06-remaining-work-remediation.md`](superpowers/plans/2026-07-06-remaining-work-remediation.md).
 
-## Bounded Local IPC (Task 9 complete)
-
-- Bounded concurrent local named-pipe serving is complete: production admission is 64 active connections and 128 queued dispatch requests, and decoded requests at capacity receive the framed `IpcErrorCode::Overloaded` response.
-- Automated coverage includes concurrent clients, slow partial frames, malformed and oversized frames, cancellation under capacity pressure, denied and authorized shutdown races, and joined stop cleanup. A completed stop-aware response write is the delivery boundary; concurrent serving does not call `FlushFileBuffers` or wait for an unread client.
-- Do not expand this boundary with remote transport, relaxed pipe ACLs, protocol-security changes, automatic retry, or unbounded queues without a separately approved design and test plan.
-
 ## Release And Service Lifecycle
 
 - Use `scripts/invoke-scm-smoke.ps1` to capture dry-run or elevated SCM lifecycle evidence; dry-run does not satisfy the release gate, and the elevated execution must still run on a clean Windows machine or VM.

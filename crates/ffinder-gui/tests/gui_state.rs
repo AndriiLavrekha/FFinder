@@ -1,7 +1,7 @@
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_gui::{
     FFinderGuiState, GuiIpcClient, GuiPanel, GuiSearchIssue, GuiServiceError, GuiServiceIssue,
-    GuiSortColumn, SYSTEM_WIDE_METADATA_WARNING, SortDirection,
+    GuiSortColumn, METADATA_PRIVACY_WARNING, SortDirection,
 };
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, FolderRootFreshness, FolderRootStatus, IpcErrorCode,
@@ -548,7 +548,7 @@ fn search_maps_path_rows_to_table_ready_results() {
                     offset: 0,
                     limit: 50,
                 },
-                cancellation_id: Some("gui-search-1".to_owned()),
+                cancellation_id: Some(format!("gui-search-{}-1", std::process::id())),
             }),
         ]
     );
@@ -649,49 +649,6 @@ fn invalid_query_and_permission_denied_are_mapped_for_display() {
 }
 
 #[test]
-fn overload_uses_disconnected_service_and_search_presentation() {
-    let mut state = FFinderGuiState::new();
-    let mut status_client = FakeGuiClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Error {
-            code: IpcErrorCode::Overloaded,
-            message: "service is temporarily at capacity".to_owned(),
-        }),
-    ]);
-
-    state.refresh_status(&mut status_client);
-
-    assert_eq!(
-        state.connection_state(),
-        ffinder_gui::ConnectionState::Disconnected
-    );
-    assert_eq!(
-        state.service_issue(),
-        Some(&GuiServiceIssue::ServiceUnavailable {
-            message: "service is temporarily at capacity".to_owned(),
-        })
-    );
-    assert!(!state.actions_enabled());
-
-    let mut search_client = FakeGuiClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Error {
-            code: IpcErrorCode::Overloaded,
-            message: "service is temporarily at capacity".to_owned(),
-        }),
-    ]);
-    state.set_search_text("main");
-    state.run_search(&mut search_client);
-
-    assert_eq!(
-        state.search_issue(),
-        Some(&GuiSearchIssue::ServiceUnavailable {
-            message: "service is temporarily at capacity".to_owned(),
-        })
-    );
-}
-
-#[test]
 fn cancelling_active_search_sends_cancel_request_and_updates_state() {
     let mut client = FakeGuiClient::new(vec![Ok(IpcResponse::Cancelled)]);
     let mut state = FFinderGuiState::new();
@@ -714,7 +671,7 @@ fn system_wide_metadata_warning_is_present_until_accepted() {
     let mut state = FFinderGuiState::new();
 
     assert!(state.should_show_metadata_warning());
-    assert!(SYSTEM_WIDE_METADATA_WARNING.contains("not ACL-aware"));
+    assert!(METADATA_PRIVACY_WARNING.contains("not ACL-aware"));
 
     state.accept_metadata_warning();
 
@@ -1395,10 +1352,12 @@ fn a_failing_shell_action_reports_actionable_feedback() {
 #[test]
 fn reopening_the_hud_restores_focus_to_the_search_box_once() {
     let mut state = searched_gui_state();
+    state.set_panel(ffinder_gui::GuiPanel::Diagnostics);
     // Startup already consumed its focus request.
     let _ = state.take_search_focus_request();
 
     state.on_hud_shown();
+    assert_eq!(state.panel(), ffinder_gui::GuiPanel::Search);
 
     assert!(state.take_search_focus_request());
     // One-shot: the next frame must not steal focus again.
@@ -1442,4 +1401,108 @@ fn sorting_keeps_the_highlight_on_the_same_file() {
     // The row moved, but the highlight must follow the file, not the index.
     assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
     assert_eq!(state.selected_result(), Some(1));
+}
+
+#[test]
+fn editing_a_query_disarms_actions_on_previous_results() {
+    let mut state = searched_gui_state();
+    state.select_next_result();
+    state.set_search_text("a different query");
+    assert_eq!(state.selected_result_path(), None);
+    assert!(state.search_results().is_empty());
+    assert_eq!(state.next_offset(), None);
+}
+
+#[test]
+fn pages_from_a_replaced_snapshot_never_mix_with_the_visible_page() {
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(1),
+            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/old.rs")],
+            next_offset: Some(1),
+        }),
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(2),
+            rows: vec![SearchResultRow::new(ItemId::new(2), "C:/src/new.rs")],
+            next_offset: None,
+        }),
+    ]);
+    let mut state = FFinderGuiState::new();
+    state.set_search_text("src");
+    state.run_search(&mut client);
+    state.select_next_result();
+    state.load_next_page(&mut client);
+    assert!(state.search_results().is_empty());
+    assert!(state.search_issue().is_some());
+    assert_eq!(state.selected_result_path(), None);
+    assert_eq!(state.next_offset(), None);
+}
+
+#[test]
+fn search_actions_are_inactive_while_a_new_response_is_pending() {
+    let mut state = searched_gui_state();
+    let mut shell = FakeShell::default();
+    state.select_next_result();
+    state.mark_search_in_progress_for_test("waiting");
+    state.activate_selected_result(&mut shell, ffinder_gui::GuiResultAction::Open);
+    assert!(shell.opened.is_empty());
+}
+
+#[test]
+fn folder_summary_counts_offline_roots_without_dumping_private_paths() {
+    let mut state = FFinderGuiState::new();
+    let mut roots = vec![folder_root("docs", "D:/private", FolderRootFreshness::Stale); 8];
+    roots.push(folder_root(
+        "usb",
+        "Z:/external",
+        FolderRootFreshness::Offline,
+    ));
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+        negotiated_response(),
+        Ok(IpcResponse::FolderRoots { roots }),
+    ]);
+    state.refresh_status_and_folder_roots(&mut client);
+    assert_eq!(state.folder_summary(), "9 folders  ·  1 offline");
+    assert_eq!(state.root_advisories().len(), 9);
+}
+
+#[test]
+fn a_completed_empty_query_is_distinct_from_the_initial_screen() {
+    let mut state = FFinderGuiState::new();
+    assert!(!state.has_completed_search());
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(1),
+            rows: vec![],
+            next_offset: None,
+        }),
+    ]);
+    state.set_search_text("missing");
+    state.run_search(&mut client);
+    assert!(state.has_completed_search());
+    state.set_search_text("another");
+    assert!(!state.has_completed_search());
+}
+
+#[test]
+fn removing_a_folder_invalidates_actions_and_pages_from_the_old_index() {
+    let mut state = searched_gui_state();
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        status_response(ServiceHealth::Ready),
+        negotiated_response(),
+        Ok(IpcResponse::FolderRootRemoved { id: "docs".into() }),
+    ]);
+    state.refresh_status(&mut client);
+    state.select_next_result();
+    state.remove_folder_root(&mut client, "docs");
+    assert_eq!(state.folder_root_issue(), None);
+    assert!(state.search_results().is_empty());
+    assert_eq!(state.selected_result_path(), None);
+    assert_eq!(state.search_text(), "src");
 }

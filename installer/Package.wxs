@@ -1,207 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  FFinder per-machine MSI installer (WiX v5).
-
-  Build (from a staged package root that contains bin/ffinder.exe, the MSVC
-  runtime DLLs, and docs):
-
-    wix build installer/Package.wxs installer/ConfigDlg.wxs -arch x64 \
-      -d Version=<x.y.z> -d StagingDir=<staging package root> \
-      -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext \
-      -o <out>/FFinder-<version>-windows-x64.msi
-
-  Configuration properties (checkboxes in ConfigDlg) — all Secure so they
-  survive the elevated install sequence:
-
-    INSTALL_SERVICE     (1) install the FFinder background service
-    SERVICE_AUTOSTART   (1) start the service automatically at boot
-    TRAY_STARTUP        (1) start the tray at login (installing user)
-    ADD_TO_PATH         (0) append the bin directory to the system PATH
-    STARTMENU_SHORTCUT  (1) create a Start-menu shortcut
--->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-
-  <Package Name="FFinder"
-           Manufacturer="FFinder Project"
-           Version="$(Version)"
-           UpgradeCode="7C5F2E1A-9B4D-4F2C-8E7A-1D3B6A0C5E42"
-           Scope="perMachine"
-           Compressed="yes">
-
-    <SummaryInformation Description="FFinder unified file search installer" />
-
+<!-- Local database fixture only. Keep the product separate from the retired
+     machine-wide experiment and never own the user's FFinder data directory. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="FFinder" Manufacturer="FFinder Project" Scope="perUser"
+           Version="$(Version)" ProductCode="$(ProductCode)"
+           UpgradeCode="5E09DE82-B46D-4F40-ACA2-2B00E2C33AC8" Compressed="yes">
     <MajorUpgrade Schedule="afterInstallInitialize"
-                  DowngradeErrorMessage="A newer version of FFinder is already installed. Setup will now exit." />
-
+                  DowngradeErrorMessage="A newer version of FFinder is already installed." />
+    <Property Id="INSTALLLEVEL" Value="1" />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Configuration properties driven by the checkbox dialog. -->
-    <Property Id="INSTALL_SERVICE" Value="1" Secure="yes" />
-    <Property Id="SERVICE_AUTOSTART" Value="1" Secure="yes" />
-    <Property Id="TRAY_STARTUP" Value="1" Secure="yes" />
-    <Property Id="ADD_TO_PATH" Value="0" Secure="yes" />
-    <Property Id="STARTMENU_SHORTCUT" Value="1" Secure="yes" />
-
-    <!-- Launch-tray-now checkbox on the exit dialog. -->
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT"
-              Value="Start the FFinder tray now" />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" Secure="yes" />
-    <Property Id="WixShellExecTarget" Value="[#ffinder.exe]" />
-    <CustomAction Id="LaunchTray"
-                  BinaryRef="Wix4UtilCA_X64"
-                  DllEntry="WixShellExec"
-                  Impersonate="yes"
-                  Return="ignore" />
-
-    <Feature Id="Main" Title="FFinder" Level="1">
-      <ComponentGroupRef Id="CoreFiles" />
-      <ComponentRef Id="ServiceAutoStart" />
-      <ComponentRef Id="ServiceDemandStart" />
-      <ComponentRef Id="TrayStartup" />
-      <ComponentRef Id="PathEntry" />
-      <ComponentRef Id="StartMenuShortcut" />
-    </Feature>
-
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="FFinder">
-        <Directory Id="BinFolder" Name="bin" />
-        <Directory Id="DocsFolder" Name="docs" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="FFinder">
+          <Directory Id="BinFolder" Name="bin" />
+          <Directory Id="DocsFolder" Name="docs" />
+        </Directory>
       </Directory>
     </StandardDirectory>
-
     <StandardDirectory Id="ProgramMenuFolder" />
 
-    <!-- Payload: the unified binary, the MSVC runtime, and docs. -->
-    <ComponentGroup Id="CoreFiles">
-      <Component Id="FfinderExe" Directory="BinFolder" Guid="*">
-        <File Id="ffinder.exe" Source="$(StagingDir)\bin\ffinder.exe" KeyPath="yes" />
+    <Feature Id="Main" Title="FFinder" Level="1">
+      <Component Id="Application" Directory="BinFolder" Guid="EB7BC762-6C12-4B50-8FB0-C305C0C2D081">
+        <File Id="ffinder.exe" Source="$(StagingDir)\bin\ffinder.exe" />
+        <File Source="$(StagingDir)\bin\vcruntime140.dll" />
+        <File Source="$(StagingDir)\bin\vcruntime140_1.dll" />
+        <File Source="$(StagingDir)\bin\msvcp140.dll" />
+        <File Source="$(StagingDir)\bin\msvcp140_1.dll" />
+        <File Source="$(StagingDir)\bin\msvcp140_2.dll" />
+        <File Source="$(StagingDir)\bin\concrt140.dll" />
+        <Shortcut Id="FfinderShortcut" Directory="ProgramMenuFolder" Name="FFinder"
+                  Target="[#ffinder.exe]" WorkingDirectory="BinFolder" />
+        <RemoveFolder Id="RemoveBin" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Application"
+                       Value="[#ffinder.exe]" Type="string" KeyPath="yes" />
       </Component>
-      <Component Id="RuntimeVcruntime140" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\vcruntime140.dll" KeyPath="yes" />
+      <Component Id="Documents" Directory="DocsFolder" Guid="8F9FA96B-AB25-4CA2-A77F-3DF35DAE1875">
+        <File Source="$(StagingDir)\docs\18_cli_reference.md" />
+        <File Source="$(StagingDir)\docs\19_gui_mvp.md" />
+        <File Source="$(StagingDir)\docs\20_folder_indexing_fallback.md" />
+        <File Source="$(StagingDir)\docs\21_user_guide.md" />
+        <File Source="$(StagingDir)\docs\22_admin_guide.md" />
+        <File Source="$(StagingDir)\docs\23_troubleshooting.md" />
+        <File Source="$(StagingDir)\docs\24_alpha_release_checklist.md" />
+        <File Source="$(StagingDir)\docs\25_security_model.md" />
+        <File Source="$(StagingDir)\docs\26_known_limitations.md" />
+        <RemoveFolder Id="RemoveDocs" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Documents"
+                       Value="$(Version)" Type="string" KeyPath="yes" />
       </Component>
-      <Component Id="RuntimeVcruntime140_1" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\vcruntime140_1.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="RuntimeMsvcp140" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\msvcp140.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="RuntimeMsvcp140_1" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\msvcp140_1.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="RuntimeMsvcp140_2" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\msvcp140_2.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="RuntimeConcrt140" Directory="BinFolder" Guid="*">
-        <File Source="$(StagingDir)\bin\concrt140.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="DocReadme" Directory="INSTALLFOLDER" Guid="*">
-        <File Source="$(StagingDir)\README.md" KeyPath="yes" />
-      </Component>
-      <Component Id="DocLicenses" Directory="INSTALLFOLDER" Guid="2F9A6C13-5D48-4B70-9E1C-3A7F0B62D854">
-        <File Id="LICENSE" Source="$(StagingDir)\LICENSE" KeyPath="yes" />
+      <Component Id="Notices" Directory="INSTALLFOLDER" Guid="8F0E88B9-03B8-41BC-A60A-377CF9852E46">
+        <File Source="$(StagingDir)\README.md" />
+        <File Id="LICENSE" Source="$(StagingDir)\LICENSE" />
         <File Source="$(StagingDir)\LICENSE-MIT" />
         <File Source="$(StagingDir)\LICENSE-APACHE" />
         <File Source="$(StagingDir)\NOTICE" />
         <File Source="$(StagingDir)\SECURITY.md" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Notices"
+                       Value="$(Version)" Type="string" KeyPath="yes" />
       </Component>
-      <Component Id="DocAdminGuide" Directory="DocsFolder" Guid="8B3E1F06-4A29-4D57-B0C8-6E2A9F5D3714">
-        <File Source="$(StagingDir)\docs\22_admin_guide.md" KeyPath="yes" />
-        <File Source="$(StagingDir)\docs\21_user_guide.md" />
-        <File Source="$(StagingDir)\docs\23_troubleshooting.md" />
-        <File Source="$(StagingDir)\docs\25_security_model.md" />
-        <File Source="$(StagingDir)\docs\26_known_limitations.md" />
+    </Feature>
+    <!-- Windows Installer owns this optional value, including migration,
+         repair and uninstall. The portable FFinderTray value is independent. -->
+    <Feature Id="LoginStartup" Title="Start FFinder at sign-in" Level="2" AllowAdvertise="no">
+      <Component Id="InstalledLogin" Directory="BinFolder" Guid="94BD88FF-FC7C-4968-A3CD-146C42E7DB81">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="FFinderInstalledTray" Type="string" KeyPath="yes"
+                       Value="&quot;[#ffinder.exe]&quot; tray" />
       </Component>
-    </ComponentGroup>
-
-    <!--
-      Two mutually exclusive service components: one starts the service
-      automatically at boot, the other on demand. The command line omits the
-      folder-root-config flag so the runtime default (%ProgramData%\FFinder)
-      applies. ServiceControl stops and removes the service on uninstall.
-    -->
-    <Component Id="ServiceAutoStart" Directory="BinFolder" Guid="9F1C7B34-2A6E-4D91-B8F0-5C2E9A7D1436"
-               Condition="INSTALL_SERVICE=&quot;1&quot; AND SERVICE_AUTOSTART=&quot;1&quot;">
-      <ServiceInstall Id="FfinderServiceAuto"
-                      Name="FFinderService"
-                      DisplayName="FFinder Search Service"
-                      Description="Indexes and monitors configured folders and serves FFinder search requests."
-                      Type="ownProcess"
-                      Start="auto"
-                      ErrorControl="normal"
-                      Account="LocalSystem"
-                      Arguments="service --windows-service"
-                      Vital="yes" />
-      <ServiceControl Id="FfinderServiceAutoControl"
-                      Name="FFinderService"
-                      Start="install"
-                      Stop="both"
-                      Remove="uninstall"
-                      Wait="yes" />
-      <RegistryValue Root="HKLM" Key="Software\FFinder\Service"
-                     Name="Mode" Value="auto" Type="string" KeyPath="yes" />
-    </Component>
-
-    <Component Id="ServiceDemandStart" Directory="BinFolder" Guid="4B8E0D52-7C31-4A6F-9E24-8D1F3B60A9C7"
-               Condition="INSTALL_SERVICE=&quot;1&quot; AND NOT SERVICE_AUTOSTART=&quot;1&quot;">
-      <ServiceInstall Id="FfinderServiceDemand"
-                      Name="FFinderService"
-                      DisplayName="FFinder Search Service"
-                      Description="Indexes and monitors configured folders and serves FFinder search requests."
-                      Type="ownProcess"
-                      Start="demand"
-                      ErrorControl="normal"
-                      Account="LocalSystem"
-                      Arguments="service --windows-service"
-                      Vital="yes" />
-      <ServiceControl Id="FfinderServiceDemandControl"
-                      Name="FFinderService"
-                      Stop="both"
-                      Remove="uninstall"
-                      Wait="yes" />
-      <RegistryValue Root="HKLM" Key="Software\FFinder\Service"
-                     Name="Mode" Value="demand" Type="string" KeyPath="yes" />
-    </Component>
-
-    <!-- Tray at login for the installing user. -->
-    <Component Id="TrayStartup" Directory="BinFolder" Guid="6D2A9F81-3E54-4C08-A7B6-0F5C1E8B4A29"
-               Condition="TRAY_STARTUP=&quot;1&quot;">
-      <RegistryValue Root="HKCU"
-                     Key="Software\Microsoft\Windows\CurrentVersion\Run"
-                     Name="FFinderTray"
-                     Value="&quot;[#ffinder.exe]&quot; tray"
-                     Type="string"
-                     KeyPath="yes" />
-    </Component>
-
-    <!-- Append the bin directory to the system PATH. -->
-    <Component Id="PathEntry" Directory="BinFolder" Guid="1E7B4C60-8A29-4D3F-B15E-9C0A2F6D8B34"
-               Condition="ADD_TO_PATH=&quot;1&quot;">
-      <Environment Id="FfinderPath"
-                   Name="PATH"
-                   Value="[BinFolder]"
-                   Permanent="no"
-                   Part="last"
-                   Action="set"
-                   System="yes" />
-      <RegistryValue Root="HKLM" Key="Software\FFinder\Install"
-                     Name="PathEntry" Value="1" Type="integer" KeyPath="yes" />
-    </Component>
-
-    <!-- Start-menu shortcut launching the tray. -->
-    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="3A6F1D95-4B72-4E80-8C1A-7D2E5B9F0C63"
-               Condition="STARTMENU_SHORTCUT=&quot;1&quot;">
-      <Shortcut Id="FfinderTrayShortcut"
-                Name="FFinder"
-                Description="FFinder file search tray"
-                Target="[#ffinder.exe]"
-                Arguments="tray"
-                WorkingDirectory="BinFolder" />
-      <RegistryValue Root="HKCU" Key="Software\FFinder\Install"
-                     Name="StartMenuShortcut" Value="1" Type="integer" KeyPath="yes" />
-    </Component>
-
-    <UIRef Id="WixUI_FFinder" />
-
+    </Feature>
   </Package>
 </Wix>

@@ -1,47 +1,41 @@
 //! IPC protocol and service-core boundaries for FFinder.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 #[cfg(windows)]
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
-};
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-use std::sync::{Mutex, OnceLock};
+use std::thread;
 #[cfg(windows)]
-use std::thread::{self, JoinHandle};
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use ffinder_core_model::{ItemId, SnapshotGeneration};
-use ffinder_diagnostics::{
-    DiagnosticEvent, DiagnosticEventKind, DiagnosticReason, DiagnosticRootId, DiagnosticSubject,
-    HealthTimeline, HealthTimelineStore, MAX_HEALTH_EVENTS,
-};
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
-    FolderRootState as ScannedFolderRootState, FolderScanCancellation, FolderScanOptions,
-    scan_folder_root,
+    FolderRootState as ScannedFolderRootState, FolderRule, FolderScanCancellation,
+    FolderScanOptions, scan_folder_root_with_budget,
 };
 use ffinder_query_engine::{
     CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
     SearchResultSource, evaluate_query, parse_query,
 };
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 3;
+mod health;
+mod indexing;
+#[cfg(windows)]
+mod work;
+
+pub const CURRENT_PROTOCOL_VERSION: u8 = 4;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
-#[cfg(windows)]
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -140,7 +134,7 @@ impl IpcEnvelope {
         output.push(self.version);
         output.extend_from_slice(&self.request_id.get().to_le_bytes());
         write_string(&mut output, self.client_identity.sid());
-        encode_payload(&mut output, &self.payload);
+        encode_payload(&mut output, &self.payload, self.version);
         output
     }
 
@@ -161,7 +155,7 @@ impl IpcEnvelope {
         }
         let request_id = RequestId::new(cursor.read_u64()?);
         let client_identity = ClientIdentity::local_user(cursor.read_string()?);
-        let payload = decode_payload(&mut cursor)?;
+        let payload = decode_payload(&mut cursor, version)?;
         if !cursor.is_empty() {
             return Err(IpcError::new(
                 IpcErrorCode::MalformedMessage,
@@ -183,6 +177,13 @@ pub enum IpcPayload {
     Response(IpcResponse),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheAction {
+    Status,
+    Enable,
+    Disable,
+    Clear,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IpcRequest {
     Negotiate {
@@ -194,6 +195,10 @@ pub enum IpcRequest {
     Cancel(CancelRequest),
     Rebuild(RebuildRequest),
     FolderRoots,
+    FolderSetup {
+        paths: Vec<String>,
+        exclusions: Vec<String>,
+    },
     FolderRootAdd {
         id: String,
         path: String,
@@ -214,8 +219,7 @@ pub enum IpcRequest {
         id: String,
         force: bool,
     },
-    DiagnosticsTimeline,
-    PortableChildRestarted,
+    Cache(CacheAction),
     Shutdown,
 }
 
@@ -276,14 +280,14 @@ pub enum IpcResponse {
         generation: SnapshotGeneration,
         indexed_entries: usize,
     },
-    DiagnosticsTimeline {
-        timeline: HealthTimeline,
-    },
-    PortableChildRestartedAccepted,
     Cancelled,
     Error {
         code: IpcErrorCode,
         message: String,
+    },
+    CacheStatus {
+        directory: String,
+        enabled: bool,
     },
     ShutdownAccepted,
 }
@@ -431,7 +435,6 @@ pub enum IpcErrorCode {
     PermissionDenied,
     AlreadyExists,
     NotFound,
-    Overloaded,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -605,77 +608,72 @@ pub struct ServiceCore {
     state: ServiceState,
     limits: ServiceLimits,
     generation: RefCell<Option<SnapshotGeneration>>,
-    indexed_documents: RefCell<Vec<SearchDocument>>,
-    query_engine: RefCell<Option<QueryEngine>>,
-    cancellation_ids: RefCell<BTreeSet<String>>,
+    query_engine: RefCell<Option<Arc<QueryEngine>>>,
+    pending_scans: RefCell<VecDeque<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
-    diagnostic_root_registry: RefCell<DiagnosticRootRegistry>,
-    diagnostic_root_registry_path: Option<PathBuf>,
-    diagnostics_timeline: RefCell<HealthTimeline>,
-    diagnostics_store_path: RefCell<Option<PathBuf>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
     shutdown_requested: Cell<bool>,
 }
 
 struct ServiceFolderRootConfig {
     path: PathBuf,
+    cache: Option<ffinder_index_store::folder_cache::FolderCache>,
+    cache_error: bool,
+    cache_owner: Option<std::sync::Weak<fs::File>>,
+    persisted: std::collections::BTreeSet<String>,
     store: FolderRootConfigStore,
+    pending_changes: BTreeMap<String, Option<PathBuf>>,
 }
 
-const DIAGNOSTIC_ROOT_REGISTRY_HEADER: &str = "FFINDER-DIAGNOSTIC-ROOT-REGISTRY\t1";
-
-struct DiagnosticRootRegistry {
-    roots: BTreeMap<String, DiagnosticRootId>,
-    next_slot: u64,
-}
-
-impl DiagnosticRootRegistry {
-    fn new() -> Self {
-        Self {
-            roots: BTreeMap::new(),
-            next_slot: 1,
-        }
-    }
-
-    fn for_root_ids<'a>(root_ids: impl Iterator<Item = &'a str>) -> Result<Self, String> {
-        let mut registry = Self::new();
-        for root_id in root_ids {
-            registry.assign(root_id)?;
-        }
-        Ok(registry)
-    }
-
-    fn ensure_root_ids<'a>(
+impl ServiceFolderRootConfig {
+    fn commit(
         &mut self,
-        root_ids: impl Iterator<Item = &'a str>,
-    ) -> Result<bool, IpcError> {
-        let mut changed = false;
-        for root_id in root_ids {
-            let (_, assigned) = self
-                .assign(root_id)
-                .map_err(|message| IpcError::new(IpcErrorCode::MalformedMessage, message))?;
-            changed |= assigned;
-        }
-        Ok(changed)
+        candidate: FolderRootConfigStore,
+        changes: impl IntoIterator<Item = (String, Option<PathBuf>)>,
+    ) -> Result<(), IpcResponse> {
+        write_folder_root_config_file(&self.path, &candidate).map_err(|error| {
+            IpcResponse::Error {
+                code: IpcErrorCode::PermissionDenied,
+                message: format!("folder root config write failed: {error}"),
+            }
+        })?;
+        self.store = candidate;
+        self.pending_changes.extend(changes);
+        Ok(())
     }
+}
 
-    fn assign(&mut self, root_id: &str) -> Result<(DiagnosticRootId, bool), String> {
-        if let Some(root_id) = self.roots.get(root_id) {
-            return Ok((*root_id, false));
+struct SearchJob {
+    engine: Arc<QueryEngine>,
+    query: ffinder_query_engine::ParsedQuery,
+    page: PageRequest,
+}
+
+impl SearchJob {
+    fn run(self, token: &CancellationToken) -> IpcResponse {
+        match evaluate_query(&self.engine, &self.query, self.page, token) {
+            Ok(page) => IpcResponse::Search {
+                generation: page.generation(),
+                rows: page.rows().to_vec(),
+                next_offset: page.next_offset(),
+            },
+            Err(_) => cancelled_search(),
         }
-        let slot = self.next_slot;
-        self.next_slot = self
-            .next_slot
-            .checked_add(1)
-            .ok_or_else(|| "diagnostic root registry exhausted numeric slots".to_owned())?;
-        let diagnostic_root_id = DiagnosticRootId::assigned(slot);
-        self.roots.insert(root_id.to_owned(), diagnostic_root_id);
-        Ok((diagnostic_root_id, true))
     }
+}
 
-    fn get(&self, root_id: &str) -> Option<DiagnosticRootId> {
-        self.roots.get(root_id).copied()
+fn cancelled_search() -> IpcResponse {
+    IpcResponse::Error {
+        code: IpcErrorCode::SearchCancelled,
+        message: "search was cancelled".into(),
+    }
+}
+
+fn cancellation_not_found() -> IpcResponse {
+    IpcResponse::Error {
+        code: IpcErrorCode::CancellationNotFound,
+        message: "cancellation id is not registered".into(),
     }
 }
 
@@ -686,29 +684,23 @@ impl ServiceCore {
     }
 
     #[must_use]
-    pub fn with_limits(state: ServiceState, limits: ServiceLimits) -> Self {
+    pub fn with_limits(mut state: ServiceState, limits: ServiceLimits) -> Self {
         let generation = state.generation;
-        let indexed_documents = state.documents.clone();
-        let diagnostic_root_registry = DiagnosticRootRegistry::for_root_ids(
-            state.folder_roots.iter().map(|root| root.id.as_str()),
-        )
-        .expect("in-memory diagnostic root registry slots are available");
-        let query_engine = state
-            .generation
-            .map(|generation| QueryEngine::build(generation, indexed_documents.clone()));
+
+        let query_engine = state.generation.map(|generation| {
+            Arc::new(QueryEngine::build(
+                generation,
+                std::mem::take(&mut state.documents),
+            ))
+        });
         Self {
             folder_roots: RefCell::new(state.folder_roots.clone()),
             state,
             limits,
             generation: RefCell::new(generation),
-            indexed_documents: RefCell::new(indexed_documents),
             query_engine: RefCell::new(query_engine),
-            cancellation_ids: RefCell::new(BTreeSet::new()),
+            pending_scans: RefCell::new(VecDeque::new()),
             folder_root_config: None,
-            diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
-            diagnostic_root_registry_path: None,
-            diagnostics_timeline: RefCell::new(HealthTimeline::new()),
-            diagnostics_store_path: RefCell::new(None),
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
         }
@@ -719,48 +711,106 @@ impl ServiceCore {
         limits: ServiceLimits,
         config_path: impl Into<PathBuf>,
     ) -> Result<Self, IpcError> {
-        let config_path = config_path.into();
-        let store = read_folder_root_config_file(&config_path)?;
-        let folder_roots = folder_root_statuses_from_config_store(&store);
-        let diagnostic_root_registry_path = diagnostic_root_registry_path(&config_path);
-        let mut diagnostic_root_registry =
-            read_diagnostic_root_registry_file(&diagnostic_root_registry_path)
-                .unwrap_or_else(|_| DiagnosticRootRegistry::new());
-        if diagnostic_root_registry
-            .ensure_root_ids(store.roots().iter().map(|root| root.id().as_str()))
-            .unwrap_or(false)
-        {
-            let _ = write_diagnostic_root_registry_file(
-                &diagnostic_root_registry_path,
-                &diagnostic_root_registry,
-            );
-        }
-        let generation = state.generation;
-        let indexed_documents = state.documents.clone();
-        let query_engine = state
-            .generation
-            .map(|generation| QueryEngine::build(generation, indexed_documents.clone()));
-        Ok(Self {
-            state,
-            limits,
-            generation: RefCell::new(generation),
-            indexed_documents: RefCell::new(indexed_documents),
-            query_engine: RefCell::new(query_engine),
-            cancellation_ids: RefCell::new(BTreeSet::new()),
-            folder_roots: RefCell::new(folder_roots),
-            folder_root_config: Some(RefCell::new(ServiceFolderRootConfig {
-                path: config_path,
-                store,
-            })),
-            diagnostic_root_registry: RefCell::new(diagnostic_root_registry),
-            diagnostic_root_registry_path: Some(diagnostic_root_registry_path),
-            diagnostics_timeline: RefCell::new(HealthTimeline::new()),
-            diagnostics_store_path: RefCell::new(None),
-            shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
-            shutdown_requested: Cell::new(false),
-        })
+        Self::with_profile_cache(state, limits, config_path.into(), false)
     }
 
+    pub fn with_profile_cache(
+        state: ServiceState,
+        limits: ServiceLimits,
+        config_path: PathBuf,
+        allow_default: bool,
+    ) -> Result<Self, IpcError> {
+        let store = read_folder_root_config_file(&config_path)?;
+        let folder_roots = folder_root_statuses_from_config_store(&store);
+        let mut service = Self::with_limits(state, limits);
+        service.folder_roots = RefCell::new(folder_roots);
+        let cache = ffinder_index_store::folder_cache::FolderCache::beside(&config_path)
+            .with_profile_default(allow_default);
+        let recovered = cache.recover();
+        service.folder_root_config = Some(RefCell::new(ServiceFolderRootConfig {
+            cache_error: recovered.is_err(),
+            cache_owner: None,
+            persisted: Default::default(),
+            cache: matches!(recovered, Ok(true)).then_some(cache),
+            path: config_path,
+            pending_changes: BTreeMap::new(),
+            store,
+        }));
+        Ok(service)
+    }
+
+    pub fn bind_cache_owner(&mut self, owner: &Arc<fs::File>) {
+        if let Some(config) = &mut self.folder_root_config {
+            let config = config.get_mut();
+            config.cache_owner = Some(Arc::downgrade(owner));
+            if let Some(cache) = &mut config.cache {
+                cache.bind_owner(owner);
+            }
+        }
+    }
+
+    fn handle_cache(&self, action: CacheAction) -> IpcResponse {
+        let failed = || IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "Cannot manage the index cache. Check the directory and its permissions."
+                .into(),
+        };
+        let Some(config) = &self.folder_root_config else {
+            return failed();
+        };
+        let mut config = config.borrow_mut();
+        let Some(owner) = config
+            .cache_owner
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            return failed();
+        };
+        let mut cache = config.cache.clone().unwrap_or_else(|| {
+            ffinder_index_store::folder_cache::FolderCache::beside(&config.path)
+        });
+        let directory = std::path::absolute(cache.directory())
+            .unwrap_or_else(|_| cache.directory().to_owned())
+            .to_string_lossy()
+            .into_owned();
+        if action == CacheAction::Status {
+            if config.cache_error {
+                return failed();
+            }
+            return IpcResponse::CacheStatus {
+                directory,
+                enabled: config.cache.is_some(),
+            };
+        }
+        let result = match action {
+            CacheAction::Enable => cache.enable(),
+            CacheAction::Clear | CacheAction::Disable => {
+                cache.clear(action == CacheAction::Disable)
+            }
+            CacheAction::Status => unreachable!(),
+        };
+        let enabled = match result.and_then(|_| cache.enabled()) {
+            Ok(enabled) => enabled,
+            Err(_) => {
+                config.cache_error = true;
+                config.cache = None;
+                config.persisted.clear();
+                return failed();
+            }
+        };
+        cache.bind_owner(&owner);
+        config.cache_error = false;
+        config.cache = enabled.then_some(cache);
+        config.persisted.clear();
+        if action == CacheAction::Enable {
+            for root in config.store.roots() {
+                if ffinder_core_model::is_absolute_filesystem_path(root.root_path()) {
+                    self.queue_folder_scan(root.id().as_str().to_owned());
+                }
+            }
+        }
+        IpcResponse::CacheStatus { enabled, directory }
+    }
     /// Configure the authorization policy for `IpcRequest::Shutdown`.
     ///
     /// Defaults to [`ShutdownPolicy::Deny`] until set explicitly.
@@ -772,54 +822,6 @@ impl ServiceCore {
     #[must_use]
     pub fn shutdown_requested(&self) -> bool {
         self.shutdown_requested.get()
-    }
-
-    #[must_use]
-    pub fn diagnostics_timeline(&self) -> HealthTimeline {
-        self.diagnostics_timeline.borrow().clone()
-    }
-
-    /// Seeds diagnostics recovered by the service host and persistently records
-    /// subsequent diagnostic updates. Store failures are intentionally ignored:
-    /// diagnostics must never alter indexing, watcher, or lifecycle behavior.
-    pub fn enable_persisted_diagnostics(
-        &self,
-        timeline: HealthTimeline,
-        store_path: impl Into<PathBuf>,
-    ) {
-        *self.diagnostics_timeline.borrow_mut() = timeline;
-        *self.diagnostics_store_path.borrow_mut() = Some(store_path.into());
-    }
-
-    pub fn record_service_started(&self, timestamp_ms: u64) {
-        self.update_diagnostics(|timeline| {
-            timeline.record(DiagnosticEvent::service_started(timestamp_ms));
-        });
-    }
-
-    pub fn record_service_stopped(&self, timestamp_ms: u64) {
-        self.update_diagnostics(|timeline| {
-            timeline.record(DiagnosticEvent::service_stopped(timestamp_ms));
-        });
-    }
-
-    pub fn record_watcher_failure(
-        &self,
-        root_id: &str,
-        reason: DiagnosticReason,
-        timestamp_ms: u64,
-    ) {
-        if reason != DiagnosticReason::WatcherUnavailable {
-            return;
-        }
-        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.update_diagnostics(|timeline| {
-                timeline.record(DiagnosticEvent::watcher_failed(
-                    diagnostic_root_id,
-                    timestamp_ms,
-                ));
-            });
-        }
     }
 
     pub fn handle_request(&self, identity: ClientIdentity, request: IpcRequest) -> IpcResponse {
@@ -857,14 +859,20 @@ impl ServiceCore {
                 volume_statuses: self.state.volume_statuses.clone(),
                 client_sid: identity.sid().to_owned(),
             }),
-            IpcRequest::Search(request) => self.handle_search(request),
-            IpcRequest::Cancel(request) => self.handle_cancel(request),
+            IpcRequest::Search(request) => self
+                .prepare_search(request)
+                .map(|job| job.run(&CancellationToken::new()))
+                .unwrap_or_else(|error| error),
+            IpcRequest::Cancel(_) => cancellation_not_found(),
             IpcRequest::Rebuild(request) => self.handle_rebuild(request),
             IpcRequest::FolderRoots => IpcResponse::FolderRoots {
                 roots: self.folder_roots.borrow().clone(),
             },
+            IpcRequest::FolderSetup { paths, exclusions } => self.setup_folders(paths, exclusions),
             IpcRequest::FolderRootAdd { id, path } => self.handle_folder_root_add(id, path),
-            IpcRequest::FolderRootRemove { id } => self.handle_folder_root_remove(id),
+            IpcRequest::FolderRootRemove { id } => {
+                self.run_update(&id, indexing::IndexAction::Remove)
+            }
             IpcRequest::FolderRootRebuild { id, force } => {
                 self.handle_folder_root_rebuild(id, force)
             }
@@ -874,17 +882,7 @@ impl ServiceCore {
             IpcRequest::FolderRootReconcile { id, force } => {
                 self.handle_folder_root_reconcile(id, force)
             }
-            IpcRequest::DiagnosticsTimeline => IpcResponse::DiagnosticsTimeline {
-                timeline: self.diagnostics_timeline(),
-            },
-            IpcRequest::PortableChildRestarted => {
-                self.update_diagnostics(|timeline| {
-                    timeline.record(DiagnosticEvent::portable_child_restarted(
-                        current_timestamp_ms(),
-                    ));
-                });
-                IpcResponse::PortableChildRestartedAccepted
-            }
+            IpcRequest::Cache(action) => self.handle_cache(action),
             IpcRequest::Shutdown => {
                 if self
                     .shutdown_policy
@@ -894,9 +892,6 @@ impl ServiceCore {
                     self.shutdown_requested.set(true);
                     IpcResponse::ShutdownAccepted
                 } else {
-                    self.update_diagnostics(|timeline| {
-                        timeline.record(DiagnosticEvent::ipc_denied(current_timestamp_ms()));
-                    });
                     IpcResponse::Error {
                         code: IpcErrorCode::PermissionDenied,
                         message: "shutdown requires authorization".to_owned(),
@@ -906,73 +901,37 @@ impl ServiceCore {
         }
     }
 
-    fn handle_search(&self, request: SearchRequest) -> IpcResponse {
+    fn prepare_search(&self, request: SearchRequest) -> Result<SearchJob, IpcResponse> {
         if request.query.len() > self.limits.max_query_bytes {
-            return IpcResponse::Error {
+            return Err(IpcResponse::Error {
                 code: IpcErrorCode::RequestTooLarge,
-                message: "query exceeds maximum request size".to_owned(),
-            };
+                message: "query exceeds maximum request size".into(),
+            });
         }
-        if request.page.limit > self.limits.max_page_limit {
-            return IpcResponse::Error {
+        if request.page.limit == 0 || request.page.limit > self.limits.max_page_limit {
+            return Err(IpcResponse::Error {
                 code: IpcErrorCode::PageLimitExceeded,
-                message: "page limit exceeds service limit".to_owned(),
-            };
+                message: "page limit must be positive and within the service limit".into(),
+            });
         }
-        if let Some(cancellation_id) = &request.cancellation_id {
-            self.cancellation_ids
-                .borrow_mut()
-                .insert(cancellation_id.clone());
-        }
-        let query_engine = self.query_engine.borrow();
-        let Some(engine) = query_engine.as_ref() else {
-            return IpcResponse::Error {
+        let engine = self
+            .query_engine
+            .borrow()
+            .clone()
+            .ok_or_else(|| IpcResponse::Error {
                 code: IpcErrorCode::InvalidQuery,
-                message: "search is unavailable until an index generation is ready".to_owned(),
-            };
-        };
-        let query = match parse_query(&request.query) {
-            Ok(query) => query,
-            Err(diagnostic) => {
-                return IpcResponse::Error {
-                    code: IpcErrorCode::InvalidQuery,
-                    message: format!("invalid query: {:?}", diagnostic.kind()),
-                };
-            }
-        };
-        match evaluate_query(
+                message: "search is unavailable until an index generation is ready".into(),
+            })?;
+        let query = parse_query(&request.query).map_err(|diagnostic| IpcResponse::Error {
+            code: IpcErrorCode::InvalidQuery,
+            message: format!("invalid query: {:?}", diagnostic.kind()),
+        })?;
+        Ok(SearchJob {
             engine,
-            &query,
-            PageRequest::new(request.page.offset, request.page.limit),
-            &CancellationToken::new(),
-        ) {
-            Ok(page) => IpcResponse::Search {
-                generation: page.generation(),
-                rows: page.rows().to_vec(),
-                next_offset: page.next_offset(),
-            },
-            Err(_) => IpcResponse::Error {
-                code: IpcErrorCode::SearchCancelled,
-                message: "search was cancelled".to_owned(),
-            },
-        }
+            query,
+            page: PageRequest::new(request.page.offset, request.page.limit),
+        })
     }
-
-    fn handle_cancel(&self, request: CancelRequest) -> IpcResponse {
-        if self
-            .cancellation_ids
-            .borrow_mut()
-            .remove(&request.cancellation_id)
-        {
-            IpcResponse::Cancelled
-        } else {
-            IpcResponse::Error {
-                code: IpcErrorCode::CancellationNotFound,
-                message: "cancellation id is not registered".to_owned(),
-            }
-        }
-    }
-
     fn handle_rebuild(&self, request: RebuildRequest) -> IpcResponse {
         if !request.force {
             return IpcResponse::Error {
@@ -986,7 +945,107 @@ impl ServiceCore {
         }
     }
 
+    fn setup_folders(&self, paths: Vec<String>, exclusions: Vec<String>) -> IpcResponse {
+        let invalid = |message: &str| IpcResponse::Error {
+            code: IpcErrorCode::InvalidQuery,
+            message: message.to_owned(),
+        };
+        let Some(config) = &self.folder_root_config else {
+            return invalid("Setup requires a service with saved folder settings.");
+        };
+        if paths.is_empty() || paths.len() > 64 || exclusions.len() > 128 {
+            return invalid("Choose 1 to 64 locations and up to 128 exclusions.");
+        }
+        let mut rules = Vec::new();
+        for entry in exclusions {
+            let value = entry.trim();
+            let pattern = value.strip_prefix("*.");
+            if value.len() > 512
+                || value.contains([':', '?', '\0', '\r', '\n'])
+                || pattern.unwrap_or(value).contains('*')
+                || matches!(value, "." | "..")
+            {
+                return invalid("Use a name, relative path prefix or *.extension.");
+            }
+            let rule = if let Some(ext) = pattern {
+                if ext.is_empty() || ext.contains(['/', '\\']) {
+                    return invalid("Enter an extension such as *.tmp.");
+                }
+                FolderRule::suffix(format!(".{ext}"))
+            } else if value.contains(['/', '\\']) {
+                FolderRule::prefix(value)
+            } else {
+                FolderRule::name(value)
+            };
+            let Ok(rule) = rule else {
+                return invalid("Invalid exclusion. Use a relative path without .. components.");
+            };
+            rules.push(rule);
+        }
+        let mut config = config.borrow_mut();
+        let mut candidate = config.store.clone();
+        let mut added = Vec::new();
+        let mut number = 1;
+        for path in paths {
+            let location = Path::new(&path);
+            if !ffinder_core_model::is_absolute_filesystem_path(location)
+                || location
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || path.contains(['*', '?', '\n', '\r'])
+            {
+                return invalid("Use absolute paths without wildcards or .. components.");
+            }
+            let key = PathBuf::from(path.to_lowercase());
+            if candidate.roots().iter().any(|root| {
+                let existing = PathBuf::from(root.root_path().to_string_lossy().to_lowercase());
+                key.starts_with(&existing) || existing.starts_with(&key)
+            }) {
+                return invalid(
+                    "Locations overlap. Select a drive or its folders, and check existing locations.",
+                );
+            }
+            let id = loop {
+                let id =
+                    FolderRootId::new(format!("location-{number}")).expect("generated identifier");
+                number += 1;
+                if !candidate.roots().iter().any(|root| root.id() == &id) {
+                    break id;
+                }
+            };
+            let root = FolderRootConfig::new(id.clone(), location.to_owned())
+                .with_exclude_rules(rules.clone());
+            if candidate.add(root).is_err() {
+                return invalid("Unable to add this location.");
+            }
+            added.push(FolderRootStatus::stale(
+                id.as_str(),
+                path,
+                "configured; scan required",
+            ));
+        }
+        if let Err(response) = config.commit(
+            candidate,
+            added
+                .iter()
+                .map(|root| (root.id.clone(), Some(PathBuf::from(&root.path)))),
+        ) {
+            return response;
+        }
+        let mut roots = self.folder_roots.borrow_mut();
+        roots.extend(added);
+        IpcResponse::FolderRoots {
+            roots: roots.clone(),
+        }
+    }
+
     fn handle_folder_root_add(&self, id: String, path: String) -> IpcResponse {
+        if !ffinder_core_model::is_absolute_filesystem_path(Path::new(&path)) {
+            return IpcResponse::Error {
+                code: IpcErrorCode::InvalidQuery,
+                message: "Choose an absolute filesystem path, such as C:\\Projects.".into(),
+            };
+        }
         if let Some(config) = &self.folder_root_config {
             return self.handle_persisted_folder_root_add(config, id, path);
         }
@@ -1001,7 +1060,6 @@ impl ServiceCore {
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
         folder_roots.push(root.clone());
-        let _ = self.ensure_diagnostic_root_id(&root.id);
         IpcResponse::FolderRootChanged { root }
     }
 
@@ -1019,9 +1077,6 @@ impl ServiceCore {
         };
 
         folder_roots.remove(index);
-        drop(folder_roots);
-        self.remove_folder_root_documents(&id);
-        self.clear_successful_reconcile(&id);
         IpcResponse::FolderRootRemoved { id }
     }
 
@@ -1042,7 +1097,8 @@ impl ServiceCore {
         };
         let root = FolderRootConfig::new(root_id, PathBuf::from(path.clone()));
         let mut config = config.borrow_mut();
-        match config.store.add(root) {
+        let mut candidate = config.store.clone();
+        match candidate.add(root) {
             Ok(()) => {}
             Err(FolderConfigStoreError::DuplicateRootId) => {
                 return IpcResponse::Error {
@@ -1058,17 +1114,13 @@ impl ServiceCore {
             }
         }
 
-        if let Err(error) = write_folder_root_config_file(&config.path, &config.store) {
-            return IpcResponse::Error {
-                code: IpcErrorCode::PermissionDenied,
-                message: format!("folder root config write failed: {error}"),
-            };
+        if let Err(response) = config.commit(candidate, [(id.clone(), Some(PathBuf::from(&path)))])
+        {
+            return response;
         }
-        drop(config);
 
         let root = FolderRootStatus::stale(id, path, "configured; scan required");
         self.folder_roots.borrow_mut().push(root.clone());
-        let _ = self.ensure_diagnostic_root_id(&root.id);
         IpcResponse::FolderRootChanged { root }
     }
 
@@ -1087,22 +1139,30 @@ impl ServiceCore {
             }
         };
         let mut config = config.borrow_mut();
-        if !config.store.remove(&root_id) {
+        let mut candidate = config.store.clone();
+        if !candidate.remove(&root_id) {
             return IpcResponse::Error {
                 code: IpcErrorCode::NotFound,
                 message: "folder root id was not found".to_owned(),
             };
         }
-        if let Err(error) = write_folder_root_config_file(&config.path, &config.store) {
+        if config.cache_error
+            || config
+                .cache
+                .as_ref()
+                .is_some_and(|cache| cache.discard(&id).is_err())
+        {
             return IpcResponse::Error {
                 code: IpcErrorCode::PermissionDenied,
-                message: format!("folder root config write failed: {error}"),
+                message: "Could not clear the folder snapshot. Check cache permissions and retry."
+                    .into(),
             };
         }
-        drop(config);
+        config.persisted.remove(&id);
+        if let Err(response) = config.commit(candidate, [(id.clone(), None)]) {
+            return response;
+        }
         self.folder_roots.borrow_mut().retain(|root| root.id != id);
-        self.remove_folder_root_documents(&id);
-        self.clear_successful_reconcile(&id);
         IpcResponse::FolderRootRemoved { id }
     }
 
@@ -1113,18 +1173,7 @@ impl ServiceCore {
                 message: "folder root rebuild requires explicit force confirmation".to_owned(),
             };
         }
-        match self.scan_folder_root_into_index(
-            &id,
-            "recursive scan completed; stale until reconciliation",
-            "recursive scan limit reached; stale until reconciliation",
-        ) {
-            Ok((root, generation, indexed_entries)) => IpcResponse::FolderRootRebuilt {
-                root,
-                generation,
-                indexed_entries,
-            },
-            Err(response) => response,
-        }
+        self.run_update(&id, indexing::IndexAction::Rebuild)
     }
 
     fn handle_folder_root_watch_event(
@@ -1171,58 +1220,16 @@ impl ServiceCore {
                     .to_owned(),
             };
         }
-        match self.scan_folder_root_into_index(
-            &id,
-            "reconciliation completed; stale until watcher baseline is active",
-            "reconciliation limit reached; stale until watcher baseline is active",
-        ) {
-            Ok((root, generation, indexed_entries)) => {
-                self.record_reconciliation_succeeded(&id, current_timestamp_ms());
-                IpcResponse::FolderRootReconciled {
-                    root,
-                    generation,
-                    indexed_entries,
-                }
-            }
-            Err(response) => {
-                self.record_reconciliation_failed(&id, current_timestamp_ms());
-                response
-            }
-        }
+        self.run_update(&id, indexing::IndexAction::Reconcile)
     }
 
-    fn scan_folder_root_into_index(
-        &self,
-        id: &str,
-        completed_detail: &'static str,
-        limit_detail: &'static str,
-    ) -> Result<(FolderRootStatus, SnapshotGeneration, usize), IpcResponse> {
-        let Some(config) = self.folder_root_config_for_id(id) else {
-            return Err(IpcResponse::Error {
-                code: IpcErrorCode::NotFound,
-                message: "folder root id was not found".to_owned(),
-            });
-        };
-        let report = match scan_folder_root(
-            &config,
-            &FolderScanOptions::default(),
-            &FolderScanCancellation::new(),
-        ) {
-            Ok(report) => report,
-            Err(error) => {
-                return Err(IpcResponse::Error {
-                    code: IpcErrorCode::PermissionDenied,
-                    message: format!("folder root scan failed: {error}"),
-                });
-            }
-        };
-        let indexed_entries = report.documents.len();
-        let root = folder_root_status_from_scan_report(&report, completed_detail, limit_detail);
-        self.replace_folder_root_status(root.clone());
-        self.replace_folder_root_documents(id, report.documents);
-        let generation = self.next_generation();
-        self.rebuild_query_engine(generation);
-        Ok((root, generation, indexed_entries))
+    /// Drain committed edits for the autonomous host, keeping the final path
+    /// per ID even if a remove and re-add happened between ticks.
+    pub fn take_folder_root_changes(&self) -> BTreeMap<String, Option<PathBuf>> {
+        self.folder_root_config
+            .as_ref()
+            .map(|config| std::mem::take(&mut config.borrow_mut().pending_changes))
+            .unwrap_or_default()
     }
 
     /// Configured root paths by id, for callers that must validate watcher
@@ -1235,6 +1242,7 @@ impl ServiceCore {
                 .store
                 .roots()
                 .iter()
+                .filter(|root| ffinder_core_model::is_absolute_filesystem_path(root.root_path()))
                 .map(|root| {
                     (
                         root.id().as_str().to_owned(),
@@ -1281,105 +1289,6 @@ impl ServiceCore {
             roots.push(root);
         }
     }
-
-    fn ensure_diagnostic_root_id(&self, root_id: &str) -> Option<DiagnosticRootId> {
-        let mut registry = self.diagnostic_root_registry.borrow_mut();
-        let (diagnostic_root_id, created) = registry.assign(root_id).ok()?;
-        if created {
-            if let Some(path) = &self.diagnostic_root_registry_path {
-                let _ = write_diagnostic_root_registry_file(path, &registry);
-            }
-        }
-        Some(diagnostic_root_id)
-    }
-
-    fn diagnostic_root_id(&self, root_id: &str) -> Option<DiagnosticRootId> {
-        self.diagnostic_root_registry.borrow().get(root_id)
-    }
-
-    fn record_reconciliation_succeeded(&self, root_id: &str, timestamp_ms: u64) {
-        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.update_diagnostics(|timeline| {
-                timeline.mark_reconcile_succeeded(diagnostic_root_id, timestamp_ms);
-            });
-        }
-    }
-
-    fn record_reconciliation_failed(&self, root_id: &str, timestamp_ms: u64) {
-        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.update_diagnostics(|timeline| {
-                timeline.record(DiagnosticEvent::reconciliation_failed(
-                    diagnostic_root_id,
-                    timestamp_ms,
-                ));
-            });
-        }
-    }
-
-    fn clear_successful_reconcile(&self, root_id: &str) {
-        if let Some(diagnostic_root_id) = self.diagnostic_root_id(root_id) {
-            self.update_diagnostics(|timeline| {
-                timeline.clear_successful_reconcile(&diagnostic_root_id);
-            });
-        }
-    }
-
-    fn update_diagnostics(&self, update: impl FnOnce(&mut HealthTimeline)) {
-        {
-            let mut timeline = self.diagnostics_timeline.borrow_mut();
-            update(&mut timeline);
-        }
-        self.persist_diagnostics_best_effort();
-    }
-
-    fn persist_diagnostics_best_effort(&self) {
-        let Some(path) = self.diagnostics_store_path.borrow().clone() else {
-            return;
-        };
-        let timeline = self.diagnostics_timeline();
-        let _ = HealthTimelineStore::save_atomic(path, &timeline);
-    }
-
-    fn replace_folder_root_documents(&self, id: &str, documents: Vec<SearchDocument>) {
-        let mut indexed_documents = self.indexed_documents.borrow_mut();
-        indexed_documents.retain(|document| !document_is_from_folder_root(document, id));
-        indexed_documents.extend(documents);
-    }
-
-    fn remove_folder_root_documents(&self, id: &str) {
-        let mut indexed_documents = self.indexed_documents.borrow_mut();
-        let original_len = indexed_documents.len();
-        indexed_documents.retain(|document| !document_is_from_folder_root(document, id));
-        if indexed_documents.len() != original_len {
-            let generation = self.next_generation();
-            drop(indexed_documents);
-            self.rebuild_query_engine(generation);
-        }
-    }
-
-    fn next_generation(&self) -> SnapshotGeneration {
-        let mut generation = self.generation.borrow_mut();
-        let next = generation
-            .map(|generation| generation.get().saturating_add(1))
-            .unwrap_or(1);
-        let next = SnapshotGeneration::new(next);
-        *generation = Some(next);
-        next
-    }
-
-    fn rebuild_query_engine(&self, generation: SnapshotGeneration) {
-        *self.query_engine.borrow_mut() = Some(QueryEngine::build(
-            generation,
-            self.indexed_documents.borrow().clone(),
-        ));
-    }
-}
-
-fn document_is_from_folder_root(document: &SearchDocument, id: &str) -> bool {
-    matches!(
-        document.source(),
-        SearchResultSource::FolderRoot { id: source_id } if source_id == id
-    )
 }
 
 fn folder_root_status_from_scan_report(
@@ -1425,250 +1334,22 @@ fn read_folder_root_config_file(path: &Path) -> Result<FolderRootConfigStore, Ip
 }
 
 fn write_folder_root_config_file(path: &Path, store: &FolderRootConfigStore) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, store.to_text())
+    write_atomic(path, store.to_text().as_bytes(), ".ffinder-config-stage-")
 }
 
-fn diagnostic_root_registry_path(config_path: &Path) -> PathBuf {
-    config_path.with_extension("diagnostic-roots")
-}
-
-fn read_diagnostic_root_registry_file(path: &Path) -> Result<DiagnosticRootRegistry, IpcError> {
-    remove_stale_diagnostic_root_registry_temporaries(path)?;
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(DiagnosticRootRegistry {
-                roots: BTreeMap::new(),
-                next_slot: 1,
-            });
-        }
-        Err(error) => {
-            return Err(IpcError::new(
-                IpcErrorCode::PermissionDenied,
-                format!("diagnostic root registry read failed: {error}"),
-            ));
-        }
-    };
-    if text.contains('\r') || !text.ends_with('\n') {
-        return Err(IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "invalid diagnostic root registry format",
-        ));
-    }
-    let mut lines = text.lines();
-    if lines.next() != Some(DIAGNOSTIC_ROOT_REGISTRY_HEADER) {
-        return Err(IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "unsupported diagnostic root registry format",
-        ));
-    }
-    let Some(next_line) = lines.next() else {
-        return Err(IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "missing diagnostic root registry next slot",
-        ));
-    };
-    let Some(next_slot) = next_line.strip_prefix("next\t") else {
-        return Err(IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "invalid diagnostic root registry next slot",
-        ));
-    };
-    let next_slot = next_slot.parse::<u64>().map_err(|_| {
-        IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "invalid diagnostic root registry next slot",
-        )
-    })?;
-    if next_slot == 0 {
-        return Err(IpcError::new(
-            IpcErrorCode::MalformedMessage,
-            "invalid diagnostic root registry next slot",
-        ));
-    }
-    let mut roots = BTreeMap::new();
-    let mut seen_slots = BTreeSet::new();
-    for line in lines {
-        let Some(record) = line.strip_prefix("root\t") else {
-            return Err(IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry record",
-            ));
-        };
-        let Some((slot, root_id)) = record.split_once('\t') else {
-            return Err(IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry record",
-            ));
-        };
-        let slot = slot.parse::<u64>().map_err(|_| {
-            IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry slot",
-            )
-        })?;
-        if slot == 0 || slot >= next_slot || !seen_slots.insert(slot) {
-            return Err(IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry slot",
-            ));
-        }
-        let root_id = decode_registry_root_id(root_id).ok_or_else(|| {
-            IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry identifier",
-            )
-        })?;
-        if roots
-            .insert(root_id, DiagnosticRootId::assigned(slot))
-            .is_some()
-        {
-            return Err(IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "duplicate diagnostic root registry identifier",
-            ));
-        }
-    }
-    Ok(DiagnosticRootRegistry { roots, next_slot })
-}
-
-fn write_diagnostic_root_registry_file(
-    path: &Path,
-    registry: &DiagnosticRootRegistry,
-) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut text = format!(
-        "{DIAGNOSTIC_ROOT_REGISTRY_HEADER}\nnext\t{}\n",
-        registry.next_slot
-    );
-    for (root_id, diagnostic_root_id) in &registry.roots {
-        text.push_str("root\t");
-        text.push_str(&diagnostic_root_id.slot().to_string());
-        text.push('\t');
-        text.push_str(&encode_registry_root_id(root_id));
-        text.push('\n');
-    }
-    let temporary = diagnostic_root_registry_temporary_path(path)?;
-    let write_result = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
+fn write_atomic(path: &Path, bytes: &[u8], prefix: &str) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(parent)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path).map_err(|error| error.error)?;
     Ok(())
-}
-
-fn diagnostic_root_registry_temporary_path(path: &Path) -> io::Result<PathBuf> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid registry path"))?;
-    for attempt in 0..128 {
-        let temporary = parent.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            attempt
-        ));
-        if !temporary.exists() {
-            return Ok(temporary);
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "unable to allocate diagnostic root registry temporary file",
-    ))
-}
-
-fn remove_stale_diagnostic_root_registry_temporaries(path: &Path) -> Result<(), IpcError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| {
-            IpcError::new(
-                IpcErrorCode::MalformedMessage,
-                "invalid diagnostic root registry path",
-            )
-        })?;
-    let prefix = format!(".{file_name}.");
-    let entries = match fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(IpcError::new(
-                IpcErrorCode::PermissionDenied,
-                format!("diagnostic root registry recovery failed: {error}"),
-            ));
-        }
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            IpcError::new(
-                IpcErrorCode::PermissionDenied,
-                format!("diagnostic root registry recovery failed: {error}"),
-            )
-        })?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with(&prefix) && name.ends_with(".tmp") {
-            fs::remove_file(entry.path()).map_err(|error| {
-                IpcError::new(
-                    IpcErrorCode::PermissionDenied,
-                    format!("diagnostic root registry recovery failed: {error}"),
-                )
-            })?;
-        }
-    }
-    Ok(())
-}
-
-fn encode_registry_root_id(root_id: &str) -> String {
-    root_id
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn decode_registry_root_id(encoded: &str) -> Option<String> {
-    if encoded.is_empty() || encoded.len() % 2 != 0 {
-        return None;
-    }
-    let bytes = encoded
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|chunk| {
-            std::str::from_utf8(chunk)
-                .ok()
-                .and_then(|chunk| u8::from_str_radix(chunk, 16).ok())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    String::from_utf8(bytes).ok()
-}
-
-fn current_timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis().try_into().unwrap_or(u64::MAX))
-        .unwrap_or(0)
 }
 
 fn folder_root_statuses_from_config_store(store: &FolderRootConfigStore) -> Vec<FolderRootStatus> {
@@ -1676,6 +1357,13 @@ fn folder_root_statuses_from_config_store(store: &FolderRootConfigStore) -> Vec<
         .roots()
         .iter()
         .map(|root| {
+            if !ffinder_core_model::is_absolute_filesystem_path(root.root_path()) {
+                return FolderRootStatus::offline(
+                    root.id().as_str(),
+                    root.root_path().to_string_lossy(),
+                    "Invalid saved path. Remove this folder and add its absolute path.",
+                );
+            }
             FolderRootStatus::stale(
                 root.id().as_str(),
                 root.root_path().to_string_lossy(),
@@ -1692,7 +1380,7 @@ fn error_response(error: IpcError) -> IpcResponse {
     }
 }
 
-fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
+fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
     match payload {
         IpcPayload::Request(IpcRequest::Negotiate {
             client_min_version,
@@ -1718,6 +1406,11 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(5);
             write_string(output, &request.target);
             output.push(u8::from(request.force));
+        }
+        IpcPayload::Request(IpcRequest::FolderSetup { paths, exclusions }) => {
+            output.push(14);
+            write_string_vec(output, paths);
+            write_string_vec(output, exclusions);
         }
         IpcPayload::Request(IpcRequest::FolderRoots) => output.push(6),
         IpcPayload::Request(IpcRequest::FolderRootAdd { id, path }) => {
@@ -1746,8 +1439,15 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             output.push(u8::from(*force));
         }
         IpcPayload::Request(IpcRequest::Shutdown) => output.push(12),
-        IpcPayload::Request(IpcRequest::DiagnosticsTimeline) => output.push(13),
-        IpcPayload::Request(IpcRequest::PortableChildRestarted) => output.push(14),
+        IpcPayload::Request(IpcRequest::Cache(action)) => {
+            output.push(13);
+            output.push(match action {
+                CacheAction::Status => 0,
+                CacheAction::Enable => 1,
+                CacheAction::Disable => 2,
+                CacheAction::Clear => 3,
+            });
+        }
         IpcPayload::Response(IpcResponse::Negotiated { version }) => {
             output.push(101);
             output.push(*version);
@@ -1772,6 +1472,19 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
                 write_u64(output, row.item_id().get());
                 write_string(output, row.path());
                 write_search_result_source(output, row.source());
+                if version >= 3 {
+                    if let Some(metadata) = row.metadata() {
+                        output.push(match metadata.kind {
+                            ItemKind::File => 1,
+                            ItemKind::Directory => 2,
+                            ItemKind::Other => 3,
+                        });
+                        write_u64(output, metadata.size_bytes);
+                        write_u64(output, u64::from(metadata.modified_yyyymmdd));
+                    } else {
+                        output.push(0);
+                    }
+                }
             }
             match next_offset {
                 Some(offset) => {
@@ -1823,16 +1536,16 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload) {
             write_u64(output, generation.get());
             write_u64(output, *indexed_entries as u64);
         }
-        IpcPayload::Response(IpcResponse::DiagnosticsTimeline { timeline }) => {
-            output.push(113);
-            write_health_timeline(output, timeline);
-        }
-        IpcPayload::Response(IpcResponse::PortableChildRestartedAccepted) => output.push(114),
         IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
+        IpcPayload::Response(IpcResponse::CacheStatus { enabled, directory }) => {
+            output.push(113);
+            write_string(output, directory);
+            output.push(u8::from(*enabled));
+        }
     }
 }
 
-fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
+fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload, IpcError> {
     match cursor.read_u8()? {
         1 => Ok(IpcPayload::Request(IpcRequest::Negotiate {
             client_min_version: cursor.read_u8()?,
@@ -1876,8 +1589,19 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             force: decode_bool(cursor.read_u8()?)?,
         })),
         12 => Ok(IpcPayload::Request(IpcRequest::Shutdown)),
-        13 => Ok(IpcPayload::Request(IpcRequest::DiagnosticsTimeline)),
-        14 => Ok(IpcPayload::Request(IpcRequest::PortableChildRestarted)),
+        14 if version >= 4 => Ok(IpcPayload::Request(IpcRequest::FolderSetup {
+            paths: cursor.read_string_vec()?,
+            exclusions: cursor.read_string_vec()?,
+        })),
+        13 if version >= 4 => Ok(IpcPayload::Request(IpcRequest::Cache(
+            match cursor.read_u8()? {
+                0 => CacheAction::Status,
+                1 => CacheAction::Enable,
+                2 => CacheAction::Disable,
+                3 => CacheAction::Clear,
+                _ => return Err(malformed("invalid cache operation")),
+            },
+        ))),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,
         })),
@@ -1890,13 +1614,29 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
         }))),
         103 => {
             let generation = SnapshotGeneration::new(cursor.read_u64()?);
-            let row_count = cursor.read_u64()? as usize;
+            let row_count = cursor.read_count(17)?;
             let mut rows = Vec::with_capacity(row_count);
             for _ in 0..row_count {
                 let item_id = ItemId::new(cursor.read_u64()?);
                 let path = cursor.read_string()?;
                 let source = cursor.read_search_result_source()?;
-                rows.push(SearchResultRow::new_with_source(item_id, path, source));
+                let mut row = SearchResultRow::new_with_source(item_id, path, source);
+                if version >= 3 {
+                    let kind = match cursor.read_u8()? {
+                        0 => None,
+                        1 => Some(ItemKind::File),
+                        2 => Some(ItemKind::Directory),
+                        3 => Some(ItemKind::Other),
+                        _ => return Err(malformed("invalid result kind")),
+                    };
+                    if let Some(kind) = kind {
+                        let size = cursor.read_u64()?;
+                        let date = u32::try_from(cursor.read_u64()?)
+                            .map_err(|_| malformed("invalid result date"))?;
+                        row = row.with_metadata(kind, size, date);
+                    }
+                }
+                rows.push(row);
             }
             let next_offset = match cursor.read_u8()? {
                 0 => None,
@@ -1937,12 +1677,14 @@ fn decode_payload(cursor: &mut ByteCursor<'_>) -> Result<IpcPayload, IpcError> {
             indexed_entries: cursor.read_usize()?,
         })),
         112 => Ok(IpcPayload::Response(IpcResponse::ShutdownAccepted)),
-        113 => Ok(IpcPayload::Response(IpcResponse::DiagnosticsTimeline {
-            timeline: cursor.read_health_timeline()?,
+        113 if version >= 4 => Ok(IpcPayload::Response(IpcResponse::CacheStatus {
+            directory: cursor.read_string()?,
+            enabled: match cursor.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(malformed("invalid cache status")),
+            },
         })),
-        114 => Ok(IpcPayload::Response(
-            IpcResponse::PortableChildRestartedAccepted,
-        )),
         _ => Err(malformed("unknown IPC payload tag")),
     }
 }
@@ -1998,32 +1740,6 @@ fn write_folder_root_status(output: &mut Vec<u8>, value: &FolderRootStatus) {
     write_string(output, &value.path);
     output.push(encode_folder_root_freshness(value.freshness));
     write_optional_string(output, value.detail.as_deref());
-}
-
-fn write_health_timeline(output: &mut Vec<u8>, timeline: &HealthTimeline) {
-    write_u64(output, timeline.successful_reconciles().len() as u64);
-    for (root_id, timestamp_ms) in timeline.successful_reconciles() {
-        write_u64(output, root_id.slot());
-        write_u64(output, *timestamp_ms);
-    }
-    write_u64(output, timeline.events().len() as u64);
-    for event in timeline.events() {
-        write_u64(output, event.timestamp_ms());
-        output.push(encode_diagnostic_event_kind(event.kind()));
-        write_diagnostic_subject(output, event.subject());
-        output.push(encode_diagnostic_reason(event.reason()));
-    }
-}
-
-fn write_diagnostic_subject(output: &mut Vec<u8>, subject: &DiagnosticSubject) {
-    match subject {
-        DiagnosticSubject::Service => output.push(1),
-        DiagnosticSubject::FolderRoot(root_id) => {
-            output.push(2);
-            write_u64(output, root_id.slot());
-        }
-        DiagnosticSubject::PortableChild => output.push(3),
-    }
 }
 
 fn write_search_result_source(output: &mut Vec<u8>, source: &SearchResultSource) {
@@ -2116,8 +1832,17 @@ impl<'a> ByteCursor<'a> {
         }
     }
 
-    fn read_string_vec(&mut self) -> Result<Vec<String>, IpcError> {
+    // Validate collection counts against the remaining frame before allocation.
+    fn read_count(&mut self, minimum_bytes: usize) -> Result<usize, IpcError> {
         let count = self.read_usize()?;
+        if count > self.bytes.len().saturating_sub(self.offset) / minimum_bytes {
+            return Err(malformed("collection length exceeds IPC message"));
+        }
+        Ok(count)
+    }
+
+    fn read_string_vec(&mut self) -> Result<Vec<String>, IpcError> {
+        let count = self.read_count(8)?;
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             values.push(self.read_string()?);
@@ -2126,7 +1851,7 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_volume_status_vec(&mut self) -> Result<Vec<VolumeStatus>, IpcError> {
-        let count = self.read_usize()?;
+        let count = self.read_count(10)?;
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             values.push(VolumeStatus {
@@ -2139,7 +1864,7 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_folder_root_status_vec(&mut self) -> Result<Vec<FolderRootStatus>, IpcError> {
-        let count = self.read_usize()?;
+        let count = self.read_count(18)?;
         let mut values = Vec::with_capacity(count);
         for _ in 0..count {
             values.push(self.read_folder_root_status()?);
@@ -2154,49 +1879,6 @@ impl<'a> ByteCursor<'a> {
             freshness: decode_folder_root_freshness(self.read_u8()?)?,
             detail: self.read_optional_string()?,
         })
-    }
-
-    fn read_health_timeline(&mut self) -> Result<HealthTimeline, IpcError> {
-        let successful_count = self.read_usize()?;
-        let mut reconciles = BTreeMap::new();
-        for _ in 0..successful_count {
-            let root_id = DiagnosticRootId::assigned(self.read_u64()?);
-            let timestamp_ms = self.read_u64()?;
-            if reconciles.insert(root_id, timestamp_ms).is_some() {
-                return Err(malformed("duplicate diagnostic reconciliation timestamp"));
-            }
-        }
-        let event_count = self.read_usize()?;
-        if event_count > MAX_HEALTH_EVENTS {
-            return Err(malformed("too many diagnostic events"));
-        }
-        let mut events = Vec::with_capacity(event_count);
-        for _ in 0..event_count {
-            let timestamp_ms = self.read_u64()?;
-            let kind = decode_diagnostic_event_kind(self.read_u8()?)?;
-            let subject = self.read_diagnostic_subject()?;
-            let reason = decode_diagnostic_reason(self.read_u8()?)?;
-            events.push(diagnostic_event_from_parts(
-                timestamp_ms,
-                kind,
-                subject,
-                reason,
-            )?);
-        }
-        Ok(HealthTimeline::from_events_and_successful_reconciles(
-            events, reconciles,
-        ))
-    }
-
-    fn read_diagnostic_subject(&mut self) -> Result<DiagnosticSubject, IpcError> {
-        match self.read_u8()? {
-            1 => Ok(DiagnosticSubject::Service),
-            2 => Ok(DiagnosticSubject::FolderRoot(DiagnosticRootId::assigned(
-                self.read_u64()?,
-            ))),
-            3 => Ok(DiagnosticSubject::PortableChild),
-            _ => Err(malformed("unknown diagnostic subject tag")),
-        }
     }
 
     fn read_search_result_source(&mut self) -> Result<SearchResultSource, IpcError> {
@@ -2299,7 +1981,6 @@ fn encode_error_code(value: IpcErrorCode) -> u8 {
         IpcErrorCode::PermissionDenied => 8,
         IpcErrorCode::AlreadyExists => 9,
         IpcErrorCode::NotFound => 10,
-        IpcErrorCode::Overloaded => 11,
     }
 }
 
@@ -2315,104 +1996,7 @@ fn decode_error_code(value: u8) -> Result<IpcErrorCode, IpcError> {
         8 => Ok(IpcErrorCode::PermissionDenied),
         9 => Ok(IpcErrorCode::AlreadyExists),
         10 => Ok(IpcErrorCode::NotFound),
-        11 => Ok(IpcErrorCode::Overloaded),
         _ => Err(malformed("unknown IPC error code")),
-    }
-}
-
-fn encode_diagnostic_event_kind(value: DiagnosticEventKind) -> u8 {
-    match value {
-        DiagnosticEventKind::ServiceStarted => 1,
-        DiagnosticEventKind::ServiceStopped => 2,
-        DiagnosticEventKind::IpcDenied => 3,
-        DiagnosticEventKind::WatcherFailed => 4,
-        DiagnosticEventKind::ReconciliationSucceeded => 5,
-        DiagnosticEventKind::ReconciliationFailed => 6,
-        DiagnosticEventKind::PortableChildRestarted => 7,
-    }
-}
-
-fn decode_diagnostic_event_kind(value: u8) -> Result<DiagnosticEventKind, IpcError> {
-    match value {
-        1 => Ok(DiagnosticEventKind::ServiceStarted),
-        2 => Ok(DiagnosticEventKind::ServiceStopped),
-        3 => Ok(DiagnosticEventKind::IpcDenied),
-        4 => Ok(DiagnosticEventKind::WatcherFailed),
-        5 => Ok(DiagnosticEventKind::ReconciliationSucceeded),
-        6 => Ok(DiagnosticEventKind::ReconciliationFailed),
-        7 => Ok(DiagnosticEventKind::PortableChildRestarted),
-        _ => Err(malformed("unknown diagnostic event kind tag")),
-    }
-}
-
-fn encode_diagnostic_reason(value: DiagnosticReason) -> u8 {
-    match value {
-        DiagnosticReason::None => 1,
-        DiagnosticReason::AccessDenied => 2,
-        DiagnosticReason::WatcherUnavailable => 3,
-        DiagnosticReason::ReconciliationFailed => 4,
-    }
-}
-
-fn decode_diagnostic_reason(value: u8) -> Result<DiagnosticReason, IpcError> {
-    match value {
-        1 => Ok(DiagnosticReason::None),
-        2 => Ok(DiagnosticReason::AccessDenied),
-        3 => Ok(DiagnosticReason::WatcherUnavailable),
-        4 => Ok(DiagnosticReason::ReconciliationFailed),
-        _ => Err(malformed("unknown diagnostic reason tag")),
-    }
-}
-
-fn diagnostic_event_from_parts(
-    timestamp_ms: u64,
-    kind: DiagnosticEventKind,
-    subject: DiagnosticSubject,
-    reason: DiagnosticReason,
-) -> Result<DiagnosticEvent, IpcError> {
-    match (kind, subject, reason) {
-        (
-            DiagnosticEventKind::ServiceStarted,
-            DiagnosticSubject::Service,
-            DiagnosticReason::None,
-        ) => Ok(DiagnosticEvent::service_started(timestamp_ms)),
-        (
-            DiagnosticEventKind::ServiceStopped,
-            DiagnosticSubject::Service,
-            DiagnosticReason::None,
-        ) => Ok(DiagnosticEvent::service_stopped(timestamp_ms)),
-        (
-            DiagnosticEventKind::IpcDenied,
-            DiagnosticSubject::Service,
-            DiagnosticReason::AccessDenied,
-        ) => Ok(DiagnosticEvent::ipc_denied(timestamp_ms)),
-        (
-            DiagnosticEventKind::WatcherFailed,
-            DiagnosticSubject::FolderRoot(root_id),
-            DiagnosticReason::WatcherUnavailable,
-        ) => Ok(DiagnosticEvent::watcher_failed(root_id, timestamp_ms)),
-        (
-            DiagnosticEventKind::ReconciliationSucceeded,
-            DiagnosticSubject::FolderRoot(root_id),
-            DiagnosticReason::None,
-        ) => Ok(DiagnosticEvent::reconciliation_succeeded(
-            root_id,
-            timestamp_ms,
-        )),
-        (
-            DiagnosticEventKind::ReconciliationFailed,
-            DiagnosticSubject::FolderRoot(root_id),
-            DiagnosticReason::ReconciliationFailed,
-        ) => Ok(DiagnosticEvent::reconciliation_failed(
-            root_id,
-            timestamp_ms,
-        )),
-        (
-            DiagnosticEventKind::PortableChildRestarted,
-            DiagnosticSubject::PortableChild,
-            DiagnosticReason::None,
-        ) => Ok(DiagnosticEvent::portable_child_restarted(timestamp_ms)),
-        _ => Err(malformed("invalid diagnostic event shape")),
     }
 }
 
@@ -2426,7 +2010,61 @@ pub struct NamedPipeName {
     full_name: String,
 }
 
+/// Process-lifetime ownership of a service endpoint, independent of how
+/// many short-lived connections are currently open.
+pub struct PipeReservation {
+    #[cfg(windows)]
+    _event: OwnedEventHandle,
+}
+
 impl NamedPipeName {
+    pub fn reserve_host(&self) -> Result<PipeReservation, PipeTransportError> {
+        #[cfg(not(windows))]
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::UnsupportedPlatform,
+            "Windows host required",
+        ));
+        #[cfg(windows)]
+        {
+            const ERROR_ALREADY_EXISTS: u32 = 183;
+            let name: Vec<u16> = format!(
+                r"Global\FFinder-Host-{}",
+                self.segment().to_ascii_lowercase()
+            )
+            .encode_utf16()
+            .chain([0])
+            .collect();
+            let mut security = WindowsSecurityDescriptor::from_sddl(
+                PipeSecurityDescriptor::default_local_service()?.sddl(),
+            )?;
+            // SAFETY: attributes and terminated name outlive the call.
+            // Read the creating thread's last error before another API call.
+            let (raw, error) = unsafe {
+                let raw = pipe_sys::CreateEventW(security.attributes_mut(), 1, 0, name.as_ptr());
+                (raw, pipe_sys::GetLastError())
+            };
+            if raw.is_null() {
+                return Err(PipeTransportError {
+                    code: PipeTransportErrorCode::Win32,
+                    message: "cannot reserve service endpoint".into(),
+                    win32_code: Some(error),
+                });
+            }
+            let event = OwnedEventHandle { raw };
+            if error == ERROR_ALREADY_EXISTS {
+                return Err(PipeTransportError::new(
+                    PipeTransportErrorCode::Win32,
+                    "another host already owns this service endpoint",
+                ));
+            }
+            Ok(PipeReservation { _event: event })
+        }
+    }
+
+    pub fn for_current_user() -> Result<Self, PipeTransportError> {
+        Self::new(format!("ffinder-user-{}", current_process_user_sid()?))
+    }
+
     pub fn new(segment: impl AsRef<str>) -> Result<Self, PipeTransportError> {
         let segment = segment.as_ref();
         if !is_valid_pipe_segment(segment) {
@@ -2516,31 +2154,16 @@ pub struct PipeSecurityDescriptor {
 }
 
 impl PipeSecurityDescriptor {
-    #[must_use]
-    pub fn default_local_service() -> Self {
-        Self {
-            sddl: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)".to_owned(),
-        }
+    pub fn default_local_service() -> Result<Self, PipeTransportError> {
+        let sid = current_process_user_sid()?;
+        Ok(Self {
+            sddl: format!("O:{sid}D:P(A;;GA;;;{sid})"),
+        })
     }
 
     #[must_use]
     pub fn sddl(&self) -> &str {
         &self.sddl
-    }
-
-    #[must_use]
-    pub fn allows_local_system(&self) -> bool {
-        self.sddl.contains("(A;;GA;;;SY)")
-    }
-
-    #[must_use]
-    pub fn allows_builtin_administrators(&self) -> bool {
-        self.sddl.contains("(A;;GA;;;BA)")
-    }
-
-    #[must_use]
-    pub fn allows_authenticated_users_read_write(&self) -> bool {
-        self.sddl.contains("(A;;GRGW;;;AU)")
     }
 }
 
@@ -2550,6 +2173,7 @@ pub enum PipeTransportErrorCode {
     InvalidSecurityDescriptor,
     FrameTooLarge,
     TruncatedFrame,
+    FrameTimeout,
     IpcDecodeFailed,
     IdentityCaptureFailed,
     Win32,
@@ -2611,270 +2235,6 @@ impl NamedPipeTransport {
     }
 }
 
-/// Bounds for concurrent named-pipe connection workers and queued requests.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ConcurrentServerLimits {
-    max_active_connections: usize,
-    max_queued_requests: usize,
-}
-
-/// Test-only coordination for deterministic concurrent-dispatch integration
-/// tests. It is inert unless an integration test explicitly installs it.
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-#[doc(hidden)]
-pub struct ConcurrentDispatchTestBarrier {
-    search_dispatch_started: Receiver<()>,
-    cancel_queued: Receiver<()>,
-    release_search: SyncSender<()>,
-}
-
-/// Test-only coordination for the timed accept/cancellation boundary. It
-/// deliberately makes cancellation unavailable after the accept timeout, so a
-/// test can complete that real pending connection before the operation is
-/// drained.
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-#[doc(hidden)]
-pub struct ConcurrentAcceptCancellationTestHook {
-    cancellation_attempted: Receiver<()>,
-    release_cancellation: SyncSender<()>,
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-struct ConcurrentDispatchTestBarrierState {
-    search_request_id: RequestId,
-    cancel_request_id: RequestId,
-    search_dispatch_started: SyncSender<()>,
-    cancel_queued: SyncSender<()>,
-    release_search: Mutex<Receiver<()>>,
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-struct ConcurrentAcceptCancellationTestHookState {
-    pipe_name: String,
-    cancellation_attempted: SyncSender<()>,
-    release_cancellation: Mutex<Receiver<()>>,
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-static CONCURRENT_DISPATCH_TEST_BARRIER: OnceLock<
-    Mutex<Option<Arc<ConcurrentDispatchTestBarrierState>>>,
-> = OnceLock::new();
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-static CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK: OnceLock<
-    Mutex<Option<Arc<ConcurrentAcceptCancellationTestHookState>>>,
-> = OnceLock::new();
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-impl ConcurrentDispatchTestBarrier {
-    /// Installs a one-shot dispatcher gate for the supplied request IDs.
-    pub fn install(
-        search_request_id: RequestId,
-        cancel_request_id: RequestId,
-    ) -> Result<Self, &'static str> {
-        let slot = CONCURRENT_DISPATCH_TEST_BARRIER.get_or_init(|| Mutex::new(None));
-        let mut slot = slot
-            .lock()
-            .map_err(|_| "test dispatch barrier mutex poisoned")?;
-        if slot.is_some() {
-            return Err("a concurrent dispatch test barrier is already installed");
-        }
-
-        let (search_dispatch_started_tx, search_dispatch_started) = mpsc::sync_channel(1);
-        let (cancel_queued_tx, cancel_queued) = mpsc::sync_channel(1);
-        let (release_search, release_search_rx) = mpsc::sync_channel(1);
-        *slot = Some(Arc::new(ConcurrentDispatchTestBarrierState {
-            search_request_id,
-            cancel_request_id,
-            search_dispatch_started: search_dispatch_started_tx,
-            cancel_queued: cancel_queued_tx,
-            release_search: Mutex::new(release_search_rx),
-        }));
-
-        Ok(Self {
-            search_dispatch_started,
-            cancel_queued,
-            release_search,
-        })
-    }
-
-    #[must_use]
-    pub fn wait_until_search_is_dispatching(&self, timeout: Duration) -> bool {
-        self.search_dispatch_started.recv_timeout(timeout).is_ok()
-    }
-
-    #[must_use]
-    pub fn wait_until_cancel_is_queued(&self, timeout: Duration) -> bool {
-        self.cancel_queued.recv_timeout(timeout).is_ok()
-    }
-
-    pub fn release_search(&self) {
-        let _ = self.release_search.send(());
-    }
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-impl ConcurrentAcceptCancellationTestHook {
-    /// Installs a one-shot cancellation-failure injection for a timed accept.
-    pub fn install_cancellation_failure(pipe_name: &NamedPipeName) -> Result<Self, &'static str> {
-        let slot = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK.get_or_init(|| Mutex::new(None));
-        let mut slot = slot
-            .lock()
-            .map_err(|_| "accept cancellation test hook mutex poisoned")?;
-        if slot.is_some() {
-            return Err("an accept cancellation test hook is already installed");
-        }
-
-        let (cancellation_attempted_tx, cancellation_attempted) = mpsc::sync_channel(1);
-        let (release_cancellation, release_cancellation_rx) = mpsc::sync_channel(1);
-        *slot = Some(Arc::new(ConcurrentAcceptCancellationTestHookState {
-            pipe_name: pipe_name.as_str().to_owned(),
-            cancellation_attempted: cancellation_attempted_tx,
-            release_cancellation: Mutex::new(release_cancellation_rx),
-        }));
-
-        Ok(Self {
-            cancellation_attempted,
-            release_cancellation,
-        })
-    }
-
-    #[must_use]
-    pub fn wait_until_cancellation_is_attempted(&self, timeout: Duration) -> bool {
-        self.cancellation_attempted.recv_timeout(timeout).is_ok()
-    }
-
-    pub fn release_cancellation(&self) {
-        let _ = self.release_cancellation.send(());
-    }
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-impl Drop for ConcurrentDispatchTestBarrier {
-    fn drop(&mut self) {
-        let _ = self.release_search.try_send(());
-        if let Some(slot) = CONCURRENT_DISPATCH_TEST_BARRIER.get()
-            && let Ok(mut slot) = slot.lock()
-        {
-            *slot = None;
-        }
-    }
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-impl Drop for ConcurrentAcceptCancellationTestHook {
-    fn drop(&mut self) {
-        let _ = self.release_cancellation.try_send(());
-        if let Some(slot) = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK.get()
-            && let Ok(mut slot) = slot.lock()
-        {
-            *slot = None;
-        }
-    }
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-fn concurrent_dispatch_test_barrier() -> Option<Arc<ConcurrentDispatchTestBarrierState>> {
-    CONCURRENT_DISPATCH_TEST_BARRIER
-        .get()
-        .and_then(|slot| slot.lock().ok().and_then(|slot| slot.clone()))
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-fn inject_accept_cancellation_failure(pipe_name: &NamedPipeName) -> bool {
-    let Some(hook) = CONCURRENT_ACCEPT_CANCELLATION_TEST_HOOK
-        .get()
-        .and_then(|slot| {
-            slot.lock().ok().and_then(|mut slot| {
-                if slot
-                    .as_ref()
-                    .is_some_and(|hook| hook.pipe_name == pipe_name.as_str())
-                {
-                    slot.take()
-                } else {
-                    None
-                }
-            })
-        })
-    else {
-        return false;
-    };
-
-    let _ = hook.cancellation_attempted.send(());
-    if let Ok(release_cancellation) = hook.release_cancellation.lock() {
-        let _ = release_cancellation.recv();
-    }
-    true
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-fn block_test_search_dispatch(request_id: RequestId) {
-    let Some(barrier) = concurrent_dispatch_test_barrier() else {
-        return;
-    };
-    if barrier.search_request_id != request_id {
-        return;
-    }
-
-    let _ = barrier.search_dispatch_started.send(());
-    if let Ok(release_search) = barrier.release_search.lock() {
-        let _ = release_search.recv();
-    }
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-fn signal_test_cancel_queue_admission(request_id: RequestId) {
-    let Some(barrier) = concurrent_dispatch_test_barrier() else {
-        return;
-    };
-    if barrier.cancel_request_id == request_id {
-        let _ = barrier.cancel_queued.send(());
-    }
-}
-
-impl ConcurrentServerLimits {
-    /// Creates limits when both bounds are usable nonzero values.
-    #[must_use]
-    pub const fn new(max_active_connections: usize, max_queued_requests: usize) -> Option<Self> {
-        if max_active_connections == 0 || max_queued_requests == 0 {
-            return None;
-        }
-
-        Some(Self {
-            max_active_connections,
-            max_queued_requests,
-        })
-    }
-
-    /// Small bounded values suitable for deterministic transport tests.
-    #[must_use]
-    pub const fn for_tests() -> Self {
-        Self {
-            max_active_connections: 2,
-            max_queued_requests: 2,
-        }
-    }
-
-    #[must_use]
-    pub const fn max_active_connections(&self) -> usize {
-        self.max_active_connections
-    }
-
-    #[must_use]
-    pub const fn max_queued_requests(&self) -> usize {
-        self.max_queued_requests
-    }
-}
-
-impl Default for ConcurrentServerLimits {
-    fn default() -> Self {
-        Self {
-            max_active_connections: 64,
-            max_queued_requests: 128,
-        }
-    }
-}
-
 pub struct NamedPipeDevServer;
 
 impl NamedPipeDevServer {
@@ -2916,83 +2276,10 @@ impl NamedPipeDevServer {
     ) -> Result<usize, PipeTransportError> {
         serve_until_stopped_platform(pipe_name, service, stop, Some((tick_interval, tick)))
     }
-
-    /// Serves local named-pipe clients concurrently while a single dispatcher
-    /// remains the sole owner of `service`.
-    pub fn serve_until_stopped_concurrent(
-        pipe_name: &NamedPipeName,
-        service: &ServiceCore,
-        stop: &StopSignal,
-        limits: ConcurrentServerLimits,
-    ) -> Result<usize, PipeTransportError> {
-        serve_until_stopped_concurrent_platform(pipe_name, service, stop, limits, None)
-    }
-
-    /// Like [`Self::serve_until_stopped_concurrent`], with periodic work
-    /// executed by the single service-owning dispatcher while no request is
-    /// ready to dispatch.
-    pub fn serve_until_stopped_concurrent_with_tick(
-        pipe_name: &NamedPipeName,
-        service: &ServiceCore,
-        stop: &StopSignal,
-        limits: ConcurrentServerLimits,
-        tick_interval: Duration,
-        tick: &mut dyn FnMut(&ServiceCore),
-    ) -> Result<usize, PipeTransportError> {
-        serve_until_stopped_concurrent_platform(
-            pipe_name,
-            service,
-            stop,
-            limits,
-            Some((tick_interval, tick)),
-        )
-    }
 }
 
 /// Periodic tick callback with its interval for interruptible serving.
 type ServeTick<'a> = (Duration, &'a mut dyn FnMut(&ServiceCore));
-
-#[cfg(windows)]
-struct DispatchItem {
-    request_id: RequestId,
-    client_sid: String,
-    client_is_admin: bool,
-    request: IpcRequest,
-    reply: SyncSender<IpcResponse>,
-    delivered: Receiver<()>,
-}
-
-#[cfg(windows)]
-struct WorkerCompletion {
-    id: usize,
-}
-
-#[cfg(windows)]
-#[derive(Clone, Copy)]
-enum ConcurrentWorkerKind {
-    Admitted,
-    Overload,
-}
-
-#[cfg(windows)]
-struct ConcurrentWorker {
-    kind: ConcurrentWorkerKind,
-    handle: JoinHandle<()>,
-}
-
-/// Maximum time an accepted shutdown waits for a client to consume its framed
-/// response before stopping the server and cancelling the worker's synchronous
-/// flush. Local clients normally consume responses immediately; this cap keeps
-/// a non-reading client from holding shutdown hostage.
-#[cfg(windows)]
-const SHUTDOWN_RESPONSE_DELIVERY_TIMEOUT: Duration = Duration::from_millis(250);
-
-#[cfg(windows)]
-enum ConcurrentAccept {
-    Connected(PipeHandle),
-    Stopped,
-    TimedOut,
-}
 
 /// Cloneable signal used to unblock a pending named-pipe accept so a
 /// stopping service can exit its serve loop promptly.
@@ -3020,10 +2307,6 @@ impl StopSignal {
         unsafe {
             let _ = pipe_sys::SetEvent(self.event.raw);
         }
-    }
-
-    fn is_signaled(&self) -> bool {
-        unsafe { pipe_sys::WaitForSingleObject(self.raw_handle(), 0) == pipe_sys::WAIT_OBJECT_0 }
     }
 
     fn raw_handle(&self) -> pipe_sys::Handle {
@@ -3121,20 +2404,6 @@ fn serve_until_stopped_platform(
     ))
 }
 
-#[cfg(not(windows))]
-fn serve_until_stopped_concurrent_platform(
-    _pipe_name: &NamedPipeName,
-    _service: &ServiceCore,
-    _stop: &StopSignal,
-    _limits: ConcurrentServerLimits,
-    _tick: Option<ServeTick<'_>>,
-) -> Result<usize, PipeTransportError> {
-    Err(PipeTransportError::new(
-        PipeTransportErrorCode::UnsupportedPlatform,
-        "named-pipe transport is only implemented on Windows",
-    ))
-}
-
 #[cfg(windows)]
 fn serve_one_platform(
     pipe_name: &NamedPipeName,
@@ -3142,89 +2411,74 @@ fn serve_one_platform(
 ) -> Result<(), PipeTransportError> {
     let pipe = PipeHandle::create_server(pipe_name)?;
     pipe.connect()?;
-    serve_connected_request(&pipe, service)
+    serve_connected_request(pipe, service, None)
 }
 
-/// Transport-owned request details decoded from one connected named-pipe
-/// client. The envelope identity is deliberately excluded: the only trusted
-/// identity is captured from the client's impersonation token.
+/// Serves exactly one request/response exchange on an already-connected pipe
+/// instance: read the framed request, capture the client identity through
+/// impersonation, dispatch it to the service core, write the framed response,
+/// and close the instance. Shared by the blocking `serve_one` path and the
+/// overlapped `serve_until_stopped` loop.
 #[cfg(windows)]
-struct DecodedConnectedRequest {
-    request_id: RequestId,
-    client_sid: String,
-    client_is_admin: bool,
-    request: IpcRequest,
-}
-
-#[cfg(windows)]
-enum DecodedConnectedEnvelope {
-    Request(DecodedConnectedRequest),
-    Response(RequestId),
-}
-
-#[cfg(windows)]
-fn decode_connected_request(
-    pipe: &PipeHandle,
-) -> Result<DecodedConnectedEnvelope, PipeTransportError> {
-    let request_bytes = pipe.read_frame()?;
+fn serve_connected_request(
+    pipe: PipeHandle,
+    service: &ServiceCore,
+    work: Option<&mut work::Work>,
+) -> Result<(), PipeTransportError> {
+    let request_bytes = pipe.read_frame(PipeHandle::FRAME_TIMEOUT)?;
     let client = pipe.capture_client_identity()?;
+    require_current_user(&client.sid)?;
     let envelope = IpcEnvelope::decode(&request_bytes).map_err(|error| {
         PipeTransportError::new(
             PipeTransportErrorCode::IpcDecodeFailed,
             format!("IPC request decode failed: {:?}", error.code()),
         )
     })?;
-    let IpcPayload::Request(request) = envelope.payload() else {
-        return Ok(DecodedConnectedEnvelope::Response(envelope.request_id()));
+    let reply = work::Reply {
+        version: envelope.version(),
+        search_offset: match envelope.payload() {
+            IpcPayload::Request(IpcRequest::Search(request)) => request.page.offset,
+            _ => 0,
+        },
+        pipe,
+        id: envelope.request_id(),
     };
-    Ok(DecodedConnectedEnvelope::Request(DecodedConnectedRequest {
-        request_id: envelope.request_id(),
-        client_sid: client.sid,
-        client_is_admin: client.is_admin,
-        request: request.clone(),
-    }))
-}
-
-#[cfg(windows)]
-fn write_connected_response(
-    pipe: &PipeHandle,
-    request_id: RequestId,
-    response: IpcResponse,
-) -> Result<(), PipeTransportError> {
-    pipe.write_frame(&IpcEnvelope::response(request_id, response).encode())?;
-    pipe.flush()?;
-    pipe.disconnect()?;
-    Ok(())
-}
-
-/// Serves exactly one sequential request/response exchange. The sequential
-/// methods keep their compatibility behavior while dispatch remains isolated
-/// from transport decoding.
-#[cfg(windows)]
-fn serve_connected_request(
-    pipe: &PipeHandle,
-    service: &ServiceCore,
-) -> Result<(), PipeTransportError> {
-    match decode_connected_request(pipe)? {
-        DecodedConnectedEnvelope::Request(request) => {
-            let response = service.handle_request_for_client(
-                &request.client_sid,
-                request.client_is_admin,
-                request.request,
-            );
-            write_connected_response(pipe, request.request_id, response)
+    let response = match envelope.payload() {
+        IpcPayload::Request(IpcRequest::FolderRootWatchEvent { .. }) => IpcResponse::Error {
+            code: IpcErrorCode::PermissionDenied,
+            message: "watcher events are internal".to_owned(),
+        },
+        IpcPayload::Request(request) => {
+            if let Some(work) = work {
+                return work.dispatch(service, client, request.clone(), reply);
+            }
+            service.handle_request_for_client(&client.sid, client.is_admin, request.clone())
         }
-        DecodedConnectedEnvelope::Response(request_id) => write_connected_response(
-            pipe,
-            request_id,
-            IpcResponse::Error {
-                code: IpcErrorCode::MalformedMessage,
-                message: "server expected request envelope".to_owned(),
-            },
-        ),
+        IpcPayload::Response(_) => IpcResponse::Error {
+            code: IpcErrorCode::MalformedMessage,
+            message: "server expected request envelope".to_owned(),
+        },
+    };
+    reply.send(response)
+}
+
+/// Declared after the operation storage and event. Drop runs before
+/// either is released, including when a tick or a completion panics.
+#[cfg(windows)]
+struct PendingAccept<'a> {
+    pipe: &'a PipeHandle,
+    operation: &'a mut pipe_sys::Overlapped,
+    armed: bool,
+}
+
+#[cfg(windows)]
+impl Drop for PendingAccept<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            cancel_pending_overlapped(self.pipe, self.operation);
+        }
     }
 }
-
 /// Serve loop with an interruptible accept.
 ///
 /// Each iteration creates a fresh overlapped pipe instance and starts an
@@ -3246,6 +2500,7 @@ fn serve_until_stopped_platform(
         Some((interval, tick)) => (Some(interval), Some(tick)),
         None => (None, None),
     };
+    let mut work = work::Work::new(service);
     let mut last_tick = Instant::now();
     let mut run_tick_if_due = |last_tick: &mut Instant, service: &ServiceCore| -> bool {
         if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
@@ -3262,6 +2517,7 @@ fn serve_until_stopped_platform(
         if run_tick_if_due(&mut last_tick, service) {
             return Ok(served);
         }
+        work.poll(service);
         // A continuously reconnecting client can keep completing the accept
         // synchronously (ERROR_PIPE_CONNECTED), so check the stop signal
         // before committing to a fresh instance.
@@ -3279,7 +2535,7 @@ fn serve_until_stopped_platform(
         // OVERLAPPED structure and its event must outlive the pending
         // connect, so the stop path cancels the I/O and drains completion
         // before either goes out of scope.
-        let pipe = PipeHandle::create_server_overlapped(pipe_name, stop, 1)?;
+        let pipe = PipeHandle::create_server_overlapped(pipe_name, stop)?;
         let connect_event = OwnedEventHandle::new_manual_reset()?;
         let mut overlapped = pipe_sys::Overlapped {
             internal: 0,
@@ -3308,6 +2564,11 @@ fn serve_until_stopped_platform(
             }
         }
         if !connected {
+            let mut pending = PendingAccept {
+                pipe: &pipe,
+                operation: &mut overlapped,
+                armed: true,
+            };
             let handles = [stop.raw_handle(), connect_event.raw];
             loop {
                 let timeout_ms = match tick_interval {
@@ -3317,6 +2578,11 @@ fn serve_until_stopped_platform(
                     }
                     None => pipe_sys::INFINITE,
                 };
+                let timeout_ms = if work.running() {
+                    timeout_ms.min(work::COMPLETION_POLL_MS)
+                } else {
+                    timeout_ms
+                };
                 let wait =
                     unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
                 if wait == pipe_sys::WAIT_OBJECT_0 {
@@ -3324,14 +2590,14 @@ fn serve_until_stopped_platform(
                     // the cancellation to complete so the kernel no longer
                     // references the stack-allocated OVERLAPPED before it
                     // drops.
-                    cancel_pending_overlapped(&pipe, &mut overlapped);
+
                     return Ok(served);
                 } else if wait == pipe_sys::WAIT_OBJECT_0 + 1 {
                     let mut transferred = 0_u32;
                     let completed = unsafe {
                         pipe_sys::GetOverlappedResult(
                             pipe.raw,
-                            (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
+                            (pending.operation as *mut pipe_sys::Overlapped).cast::<c_void>(),
                             &mut transferred,
                             0,
                         )
@@ -3339,18 +2605,19 @@ fn serve_until_stopped_platform(
                     if !completed {
                         return Err(PipeTransportError::win32("GetOverlappedResult"));
                     }
+                    pending.armed = false;
                     break;
                 } else if wait == pipe_sys::WAIT_TIMEOUT {
                     // Periodic tick while the accept stays pending.
                     if run_tick_if_due(&mut last_tick, service) {
-                        cancel_pending_overlapped(&pipe, &mut overlapped);
                         return Ok(served);
                     }
+                    work.poll(service);
                 } else {
                     // Capture the wait failure before cancellation clobbers
                     // the thread's last error.
                     let error = unsafe { pipe_sys::GetLastError() };
-                    cancel_pending_overlapped(&pipe, &mut overlapped);
+
                     return Err(PipeTransportError {
                         code: PipeTransportErrorCode::Win32,
                         message: "WaitForMultipleObjects".to_owned(),
@@ -3359,7 +2626,7 @@ fn serve_until_stopped_platform(
                 }
             }
         }
-        match serve_connected_request(&pipe, service) {
+        match serve_connected_request(pipe, service, Some(&mut work)) {
             Ok(()) => {
                 served += 1;
                 if service.shutdown_requested() {
@@ -3380,416 +2647,25 @@ fn serve_until_stopped_platform(
     }
 }
 
-#[cfg(windows)]
-fn serve_until_stopped_concurrent_platform(
-    pipe_name: &NamedPipeName,
-    service: &ServiceCore,
-    stop: &StopSignal,
-    limits: ConcurrentServerLimits,
-    tick: Option<ServeTick<'_>>,
-) -> Result<usize, PipeTransportError> {
-    let (dispatch_tx, dispatch_rx) = mpsc::sync_channel(limits.max_queued_requests());
-    let accept_pipe = pipe_name.clone();
-    let accept_stop = stop.clone();
-    let acceptor = thread::spawn(move || {
-        let result = serve_concurrent_acceptor(&accept_pipe, &accept_stop, limits, dispatch_tx);
-        if result.is_err() {
-            // A failed acceptor can otherwise leave the dispatcher waiting on
-            // a sender held by an in-flight worker. Wake all stop-aware paths
-            // before returning the original error to the owning thread.
-            accept_stop.signal();
-        }
-        result
-    });
-
-    let served = serve_concurrent_dispatcher(service, stop, dispatch_rx, tick);
-    // Shutdown is idempotent and wakes both the pending accept and every
-    // worker's stop-aware overlapped I/O before joining their owner thread.
-    stop.signal();
-    let accept_result = acceptor.join().map_err(|_| {
-        PipeTransportError::new(
-            PipeTransportErrorCode::Win32,
-            "concurrent named-pipe acceptor thread panicked",
-        )
-    })?;
-    accept_result?;
-    Ok(served)
-}
-
-#[cfg(windows)]
-fn serve_concurrent_dispatcher(
-    service: &ServiceCore,
-    stop: &StopSignal,
-    dispatch_rx: Receiver<DispatchItem>,
-    tick: Option<ServeTick<'_>>,
-) -> usize {
-    let (tick_interval, mut tick) = match tick {
-        Some((interval, tick)) => (Some(interval), Some(tick)),
-        None => (None, None),
-    };
-    let mut last_tick = Instant::now();
-    let mut served = 0_usize;
-
-    while !stop.is_signaled() {
-        let timeout = match tick_interval {
-            Some(interval) => interval
-                .saturating_sub(last_tick.elapsed())
-                .max(Duration::from_millis(1)),
-            None => Duration::from_millis(50),
-        };
-        match dispatch_rx.recv_timeout(timeout) {
-            Ok(item) => {
-                #[cfg(all(windows, feature = "test-dispatch-barrier"))]
-                block_test_search_dispatch(item.request_id);
-                let response = service.handle_request_for_client(
-                    &item.client_sid,
-                    item.client_is_admin,
-                    item.request,
-                );
-                let shutdown_requested = service.shutdown_requested();
-                let _ = item.reply.send(response);
-                served += 1;
-                if shutdown_requested {
-                    // Do not cancel an accepted shutdown response before its
-                    // worker has written it (or observed that the client
-                    // closed). A non-reading client cannot hold shutdown
-                    // indefinitely: timeout takes the stop/cancellation path.
-                    let _ = item
-                        .delivered
-                        .recv_timeout(SHUTDOWN_RESPONSE_DELIVERY_TIMEOUT);
-                    stop.signal();
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-
-        if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
-            && last_tick.elapsed() >= interval
-        {
-            tick(service);
-            last_tick = Instant::now();
-            if service.shutdown_requested() {
-                stop.signal();
-                break;
-            }
-        }
-    }
-    served
-}
-
-#[cfg(windows)]
-fn serve_concurrent_acceptor(
-    pipe_name: &NamedPipeName,
-    stop: &StopSignal,
-    limits: ConcurrentServerLimits,
-    dispatch: SyncSender<DispatchItem>,
-) -> Result<(), PipeTransportError> {
-    let max_overload_connections = limits.max_active_connections();
-    let (completion_tx, completion_rx) = mpsc::sync_channel(
-        limits
-            .max_active_connections()
-            .saturating_add(max_overload_connections),
-    );
-    let mut workers = BTreeMap::<usize, ConcurrentWorker>::new();
-    let mut active_connections = 0_usize;
-    let mut overload_connections = 0_usize;
-    let mut next_worker_id = 0_usize;
-
-    while !stop.is_signaled() {
-        reap_completed_workers(
-            &completion_rx,
-            &mut workers,
-            &mut active_connections,
-            &mut overload_connections,
-        );
-        let pipe = match accept_connected_concurrent_pipe(pipe_name, stop)? {
-            ConcurrentAccept::Connected(pipe) => pipe,
-            ConcurrentAccept::Stopped => break,
-            // Timed accepts keep completed worker joins and their capacity
-            // permits from accumulating while the server is otherwise idle.
-            ConcurrentAccept::TimedOut => continue,
-        };
-        // A client can connect between the top-of-loop reaper and this
-        // completed accept. Reap again before deciding admission so a worker
-        // that completed during that window releases its slot promptly.
-        reap_completed_workers(
-            &completion_rx,
-            &mut workers,
-            &mut active_connections,
-            &mut overload_connections,
-        );
-
-        let kind = if active_connections < limits.max_active_connections() {
-            active_connections += 1;
-            ConcurrentWorkerKind::Admitted
-        } else if overload_connections < max_overload_connections {
-            // A full service-worker pool still needs a framed overload for a
-            // decodable request, but decoding cannot run in this acceptor or
-            // a partial frame could block every future connection. This
-            // separately tracked, stop-aware lane remains finite.
-            overload_connections += 1;
-            ConcurrentWorkerKind::Overload
-        } else {
-            // Every bounded overload decoder is occupied by slow input. Close
-            // before decode so no decoded request is dropped, while keeping
-            // the acceptor available for later admitted work.
-            continue;
-        };
-
-        let worker_id = next_worker_id;
-        next_worker_id = next_worker_id.wrapping_add(1);
-        let worker_dispatch = dispatch.clone();
-        let worker_completion = completion_tx.clone();
-        workers.insert(
-            worker_id,
-            ConcurrentWorker {
-                kind,
-                handle: thread::spawn(move || {
-                    match kind {
-                        ConcurrentWorkerKind::Admitted => {
-                            let _ = serve_concurrent_connected_request(pipe, worker_dispatch);
-                        }
-                        ConcurrentWorkerKind::Overload => {
-                            let _ = serve_overloaded_connected_request(&pipe);
-                        }
-                    }
-                    let _ = worker_completion.send(WorkerCompletion { id: worker_id });
-                }),
-            },
-        );
-    }
-
-    stop.signal();
-    drop(completion_tx);
-    for (_, worker) in std::mem::take(&mut workers) {
-        let _ = worker.handle.join();
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn reap_completed_workers(
-    completion_rx: &Receiver<WorkerCompletion>,
-    workers: &mut BTreeMap<usize, ConcurrentWorker>,
-    active_connections: &mut usize,
-    overload_connections: &mut usize,
-) {
-    while let Ok(completion) = completion_rx.try_recv() {
-        if let Some(worker) = workers.remove(&completion.id) {
-            let _ = worker.handle.join();
-            match worker.kind {
-                ConcurrentWorkerKind::Admitted => {
-                    *active_connections = active_connections.saturating_sub(1);
-                }
-                ConcurrentWorkerKind::Overload => {
-                    *overload_connections = overload_connections.saturating_sub(1);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn serve_concurrent_connected_request(
-    pipe: PipeHandle,
-    dispatch: SyncSender<DispatchItem>,
-) -> Result<(), PipeTransportError> {
-    let DecodedConnectedEnvelope::Request(request) = decode_connected_request(&pipe)? else {
-        return Err(PipeTransportError::new(
-            PipeTransportErrorCode::IpcDecodeFailed,
-            "server expected request envelope",
-        ));
-    };
-    let request_id = request.request_id;
-    let (reply, reply_rx) = mpsc::sync_channel(1);
-    let (delivered, delivered_rx) = mpsc::sync_channel(1);
-    let item = DispatchItem {
-        request_id,
-        client_sid: request.client_sid,
-        client_is_admin: request.client_is_admin,
-        request: request.request,
-        reply,
-        delivered: delivered_rx,
-    };
-
-    match dispatch.try_send(item) {
-        Ok(()) => {
-            #[cfg(all(windows, feature = "test-dispatch-barrier"))]
-            signal_test_cancel_queue_admission(request_id);
-            match reply_rx.recv() {
-                Ok(response) => {
-                    let result = write_concurrent_response(&pipe, request_id, response);
-                    let _ = delivered.send(());
-                    result
-                }
-                Err(_) => Err(PipeTransportError::new(
-                    PipeTransportErrorCode::Stopped,
-                    "dispatcher stopped before replying to a named-pipe request",
-                )),
-            }
-        }
-        Err(TrySendError::Full(item)) => {
-            write_concurrent_response(&pipe, item.request_id, overloaded_response())
-        }
-        Err(TrySendError::Disconnected(_)) => Err(PipeTransportError::new(
-            PipeTransportErrorCode::Stopped,
-            "dispatcher stopped before accepting a named-pipe request",
-        )),
-    }
-}
-
-#[cfg(windows)]
-fn serve_overloaded_connected_request(pipe: &PipeHandle) -> Result<(), PipeTransportError> {
-    let DecodedConnectedEnvelope::Request(request) = decode_connected_request(pipe)? else {
-        return Err(PipeTransportError::new(
-            PipeTransportErrorCode::IpcDecodeFailed,
-            "server expected request envelope",
-        ));
-    };
-    write_concurrent_response(pipe, request.request_id, overloaded_response())
-}
-
-#[cfg(windows)]
-fn overloaded_response() -> IpcResponse {
-    IpcResponse::Error {
-        code: IpcErrorCode::Overloaded,
-        message: "service is temporarily at capacity".to_owned(),
-    }
-}
-
-#[cfg(windows)]
-fn write_concurrent_response(
-    pipe: &PipeHandle,
-    request_id: RequestId,
-    response: IpcResponse,
-) -> Result<(), PipeTransportError> {
-    // The framed WriteFile path is overlapped and waits on StopSignal, so it is
-    // interruptible. Do not call FlushFileBuffers here: it synchronously waits
-    // for client consumption and has an unavoidable pre-cancellation race.
-    // Returning drops the worker/overload pipe handle, which closes this
-    // one-request connection after the completed framed write without the
-    // DisconnectNamedPipe unread-buffer discard behavior.
-    pipe.write_frame(&IpcEnvelope::response(request_id, response).encode())
-}
-
-#[cfg(windows)]
-fn accept_connected_concurrent_pipe(
-    pipe_name: &NamedPipeName,
-    stop: &StopSignal,
-) -> Result<ConcurrentAccept, PipeTransportError> {
-    // PIPE_UNLIMITED_INSTANCES is 255. The transport's active counter is the
-    // actual admission bound; the listener must remain available to send a
-    // framed overload response while workers hold their own instances.
-    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
-    let pipe = PipeHandle::create_server_overlapped(pipe_name, stop, PIPE_UNLIMITED_INSTANCES)?;
-    let connect_event = OwnedEventHandle::new_manual_reset()?;
-    let mut overlapped = pipe_sys::Overlapped {
-        internal: 0,
-        internal_high: 0,
-        offset: 0,
-        offset_high: 0,
-        h_event: connect_event.raw,
-    };
-    let mut connected = unsafe {
-        pipe_sys::ConnectNamedPipe(
-            pipe.raw,
-            (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-        )
-    } != 0;
-    if !connected {
-        match unsafe { pipe_sys::GetLastError() } {
-            pipe_sys::ERROR_PIPE_CONNECTED => connected = true,
-            pipe_sys::ERROR_IO_PENDING => {}
-            error => {
-                return Err(PipeTransportError {
-                    code: PipeTransportErrorCode::Win32,
-                    message: "ConnectNamedPipe".to_owned(),
-                    win32_code: Some(error),
-                });
-            }
-        }
-    }
-    if !connected {
-        let handles = [stop.raw_handle(), connect_event.raw];
-        let wait = unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, 50) };
-        if wait == pipe_sys::WAIT_OBJECT_0 {
-            let _ = cancel_pending_overlapped(&pipe, &mut overlapped);
-            return Ok(ConcurrentAccept::Stopped);
-        }
-        if wait == pipe_sys::WAIT_TIMEOUT {
-            #[cfg(all(windows, feature = "test-dispatch-barrier"))]
-            let cancellation_failed = inject_accept_cancellation_failure(pipe_name);
-            #[cfg(not(all(windows, feature = "test-dispatch-barrier")))]
-            let cancellation_failed = false;
-            if drain_pending_overlapped(&pipe, &mut overlapped, !cancellation_failed) {
-                return Ok(ConcurrentAccept::Connected(pipe));
-            }
-            return Ok(ConcurrentAccept::TimedOut);
-        }
-        if wait != pipe_sys::WAIT_OBJECT_0 + 1 {
-            let error = unsafe { pipe_sys::GetLastError() };
-            let _ = cancel_pending_overlapped(&pipe, &mut overlapped);
-            return Err(PipeTransportError {
-                code: PipeTransportErrorCode::Win32,
-                message: "WaitForMultipleObjects".to_owned(),
-                win32_code: Some(error),
-            });
-        }
-        let mut transferred = 0_u32;
-        let completed = unsafe {
-            pipe_sys::GetOverlappedResult(
-                pipe.raw,
-                (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
-                &mut transferred,
-                0,
-            )
-        } != 0;
-        if !completed {
-            return Err(PipeTransportError::win32("GetOverlappedResult"));
-        }
-    }
-    Ok(ConcurrentAccept::Connected(pipe))
-}
-
 /// Cancels an in-flight overlapped operation on `pipe` and drains its
 /// completion so the kernel releases the caller's OVERLAPPED structure.
 ///
-/// Cancellation is best effort, but completion is mandatory before this
-/// function returns: the kernel may still reference `overlapped` and its
-/// event even when `CancelIo` races a successful connection or fails.
+/// The calling thread submitted the operation. Even if cancellation races
+/// completion, both the stack buffer and OVERLAPPED must remain live until
+/// the kernel has finished with them.
 #[cfg(windows)]
-fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) -> bool {
-    drain_pending_overlapped(pipe, overlapped, true)
-}
-
-/// Drives a pending operation to completion after optionally requesting
-/// cancellation. `request_cancellation` is false only for the scoped
-/// feature-gated regression hook that simulates a failed `CancelIo`.
-#[cfg(windows)]
-fn drain_pending_overlapped(
-    pipe: &PipeHandle,
-    overlapped: &mut pipe_sys::Overlapped,
-    request_cancellation: bool,
-) -> bool {
-    // SAFETY: `pipe.raw` is a live handle and `overlapped` is the structure
-    // passed to the pending operation. GetOverlappedResult with bWait = TRUE
-    // blocks until that operation is no longer pending. A false result still
-    // means cancellation or I/O failure completed; true means I/O succeeded.
+fn cancel_pending_overlapped(pipe: &PipeHandle, overlapped: &mut pipe_sys::Overlapped) {
+    // SAFETY: the pipe, operation and manual reset event are still owned by
+    // the caller. A blocking drain also covers an unsuccessful CancelIo.
     unsafe {
-        let _ = if request_cancellation {
-            pipe_sys::CancelIo(pipe.raw) != 0
-        } else {
-            false
-        };
-        let mut transferred = 0_u32;
+        pipe_sys::CancelIo(pipe.raw);
+        let mut transferred = 0;
         pipe_sys::GetOverlappedResult(
             pipe.raw,
             (overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
             &mut transferred,
             1,
-        ) != 0
+        );
     }
 }
 
@@ -3800,16 +2676,29 @@ fn send_request_platform(
     request: IpcRequest,
 ) -> Result<IpcResponse, PipeTransportError> {
     let pipe = PipeHandle::connect_client(pipe_name)?;
+    let response_budget = match &request {
+        IpcRequest::FolderRootReconcile { .. }
+        | IpcRequest::FolderRootRebuild { .. }
+        | IpcRequest::FolderRootRemove { .. } => Duration::from_secs(300),
+        IpcRequest::Search(_) => Duration::from_secs(60),
+        _ => Duration::from_secs(3),
+    };
     pipe.write_frame(
         &IpcEnvelope::request(DEFAULT_TRANSPORT_REQUEST_ID, identity, request).encode(),
     )?;
-    let response_bytes = pipe.read_frame()?;
+    let response_bytes = pipe.read_frame(response_budget)?;
     let response_envelope = IpcEnvelope::decode(&response_bytes).map_err(|error| {
         PipeTransportError::new(
             PipeTransportErrorCode::IpcDecodeFailed,
             format!("IPC response decode failed: {:?}", error.code()),
         )
     })?;
+    if response_envelope.request_id() != DEFAULT_TRANSPORT_REQUEST_ID {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IpcDecodeFailed,
+            "IPC reply has the wrong request ID",
+        ));
+    }
     match response_envelope.payload() {
         IpcPayload::Response(response) => Ok(response.clone()),
         IpcPayload::Request(_) => Err(PipeTransportError::new(
@@ -3829,36 +2718,47 @@ struct PipeHandle {
     /// pending overlapped operations wait on (stop, io) instead of only the
     /// I/O event, so a stop signal can cancel an in-flight request. The
     /// handle is borrowed from a [`StopSignal`] that must outlive this
-    /// `PipeHandle` (guaranteed by both serving runtimes, which join every
-    /// worker before returning while holding `&StopSignal`).
+    /// `PipeHandle` (guaranteed by `serve_until_stopped_platform`, which
+    /// holds `&StopSignal` across the whole loop).
     stop: Option<pipe_sys::Handle>,
 }
 
-// SAFETY: each PipeHandle uniquely owns its Win32 pipe handle and moves it to
-// at most one worker. Its optional stop-event handle is borrowed only from the
-// caller's StopSignal, which the sequential runtime holds for its loop and the
-// concurrent runtime holds until all worker joins complete. No PipeHandle is
-// shared between threads, and Drop closes the owned raw handle exactly once.
 #[cfg(windows)]
-unsafe impl Send for PipeHandle {}
+fn require_current_user(peer_sid: &str) -> Result<(), PipeTransportError> {
+    if current_process_user_sid()? != peer_sid {
+        return Err(PipeTransportError::new(
+            PipeTransportErrorCode::IdentityCaptureFailed,
+            "pipe peer belongs to another account",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rejects_other_account_before_using_pipe() {
+    assert_eq!(
+        require_current_user("S-1-0-0").unwrap_err().code(),
+        PipeTransportErrorCode::IdentityCaptureFailed
+    );
+    assert!(require_current_user(&current_process_user_sid().unwrap()).is_ok());
+}
 
 #[cfg(windows)]
 impl PipeHandle {
     fn create_server(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
-        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false, None, 1)
+        Self::create_server_with_open_mode(pipe_name, pipe_sys::PIPE_ACCESS_DUPLEX, false, None)
     }
 
     fn create_server_overlapped(
         pipe_name: &NamedPipeName,
         stop: &StopSignal,
-        max_instances: u32,
     ) -> Result<Self, PipeTransportError> {
         Self::create_server_with_open_mode(
             pipe_name,
             pipe_sys::PIPE_ACCESS_DUPLEX | pipe_sys::FILE_FLAG_OVERLAPPED,
             true,
             Some(stop.raw_handle()),
-            max_instances,
         )
     }
 
@@ -3867,11 +2767,10 @@ impl PipeHandle {
         open_mode: u32,
         overlapped: bool,
         stop: Option<pipe_sys::Handle>,
-        max_instances: u32,
     ) -> Result<Self, PipeTransportError> {
         let wide_name = pipe_name.to_wide_null();
         let mut security = WindowsSecurityDescriptor::from_sddl(
-            PipeSecurityDescriptor::default_local_service().sddl(),
+            PipeSecurityDescriptor::default_local_service()?.sddl(),
         )?;
         let raw = unsafe {
             pipe_sys::CreateNamedPipeW(
@@ -3881,7 +2780,11 @@ impl PipeHandle {
                     | pipe_sys::PIPE_READMODE_BYTE
                     | pipe_sys::PIPE_WAIT
                     | pipe_sys::PIPE_REJECT_REMOTE_CLIENTS,
-                max_instances,
+                if overlapped {
+                    work::MAX_PENDING_CLIENTS as u32 + 1
+                } else {
+                    1
+                },
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 (PipeFrame::MAX_PAYLOAD_BYTES + 4) as u32,
                 5000,
@@ -3896,6 +2799,45 @@ impl PipeHandle {
             overlapped,
             stop,
         })
+    }
+
+    fn owner_sid(&self) -> Result<String, PipeTransportError> {
+        let mut owner = null_mut();
+        let mut descriptor = null_mut();
+        // SAFETY: self owns a live pipe. Both output pointers are writable.
+        // Only owner information is requested, so unused outputs are null.
+        let status = unsafe {
+            pipe_sys::GetSecurityInfo(
+                self.raw,
+                pipe_sys::SE_KERNEL_OBJECT,
+                pipe_sys::OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 || descriptor.is_null() {
+            return Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                format!("pipe owner lookup failed with Win32 error {status}"),
+            ));
+        }
+        let result = if owner.is_null() {
+            Err(PipeTransportError::new(
+                PipeTransportErrorCode::IdentityCaptureFailed,
+                "pipe owner missing",
+            ))
+        } else {
+            sid_to_string(owner)
+        };
+        // SAFETY: the owner SID was borrowed from this descriptor. Its string
+        // is now owned and the successful GetSecurityInfo allocation is freed once.
+        unsafe {
+            pipe_sys::LocalFree(descriptor);
+        }
+        result
     }
 
     fn connect_client(pipe_name: &NamedPipeName) -> Result<Self, PipeTransportError> {
@@ -3914,16 +2856,20 @@ impl PipeHandle {
                     // Administrators membership check still work, but a
                     // process squatting the pipe name cannot act with the
                     // client's token.
-                    pipe_sys::SECURITY_SQOS_PRESENT | pipe_sys::SECURITY_SQOS_IDENTIFICATION,
+                    pipe_sys::SECURITY_SQOS_PRESENT
+                        | pipe_sys::SECURITY_SQOS_IDENTIFICATION
+                        | pipe_sys::FILE_FLAG_OVERLAPPED,
                     null_mut(),
                 )
             };
             if raw != pipe_sys::INVALID_HANDLE_VALUE {
-                return Ok(Self {
+                let pipe = Self {
                     raw,
-                    overlapped: false,
+                    overlapped: true,
                     stop: None,
-                });
+                };
+                require_current_user(&pipe.owner_sid()?)?;
+                return Ok(pipe);
             }
             last_error = Some(unsafe { pipe_sys::GetLastError() });
             thread::sleep(Duration::from_millis(10));
@@ -3989,32 +2935,15 @@ impl PipeHandle {
         Ok(CapturedClientIdentity { sid, is_admin })
     }
 
-    fn disconnect(&self) -> Result<(), PipeTransportError> {
-        let disconnected = unsafe { pipe_sys::DisconnectNamedPipe(self.raw) } != 0;
-        if disconnected {
-            Ok(())
-        } else {
-            Err(PipeTransportError::win32("DisconnectNamedPipe"))
-        }
-    }
-
-    fn flush(&self) -> Result<(), PipeTransportError> {
-        let flushed = unsafe { pipe_sys::FlushFileBuffers(self.raw) } != 0;
-        if flushed {
-            Ok(())
-        } else {
-            Err(PipeTransportError::win32("FlushFileBuffers"))
-        }
-    }
-
     fn write_frame(&self, payload: &[u8]) -> Result<(), PipeTransportError> {
         let frame = PipeFrame::encode(payload)?;
         self.write_all(&frame)
     }
 
-    fn read_frame(&self) -> Result<Vec<u8>, PipeTransportError> {
+    fn read_frame(&self, budget: Duration) -> Result<Vec<u8>, PipeTransportError> {
         let mut raw_len = [0_u8; 4];
-        self.read_exact(&mut raw_len)?;
+        let deadline = Instant::now() + budget;
+        self.read_exact(&mut raw_len, deadline)?;
         let payload_len = u32::from_le_bytes(raw_len) as usize;
         if payload_len > PipeFrame::MAX_PAYLOAD_BYTES {
             return Err(PipeTransportError::new(
@@ -4023,7 +2952,7 @@ impl PipeHandle {
             ));
         }
         let mut payload = vec![0_u8; payload_len];
-        self.read_exact(&mut payload)?;
+        self.read_exact(&mut payload, deadline)?;
         Ok(payload)
     }
 
@@ -4057,9 +2986,13 @@ impl PipeHandle {
         Ok(())
     }
 
-    fn read_exact(&self, mut bytes: &mut [u8]) -> Result<(), PipeTransportError> {
+    fn read_exact(
+        &self,
+        mut bytes: &mut [u8],
+        deadline: Instant,
+    ) -> Result<(), PipeTransportError> {
         if self.overlapped {
-            return self.overlapped_read(bytes);
+            return self.overlapped_read(bytes, deadline);
         }
         while !bytes.is_empty() {
             let chunk_len = bytes.len().min(u32::MAX as usize);
@@ -4088,10 +3021,15 @@ impl PipeHandle {
         Ok(())
     }
 
+    // Bound a complete local frame, including partial reads. Search and
+    // rebuild execution have separate lifetimes outside this budget.
+    const FRAME_TIMEOUT: Duration = Duration::from_millis(350);
+
     /// Write path for FILE_FLAG_OVERLAPPED handles: every WriteFile call
     /// passes a per-call OVERLAPPED with its own manual-reset event and the
     /// result is collected through GetOverlappedResult with bWait = TRUE.
     fn overlapped_write(&self, mut bytes: &[u8]) -> Result<(), PipeTransportError> {
+        let deadline = Instant::now() + Self::FRAME_TIMEOUT;
         while !bytes.is_empty() {
             let chunk_len = bytes.len().min(u32::MAX as usize);
             let event = OwnedEventHandle::new_manual_reset()?;
@@ -4116,7 +3054,7 @@ impl PipeHandle {
                     (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
                 )
             } != 0;
-            let written = self.complete_overlapped(ok, &mut overlapped, "WriteFile")?;
+            let written = self.complete_overlapped(ok, &mut overlapped, "WriteFile", deadline)?;
             if written == 0 {
                 return Err(PipeTransportError::new(
                     PipeTransportErrorCode::TruncatedFrame,
@@ -4130,7 +3068,11 @@ impl PipeHandle {
 
     /// Read path for FILE_FLAG_OVERLAPPED handles; mirrors `read_exact` but
     /// with per-call OVERLAPPED completion, as required for such handles.
-    fn overlapped_read(&self, mut bytes: &mut [u8]) -> Result<(), PipeTransportError> {
+    fn overlapped_read(
+        &self,
+        mut bytes: &mut [u8],
+        deadline: Instant,
+    ) -> Result<(), PipeTransportError> {
         while !bytes.is_empty() {
             let chunk_len = bytes.len().min(u32::MAX as usize);
             let event = OwnedEventHandle::new_manual_reset()?;
@@ -4155,7 +3097,7 @@ impl PipeHandle {
                     (&mut overlapped as *mut pipe_sys::Overlapped).cast::<c_void>(),
                 )
             } != 0;
-            let read = self.complete_overlapped(ok, &mut overlapped, "ReadFile")?;
+            let read = self.complete_overlapped(ok, &mut overlapped, "ReadFile", deadline)?;
             if read == 0 {
                 return Err(PipeTransportError::new(
                     PipeTransportErrorCode::TruncatedFrame,
@@ -4183,6 +3125,7 @@ impl PipeHandle {
         started_ok: bool,
         overlapped: &mut pipe_sys::Overlapped,
         operation: &'static str,
+        deadline: Instant,
     ) -> Result<u32, PipeTransportError> {
         if !started_ok {
             let error = unsafe { pipe_sys::GetLastError() };
@@ -4193,22 +3136,39 @@ impl PipeHandle {
                     win32_code: Some(error),
                 });
             }
-            if let Some(stop) = self.stop {
-                let handles = [stop, overlapped.h_event];
-                // SAFETY: both handles are live events (the stop signal
-                // outlives this pipe handle, the I/O event outlives the
-                // operation); waiting on any-of-two with INFINITE is the
-                // documented WaitForMultipleObjects usage.
-                let wait = unsafe {
-                    pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, pipe_sys::INFINITE)
+            {
+                let handles = [self.stop.unwrap_or(null_mut()), overlapped.h_event];
+                let waits = if self.stop.is_some() {
+                    &handles[..]
+                } else {
+                    &handles[1..]
                 };
-                if wait == pipe_sys::WAIT_OBJECT_0 {
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u32;
+                // SAFETY: the completion event and optional host stop event
+                // remain live through this wait and any cancellation drain.
+                let wait = unsafe {
+                    pipe_sys::WaitForMultipleObjects(
+                        waits.len() as u32,
+                        waits.as_ptr(),
+                        0,
+                        remaining,
+                    )
+                };
+                if self.stop.is_some() && wait == pipe_sys::WAIT_OBJECT_0 {
                     cancel_pending_overlapped(self, overlapped);
                     return Err(PipeTransportError::new(
                         PipeTransportErrorCode::Stopped,
                         format!("stop signal interrupted {operation}"),
                     ));
-                } else if wait != pipe_sys::WAIT_OBJECT_0 + 1 {
+                } else if wait == pipe_sys::WAIT_TIMEOUT {
+                    cancel_pending_overlapped(self, overlapped);
+                    return Err(PipeTransportError::new(
+                        PipeTransportErrorCode::FrameTimeout,
+                        "pipe frame deadline exceeded",
+                    ));
+                } else if wait != pipe_sys::WAIT_OBJECT_0 + (waits.len() as u32 - 1) {
                     // Capture the wait failure before cancellation clobbers
                     // the thread's last error.
                     let error = unsafe { pipe_sys::GetLastError() };
@@ -4261,8 +3221,12 @@ struct RevertToSelfGuard;
 #[cfg(windows)]
 impl Drop for RevertToSelfGuard {
     fn drop(&mut self) {
-        unsafe {
-            let _ = pipe_sys::RevertToSelf();
+        // SAFETY: the guard exists only after successful impersonation,
+        // stays on the serving thread, and reverts on every return path.
+        // Windows requires termination if the original identity cannot
+        // be restored. Never dispatch another request under a client token.
+        if unsafe { pipe_sys::RevertToSelf() } == 0 {
+            std::process::abort();
         }
     }
 }
@@ -4625,8 +3589,10 @@ mod pipe_sys {
     pub const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
     pub const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     pub const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+    pub const PIPE_REJECT_REMOTE_CLIENTS: u32 = 8;
+    pub const SE_KERNEL_OBJECT: i32 = 6;
+    pub const OWNER_SECURITY_INFORMATION: u32 = 1;
     pub const PIPE_WAIT: u32 = 0x0000_0000;
-    pub const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     pub const ERROR_PIPE_CONNECTED: u32 = 535;
     pub const ERROR_IO_PENDING: u32 = 997;
     pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
@@ -4695,7 +3661,6 @@ mod pipe_sys {
             lpSecurityAttributes: *mut c_void,
         ) -> Handle;
         pub fn ConnectNamedPipe(hNamedPipe: Handle, lpOverlapped: *mut c_void) -> i32;
-        pub fn DisconnectNamedPipe(hNamedPipe: Handle) -> i32;
         pub fn CreateFileW(
             lpFileName: *const u16,
             dwDesiredAccess: u32,
@@ -4719,7 +3684,6 @@ mod pipe_sys {
             lpNumberOfBytesWritten: *mut u32,
             lpOverlapped: *mut c_void,
         ) -> i32;
-        pub fn FlushFileBuffers(hFile: Handle) -> i32;
         pub fn CloseHandle(hObject: Handle) -> i32;
         pub fn GetLastError() -> u32;
         pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
@@ -4748,6 +3712,16 @@ mod pipe_sys {
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
+        pub fn GetSecurityInfo(
+            handle: Handle,
+            object_type: i32,
+            info: u32,
+            owner: *mut *mut c_void,
+            group: *mut *mut c_void,
+            dacl: *mut *mut c_void,
+            sacl: *mut *mut c_void,
+            descriptor: *mut *mut c_void,
+        ) -> u32;
         pub fn ImpersonateNamedPipeClient(hNamedPipe: Handle) -> i32;
         pub fn RevertToSelf() -> i32;
         pub fn OpenThreadToken(
@@ -4800,4 +3774,16 @@ mod pipe_sys {
             SecurityDescriptorSize: *mut u32,
         ) -> i32;
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn silent_server_cannot_hold_a_client_read_open_forever() {
+    let pipe =
+        NamedPipeName::new(format!("ffinder-timeout-client-{}", std::process::id())).unwrap();
+    let server = PipeHandle::create_server(&pipe).unwrap();
+    let client = PipeHandle::connect_client(&pipe).unwrap();
+    server.connect().unwrap();
+    let error = client.read_frame(Duration::from_millis(40)).unwrap_err();
+    assert_eq!(error.code(), PipeTransportErrorCode::FrameTimeout);
 }

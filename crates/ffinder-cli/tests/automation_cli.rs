@@ -4,7 +4,6 @@ use ffinder_cli::{
     EXIT_USAGE, RealIpcClient, ScanSnapshot, run_with_ipc, run_with_ipc_and_cancellation,
 };
 use ffinder_core_model::{ItemId, SnapshotGeneration};
-use ffinder_diagnostics::{DiagnosticEvent, DiagnosticRootId, HealthTimeline};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, FolderRootStatus, IpcErrorCode, IpcRequest,
     IpcResponse, PageSpec, RebuildRequest, SearchRequest, ServiceCore, ServiceHealth, ServiceState,
@@ -76,12 +75,6 @@ fn negotiated_response() -> Result<IpcResponse, CliServiceError> {
 
 fn unused_scan(_: &DriveRoot) -> Result<ScanSnapshot, CliError> {
     panic!("scan should not run for IPC command")
-}
-
-fn timeline_with_reconciliation(root_id: u64) -> HealthTimeline {
-    let mut timeline = HealthTimeline::new();
-    timeline.mark_reconcile_succeeded(DiagnosticRootId::assigned(root_id), 1_700_000_000_000);
-    timeline
 }
 
 #[test]
@@ -640,9 +633,6 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
                 "manual scan required",
             )],
         }),
-        Ok(IpcResponse::DiagnosticsTimeline {
-            timeline: timeline_with_reconciliation(7),
-        }),
     ]);
 
     let outcome = run_with_ipc(
@@ -657,8 +647,7 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
         vec![
             negotiate_request(),
             IpcRequest::Status,
-            IpcRequest::FolderRoots,
-            IpcRequest::DiagnosticsTimeline,
+            IpcRequest::FolderRoots
         ]
     );
     assert!(
@@ -675,13 +664,10 @@ fn diagnostics_collect_json_combines_status_and_folder_root_state() {
     );
     assert!(outcome.stdout.contains("\"folder-root-1\""));
     assert!(outcome.stdout.contains("\"freshness\":\"stale\""));
-    assert!(outcome
-        .stdout
-        .contains("\"health_timeline\":{\"events\":[{\"timestamp_ms\":1700000000000,\"kind\":\"reconciliation_succeeded\",\"subject\":{\"kind\":\"folder_root\",\"root_id\":7},\"reason\":\"none\"}],\"successful_reconciles\":[{\"root_id\":7,\"timestamp_ms\":1700000000000}]}"));
 }
 
 #[test]
-fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
+fn diagnostics_repair_plan_recommends_actions_without_mutating_service() {
     let mut client = FakeClient::new(vec![
         negotiated_response(),
         Ok(IpcResponse::Status(StatusResponse {
@@ -702,15 +688,6 @@ fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
                 "manual scan required",
             )],
         }),
-        Ok(IpcResponse::DiagnosticsTimeline {
-            timeline: HealthTimeline::from_events_and_successful_reconciles(
-                vec![DiagnosticEvent::reconciliation_failed(
-                    DiagnosticRootId::assigned(7),
-                    1_700_000_000_001,
-                )],
-                std::collections::BTreeMap::new(),
-            ),
-        }),
     ]);
 
     let outcome = run_with_ipc(
@@ -725,8 +702,7 @@ fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
         vec![
             negotiate_request(),
             IpcRequest::Status,
-            IpcRequest::FolderRoots,
-            IpcRequest::DiagnosticsTimeline,
+            IpcRequest::FolderRoots
         ]
     );
     assert!(outcome.stderr.is_empty());
@@ -744,16 +720,19 @@ fn diagnostics_repair_plan_stays_read_only_when_timeline_reports_failure() {
 }
 
 #[test]
-fn diagnostics_repair_plan_continues_read_only_when_timeline_transport_fails() {
+fn diagnostics_bundle_writes_minimal_support_files_without_private_data() {
+    let bundle_dir = temp_cli_path("diagnostics_bundle_writes_minimal_support_files");
+    let _ = std::fs::remove_dir_all(&bundle_dir);
+    let bundle_arg = bundle_dir.to_string_lossy().to_string();
     let mut client = FakeClient::new(vec![
         negotiated_response(),
         Ok(IpcResponse::Status(StatusResponse {
-            health: ServiceHealth::RebuildRequired,
-            generation: Some(SnapshotGeneration::new(32)),
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(44)),
             volumes: vec!["C:\\".to_owned()],
             volume_statuses: vec![VolumeStatus::dirty(
                 "C:\\",
-                VolumeFreshness::RebuildRequired,
+                VolumeFreshness::Dirty,
                 "journal-wrap",
             )],
             client_sid: "S-1-5-21-cli".to_owned(),
@@ -764,61 +743,6 @@ fn diagnostics_repair_plan_continues_read_only_when_timeline_transport_fails() {
                 "D:/shared",
                 "manual scan required",
             )],
-        }),
-        Err(CliServiceError::Transport {
-            message: "timeline transport failed".to_owned(),
-        }),
-    ]);
-
-    let outcome = run_with_ipc(
-        ["ffinder", "diagnostics", "repair-plan", "--output", "json"],
-        unused_scan,
-        &mut client,
-    );
-
-    assert_eq!(outcome.exit_code, 0);
-    assert!(outcome.stderr.is_empty());
-    assert!(outcome.stdout.contains("\"actions\":2"));
-    assert!(outcome.stdout.contains("\"kind\":\"rebuild_volume\""));
-    assert!(outcome.stdout.contains("\"kind\":\"rescan_folder\""));
-    assert_eq!(
-        client.requests,
-        vec![
-            negotiate_request(),
-            IpcRequest::Status,
-            IpcRequest::FolderRoots,
-            IpcRequest::DiagnosticsTimeline,
-        ]
-    );
-}
-
-#[test]
-fn diagnostics_bundle_includes_explicit_health_timeline_without_private_data() {
-    let bundle_dir = temp_cli_path("diagnostics_bundle_includes_explicit_health_timeline");
-    let _ = std::fs::remove_dir_all(&bundle_dir);
-    let bundle_arg = bundle_dir.to_string_lossy().to_string();
-    let mut client = FakeClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Status(StatusResponse {
-            health: ServiceHealth::Ready,
-            generation: Some(SnapshotGeneration::new(44)),
-            volumes: vec!["C:\\private".to_owned()],
-            volume_statuses: vec![VolumeStatus::dirty(
-                "C:\\private",
-                VolumeFreshness::Dirty,
-                "search_query raw error ffinder search log",
-            )],
-            client_sid: "S-1-5-21-private-profile".to_owned(),
-        })),
-        Ok(IpcResponse::FolderRoots {
-            roots: vec![FolderRootStatus::stale(
-                "folder-root-1",
-                "D:/private/search_query",
-                "private profile log",
-            )],
-        }),
-        Ok(IpcResponse::DiagnosticsTimeline {
-            timeline: timeline_with_reconciliation(7),
         }),
     ]);
 
@@ -841,8 +765,7 @@ fn diagnostics_bundle_includes_explicit_health_timeline_without_private_data() {
         vec![
             negotiate_request(),
             IpcRequest::Status,
-            IpcRequest::FolderRoots,
-            IpcRequest::DiagnosticsTimeline,
+            IpcRequest::FolderRoots
         ]
     );
     assert!(
@@ -850,7 +773,7 @@ fn diagnostics_bundle_includes_explicit_health_timeline_without_private_data() {
             .stdout
             .contains("\"command\":\"diagnostics bundle\"")
     );
-    assert!(outcome.stdout.contains("\"files\":3"));
+    assert!(outcome.stdout.contains("\"files\":2"));
 
     let manifest = std::fs::read_to_string(bundle_dir.join("FFINDER-DIAGNOSTICS.txt")).unwrap();
     assert!(manifest.starts_with("FFINDER-DIAGNOSTICS\t1\n"));
@@ -859,27 +782,12 @@ fn diagnostics_bundle_includes_explicit_health_timeline_without_private_data() {
     assert!(manifest.contains("includes_profile\tfalse\n"));
     assert!(manifest.contains("telemetry\tnone\n"));
     assert!(manifest.contains("service_state\tservice-state.json\n"));
-    assert!(manifest.contains("health_timeline\thealth-timeline.json\n"));
 
     let service_state = std::fs::read_to_string(bundle_dir.join("service-state.json")).unwrap();
     assert!(service_state.contains("\"command\":\"diagnostics collect\""));
     assert!(service_state.contains("\"generation\":44"));
-    assert!(
-        service_state.contains("\"dirty_reason\":\"search_query raw error ffinder search log\"")
-    );
+    assert!(service_state.contains("\"dirty_reason\":\"journal-wrap\""));
     assert!(service_state.contains("\"folder-root-1\""));
-
-    let timeline = std::fs::read_to_string(bundle_dir.join("health-timeline.json")).unwrap();
-    assert!(timeline.contains("\"kind\":\"reconciliation_succeeded\""));
-    assert!(timeline.contains("\"root_id\":7"));
-    assert!(timeline.contains("\"timestamp_ms\":1700000000000"));
-    assert!(!timeline.contains("C:\\private"));
-    assert!(!timeline.contains("search_query"));
-    assert!(!timeline.contains("profile"));
-    assert!(!timeline.contains("S-1-5"));
-    assert!(!timeline.contains("raw error"));
-    assert!(!timeline.contains("ffinder search"));
-    assert!(!timeline.contains("log"));
 }
 
 #[test]
@@ -903,9 +811,6 @@ fn diagnostics_bundle_includes_explicit_log_file_with_manifest_entry() {
             client_sid: "S-1-5-21-cli".to_owned(),
         })),
         Ok(IpcResponse::FolderRoots { roots: vec![] }),
-        Ok(IpcResponse::DiagnosticsTimeline {
-            timeline: HealthTimeline::new(),
-        }),
     ]);
 
     let outcome = run_with_ipc(
@@ -929,11 +834,10 @@ fn diagnostics_bundle_includes_explicit_log_file_with_manifest_entry() {
         vec![
             negotiate_request(),
             IpcRequest::Status,
-            IpcRequest::FolderRoots,
-            IpcRequest::DiagnosticsTimeline,
+            IpcRequest::FolderRoots
         ]
     );
-    assert!(outcome.stdout.contains("\"files\":4"));
+    assert!(outcome.stdout.contains("\"files\":3"));
 
     let manifest = std::fs::read_to_string(bundle_dir.join("FFINDER-DIAGNOSTICS.txt")).unwrap();
     assert!(manifest.contains("includes_logs\ttrue\n"));
@@ -1065,43 +969,6 @@ fn invalid_query_maps_to_stable_exit_code_and_json_error() {
     assert_eq!(
         outcome.stderr,
         "{\"status\":\"error\",\"code\":\"invalid_query\",\"message\":\"invalid query: InvalidNumber\"}\n"
-    );
-}
-
-#[test]
-fn overloaded_maps_to_service_unavailable_without_retrying() {
-    let mut client = FakeClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Error {
-            code: IpcErrorCode::Overloaded,
-            message: "service is temporarily at capacity".to_owned(),
-        }),
-    ]);
-
-    let outcome = run_with_ipc(
-        ["ffinder", "search", "main", "--output", "json"],
-        unused_scan,
-        &mut client,
-    );
-
-    assert_eq!(outcome.exit_code, EXIT_SERVICE_UNAVAILABLE);
-    assert_eq!(
-        outcome.stderr,
-        "{\"status\":\"error\",\"code\":\"service_unavailable\",\"message\":\"service is temporarily at capacity\"}\n"
-    );
-    assert_eq!(
-        client.requests,
-        vec![
-            negotiate_request(),
-            IpcRequest::Search(SearchRequest {
-                query: "main".to_owned(),
-                page: PageSpec {
-                    offset: 0,
-                    limit: 50,
-                },
-                cancellation_id: None,
-            }),
-        ]
     );
 }
 
@@ -1269,4 +1136,31 @@ fn status_command_can_use_real_named_pipe_dev_server() {
     assert_eq!(server.join().expect("server thread joins").unwrap(), 2);
     assert_eq!(outcome.exit_code, 0);
     assert!(outcome.stdout.contains("generation=77\n"));
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_enforces_search_deadline_against_a_live_service() {
+    use ffinder_ipc::{NamedPipeDevServer, NamedPipeName, StopSignal};
+    let pipe = NamedPipeName::new(format!("ffinder-timeout-{}", std::process::id())).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let server_stop = stop.clone();
+    let server_pipe = pipe.clone();
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![],
+    ));
+    let server = std::thread::spawn(move || {
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop).unwrap()
+    });
+    let mut client = RealIpcClient::with_pipe_name(pipe);
+    let outcome = run_with_ipc(
+        ["ffinder", "search", "file", "--timeout-ms", "0"],
+        unused_scan,
+        &mut client,
+    );
+    stop.signal();
+    server.join().unwrap();
+    assert_eq!(outcome.exit_code, EXIT_CANCELLED);
 }

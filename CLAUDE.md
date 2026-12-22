@@ -81,7 +81,7 @@ The core architectural boundary (see `docs/03_architecture_design.md`) is: a pri
 
 ### Installer/release packaging
 
-`installer/` holds WiX v5 sources (`Package.wxs` plus a custom checkbox dialog `ConfigDlg.wxs`) that build a per-machine x64 MSI carrying `ffinder.exe`, the MSVC runtime, and docs, with install-time options: install service, auto-start at boot, tray at login (HKCU Run), add to PATH, Start-menu shortcut, launch-tray-on-exit. `scripts/package-release.ps1` builds ZIP + MSI by default and records checksums/metadata under `artifacts/release/`.
+The WiX v5 fixture in installer/Package.wxs targets the current user only. The packaging script emits a portable ZIP by default. Use -SkipBuild -TestMsi only for local installer database checks.
 
 ## Unsafe code policy
 

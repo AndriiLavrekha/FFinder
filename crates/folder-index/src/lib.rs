@@ -1,15 +1,15 @@
 //! Folder indexing fallback boundaries for FFinder.
 
-use std::cell::Cell;
+use chrono::{DateTime, Datelike, Utc};
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind};
 use ffinder_query_engine::{SearchDocument, SearchResultSource};
-
-const FALLBACK_MODIFIED_YYYYMMDD: u32 = 19700101;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderRootId(String);
@@ -319,7 +319,7 @@ pub struct FolderScanOptions {
 impl Default for FolderScanOptions {
     fn default() -> Self {
         Self {
-            max_entries: 100_000,
+            max_entries: 2_000_000,
             max_depth: 64,
         }
     }
@@ -327,23 +327,23 @@ impl Default for FolderScanOptions {
 
 #[derive(Debug, Default)]
 pub struct FolderScanCancellation {
-    cancelled: Cell<bool>,
+    cancelled: AtomicBool,
 }
 
 impl FolderScanCancellation {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cancelled: Cell::new(false),
+            cancelled: AtomicBool::new(false),
         }
     }
 
     pub fn cancel(&self) {
-        self.cancelled.set(true);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     fn check(&self) -> Result<(), FolderScanError> {
-        if self.cancelled.get() {
+        if self.cancelled.load(Ordering::Relaxed) {
             Err(FolderScanError::Cancelled)
         } else {
             Ok(())
@@ -408,6 +408,22 @@ pub fn scan_folder_root(
     options: &FolderScanOptions,
     cancellation: &FolderScanCancellation,
 ) -> Result<FolderScanReport, FolderScanError> {
+    scan_folder_root_with_budget(
+        config,
+        options,
+        cancellation,
+        ffinder_query_engine::INDEX_BYTES_BUDGET,
+        None,
+    )
+}
+
+pub fn scan_folder_root_with_budget(
+    config: &FolderRootConfig,
+    options: &FolderScanOptions,
+    cancellation: &FolderScanCancellation,
+    remaining_bytes: usize,
+    cache_directory: Option<&Path>,
+) -> Result<FolderScanReport, FolderScanError> {
     cancellation.check()?;
     if !config.root_path.exists() {
         return Ok(FolderScanReport {
@@ -430,13 +446,28 @@ pub fn scan_folder_root(
         });
     }
 
+    // Fold exclusion text once per scan, not once per rule per file.
+    let mut exclusions = config.exclude_rules.clone();
+    if cfg!(windows) {
+        for rule in &mut exclusions {
+            let (FolderRule::Prefix(text)
+            | FolderRule::Suffix(text)
+            | FolderRule::Name(text)
+            | FolderRule::Contains(text)) = rule;
+            *text = text.to_lowercase();
+        }
+    }
     let mut scanner = FolderScanner {
+        exclusions,
         config,
         options,
         cancellation,
         documents: Vec::new(),
         limit_reached: false,
         next_item_id: 1,
+        remaining_bytes,
+        cache_directory,
+        source: Arc::new(SearchResultSource::folder_root(config.id.as_str())),
     };
     scanner.scan_dir(&config.root_path, 0)?;
     Ok(FolderScanReport {
@@ -450,18 +481,30 @@ pub fn scan_folder_root(
 }
 
 struct FolderScanner<'a> {
+    exclusions: Vec<FolderRule>,
     config: &'a FolderRootConfig,
     options: &'a FolderScanOptions,
     cancellation: &'a FolderScanCancellation,
     documents: Vec<SearchDocument>,
     limit_reached: bool,
     next_item_id: u64,
+    remaining_bytes: usize,
+    cache_directory: Option<&'a Path>,
+    source: Arc<SearchResultSource>,
 }
 
 impl FolderScanner<'_> {
     fn scan_dir(&mut self, dir: &Path, depth: usize) -> Result<(), FolderScanError> {
         self.cancellation.check()?;
-        if self.limit_reached || depth > self.options.max_depth {
+        if depth > self.options.max_depth {
+            self.limit_reached = true;
+            return Ok(());
+        }
+        // Never index the live snapshot files or their staging names.
+        if self.cache_directory.is_some_and(|cache| {
+            dir == cache
+                || (cfg!(windows) && dir.as_os_str().eq_ignore_ascii_case(cache.as_os_str()))
+        }) {
             return Ok(());
         }
         let entries = fs::read_dir(dir).map_err(|source| FolderScanError::Io {
@@ -471,15 +514,14 @@ impl FolderScanner<'_> {
         })?;
         for entry in entries {
             self.cancellation.check()?;
-            if self.documents.len() >= self.options.max_entries {
+            if self.documents.len() >= self.options.max_entries || self.remaining_bytes == 0 {
                 self.limit_reached = true;
                 return Ok(());
             }
-            let entry = entry.map_err(|source| FolderScanError::Io {
-                operation: "read_dir_entry",
-                path: dir.to_path_buf(),
-                source,
-            })?;
+            let Ok(entry) = entry else {
+                self.limit_reached = true;
+                continue;
+            };
             let path = entry.path();
             let relative = relative_slash_path(self.config.root_path(), &path);
             let name = path
@@ -490,18 +532,20 @@ impl FolderScanner<'_> {
             if self.is_excluded(&relative, &name) {
                 continue;
             }
-            let metadata = entry.metadata().map_err(|source| FolderScanError::Io {
-                operation: "metadata",
-                path: path.clone(),
-                source,
-            })?;
+            let Ok(metadata) = entry.metadata() else {
+                self.limit_reached = true;
+                continue;
+            };
             if metadata.is_dir() {
                 if self.should_include(&relative, &name) {
-                    self.push_document(&path, &name, ItemKind::Directory, 0);
+                    self.push_document(&path, &name, ItemKind::Directory, &metadata)?;
                 }
-                self.scan_dir(&path, depth + 1)?;
+                match self.scan_dir(&path, depth + 1) {
+                    Err(FolderScanError::Io { .. }) => self.limit_reached = true,
+                    other => other?,
+                }
             } else if metadata.is_file() && self.should_include(&relative, &name) {
-                self.push_document(&path, &name, ItemKind::File, metadata.len());
+                self.push_document(&path, &name, ItemKind::File, &metadata)?;
             }
         }
         Ok(())
@@ -517,23 +561,58 @@ impl FolderScanner<'_> {
     }
 
     fn is_excluded(&self, relative: &str, name: &str) -> bool {
-        self.config
-            .exclude_rules
+        if self.exclusions.is_empty() {
+            return false;
+        }
+        if cfg!(windows) {
+            let relative = relative.to_lowercase();
+            let name = name.to_lowercase();
+            return self
+                .exclusions
+                .iter()
+                .any(|rule| rule.matches(&relative, &name));
+        }
+        self.exclusions
             .iter()
             .any(|rule| rule.matches(relative, name))
     }
 
-    fn push_document(&mut self, path: &Path, name: &str, kind: ItemKind, size_bytes: u64) {
-        self.documents.push(SearchDocument::new_with_source(
+    fn push_document(
+        &mut self,
+        path: &Path,
+        name: &str,
+        kind: ItemKind,
+        metadata: &fs::Metadata,
+    ) -> Result<(), FolderScanError> {
+        let Ok(modified) = metadata.modified() else {
+            self.limit_reached = true;
+            return Ok(());
+        };
+        let date = DateTime::<Utc>::from(modified);
+        let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
+        let size_bytes = if metadata.is_file() {
+            metadata.len()
+        } else {
+            0
+        };
+        let document = SearchDocument::new_with_source(
             ItemId::new(self.next_item_id),
             slash_path(path),
             name,
             kind,
             size_bytes,
-            FALLBACK_MODIFIED_YYYYMMDD,
-            SearchResultSource::folder_root(self.config.id.as_str()),
-        ));
+            yyyymmdd,
+            Arc::clone(&self.source),
+        );
+        let Some(remaining) = self.remaining_bytes.checked_sub(document.index_cost()) else {
+            self.limit_reached = true;
+            self.remaining_bytes = 0;
+            return Ok(());
+        };
+        self.remaining_bytes = remaining;
+        self.documents.push(document);
         self.next_item_id += 1;
+        Ok(())
     }
 }
 
@@ -586,38 +665,17 @@ fn unescape_field(value: &str) -> Result<String, FolderConfigStoreError> {
 }
 
 fn relative_slash_path(root: &Path, path: &Path) -> String {
-    slash_path(path.strip_prefix(root).unwrap_or(path))
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn slash_path(path: &Path) -> String {
-    let mut rendered = String::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => {
-                rendered.push_str(&prefix.as_os_str().to_string_lossy());
-            }
-            Component::RootDir => {
-                if !rendered.ends_with('/') {
-                    rendered.push('/');
-                }
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !rendered.is_empty() && !rendered.ends_with('/') {
-                    rendered.push('/');
-                }
-                rendered.push_str("..");
-            }
-            Component::Normal(part) => {
-                let Some(text) = part.to_str() else {
-                    continue;
-                };
-                if !rendered.is_empty() && !rendered.ends_with('/') {
-                    rendered.push('/');
-                }
-                rendered.push_str(text);
-            }
-        }
-    }
-    rendered
+    // Preserve drive and UNC prefixes. Joining components inserts extra
+    // separators around the standalone Windows RootDir component.
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }

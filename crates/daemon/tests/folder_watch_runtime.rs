@@ -6,7 +6,6 @@ use ffinder_daemon::{
     ScriptedFolderWatcherRuntime, WindowsFolderWatcherConfig, WindowsFolderWatcherError,
     WindowsFolderWatcherRuntime, dispatch_folder_watcher_poll_once, parse_file_notify_information,
 };
-use ffinder_diagnostics::DiagnosticEventKind;
 use ffinder_ipc::{
     ClientIdentity, FolderRootFreshness, FolderRootStatus, FolderRootWatchEventKind, IpcRequest,
     IpcResponse, ServiceCore, ServiceState,
@@ -60,15 +59,6 @@ fn folder_watcher_runtime_dispatches_polled_events_through_service_core() {
     };
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].freshness, FolderRootFreshness::Offline);
-    assert_eq!(
-        service
-            .diagnostics_timeline()
-            .events()
-            .iter()
-            .map(|event| event.kind())
-            .collect::<Vec<_>>(),
-        vec![DiagnosticEventKind::WatcherFailed]
-    );
 }
 
 #[test]
@@ -396,9 +386,7 @@ fn threaded_watcher_delivers_create_events_from_live_directory() {
 #[cfg(windows)]
 #[test]
 fn threaded_watcher_stop_returns_promptly_with_no_events() {
-    // Regression: CancelSynchronousIo only cancels an in-flight read, so a
-    // worker between polls could re-block forever; stop must retry until
-    // every worker exits.
+    // The worker must cancel and drain its read even if no file changes.
     let root = std::env::temp_dir().join(format!(
         "ffinder-threaded-stop-{}-{}",
         std::process::id(),
@@ -424,4 +412,28 @@ fn threaded_watcher_stop_returns_promptly_with_no_events() {
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(windows)]
+#[test]
+fn unavailable_root_opens_in_background_and_retires_during_recovery() {
+    use ffinder_daemon::FolderWatcherRuntime;
+    use std::time::{Duration, Instant};
+    let missing = std::env::temp_dir().join(format!("ffinder-offline-{}", std::process::id()));
+    let mut watcher =
+        ffinder_daemon::ThreadedFolderWatcherRuntime::start_background("missing".into(), missing)
+            .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !watcher
+        .poll_once()
+        .iter()
+        .any(|event| event.kind() == FolderRootWatchEventKind::Offline)
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    watcher.retire();
+    drop(watcher);
+    assert!(started.elapsed() < Duration::from_millis(250));
 }

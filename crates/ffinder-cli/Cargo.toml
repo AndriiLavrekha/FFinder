@@ -9,7 +9,6 @@ rust-version.workspace = true
 [dependencies]
 ffinder-alpha-triage = { path = "../alpha-triage" }
 ffinder-core-model = { path = "../core-model" }
-ffinder-diagnostics = { path = "../diagnostics" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }
 ffinder-user-profile = { path = "../user-profile" }

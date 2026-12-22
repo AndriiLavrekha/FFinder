@@ -89,47 +89,26 @@
 
 **Files:** diagnostics/profile crates, service/tray runtime, diagnostics tests, troubleshooting/security docs.
 
-> Completed 2026-08-08. The whole-feature review fixes are in `ok46d2919` plus manual portable-restart race regression `14caff0`: diagnostic registry I/O is best-effort, portable restart notifications wait for the old child to exit, replacement spawn, and a successful reachability probe, `PortableChildRestarted` returns only a fixed acknowledgement, rejected non-forced reconciles produce no failure event, and root removal clears its authoritative reconcile timestamp. Focused MSVC RED/GREEN evidence, full `scripts/verify-rust.ps1`, formatting, whitespace verification, and a final review passed. The clean-VM portable/MSI smoke remains a release gate.
+- [ ] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
+- [ ] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
+- [ ] Persist and expose the service-authoritative last-successful-reconcile timestamp for each folder root through that health timeline; do not infer it in the GUI.
+- [ ] Keep repair actions read-only until separately authorized and tested.
 
-- [x] Add privacy-safe structured lifecycle events for service start/stop, IPC denial, watcher failure, reconciliation outcome, and portable child restart.
-- [x] Extend explicit diagnostics export with a health timeline and repair recommendations; do not auto-collect logs, search results, or profile data.
-- [x] Persist and expose the service-authoritative last-successful-reconcile timestamp for each folder root through that health timeline; do not infer it in the GUI.
-- [x] Keep repair actions read-only until separately authorized and tested.
-
-#### Prioritized execution backlog (2026-08-01)
-
-The following breakdown is the canonical next-ten work list. Items 1–7 deliver
-Task 8; items 8–9 deliver Task 9; item 10 delivers Task 10. Task 1's clean-VM
-smoke remains a postponed release gate and is not displaced by this list.
-
-- [x] 1. Add a privacy-safe structured event for service start and stop.
-- [x] 2. Add a privacy-safe structured event for IPC authorization denial.
-- [x] 3. Add privacy-safe structured events for watcher failure and reconciliation outcome.
-- [x] 4. Add a privacy-safe structured event for portable child restart.
-- [x] 5. Persist the service-authoritative last-successful-reconcile timestamp for every folder root.
-- [x] 6. Export the health timeline and read-only repair recommendations explicitly, without logs, search results, or profile data.
-- [x] 7. Verify that every diagnostic repair action remains read-only unless separately authorized and tested.
-- [x] 8. Add bounded concurrent local IPC serving with a worker/connection limit and an overload response.
-- [x] 9. Cover concurrent GUI/CLI requests, slow or malformed clients, cancellation, authorized shutdown, and service-stop races.
-- [x] 10. Record named-hardware baseline evidence with explicit measured, failed, and skipped states; keep deterministic gates separate from performance thresholds and document the ReFS, network-share, removable-root, and large-folder gaps.
-
-### Task 9: Provide bounded concurrent local IPC serving [complete]
+### Task 9: Provide bounded concurrent local IPC serving
 
 **Files:** `crates/ipc/`, `crates/ffinder-service-host/`, named-pipe transport tests, security model.
 
-- [x] Introduce a bounded worker/connection limit and overload response while preserving request-size limits, cancellation, client identity capture, and shutdown interruption.
-- [x] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
-- [x] Do not add remote transport or relax local pipe ACLs.
+- [ ] Introduce a bounded worker/connection limit and overload response while preserving request-size limits, cancellation, client identity capture, and shutdown interruption.
+- [ ] Add transport tests for simultaneous GUI/CLI requests, slow/malformed clients, cancellation, authorized shutdown, and service-stop races.
+- [ ] Do not add remote transport or relax local pipe ACLs.
 
-### Task 10: Establish reproducible quality baselines [complete]
+### Task 10: Establish reproducible quality baselines
 
 **Files:** benchmark/measurement scripts, `docs/34_v1_baseline_results.md`, release checklist, known limitations.
 
-- [x] Capture and retain named-hardware evidence for startup, query latency, memory, indexing, and reconciliation; preserve unavailable phases as explicit failed or skipped records.
-- [x] Record the deterministic gates only alongside the capture evidence, keep performance thresholds provisional, and document ReFS, network-share, removable-root, and large-folder smoke matrix gaps explicitly.
-
-> Task 4 closeout, 2026-08-23: `artifacts/v1-baseline/2026-08-23/` contains the named ASUS ROG Strix G713QM / Ryzen 9 5900HX JSON and Markdown evidence. All four deterministic gates passed. Startup and query each recorded an explicit exit-3 `service_unavailable` failed observation with zero timing samples because no FFinder service was running; memory recorded a provisional 8.562 MiB peak across 67 samples; indexing and reconciliation are explicitly skipped with `sample_count: 0` because no measurement probe was supplied. The Markdown renders `failed_observation.exit_code` and stderr explicitly, including `service_unavailable`. Closeout verification used `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\test-v1-baseline.ps1`, `rtk cargo fmt --all -- --check`, `rtk git diff --check`, and `rtk powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\verify-rust.ps1`: all exited 0; the stable-MSVC verifier reported 82 result suites, 535 passed, 0 failed, and 6 ignored. These records establish capture mechanics and state visibility only, not release thresholds or coverage of the manual matrix.
+- [ ] Measure startup, query latency, memory, indexing, and reconciliation on named representative hardware and retain raw evidence.
+- [ ] Add deterministic gates only after baselines are recorded; document ReFS, network-share, removable-root, and large-folder smoke matrix gaps explicitly.
 
 ## Execution Order
 
-Task 1 is an external release gate, postponed as of 2026-07-30. Tasks 2–10 are complete. Before release, rerun Task 1 after code changes that affect lifecycle, tray, watcher, or packaging behavior; separately collect successful service-backed startup/query observations, explicit workload-probe indexing/reconciliation observations, and the ReFS, network-share, removable-root, and large-folder manual matrix before proposing performance thresholds.
+Task 1 is an external release gate, postponed as of 2026-07-30. Execute Tasks 2–10 in order while it awaits an elevated clean-VM session; rerun Task 1 before release, and after code changes that affect lifecycle, tray, watcher, or packaging behavior. Tasks 2 through 7 are complete; Task 8 is the current work.

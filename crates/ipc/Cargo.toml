@@ -10,13 +10,10 @@ rust-version.workspace = true
 name = "ffinder_ipc"
 path = "src/lib.rs"
 
-[features]
-# Enables deterministic concurrent-dispatch coordination used only by the
-# named-pipe transport integration test.
-test-dispatch-barrier = []
-
 [dependencies]
+ffinder-index-store = { path = "../index-store" }
 ffinder-core-model = { path = "../core-model" }
-ffinder-diagnostics = { path = "../diagnostics" }
 ffinder-folder-index = { path = "../folder-index" }
 ffinder-query-engine = { path = "../query-engine" }
+tempfile = "3.27"
+chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -76,3 +76,15 @@ crates.
 - Authorization behavior differs between elevated and non-elevated test
   environments; the transport tests branch on the process's own
   effective Administrators membership.
+
+## 2026-12-21 amendment for hidden windows
+
+Local validation reproduced a hidden eframe viewport that stopped servicing the single-instance event after the first Close. Windows can stop delivering redraws for an invisible window. Use a window-owned [SetTimer](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-settimer) callback to post WM_PAINT on the HUD thread while hidden. The callback receives the owning HWND from Windows, carries no Rust pointers and transfers no data. Destroying the window removes its timer. Preserve eframe ownership of focus and visibility. Verify repeated close, relaunch, search and shutdown on Windows.
+
+## Phase 5 notification area
+
+Use a hidden, unowned top-level tool window to receive the TaskbarCreated broadcast after Explorer restarts. Message-only windows do not receive broadcasts. Load the shared icon resource from the executable at the Windows small-icon size. The tray thread owns the callback state throughout window creation, dispatch and destruction. The first interactive launch shows the HUD. Explicit tray startup stays quiet. Only the launching process detaches from a standalone console, and background children use CREATE_NO_WINDOW. Command-line clients keep their existing standard handles.
+
+## Phase 7 Explorer recovery
+
+Only the tray thread schedules the retry timer on its own hidden tool window. An Explorer taskbar creation message attempts to restore the shared module icon immediately and retries at most three times. Kill the timer on completion or exhaustion. If recovery fails, surface the HUD so the user has a working window. The opt-in native regression test removes only its own notification icon, sends taskbar and left-click notifications only to its own window, and checks delivery. It does not restart Explorer or change taskbar settings.

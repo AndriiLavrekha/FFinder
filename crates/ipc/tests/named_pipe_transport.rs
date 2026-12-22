@@ -1,21 +1,14 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_ipc::{
-    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, ConcurrentServerLimits, IpcEnvelope,
-    IpcErrorCode, IpcPayload, IpcRequest, IpcResponse, NamedPipeDevServer, NamedPipeName,
-    NamedPipeTransport, PageSpec, PipeFrame, PipeSecurityDescriptor, PipeTransportErrorCode,
-    RequestId, SearchRequest, ServiceCore, ServiceHealth, ServiceState, ShutdownPolicy,
-    StatusResponse, StopSignal, VolumeStatus,
+    CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
+    NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
+    PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
+    ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
 };
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-use ffinder_ipc::{ConcurrentAcceptCancellationTestHook, ConcurrentDispatchTestBarrier};
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
 #[cfg(windows)]
-use std::io::{Read, Write};
-#[cfg(windows)]
-use std::sync::mpsc::{TrySendError, sync_channel};
-#[cfg(windows)]
-use std::sync::{Arc, Barrier};
+use std::io::Write;
 
 #[test]
 fn pipe_names_are_project_owned_and_reject_unsafe_segments() {
@@ -60,546 +53,10 @@ fn pipe_frames_roundtrip_and_reject_truncated_or_oversized_payloads() {
 
 #[test]
 fn default_pipe_security_descriptor_is_explicit_project_owned_sddl() {
-    let descriptor = PipeSecurityDescriptor::default_local_service();
+    let descriptor = PipeSecurityDescriptor::default_local_service().unwrap();
 
-    assert_eq!(
-        descriptor.sddl(),
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;AU)"
-    );
-    assert!(descriptor.allows_local_system());
-    assert!(descriptor.allows_builtin_administrators());
-    assert!(descriptor.allows_authenticated_users_read_write());
-}
-
-#[test]
-fn concurrent_server_limits_reject_zero_bounds_and_expose_test_defaults() {
-    assert!(ConcurrentServerLimits::new(0, 1).is_none());
-    assert!(ConcurrentServerLimits::new(1, 0).is_none());
-
-    let limits = ConcurrentServerLimits::for_tests();
-    assert!(limits.max_active_connections() > 0);
-    assert!(limits.max_queued_requests() > 0);
-}
-
-#[test]
-fn concurrent_server_production_limits_are_finite_and_nonzero() {
-    let limits = ConcurrentServerLimits::default();
-
-    assert!(limits.max_active_connections() > 0);
-    assert!(limits.max_queued_requests() > 0);
-    assert!(limits.max_active_connections() < usize::MAX);
-    assert!(limits.max_queued_requests() < usize::MAX);
-}
-
-#[cfg(windows)]
-#[test]
-fn bounded_dispatch_queue_rejects_a_second_synthetic_item_without_blocking() {
-    struct SyntheticDispatchItem {
-        request_id: ffinder_ipc::RequestId,
-        client_sid: String,
-        client_is_admin: bool,
-        request: IpcRequest,
-        reply: std::sync::mpsc::SyncSender<IpcResponse>,
-    }
-
-    fn synthetic_item(request_id: u64) -> SyntheticDispatchItem {
-        let (reply, _receiver) = sync_channel(1);
-        SyntheticDispatchItem {
-            request_id: ffinder_ipc::RequestId::new(request_id),
-            client_sid: "S-1-5-21-synthetic".to_owned(),
-            client_is_admin: false,
-            request: IpcRequest::Status,
-            reply,
-        }
-    }
-
-    let (dispatch, _receiver) = sync_channel(1);
-    dispatch
-        .try_send(synthetic_item(1))
-        .expect("first bounded dispatch item is admitted");
-
-    match dispatch.try_send(synthetic_item(2)) {
-        Err(TrySendError::Full(item)) => {
-            assert_eq!(item.request_id.get(), 2);
-            assert_eq!(item.client_sid, "S-1-5-21-synthetic");
-            assert!(!item.client_is_admin);
-            assert_eq!(item.request, IpcRequest::Status);
-            drop(item.reply);
-        }
-        other => panic!("expected a full bounded dispatch queue, got {other:?}"),
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_overloads_second_client_while_first_client_has_partial_frame() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(31));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut slow_client = connect_raw_client(&pipe);
-    slow_client
-        .write_all(&[4, 0])
-        .expect("partial length prefix writes");
-    // `send_request` cannot open its own connection until the acceptor has
-    // accepted this one, spawned its worker, and created another pipe
-    // instance. That ordering is the admission barrier; no timing sleep is
-    // needed to prove the first worker holds the sole slot.
-
-    let response = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        IpcRequest::Status,
-    )
-    .expect("overloaded client receives a framed response");
-    assert_eq!(response.error_code(), Some(IpcErrorCode::Overloaded));
-
-    drop(slow_client);
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 0);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_recovers_after_partial_and_oversized_clients() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(41));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut slow_client = connect_raw_client(&pipe);
-    slow_client
-        .write_all(&[4, 0])
-        .expect("partial length prefix writes");
-    let overloaded = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        IpcRequest::Status,
-    )
-    .expect("partial-frame contention receives a response");
-    assert_eq!(overloaded.error_code(), Some(IpcErrorCode::Overloaded));
-
-    drop(slow_client);
-    let oversized_length = ((PipeFrame::MAX_PAYLOAD_BYTES + 1) as u32).to_le_bytes();
-    write_raw_frame(&pipe, &oversized_length);
-
-    let response = status_after_worker_release(&pipe);
-    assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(41));
-
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 1);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_admits_status_after_partial_overload_client_releases_capacity() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(45));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut admitted_partial = connect_raw_client(&pipe);
-    admitted_partial
-        .write_all(&[4, 0])
-        .expect("admitted partial length prefix writes");
-    let mut overload_partial = connect_raw_client(&pipe);
-    overload_partial
-        .write_all(&[4, 0])
-        .expect("over-capacity partial length prefix writes");
-
-    drop(admitted_partial);
-    let status = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        IpcRequest::Status,
-    );
-
-    drop(overload_partial);
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 1);
-    assert_status_response_uses_captured_sid(
-        status.expect("status progresses after an over-capacity partial client"),
-        SnapshotGeneration::new(45),
-    );
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-#[test]
-fn concurrent_server_preserves_connection_that_completes_after_injected_cancel_failure() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(46));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let accept_hook = ConcurrentAcceptCancellationTestHook::install_cancellation_failure(&pipe)
-        .expect("accept cancellation hook installs");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            ConcurrentServerLimits::for_tests(),
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    assert!(accept_hook.wait_until_cancellation_is_attempted(std::time::Duration::from_secs(2)));
-    let mut client = connect_raw_client(&pipe);
-    write_raw_request(&mut client, RequestId::new(90), IpcRequest::Status);
-    accept_hook.release_cancellation();
-
-    let response = read_raw_response(&mut client);
-    assert_eq!(response.request_id(), RequestId::new(90));
-    assert!(matches!(
-        response.payload(),
-        IpcPayload::Response(IpcResponse::Status(_))
-    ));
-
-    drop(client);
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 1);
-}
-
-#[cfg(all(windows, feature = "test-dispatch-barrier"))]
-#[test]
-fn concurrent_server_cancels_admitted_search_while_a_slow_client_holds_capacity() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(42));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let search_request_id = RequestId::new(80);
-    let cancel_request_id = RequestId::new(81);
-    let dispatch_barrier =
-        ConcurrentDispatchTestBarrier::install(search_request_id, cancel_request_id)
-            .expect("test dispatch barrier installs");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(3, 1).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut slow_client = connect_raw_client(&pipe);
-    slow_client
-        .write_all(&[4, 0])
-        .expect("partial length prefix writes");
-    let mut search_client = connect_raw_client(&pipe);
-    write_raw_request(
-        &mut search_client,
-        search_request_id,
-        IpcRequest::Search(SearchRequest {
-            query: "main".to_owned(),
-            page: PageSpec {
-                offset: 0,
-                limit: 10,
-            },
-            cancellation_id: Some("concurrent-cancel-1".to_owned()),
-        }),
-    );
-
-    assert!(dispatch_barrier.wait_until_search_is_dispatching(std::time::Duration::from_secs(1)));
-
-    let mut cancel_client = connect_raw_client(&pipe);
-    write_raw_request(
-        &mut cancel_client,
-        cancel_request_id,
-        IpcRequest::Cancel(CancelRequest {
-            cancellation_id: "concurrent-cancel-1".to_owned(),
-        }),
-    );
-    assert!(dispatch_barrier.wait_until_cancel_is_queued(std::time::Duration::from_secs(1)));
-
-    dispatch_barrier.release_search();
-
-    let search_response = read_raw_response(&mut search_client);
-    assert_eq!(search_response.request_id(), search_request_id);
-    assert!(matches!(
-        search_response.payload(),
-        IpcPayload::Response(IpcResponse::Search { .. })
-    ));
-
-    let cancel_response = read_raw_response(&mut cancel_client);
-    assert_eq!(cancel_response.request_id(), cancel_request_id);
-    assert_eq!(
-        cancel_response.payload(),
-        &IpcPayload::Response(IpcResponse::Cancelled)
-    );
-
-    drop(slow_client);
-    drop(search_client);
-    drop(cancel_client);
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 2);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_denies_shutdown_without_stopping_other_clients() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(43));
-    service.set_shutdown_policy(ShutdownPolicy::Deny);
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut slow_client = connect_raw_client(&pipe);
-    slow_client
-        .write_all(&[4, 0])
-        .expect("partial length prefix writes");
-    let denied = NamedPipeTransport::send_request(
-        &pipe,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        IpcRequest::Shutdown,
-    )
-    .expect("unauthorized shutdown receives a response");
-    assert_eq!(denied.error_code(), Some(IpcErrorCode::PermissionDenied));
-
-    drop(slow_client);
-    let response = status_after_worker_release(&pipe);
-    assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(43));
-
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 2);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_completes_authorized_shutdown_with_a_racing_connection() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(44));
-    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
-        ffinder_ipc::current_process_user_sid().expect("current user SID resolves"),
-    ));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let start = Arc::new(Barrier::new(3));
-    let connect_pipe = pipe.clone();
-    let connect_start = Arc::clone(&start);
-    let racing_connection = std::thread::spawn(move || {
-        connect_start.wait();
-        connect_raw_client_path(connect_pipe.as_str())
-    });
-    let shutdown_pipe = pipe.clone();
-    let shutdown_start = Arc::clone(&start);
-    let shutdown = std::thread::spawn(move || {
-        shutdown_start.wait();
-        NamedPipeTransport::send_request(
-            &shutdown_pipe,
-            ClientIdentity::local_user("S-1-5-21-spoofed"),
-            IpcRequest::Shutdown,
-        )
-        .expect("authorized shutdown receives a response")
-    });
-
-    start.wait();
-    assert_eq!(
-        shutdown.join().expect("shutdown thread joins"),
-        IpcResponse::ShutdownAccepted
-    );
-    if let Ok(racing_client) = racing_connection.join().expect("connection thread joins") {
-        drop(racing_client);
-    }
-    assert_eq!(server.join().expect("server thread joins"), 1);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_serves_two_status_clients_while_a_partial_client_holds_one_slot() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(32));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(2, 2).expect("nonzero limits are valid");
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        )
-        .expect("concurrent server exits cleanly")
-    });
-
-    let mut slow_client = connect_raw_client(&pipe);
-    slow_client
-        .write_all(&[4, 0])
-        .expect("partial length prefix writes");
-    // The first status connection below is the deterministic admission barrier
-    // after this partial-frame worker has been spawned.
-
-    for _ in 0..2 {
-        let response = NamedPipeTransport::send_request(
-            &pipe,
-            ClientIdentity::local_user("S-1-5-21-spoofed"),
-            IpcRequest::Status,
-        )
-        .expect("status client receives a response while slow client is connected");
-        assert_status_response_uses_captured_sid(response, SnapshotGeneration::new(32));
-    }
-
-    drop(slow_client);
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 2);
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_stops_when_status_client_leaves_response_payload_unread() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(33));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
-    let (done_tx, done_rx) = sync_channel(1);
-    let server = std::thread::spawn(move || {
-        let result = NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        );
-        done_tx.send(result).expect("server result is observed");
-    });
-
-    let mut client = connect_raw_client(&pipe);
-    write_raw_request(&mut client, RequestId::new(70), IpcRequest::Status);
-    let mut response_length = [0_u8; 4];
-    client
-        .read_exact(&mut response_length)
-        .expect("server has written the response header");
-    assert!(u32::from_le_bytes(response_length) > 0);
-
-    stop.signal();
-    assert_eq!(
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("stop cancels the unread response flush")
-            .expect("server exits cleanly"),
-        1
-    );
-    drop(client);
-    server.join().expect("server thread joins");
-}
-
-#[cfg(windows)]
-#[test]
-fn concurrent_server_completes_shutdown_before_client_reads_response_payload() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(34));
-    service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid(
-        ffinder_ipc::current_process_user_sid().expect("current process SID is captured"),
-    ));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let limits = ConcurrentServerLimits::new(1, 1).expect("nonzero limits are valid");
-    let (done_tx, done_rx) = sync_channel(1);
-    let server = std::thread::spawn(move || {
-        let result = NamedPipeDevServer::serve_until_stopped_concurrent(
-            &server_pipe,
-            &service,
-            &server_stop,
-            limits,
-        );
-        done_tx.send(result).expect("server result is observed");
-    });
-
-    let mut client = connect_raw_client(&pipe);
-    write_raw_request(&mut client, RequestId::new(71), IpcRequest::Shutdown);
-
-    assert_eq!(
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .expect("shutdown does not wait for the unread response payload")
-            .expect("server exits cleanly"),
-        1
-    );
-    drop(client);
-    server.join().expect("server thread joins");
-}
-
-#[cfg(windows)]
-#[test]
-fn named_pipe_transport_rejects_remote_unc_clients() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(35));
-    let stop = StopSignal::new().expect("stop signal is created");
-    let server_pipe = pipe.clone();
-    let server_stop = stop.clone();
-    let server = std::thread::spawn(move || {
-        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
-            .expect("server exits cleanly")
-    });
-
-    let remote_path = format!(r"\\localhost\pipe\{}", pipe.segment());
-    let error = connect_raw_client_path(&remote_path).expect_err("remote client is rejected");
-    assert_eq!(error.raw_os_error(), Some(5));
-
-    stop.signal();
-    assert_eq!(server.join().expect("server thread joins"), 0);
+    let sid = ffinder_ipc::current_process_user_sid().unwrap();
+    assert_eq!(descriptor.sddl(), format!("O:{sid}D:P(A;;GA;;;{sid})"));
 }
 
 #[cfg(windows)]
@@ -698,7 +155,13 @@ fn named_pipe_transport_roundtrips_search_request() {
         response,
         IpcResponse::Search {
             generation: SnapshotGeneration::new(19),
-            rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/main.rs")],
+            rows: vec![
+                SearchResultRow::new(ItemId::new(1), "C:/src/main.rs").with_metadata(
+                    ItemKind::File,
+                    100,
+                    20260703
+                )
+            ],
             next_offset: None,
         }
     );
@@ -757,36 +220,6 @@ fn named_pipe_transport_closes_cleanly_on_malformed_frame_payload() {
 
 #[cfg(windows)]
 #[test]
-fn sequential_server_returns_framed_malformed_message_for_response_envelope() {
-    let pipe = unique_pipe_name();
-    let service = search_service(SnapshotGeneration::new(47));
-    let server_pipe = pipe.clone();
-    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&server_pipe, &service));
-
-    let request_id = RequestId::new(91);
-    let mut client = connect_raw_client(&pipe);
-    let response_envelope = IpcEnvelope::response(request_id, IpcResponse::ShutdownAccepted);
-    client
-        .write_all(&PipeFrame::encode(&response_envelope.encode()).expect("response frame encodes"))
-        .expect("response envelope writes");
-
-    let response = read_raw_response(&mut client);
-    server
-        .join()
-        .expect("server thread joins")
-        .expect("server returns a framed malformed-message response");
-    assert_eq!(response.request_id(), request_id);
-    assert_eq!(
-        response.payload(),
-        &IpcPayload::Response(IpcResponse::Error {
-            code: IpcErrorCode::MalformedMessage,
-            message: "server expected request envelope".to_owned(),
-        })
-    );
-}
-
-#[cfg(windows)]
-#[test]
 fn named_pipe_transport_closes_cleanly_on_oversized_frame() {
     let pipe = unique_pipe_name();
     let service = search_service(SnapshotGeneration::new(22));
@@ -840,7 +273,10 @@ fn dev_server_serves_multiple_requests_then_stops_cleanly() {
         }),
     )
     .expect("client receives cancel response");
-    assert_eq!(cancel, IpcResponse::Cancelled);
+    assert_eq!(
+        cancel.error_code(),
+        Some(ffinder_ipc::IpcErrorCode::CancellationNotFound)
+    );
 
     assert_eq!(server.join().expect("server thread joins"), 2);
 }
@@ -1112,71 +548,22 @@ fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
 }
 
 #[cfg(windows)]
-fn write_raw_request(client: &mut std::fs::File, request_id: RequestId, request: IpcRequest) {
-    let envelope = IpcEnvelope::request(
-        request_id,
-        ClientIdentity::local_user("S-1-5-21-spoofed"),
-        request,
-    );
-    client
-        .write_all(&PipeFrame::encode(&envelope.encode()).expect("request frame encodes"))
-        .expect("raw request writes");
-}
-
-#[cfg(windows)]
-fn read_raw_response(client: &mut std::fs::File) -> IpcEnvelope {
-    let mut length = [0_u8; 4];
-    client
-        .read_exact(&mut length)
-        .expect("response frame length reads");
-    let payload_length = u32::from_le_bytes(length) as usize;
-    assert!(payload_length <= PipeFrame::MAX_PAYLOAD_BYTES);
-    let mut payload = vec![0_u8; payload_length];
-    client
-        .read_exact(&mut payload)
-        .expect("response frame payload reads");
-    IpcEnvelope::decode(&payload).expect("response envelope decodes")
-}
-
-#[cfg(windows)]
 fn connect_raw_client(pipe: &NamedPipeName) -> std::fs::File {
-    connect_raw_client_path(pipe.as_str()).expect("raw pipe client could not connect")
-}
-
-#[cfg(windows)]
-fn connect_raw_client_path(path: &str) -> std::io::Result<std::fs::File> {
     let mut last_error = None;
     for _ in 0..100 {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)
+            .open(pipe.as_str())
         {
-            Ok(client) => return Ok(client),
+            Ok(client) => return client,
             Err(error) => {
                 last_error = Some(error);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
     }
-    Err(last_error.expect("client attempts produce an I/O error"))
-}
-
-#[cfg(windows)]
-fn status_after_worker_release(pipe: &NamedPipeName) -> IpcResponse {
-    for _ in 0..100 {
-        let response = NamedPipeTransport::send_request(
-            pipe,
-            ClientIdentity::local_user("S-1-5-21-spoofed"),
-            IpcRequest::Status,
-        )
-        .expect("status request receives a framed response");
-        if response.error_code() != Some(IpcErrorCode::Overloaded) {
-            return response;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("worker capacity was not released after the malformed client closed");
+    panic!("raw pipe client could not connect: {last_error:?}");
 }
 
 #[cfg(windows)]
@@ -1211,4 +598,269 @@ fn unique_suffix() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after epoch")
         .as_nanos()
+}
+
+#[cfg(windows)]
+#[test]
+fn clients_cannot_fabricate_internal_watcher_events() {
+    let pipe = NamedPipeName::new(format!("ffinder-test-{}", unique_suffix())).unwrap();
+    let server_pipe = pipe.clone();
+    let server = std::thread::spawn(move || {
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        NamedPipeTransport::serve_one(&server_pipe, &service).unwrap();
+    });
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::service(),
+        IpcRequest::FolderRootWatchEvent {
+            id: "docs".into(),
+            path: "".into(),
+            kind: ffinder_ipc::FolderRootWatchEventKind::Offline,
+        },
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        response.error_code(),
+        Some(ffinder_ipc::IpcErrorCode::PermissionDenied)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn cancel_interrupts_an_active_search_on_another_connection() {
+    let pipe = unique_pipe_name();
+    let stop = StopSignal::new().unwrap();
+    let doc = SearchDocument::new(
+        ItemId::new(1),
+        "C:/src/report.txt",
+        "report.txt",
+        ItemKind::File,
+        1,
+        20240229,
+    );
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(1),
+        vec![],
+        vec![doc; 10000],
+    ));
+    let server = {
+        let pipe = pipe.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            NamedPipeDevServer::serve_until_stopped(&pipe, &service, &stop).unwrap()
+        })
+    };
+    let send =
+        |req| NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), req).unwrap();
+    assert!(matches!(send(IpcRequest::Status), IpcResponse::Status(_)));
+    let search = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || {
+            NamedPipeTransport::send_request(
+                &pipe,
+                ClientIdentity::service(),
+                IpcRequest::Search(SearchRequest {
+                    // Keep the search active across a client reconnect even on
+                    // optimized builds where a type-only scan takes under 1 ms.
+                    query: "regex:report ".repeat(128),
+                    page: PageSpec {
+                        offset: 0,
+                        limit: 10,
+                    },
+                    cancellation_id: Some("running".into()),
+                }),
+            )
+            .unwrap()
+        })
+    };
+    let cancel = || {
+        send(IpcRequest::Cancel(CancelRequest {
+            cancellation_id: "running".into(),
+        }))
+    };
+    let mut accepted = false;
+    while !search.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        if cancel() == IpcResponse::Cancelled {
+            accepted = true;
+            break;
+        }
+    }
+    let result = search.join().unwrap();
+    let late = cancel();
+    stop.signal();
+    server.join().unwrap();
+    assert!(accepted);
+    assert_eq!(result.error_code(), Some(IpcErrorCode::SearchCancelled));
+    assert_eq!(late.error_code(), Some(IpcErrorCode::CancellationNotFound));
+}
+
+#[cfg(windows)]
+#[test]
+fn stalled_request_does_not_prevent_the_next_client_from_getting_status() {
+    check_stalled_peer(&[32, 0, 0, 0, 1]);
+}
+
+#[cfg(windows)]
+#[test]
+fn unread_reply_does_not_prevent_the_next_client_from_getting_status() {
+    let request = ffinder_ipc::IpcEnvelope::request(
+        ffinder_ipc::RequestId::new(1),
+        ClientIdentity::service(),
+        IpcRequest::Status,
+    );
+    check_stalled_peer(&PipeFrame::encode(&request.encode()).unwrap());
+}
+
+#[cfg(windows)]
+fn check_stalled_peer(frame: &[u8]) {
+    let pipe = unique_pipe_name();
+    let stop = StopSignal::new().unwrap();
+    let server_pipe = pipe.clone();
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        let service = search_service(SnapshotGeneration::new(2));
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop).unwrap()
+    });
+    let mut stalled = connect_raw_client(&pipe);
+    stalled.write_all(frame).unwrap();
+    let next =
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status);
+    if PipeFrame::decode(frame).is_ok() {
+        // Closing the server instance must leave its completed reply readable
+        // even after a later request was served on another instance.
+        use std::io::Read;
+        let mut length = [0u8; 4];
+        stalled.read_exact(&mut length).unwrap();
+        let size = u32::from_le_bytes(length) as usize;
+        assert!(size <= PipeFrame::MAX_PAYLOAD_BYTES);
+        let mut payload = vec![0u8; size];
+        stalled.read_exact(&mut payload).unwrap();
+        assert!(matches!(
+            ffinder_ipc::IpcEnvelope::decode(&payload)
+                .unwrap()
+                .payload(),
+            ffinder_ipc::IpcPayload::Response(IpcResponse::Status(_))
+        ));
+    }
+    drop(stalled);
+    stop.signal();
+    server.join().unwrap();
+    assert!(matches!(next, Ok(IpcResponse::Status(_))), "{next:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_search_receives_legacy_rows_on_the_same_pipe() {
+    use std::io::Read;
+    let pipe = unique_pipe_name();
+    let service = search_service(SnapshotGeneration::new(1));
+    let name = pipe.clone();
+    let server =
+        std::thread::spawn(move || NamedPipeTransport::serve_one(&name, &service).unwrap());
+    let mut raw = connect_raw_client(&pipe);
+    let mut request = ffinder_ipc::IpcEnvelope::request(
+        ffinder_ipc::RequestId::new(2),
+        ClientIdentity::service(),
+        IpcRequest::Search(SearchRequest {
+            query: "main.rs".into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        }),
+    )
+    .encode();
+    request[0] = 2;
+    raw.write_all(&PipeFrame::encode(&request).unwrap())
+        .unwrap();
+    let mut length = [0u8; 4];
+    raw.read_exact(&mut length).unwrap();
+    let mut bytes = vec![0u8; u32::from_le_bytes(length) as usize];
+    raw.read_exact(&mut bytes).unwrap();
+    server.join().unwrap();
+    let reply = ffinder_ipc::IpcEnvelope::decode(&bytes).unwrap();
+    assert_eq!(reply.version(), 2);
+    let ffinder_ipc::IpcPayload::Response(IpcResponse::Search { rows, .. }) = reply.payload()
+    else {
+        panic!("expected search reply")
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].metadata(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn large_search_pages_fit_the_frame_and_resume_at_the_first_omitted_row() {
+    let pipe = unique_pipe_name();
+    let name = pipe.clone();
+    let doc = SearchDocument::new(
+        ItemId::new(1),
+        format!("C:/{}/sample.txt", "long".repeat(90)),
+        "sample.txt",
+        ItemKind::File,
+        42,
+        20240229,
+    );
+    let service = ServiceCore::new(ServiceState::ready(
+        SnapshotGeneration::new(2),
+        vec![],
+        vec![doc; 300],
+    ));
+    let server = std::thread::spawn(move || NamedPipeTransport::serve_one(&name, &service));
+    let response = NamedPipeTransport::send_request(
+        &pipe,
+        ClientIdentity::service(),
+        IpcRequest::Search(SearchRequest {
+            query: "sample".into(),
+            page: PageSpec {
+                offset: 10,
+                limit: 290,
+            },
+            cancellation_id: None,
+        }),
+    );
+    let _ = server.join().unwrap();
+    let IpcResponse::Search {
+        rows, next_offset, ..
+    } = response.unwrap()
+    else {
+        panic!("expected partial page")
+    };
+    assert!(!rows.is_empty() && rows.len() < 290);
+    assert_eq!(next_offset, Some(10 + rows.len()));
+}
+
+#[cfg(windows)]
+#[test]
+fn unwinding_a_tick_releases_the_pending_accept_before_rebinding() {
+    let pipe = unique_pipe_name();
+    let name = pipe.clone();
+    let panicked = std::thread::spawn(move || {
+        let service = search_service(SnapshotGeneration::new(1));
+        let _ = NamedPipeDevServer::serve_until_stopped_with_tick(
+            &name,
+            &service,
+            &StopSignal::new().unwrap(),
+            std::time::Duration::from_millis(20),
+            &mut |_| panic!("simulated tick failure"),
+        );
+    })
+    .join();
+    assert!(panicked.is_err());
+    let name = pipe.clone();
+    let server = std::thread::spawn(move || {
+        NamedPipeTransport::serve_one(&name, &search_service(SnapshotGeneration::new(2))).unwrap()
+    });
+    assert!(matches!(
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status),
+        Ok(IpcResponse::Status(_))
+    ));
+    server.join().unwrap();
 }

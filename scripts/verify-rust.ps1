@@ -38,6 +38,4 @@ Write-Host "Using CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
 
 Invoke-Checked { rustup run stable cargo fmt --all -- --check }
 Invoke-Checked { rustup run stable cargo clippy --workspace --all-targets -- -D warnings }
-Invoke-Checked { rustup run stable cargo clippy -p ffinder-ipc --all-targets --features test-dispatch-barrier -- -D warnings }
 Invoke-Checked { rustup run stable cargo test --workspace }
-Invoke-Checked { rustup run stable cargo test -p ffinder-ipc --features test-dispatch-barrier --test named_pipe_transport }

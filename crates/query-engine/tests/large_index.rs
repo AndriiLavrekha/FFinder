@@ -1,0 +1,174 @@
+//! An opt-in in-memory test. The filesystem baseline lives in the service host.
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_query_engine::{
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultSource,
+    evaluate_query, parse_query,
+};
+use std::time::Instant;
+
+#[test]
+#[ignore = "builds up to two million synthetic documents in release mode"]
+fn large_folder_index() {
+    let count = std::env::var("FFINDER_BENCH_ENTRIES")
+        .unwrap_or_else(|_| "1000000".into())
+        .parse::<usize>()
+        .unwrap();
+    assert!([500_000, 1_000_000, 2_000_000].contains(&count));
+    let start = Instant::now();
+    let source = std::sync::Arc::new(SearchResultSource::folder_root("archive"));
+    let documents: Vec<_> = (0..count)
+        .map(|i| {
+            let name = format!("report-{i:06}.txt");
+            SearchDocument::new_with_source(
+                ItemId::new(i as u64 + 1),
+                format!("C:/work/archive/{:04}/{name}", i / 1000),
+                name,
+                ItemKind::File,
+                42,
+                20261222,
+                source.clone(),
+            )
+        })
+        .collect();
+    let scan_cost = documents
+        .iter()
+        .map(SearchDocument::index_cost)
+        .sum::<usize>();
+    println!("scan_cost_bytes={scan_cost}");
+    assert!(scan_cost <= ffinder_query_engine::INDEX_BYTES_BUDGET);
+    let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    println!(
+        "retained_estimate_bytes={}",
+        ffinder_query_engine::INDEX_BYTES_BUDGET - engine.available_budget("other")
+    );
+    assert!(engine.within_budget());
+    println!(
+        "entries={count} build_ms={} pid={}",
+        start.elapsed().as_millis(),
+        std::process::id()
+    );
+    let mut samples = Vec::new();
+    for i in 0..50 {
+        let number = count - 1 - i * 7919;
+        let query = parse_query(&format!("report-{number:06} ext:txt")).unwrap();
+        let now = Instant::now();
+        let page = evaluate_query(
+            &engine,
+            &query,
+            PageRequest::new(0, 50),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        samples.push(now.elapsed().as_micros());
+        assert_eq!(page.item_ids(), [ItemId::new(number as u64 + 1)]);
+    }
+    samples.sort_unstable();
+    println!("selective_p95_us={}", samples[47]);
+    let now = Instant::now();
+    let last = evaluate_query(
+        &engine,
+        &parse_query("ext:txt").unwrap(),
+        PageRequest::new(count - 1, 50),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(last.item_ids(), [ItemId::new(count as u64)]);
+    assert_eq!(last.next_offset(), None);
+    println!("deep_page_ms={}", now.elapsed().as_millis());
+    let snapshot = engine.encode_folder("archive", "archive").unwrap();
+    drop(engine);
+    let start = Instant::now();
+    let restored = QueryEngine::build(SnapshotGeneration::new(1), vec![])
+        .restore_folder(
+            SnapshotGeneration::new(2),
+            "archive",
+            std::path::Path::new("C:/work/archive"),
+            "archive",
+            &snapshot,
+            count,
+        )
+        .unwrap();
+    println!(
+        "snapshot_bytes={} restore_ms={}",
+        snapshot.len(),
+        start.elapsed().as_millis()
+    );
+    let query = parse_query(&format!("report-{:06} ext:txt", count - 1)).unwrap();
+    let page = evaluate_query(
+        &restored,
+        &query,
+        PageRequest::new(0, 1),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert_eq!(page.item_ids(), [ItemId::new(count as u64)]);
+}
+
+#[test]
+#[ignore = "two roots with long paths, restore and replace 500,000 synthetic rows"]
+fn long_path_restart() {
+    let rows = |id: &str, version: &str| {
+        let source = std::sync::Arc::new(SearchResultSource::folder_root(id));
+        let base = format!("C:/{id}/{}", "long-subdirectory/".repeat(7));
+        (0..250_000)
+            .map(|i| {
+                let name = format!("{version}-{i:06}.txt");
+                SearchDocument::new_with_source(
+                    ItemId::new(i + 1),
+                    format!("{base}{name}"),
+                    name,
+                    ItemKind::File,
+                    42,
+                    20261222,
+                    source.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut blobs = Vec::new();
+    for id in ["first", "second"] {
+        let engine = QueryEngine::build(SnapshotGeneration::new(1), rows(id, "before"));
+        blobs.push((id, engine.encode_folder(id, id).unwrap()));
+    }
+    let bytes: usize = blobs.iter().map(|(_, data)| data.len()).sum();
+    let mut engine = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
+    let start = Instant::now();
+    for (id, blob) in blobs {
+        engine = engine
+            .restore_folder(
+                SnapshotGeneration::new(engine.generation().get() + 1),
+                id,
+                std::path::Path::new(&format!("C:/{id}")),
+                id,
+                &blob,
+                1_000_000,
+            )
+            .unwrap();
+    }
+    println!(
+        "snapshot_bytes={bytes} restore_ms={}",
+        start.elapsed().as_millis()
+    );
+    let start = Instant::now();
+    let updated = engine.rebuild_folder(
+        SnapshotGeneration::new(4),
+        "second",
+        rows("second", "after"),
+    );
+    assert!(updated.within_budget());
+    println!("replace_ms={}", start.elapsed().as_millis());
+    let matches = |index: &QueryEngine, term: &str| {
+        evaluate_query(
+            index,
+            &parse_query(term).unwrap(),
+            PageRequest::new(0, 10),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .rows()
+        .len()
+    };
+    assert_eq!(matches(&engine, "before-249999"), 2);
+    assert_eq!(matches(&updated, "before-249999"), 1);
+    assert_eq!(matches(&updated, "after-249999"), 1);
+}

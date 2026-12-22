@@ -6,11 +6,8 @@ This document must be reviewed before publishing any release artifact.
 
 ## Packaging
 
-- Release packaging produces a per-machine MSI (`FFinder-<version>-windows-x64.msi`) with tick-box configuration (service, auto-start, tray at login, PATH, shortcut) and a portable ZIP, both containing one primary executable, `bin/ffinder.exe`, plus the required MSVC runtime DLLs; neither installs a system-wide VC++ runtime.
-- The MSI and ZIP are unsigned; Windows may warn on unsigned binaries. Verify against `SHA256SUMS.txt`.
-- The MSI is per-machine only (no per-user scope) and registers the tray at login only for the installing user; other users run `ffinder admin startup enable`. There is no bootstrapper/bundle — a single MSI.
-- Portable ZIP mode does not register a service or add the CLI to PATH by itself; use `ffinder admin service install [--auto-start]` (elevated) and `ffinder admin startup enable`, and the matching `uninstall`/`disable` to remove them.
-- Building the MSI requires the WiX v5 CLI (`dotnet tool install --global wix --version 5.0.2` plus the UI and Util extensions) on the build machine; `package-release.ps1 -NoMsi` builds the ZIP only.
+- The unsigned portable ZIP includes the runtime DLLs. Verify the checksum before running it. Only per-user mode is supported. No MSI ships with this preview. Machine service installation and startup are disabled.
+- Login startup is optional and applies to the current account. Shared root lists are not imported.
 
 ## Indexing And Freshness
 
@@ -18,14 +15,13 @@ This document must be reviewed before publishing any release artifact.
 - A watcher batch that cannot be trusted escalates that one root — and only that root — to a full rescan: buffer overflow, an offline or online transition, an ambiguous rename, a path that does not lie under the configured root, an unconfigured root id, or a poll that exceeded the per-poll event limit. The last case previously returned an error and left the root marked fresh, which claimed a freshness the service could not back up once events had been dropped.
 - The unified-shell clean-VM smoke (service startup, tray connect, HUD lifecycle, file-detection, authorized shutdown, restart recovery) has not been recorded yet; treat lifecycle claims as locally tested until that evidence exists.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
-- Offline folder roots are retried with backoff; while a root is offline its results go stale until reconciliation after recovery.
+- A missing root can lose visible rows until recovery. Failed traversals retain previous rows. A 2,000,000-entry limit per root, a 64-level depth limit or the aggregate 768 MiB estimated index budget can yield partial results. The budget does not cap temporary memory or total working set.
 - Live network-share and removable-drive behavior checks remain manual/deferred.
 
 ## Security
 
 - ACL-aware search is not implemented.
-- The MVP warning states that local system-wide metadata can expose filenames and paths.
-- Production service account ACL hardening is deferred until installer work exists.
+- Processes under the same Windows account can see indexed filenames and paths. Use a standard account.
 - No remote API is enabled.
 
 ## Search
@@ -33,15 +29,16 @@ This document must be reviewed before publishing any release artifact.
 - Search covers filename/path metadata first.
 - Content indexing and property extraction are not part of the MVP.
 - Regex mode is available only for bounded filename/path metadata matching. It has parser/evaluator tests and deterministic operation-count gates, but no wall-clock latency or memory budget claims yet.
-- Phase 10 local history, bookmarks, saved filters, and file-list export/import have tested data/model, explicit CLI file utility, and explicit GUI profile-file boundaries. The default profile path policy is defined, but automatic GUI profile persistence is not enabled yet.
+- The GUI saves its preferences under the current user profile. This does not enable automatic search history.
 
 ## Operations
 
-- Clean install, upgrade, and reboot-start behavior is exercised through the admin commands and the manual clean-VM smoke checklist. The MSI installer exists; install, upgrade, and uninstall evidence on a clean machine is still outstanding.
-- IPC serving admits up to 64 active local connections and 128 queued requests. A request that arrives while both limits are full receives a framed overload response. There is no remote transport.
-- The tray offers no global hotkey; showing the HUD requires the tray icon or a second `ffinder tray` invocation.
+- Clean-machine startup, two-account isolation, upgrade and rollback still need release evidence.
+- The background server accepts four outstanding client jobs and reserves a control connection. Frame transfers remain serial with a 350 ms budget per frame. A stream of slow clients can delay requests. Folder removal builds its replacement generation in the background. The prior generation remains searchable until the change commits.
+- The tray offers no global hotkey. Open the executable again to restore the HUD if the icon is hidden. After prolonged Explorer downtime, the fallback window may ask you to restart the tray.
+- Checkpoint notification matching handles relative settings paths and ordinary Windows case differences. Short names, junction aliases and unusual case mappings can still produce unnecessary rescans. Avoid indexing the configuration directory through an alias.
 - Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
 - `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.
-- Performance regression gates currently use deterministic local checks: query-engine operation counts, bounded-regex operation counts, and profile/file-list format roundtrips. Wall-clock latency, memory budgets, live filesystem smoke, and real-hardware benchmark baselines are not published yet.
+- Cached results may be stale until a live scan completes. A single folder snapshot is limited to 512 MiB. An oversized snapshot can be skipped while memory search continues. Two million synthetic records and 100,001 real files were tested separately. Synthetic records do not establish performance on drives containing millions of files. Full overnight stability remains unverified.
 - Alpha issue triage is currently a local CLI scaffold. It does not integrate with GitHub or any external tracker and does not automatically generate regression tests.
 - Public release artifacts must remain draft/manual-review artifacts until the release checklist is complete.

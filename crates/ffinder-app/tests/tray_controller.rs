@@ -56,77 +56,6 @@ fn supervision_restarts_portable_child_with_bounded_backoff() {
 }
 
 #[test]
-fn portable_restart_notification_waits_for_spawn_and_negotiated_availability() {
-    let mut controller = TrayController::new_portable();
-
-    assert_eq!(
-        controller.handle_event(TrayEvent::ChildServiceExited),
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
-    );
-    assert!(
-        controller
-            .handle_event(TrayEvent::StatusPollCompleted(ServiceState::Running {
-                generation: 1,
-            }))
-            .is_empty()
-    );
-    assert_eq!(
-        controller.handle_event(TrayEvent::PortableServiceSpawned),
-        vec![TrayAction::PollStatus]
-    );
-    assert!(
-        controller
-            .handle_event(TrayEvent::StatusPollCompleted(ServiceState::Unavailable))
-            .is_empty()
-    );
-    assert_eq!(
-        controller.handle_event(TrayEvent::StatusPollCompleted(ServiceState::Running {
-            generation: 2,
-        })),
-        vec![TrayAction::NotifyPortableChildRestart]
-    );
-    assert!(
-        controller
-            .handle_event(TrayEvent::StatusPollCompleted(ServiceState::Running {
-                generation: 2,
-            }))
-            .is_empty()
-    );
-}
-
-#[test]
-fn manual_portable_restart_does_not_notify_the_old_child() {
-    let mut controller = TrayController::new_portable();
-    controller.observe_service_state(ServiceState::Running { generation: 4 });
-
-    assert_eq!(
-        controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::RestartService)),
-        vec![TrayAction::SendIpcShutdown]
-    );
-    assert!(
-        controller
-            .handle_event(TrayEvent::StatusPollCompleted(ServiceState::Running {
-                generation: 4,
-            }))
-            .is_empty()
-    );
-    assert_eq!(
-        controller.handle_event(TrayEvent::ChildServiceExited),
-        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
-    );
-    assert_eq!(
-        controller.handle_event(TrayEvent::PortableServiceSpawned),
-        vec![TrayAction::PollStatus]
-    );
-    assert_eq!(
-        controller.handle_event(TrayEvent::StatusPollCompleted(ServiceState::Running {
-            generation: 5,
-        })),
-        vec![TrayAction::NotifyPortableChildRestart]
-    );
-}
-
-#[test]
 fn shutdown_in_installed_mode_elevates_and_in_portable_mode_sends_ipc() {
     let mut installed = TrayController::new_installed();
     assert_eq!(
@@ -232,5 +161,69 @@ fn hiding_then_clicking_the_icon_reopens_the_hud() {
     assert_eq!(
         controller.handle_event(TrayEvent::IconClicked),
         vec![TrayAction::ShowHud]
+    );
+}
+
+#[test]
+fn explicit_shutdown_does_not_trigger_a_crash_restart() {
+    let mut controller = TrayController::new_portable();
+    controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::ShutDownServer));
+    assert!(
+        controller
+            .handle_event(TrayEvent::ChildServiceExited)
+            .is_empty()
+    );
+    controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::StartService));
+    assert!(
+        !controller
+            .handle_event(TrayEvent::ChildServiceExited)
+            .is_empty()
+    );
+}
+
+#[test]
+fn tray_diagnostics_remains_available_during_a_service_failure() {
+    let mut controller = TrayController::new_portable();
+    assert!(controller.menu().contains(&TrayMenuItem::Diagnostics));
+    assert_eq!(
+        controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::Diagnostics)),
+        vec![TrayAction::ShowHud, TrayAction::ShowDiagnostics]
+    );
+}
+
+#[test]
+fn reattached_restart_waits_for_shutdown_and_ignores_stale_status() {
+    let mut controller = TrayController::new_portable();
+    let running = ServiceState::Running { generation: 10 };
+    controller.observe_service_state(running);
+    assert_eq!(
+        controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::RestartService)),
+        vec![TrayAction::SendIpcShutdown]
+    );
+    controller.handle_event(TrayEvent::StatusPollCompleted(running));
+    assert_eq!(controller.service_state(), ServiceState::Restarting);
+    assert!(
+        controller
+            .handle_event(TrayEvent::ChildServiceExited)
+            .is_empty()
+    );
+    assert_eq!(
+        controller.handle_event(TrayEvent::ShutdownFinished(true)),
+        vec![TrayAction::SpawnServiceAfter(Duration::from_secs(1))]
+    );
+    assert!(
+        controller
+            .handle_event(TrayEvent::ShutdownFinished(true))
+            .is_empty()
+    );
+}
+
+#[test]
+fn failed_shutdown_never_launches_another_host() {
+    let mut controller = TrayController::new_portable();
+    controller.handle_event(TrayEvent::MenuSelected(TrayMenuItem::RestartService));
+    assert_eq!(
+        controller.handle_event(TrayEvent::ShutdownFinished(false)),
+        vec![TrayAction::PollStatus]
     );
 }

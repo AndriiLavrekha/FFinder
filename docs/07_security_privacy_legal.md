@@ -63,7 +63,6 @@ Default posture:
 - Search history opt-in.
 - Run history configurable.
 - Diagnostic bundle requires explicit user action.
-- The bounded health timeline retains the most recent 256 fixed-shape events. `diagnostics collect` renders its safe timeline data, while an explicit diagnostics bundle request writes the separate local artifact.
 
 Sensitive data:
 
@@ -72,17 +71,11 @@ Sensitive data:
 - Content indexing greatly increases sensitivity.
 - Remote query logs can become sensitive records.
 
-### Diagnostics timeline privacy boundary
-
-`ffinder diagnostics collect` renders a timeline component containing only event timestamps, fixed event kinds, fixed reasons, safe subject kinds with numeric folder-root slots, and authoritative per-root successful-reconcile timestamps. `ffinder diagnostics bundle <output-dir>` writes the same timeline data to `health-timeline.json` only after an explicit operator request. Timeline data does not include paths, queries or search results, profiles, SIDs, raw errors, command lines, or log content.
-
-Logs remain opt-in: a bundle copies a log only when the operator supplies `--include-log <log-file>`. Timeline failures are diagnostic evidence only; `diagnostics repair-plan` remains read-only and never starts a rebuild, scan, repair, or other mutation.
-
 ## Service privilege model
 
 Recommended design:
 
-- Windows service performs volume-level indexing.
+- The current preview runs a per-user background process for selected folders and drives. Machine-wide indexing remains out of scope.
 - GUI/CLI run as normal user.
 - IPC boundary handles authorization.
 - Service exposes narrow commands.
@@ -117,15 +110,14 @@ Modes:
 
 Recommended default:
 
-- MVP uses explicit local system-wide metadata mode with an explicit warning during setup/first run. This mode is suitable for trusted single-user or developer machines, not enterprise multi-user claims.
+- The preview uses personal index mode. Processes under the same Windows account share access to the index.
 - ACL-aware mode as a major security feature before enterprise claims.
 
 MVP requirements:
 
 - The first-run flow must state that indexed filenames and paths can be visible to local clients authorized to query the service.
 - The Phase 07 GUI shows this warning at startup and requires an in-process acknowledgement before it disappears. Persistent first-run storage remains a later packaging/settings concern.
-- Search permission and administrative permission must be separate.
-- Rebuild, settings mutation, diagnostics export, and future remote access require explicit authorization gates.
+- Current folder management and search share the same user boundary. A future multi-user service would require separate authorization for administrative actions. Remote access is disabled.
 - Logs and diagnostic bundles must avoid dumping full result sets by default.
 - Schema may store security descriptor fingerprints where practical, but query-time ACL filtering is not an MVP claim.
 

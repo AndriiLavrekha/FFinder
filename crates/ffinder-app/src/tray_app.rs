@@ -25,6 +25,7 @@ use crate::tray_shell::{TrayMenuEntry, TrayMenuSnapshot, TrayShell};
 
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const FRAME_WAKE_INTERVAL: Duration = Duration::from_millis(500);
+const SERVICE_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs the tray role; returns a process exit code.
 pub fn run_tray_app(show_on_launch: bool) -> i32 {
@@ -183,8 +184,8 @@ impl eframe::App for TrayHudApp {
                 self.dispatch(event, ctx);
                 continue;
             };
-            // Exit tray intentionally leaves the service running. Reattach
-            // before considering a new child, including after a tray crash.
+            // A service can outlive a crashed tray. Reattach before
+            // considering a new child.
             if std::mem::take(&mut self.initial_probe) && state == ServiceState::Unavailable {
                 self.pending_spawn = Some(Instant::now());
             }
@@ -222,9 +223,9 @@ impl eframe::App for TrayHudApp {
             egui::TopBottomPanel::top("tray_recovery").show(ctx, |ui| {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "Windows could not restore the tray icon. Exit the tray and reopen FFinder.",
+                    "Windows could not restore the tray icon. Exit and reopen FFinder.",
                 );
-                if ui.button("Exit tray").clicked() {
+                if ui.button("Exit FFinder").clicked() {
                     self.execute(TrayAction::ExitTray, ctx);
                 }
             });
@@ -236,6 +237,30 @@ impl eframe::App for TrayHudApp {
         }
         ctx.request_repaint_after(FRAME_WAKE_INTERVAL);
     }
+
+    /// Exiting closes all of FFinder, so nothing keeps indexing unseen.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // This also reaches a service that an earlier tray started.
+        if let Err(error) = send_service_request(IpcRequest::Shutdown) {
+            eprintln!("ffinder tray: service shutdown failed: {error:?}");
+        }
+        if let Some(child) = self.child.as_mut() {
+            wait_or_kill(child, SERVICE_EXIT_TIMEOUT);
+        }
+    }
+}
+
+/// A service that is still starting cannot receive the shutdown request.
+fn wait_or_kill(child: &mut std::process::Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl TrayHudApp {
@@ -299,8 +324,8 @@ impl TrayHudApp {
                 if let Some(shell) = self.shell.take() {
                     shell.shutdown();
                 }
-                // A portable child service is deliberately left running:
-                // the background service outlives the tray by design.
+                // `on_exit` stops the service, which can take a moment.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -381,7 +406,7 @@ fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
         TrayMenuItem::StartService => "Start service".to_string(),
         TrayMenuItem::RestartService => "Restart service".to_string(),
         TrayMenuItem::ShutDownServer => "Shut down server".to_string(),
-        TrayMenuItem::ExitTray => "Exit tray".to_string(),
+        TrayMenuItem::ExitTray => "Exit FFinder".to_string(),
     }
 }
 
@@ -435,5 +460,23 @@ mod shell_exec_sys {
             lpDirectory: *const u16,
             nShowCmd: i32,
         ) -> *mut c_void;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_that_does_not_stop_is_ended_after_the_timeout() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        wait_or_kill(&mut child, Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(child.try_wait().unwrap().is_some());
     }
 }

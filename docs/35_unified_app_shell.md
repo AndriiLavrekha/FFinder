@@ -46,13 +46,14 @@ connected through the named-pipe IPC boundary.
 - Single instance per session: a second `ffinder tray` invocation asks the
   running tray to show the HUD and exits.
 - Menu: Show/Hide search window, Refresh connection, service status line,
-  Start/Restart service, Shut down server, Exit tray.
+  Start/Restart service, Shut down server, Exit FFinder.
 - Supervises the service. With no installed service (portable mode), the
   tray spawns `ffinder service` as an ordinary user process and restarts
   it with bounded backoff (1 s doubling to 60 s) if it exits unexpectedly.
   With an installed service, start and shutdown route through the
   elevation helper and the UAC prompt is the authorization gate.
-- Exiting the tray leaves the background service running by design.
+- Exiting closes the window, the tray icon and the background service. Closing
+  only the window keeps the tray and the service running.
 
 ## Shutdown authorization
 

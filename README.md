@@ -8,7 +8,7 @@ FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everythi
 
 Status: early preview. Expect bugs, and read the [known limitations](docs/26_known_limitations.md).
 
-Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
+Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps FFinder running in the tray. Right-click the blue folder and magnifier for Diagnostics, service controls and **Exit FFinder**, which also stops the background service. Windows may put the icon under **Show hidden icons**.
 
 Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list.
 

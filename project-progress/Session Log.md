@@ -412,3 +412,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Real drives: first start 138 s, restarts after a hard stop 6 s until everything is searchable, 7 to 8 s until the two large drives are checked. Memory peaks at 1.2 GB while loading and settles at about 560 MB.
 - One host test failed once with "Access is denied" while moving a folder from outside the watched root. It passed 12 of 12 repeats. That step now retries like the one after it.
 - 606 tests passed, 12 ignored, plus two large index benchmarks and packaging. Not run: a start right after a reboot, an expired journal on a real drive, the daily scan, endurance.
+
+## 2026-12-23 One-line install
+
+- Added `scripts/install.ps1`, a one-line command in the README and a CI step that runs the script on a clean runner.
+- It stays a per-user background process. The machine-wide Windows service remains disabled.
+- The first real run failed with Windows Installer code 1603: 0.4.4 was already installed from the updater's `update.msi`, and Windows Installer looks for that name. The script now skips the package when the same version is installed.
+- Passed on this PC: fresh install, upgrade from a running 0.4.3, same version again, refusal of a damaged download and of a running portable copy, and the packaging check.

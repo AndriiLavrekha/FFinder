@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Restart without a full scan
+last_milestone: One-line install
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -33,7 +33,7 @@ The repository is public with rewritten history. The earlier repository is a pri
 
 Release 0.4.4 is public, from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
-Not released yet: a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)).
+Not released yet: a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`. It works only after this branch is pushed there.
 
 ## Current State
 
@@ -41,11 +41,11 @@ Release 0.4.4 is public and signed. Folder changes update the index without a fu
 
 ## Last Session
 
-Restart on three real drives with 11 million entries: everything is searchable after 6 seconds, and the two large drives are checked after 8 seconds. Before, a start took 2 minutes 18 seconds. The third drive has no journal and is still scanned at each start. The saved files take 565 MB. All tests, lint and the packaging check passed.
+Added `scripts/install.ps1`, the README command and a CI step. It installs the latest MSI for the current user, turns on start at sign-in and opens FFinder. Tested on this PC with Windows PowerShell 5.1: fresh install, upgrade from a running 0.4.3, and the same version again. PowerShell 7, an elevated window and the CI step were not run.
 
 ## Next Action
 
-Release this as 0.4.5 when the user agrees and signs it. Never push branches of the private archive to the public repository.
+When the user agrees, push to public `main` so that the one-line install works, and check the new CI step. Release 0.4.5 when the user agrees and signs it. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 

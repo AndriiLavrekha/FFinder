@@ -36,3 +36,12 @@ jobs:
       - name: Test release packaging script
         shell: pwsh
         run: .\scripts\test-release-packaging.ps1
+
+      - name: Test the one-line installer with the latest release
+        shell: powershell
+        run: |
+          Get-Content -Raw .\scripts\install.ps1 | Invoke-Expression
+          $program = "$env:LOCALAPPDATA\Programs\FFinder\bin\ffinder.exe"
+          if (-not (Test-Path -LiteralPath $program)) { throw "FFinder was not installed." }
+          $run = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).FFinderInstalledTray
+          if ($run -ne "`"$program`" tray") { throw "Start at sign-in is not registered: $run" }

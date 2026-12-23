@@ -4,6 +4,24 @@ FFinder is an independent, open-source Windows file search project. A background
 
 FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everything, Microsoft, or any other file-search product vendor.
 
+## Install
+
+Open PowerShell on 64-bit Windows and run:
+
+```powershell
+irm https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/scripts/install.ps1 | iex
+```
+
+This installs the latest release for your Windows account, starts it and opens the search window. No administrator rights are needed. FFinder then runs in the background and starts each time you sign in. Choose your drives in the window and select **Start indexing**. Run the same command again to update; it closes and restarts FFinder.
+
+FFinder runs as a background process of your account, not as a machine-wide Windows service, so it only sees files you can access. Turn off the start at sign-in with `& "$env:LOCALAPPDATA\Programs\FFinder\bin\ffinder.exe" admin startup disable`. Uninstall it in **Windows Settings > Apps > Installed apps**.
+
+[The script](scripts/install.ps1) compares the download with the release's `SHA256SUMS.txt`. That catches a damaged download, but does not prove who published it. The program is not signed with a Windows certificate yet.
+
+To install by hand, download the MSI from [Releases](https://github.com/AndriiLavrekha/FFinder/releases/latest). Windows may show a warning. Check its signature with [minisign](https://jedisct1.github.io/minisign/) and [the update key](assets/update-key.pub). This way, FFinder does not start at sign-in unless you turn it on. A portable ZIP is also available.
+
+FFinder can check for new versions and install them. Both are off until you turn them on.
+
 ## Current Status
 
 Status: early preview. Expect bugs, and read the [known limitations](docs/26_known_limitations.md).
@@ -13,12 +31,6 @@ Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search a
 Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list.
 
 Use **Settings → Reindex** to rescan all saved locations and remove outdated results.
-
-## Install
-
-Download the MSI from [Releases](https://github.com/AndriiLavrekha/FFinder/releases/latest). It installs for your Windows account without administrator rights. The program is not signed with a Windows certificate yet, so Windows may show a warning. Compare the file with `SHA256SUMS.txt`, or check its signature with [minisign](https://jedisct1.github.io/minisign/) and [the update key](assets/update-key.pub). A portable ZIP is also available.
-
-FFinder can check for new versions and install them. Both are off until you turn them on.
 
 ## Faster restarts
 

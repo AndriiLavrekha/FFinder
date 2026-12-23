@@ -667,7 +667,9 @@ fn cancel_interrupts_an_active_search_on_another_connection() {
                 IpcRequest::Search(SearchRequest {
                     // Keep the search active across a client reconnect even on
                     // optimized builds where a type-only scan takes under 1 ms.
-                    query: "regex:report ".repeat(128),
+                    // The last term rejects every row, so no full page can end
+                    // the search early.
+                    query: "regex:report ".repeat(127) + "-ext:txt",
                     page: PageSpec {
                         offset: 0,
                         limit: 10,

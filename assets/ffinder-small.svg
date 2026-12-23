@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- ffinder.svg for 16 to 24 pixels: fewer curves, edges on whole pixels at 16. -->
+  <path d="M11 11 14.2 14.2" stroke="#2a66ee" stroke-width="3.4" stroke-linecap="round"/>
+  <circle cx="7" cy="7" r="7" fill="#1f62e6"/>
+  <rect x="4" y="3" width="7" height="2" rx=".6" fill="#ffd24a"/>
+  <path d="M4 6H9V8H6V11H4Z" fill="#fff"/>
+</svg>

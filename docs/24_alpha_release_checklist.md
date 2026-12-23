@@ -37,7 +37,7 @@ Use this checklist before publishing any public alpha artifact.
 - [ ] Extract portable ZIP on a clean Windows machine or VM.
 - [ ] Verify the ZIP checksum.
 - [ ] Run `bin\ffinder.exe status --output human`.
-- [ ] Double-click `bin\ffinder.exe`. Check that one search window opens and one blue folder and magnifier appears in the notification area. Check quiet startup separately with `ffinder tray`.
+- [ ] Double-click `bin\ffinder.exe`. Check that one search window opens and one blue magnifier with an F appears in the notification area. Check quiet startup separately with `ffinder tray`.
 - [ ] Check left-click restore, right-click Diagnostics, shutdown, restart, Exit tray, Explorer restart recovery and high-DPI rendering. Verify a tray relaunch reconnects to a live background process.
 - [ ] Open the search window from the tray; close it; confirm the tray and service keep running and the window reopens from the tray.
 - [ ] Create a file under a configured folder root; confirm it appears in search results.

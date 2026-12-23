@@ -39,7 +39,7 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.4.6 is public and signed. The next version, planned as 0.5.0, is committed locally: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.4.6 is public and signed. The next version, planned as 0.5.0, is committed locally: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 

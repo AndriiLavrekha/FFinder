@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/ffinder.svg" width="112" alt="FFinder logo">
+
 # FFinder
 
 FFinder is an independent, open-source Windows file search project. A background process indexes folders selected by the current Windows user.
@@ -26,7 +28,7 @@ FFinder can check for new versions and install them. Both are off until you turn
 
 Status: early preview. Expect bugs, and read the [known limitations](docs/26_known_limitations.md).
 
-Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps FFinder running in the tray. Right-click the blue folder and magnifier for **Index status**, service controls and **Exit FFinder**, which also stops the background service. Windows may put the icon under **Show hidden icons**.
+Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps FFinder running in the tray. Right-click the blue magnifier with an F for **Index status**, service controls and **Exit FFinder**, which also stops the background service. Windows may put the icon under **Show hidden icons**.
 
 Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to search: the best match comes first, and **Enter** goes to it. Clear the box to return to the list. Press **Ctrl+Alt+F** in any program to open or hide FFinder, or choose other keys in **Settings → Keyboard shortcut**. The buttons under the search box show only folders, documents, pictures and other types. The **?** button lists search examples and keyboard shortcuts. Double-click a result to open it, or right-click it for more actions. Colors follow the light or dark mode of Windows.
 

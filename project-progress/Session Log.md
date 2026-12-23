@@ -443,3 +443,8 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Shortcut through `RegisterHotKey` on the tray thread, see the amendment in ADR 0005. It needs two of Ctrl, Alt and Shift, so that keys such as Ctrl+C stay free.
 - Best match over two million names: 166 ms for one letter, 284 ms for two words, 33 ms for a filter only.
 - Not tested: the shortcut in the running app, because the user's FFinder was in use. Not pushed or released.
+
+## 2026-12-23 New logo
+
+- Original drawing: a lens whose result rows form an F, with the best match in yellow. `assets/ffinder.svg` is the source from 32 pixels up, `assets/ffinder-small.svg` below.
+- `ffinder.ico` and `ffinder.png` were rendered from both. `assets/social-preview.png` must be uploaded by hand in the GitHub repository settings.

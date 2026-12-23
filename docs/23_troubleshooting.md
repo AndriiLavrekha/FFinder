@@ -26,7 +26,7 @@ Actions:
 
 ## Tray Icon Or Shutdown Problems
 
-- Look for the blue folder and magnifier under **Show hidden icons**. Run `ffinder.exe` again to show the existing search window. The explicit `gui` command has no tray.
+- Look for the blue magnifier with an F under **Show hidden icons**. Run `ffinder.exe` again to show the existing search window. The explicit `gui` command has no tray.
 - Closing the search window is not an exit: the window hides and the tray plus service keep running. Use the tray's "Exit tray" to end the tray (the service keeps running by design).
 - Right-click the tray icon and choose **Diagnostics** to refresh service status and review folder coverage. If a folder is offline, reconnect it before rebuilding.
 - If a new build cannot negotiate with an older service, exit the previous tray, run the previous executable's `admin shutdown`, then relaunch the new executable. Use the same Windows account.

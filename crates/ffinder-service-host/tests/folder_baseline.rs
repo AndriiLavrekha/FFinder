@@ -104,6 +104,37 @@ fn local_folder_baseline() {
     if !during.is_empty() {
         println!("refresh_p95_us={}", p95(&mut during));
     }
+    // The first rename lands in the watcher's one-time catch-up scan. Measure
+    // ordinary edits after it, and show whether any of them caused a scan.
+    let detail = || {
+        let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+            panic!("missing diagnostics")
+        };
+        roots[0].detail.clone().unwrap_or_default()
+    };
+    while detail().contains("| scan") {
+        assert!(refresh.elapsed() < Duration::from_secs(180));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let before = detail();
+    let mut settled = Vec::new();
+    for i in 0..5 {
+        let old = format!("report-{i:05}");
+        let new = format!("settled-{i:05}");
+        let edit = Instant::now();
+        std::fs::rename(
+            dir.join(format!("{old}.txt")),
+            dir.join(format!("{new}.txt")),
+        )
+        .unwrap();
+        while query(&new).0 == 0 || query(&old).0 != 0 {
+            assert!(edit.elapsed() < Duration::from_secs(180));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        settled.push(edit.elapsed().as_millis());
+    }
+    println!("settled_rename_visible_ms={settled:?}");
+    println!("settled_full_scan={}", detail() != before);
     let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
         panic!("missing diagnostics")
     };

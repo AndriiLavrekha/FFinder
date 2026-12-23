@@ -14,19 +14,19 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 #[cfg(windows)]
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
     FolderReconciliationError, FolderReconciliationScheduler, FolderReconciliationTickLimits,
     FolderReconciliationTickReport, FolderWatcherPollError, FolderWatcherPollLimits,
-    FolderWatcherPollReport, FolderWatcherRuntime, ThreadedFolderWatcherRuntime,
-    dispatch_folder_watcher_poll_once,
+    FolderWatcherPollReport, FolderWatcherRuntime, RootWatchOutcome, ThreadedFolderWatcherRuntime,
+    dispatch_folder_watcher_poll_once, dispatch_root_outcome, poll_root_outcomes,
 };
 use ffinder_ipc::{
     ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
     NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PipeTransportError, ServiceCore,
-    ServiceLimits, ServiceState, ShutdownPolicy, StopSignal,
+    ServiceLimits, ServiceState, ShutdownPolicy, StopSignal, WakeSignal,
 };
 
 pub const DEFAULT_SERVICE_NAME: &str = "FFinderService";
@@ -1255,7 +1255,7 @@ impl AutonomousLimits {
         Self::new(
             Duration::from_secs(2),
             FolderRuntimeTickLimits::new(
-                FolderWatcherPollLimits::new(64),
+                FolderWatcherPollLimits::new(1024),
                 FolderReconciliationTickLimits::new(4),
             ),
             150,
@@ -1316,6 +1316,7 @@ pub fn run_service_host_autonomous(
     } = HostSession::open(&config)?;
     service.set_shutdown_policy(policy);
 
+    let wake = WakeSignal::new().map_err(ServiceHostError::Transport)?;
     let roots = service.folder_root_paths();
     let mut watchers = BTreeMap::new();
     let mut scheduler = FolderReconciliationScheduler::new(
@@ -1324,7 +1325,7 @@ pub fn run_service_host_autonomous(
     );
     // Startup scans run independently. Registration prompts a catch-up scan.
     for (id, path) in roots {
-        start_root_watcher(&mut watchers, &service, id, path);
+        start_root_watcher(&mut watchers, &service, id, path, &wake);
     }
     for id in scheduler
         .take_due_roots(0, FolderReconciliationTickLimits::new(usize::MAX))
@@ -1332,9 +1333,11 @@ pub fn run_service_host_autonomous(
     {
         service.queue_folder_scan(id);
     }
-    let mut tick_index = 0_u64;
+    // Wake signals run extra ticks, so schedules follow elapsed time.
+    let started = Instant::now();
+    let tick_length = limits.tick_interval().as_millis().max(1);
     let mut tick = |service: &ServiceCore| {
-        tick_index = tick_index.saturating_add(1);
+        let tick_index = (started.elapsed().as_millis() / tick_length) as u64;
         for (id, path) in service.take_folder_root_changes() {
             if let Some(mut watcher) = watchers.remove(&id) {
                 watcher.retire();
@@ -1342,17 +1345,23 @@ pub fn run_service_host_autonomous(
             scheduler.remove_root(&id);
             if let Some(path) = path {
                 scheduler.request_scan(&id, tick_index);
-                start_root_watcher(&mut watchers, service, id, path);
+                start_root_watcher(&mut watchers, service, id, path, &wake);
             }
         }
         for watcher in watchers.values_mut() {
-            if let Ok(report) = dispatch_folder_watcher_poll_once(
-                watcher,
-                service,
-                ClientIdentity::service(),
-                limits.tick_limits().watcher(),
-            ) {
-                for response in report.responses() {
+            let Ok((_, outcomes)) =
+                poll_root_outcomes(watcher, service, limits.tick_limits().watcher())
+            else {
+                continue;
+            };
+            for outcome in outcomes {
+                if let RootWatchOutcome::Targeted { root_id, changes } = outcome {
+                    let paths = changes.iter().map(|change| change.path().clone()).collect();
+                    service.queue_folder_paths(&root_id, paths);
+                    continue;
+                }
+                for response in dispatch_root_outcome(service, &ClientIdentity::service(), outcome)
+                {
                     if let IpcResponse::FolderRootChanged { root } = response
                         && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
                     {
@@ -1367,17 +1376,18 @@ pub fn run_service_host_autonomous(
                 if !watchers.contains_key(&id)
                     && let Some(path) = service.folder_root_paths().remove(&id)
                 {
-                    start_root_watcher(&mut watchers, service, id.clone(), path);
+                    start_root_watcher(&mut watchers, service, id.clone(), path, &wake);
                 }
                 service.queue_folder_scan(id);
             }
         }
     };
-    let requests_served = NamedPipeDevServer::serve_until_stopped_with_tick(
+    let requests_served = NamedPipeDevServer::serve_until_stopped_with_wake(
         &pipe_name,
         &service,
         stop,
         limits.tick_interval(),
+        &wake,
         &mut tick,
     )
     .map_err(ServiceHostError::Transport)?;
@@ -1397,8 +1407,13 @@ fn start_root_watcher(
     service: &ServiceCore,
     id: String,
     path: PathBuf,
+    wake: &WakeSignal,
 ) {
-    match ThreadedFolderWatcherRuntime::start_background(id.clone(), path.clone()) {
+    match ThreadedFolderWatcherRuntime::start_background(
+        id.clone(),
+        path.clone(),
+        Some(wake.clone()),
+    ) {
         Ok(watcher) => {
             watchers.insert(id, watcher);
         }

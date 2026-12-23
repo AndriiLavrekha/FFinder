@@ -5,11 +5,14 @@
 mod browse;
 mod folder_snapshot;
 mod overlay;
+mod rows;
 pub use browse::{SortField, SortOrder};
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
+pub use rows::{FolderRows, entry_order};
+use rows::{Rows, TextMatch};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ops::Not;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -690,29 +693,6 @@ impl SearchDocument {
     pub fn is_folder(&self) -> bool {
         self.kind == ItemKind::Directory
     }
-
-    fn normalized_name(&self) -> &str {
-        self.alias
-            .as_deref()
-            .unwrap_or_else(|| self.normalized_path.rsplit('/').next().unwrap_or_default())
-    }
-
-    fn extension(&self) -> &str {
-        self.normalized_name()
-            .rsplit_once('.')
-            .map_or("", |(_, ext)| ext)
-    }
-
-    /// Approximate retained row, normalized strings and posting offsets.
-    #[must_use]
-    pub fn index_cost(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.path.len()
-            + self.normalized_path.len() * 5
-            + self.alias.as_deref().map_or(0, |name| name.len() * 5)
-            + 64
-            + 2 * std::mem::size_of::<u32>()
-    }
 }
 
 pub const INDEX_BYTES_BUDGET: usize = 768 * 1024 * 1024;
@@ -734,14 +714,7 @@ struct Partition {
     hidden: Vec<u32>,
     /// `files` in the last requested order, kept so scrolling never sorts.
     sorted: Mutex<Option<(SortField, Arc<[u32]>)>>,
-    rows: Arc<PartitionRows>,
-}
-
-#[derive(Debug)]
-struct PartitionRows {
-    documents: Vec<SearchDocument>,
-    trigram_index: HashMap<String, Vec<u32>>,
-    extension_index: HashMap<String, Vec<u32>>,
+    rows: Arc<Rows>,
 }
 
 impl QueryEngine {
@@ -760,34 +733,22 @@ impl QueryEngine {
             })
     }
 
-    pub fn documents(&self) -> impl Iterator<Item = &SearchDocument> {
+    pub fn documents(&self) -> impl Iterator<Item = SearchDocument> + '_ {
         self.partitions
             .iter()
-            .flat_map(|part| part.visible().map(|(_, doc)| doc))
+            .flat_map(|part| part.visible().map(|row| part.rows.document(row)))
     }
 
     #[must_use]
     pub fn build(generation: SnapshotGeneration, documents: Vec<SearchDocument>) -> Self {
-        if documents.len() <= u32::MAX as usize
-            && let Some(first) = documents.first()
-            && documents.iter().all(|doc| doc.source == first.source)
-        {
-            return Self {
-                generation,
-                partitions: vec![Arc::new(Partition::build(documents))],
-            };
-        }
         let mut partitions = Vec::new();
-        // Keep input order even if callers interleave roots. Posting offsets
-        // are local to each run, so a 32-bit offset never truncates an ID.
-        let mut run: Vec<SearchDocument> = Vec::new();
+        // Partitions keep the input order even if callers interleave roots.
+        let mut run = FolderRows::default();
         for doc in documents {
-            if run.len() == u32::MAX as usize
-                || run.last().is_some_and(|last| last.source != doc.source)
-            {
+            if run.is_full() || (!run.is_empty() && run.rows.source != doc.source) {
                 partitions.push(Arc::new(Partition::build(std::mem::take(&mut run))));
             }
-            run.push(doc);
+            run.push(&doc);
         }
         if !run.is_empty() {
             partitions.push(Arc::new(Partition::build(run)));
@@ -822,11 +783,7 @@ impl QueryEngine {
             .filter(|part| part.folder_id() == Some(id))
             .peekable();
         parts.peek()?;
-        Some(
-            parts
-                .map(|part| part.rows.documents.len() - part.hidden.len())
-                .sum(),
-        )
+        Some(parts.map(|part| part.rows.len() - part.hidden.len()).sum())
     }
 
     /// Replace or remove a folder while retaining the other roots and
@@ -836,25 +793,26 @@ impl QueryEngine {
         &self,
         generation: SnapshotGeneration,
         id: &str,
-        documents: Vec<SearchDocument>,
+        documents: impl Into<FolderRows>,
     ) -> Self {
+        let part = Partition::build(documents.into());
         let mut matches = self
             .partitions
             .iter()
             .filter(|part| part.folder_id() == Some(id));
         let identical = match matches.next() {
-            None => documents.is_empty(),
-            Some(part) => {
-                !part.provisional
-                    && part.hidden.is_empty()
-                    && part.rows.documents == documents
+            None => part.rows.len() == 0,
+            Some(old) => {
+                !old.provisional
+                    && old.hidden.is_empty()
+                    && old.rows == part.rows
                     && matches.next().is_none()
             }
         };
         if identical {
             return self.clone();
         }
-        self.rebuild_folder(generation, id, documents)
+        self.with_folder(generation, id, part)
     }
 
     #[must_use]
@@ -862,8 +820,12 @@ impl QueryEngine {
         &self,
         generation: SnapshotGeneration,
         id: &str,
-        documents: Vec<SearchDocument>,
+        documents: impl Into<FolderRows>,
     ) -> Self {
+        self.with_folder(generation, id, Partition::build(documents.into()))
+    }
+
+    fn with_folder(&self, generation: SnapshotGeneration, id: &str, folder: Partition) -> Self {
         let mut partitions = Vec::with_capacity(self.partitions.len() + 1);
         let mut position = None;
         for part in &self.partitions {
@@ -873,9 +835,8 @@ impl QueryEngine {
                 partitions.push(Arc::clone(part));
             }
         }
-        if !documents.is_empty() {
-            let at = position.unwrap_or(partitions.len());
-            partitions.splice(at..at, Self::build(generation, documents).partitions);
+        if folder.rows.len() > 0 {
+            partitions.insert(position.unwrap_or(partitions.len()), Arc::new(folder));
         }
         Self {
             generation,
@@ -889,87 +850,27 @@ impl Partition {
         self.hidden.binary_search(&row).is_ok()
     }
 
-    fn visible(&self) -> impl Iterator<Item = (u32, &SearchDocument)> {
-        self.rows
-            .documents
-            .iter()
-            .enumerate()
-            .map(|(row, doc)| (row as u32, doc))
-            .filter(|(row, _)| !self.is_hidden(*row))
+    fn visible(&self) -> impl Iterator<Item = u32> + '_ {
+        let mut hidden = self.hidden.iter().copied().peekable();
+        (0..self.rows.len() as u32).filter(move |row| hidden.next_if_eq(row).is_none())
     }
 
     fn folder_id(&self) -> Option<&str> {
-        match self.rows.documents.first()?.source() {
+        match &*self.rows.source {
             SearchResultSource::FolderRoot { id } => Some(id),
             _ => None,
         }
     }
 
-    fn retained_bytes(
-        documents: &Vec<SearchDocument>,
-        trigrams: &HashMap<String, Vec<u32>>,
-        extensions: &HashMap<String, Vec<u32>>,
-    ) -> usize {
-        let rows = documents.capacity() * std::mem::size_of::<SearchDocument>()
-            + documents
-                .iter()
-                .map(|doc| {
-                    doc.path.len()
-                        + doc.normalized_path.len()
-                        + doc.alias.as_deref().map_or(0, str::len)
-                })
-                .sum::<usize>();
-        let maps = [trigrams, extensions]
-            .iter()
-            .map(|index| {
-                index.capacity() * 80
-                    + index
-                        .iter()
-                        .map(|(key, list)| key.capacity() + list.capacity() * 4)
-                        .sum::<usize>()
-            })
-            .sum::<usize>();
-        // Path order plus one sorted order.
-        rows + maps + documents.len() * 2 * std::mem::size_of::<u32>()
-    }
-
-    fn build(documents: Vec<SearchDocument>) -> Self {
-        let mut trigram_index: HashMap<String, Vec<u32>> = HashMap::new();
-        let mut extension_index: HashMap<String, Vec<u32>> = HashMap::new();
-        for (index, document) in documents.iter().enumerate() {
-            let index = index as u32;
-            let mut keys = trigrams(&document.normalized_path);
-            if let Some(alias) = &document.alias {
-                keys.extend(trigrams(alias));
-            }
-            for trigram in keys {
-                trigram_index.entry(trigram).or_default().push(index);
-            }
-            let extension = document.extension();
-            if !extension.is_empty() {
-                extension_index
-                    .entry(extension.to_owned())
-                    .or_default()
-                    .push(index);
-            }
-        }
-        for list in trigram_index
-            .values_mut()
-            .chain(extension_index.values_mut())
-        {
-            list.shrink_to_fit();
-        }
+    fn build(rows: FolderRows) -> Self {
+        let rows = rows.finish();
         Self {
-            estimated_bytes: Self::retained_bytes(&documents, &trigram_index, &extension_index),
+            estimated_bytes: rows.bytes(),
             provisional: false,
-            files: Self::file_order(&documents),
+            files: Self::file_order(&rows),
             hidden: Vec::new(),
             sorted: Mutex::default(),
-            rows: Arc::new(PartitionRows {
-                documents,
-                trigram_index,
-                extension_index,
-            }),
+            rows: Arc::new(rows),
         }
     }
 }
@@ -991,7 +892,7 @@ impl PageRequest {
         }
     }
 
-    /// Without an order, searches use index order and browsing uses paths.
+    /// Without an order, each folder root is listed in path order.
     #[must_use]
     pub const fn sorted(mut self, sort: Option<SortOrder>) -> Self {
         self.sort = sort;
@@ -1218,105 +1119,66 @@ pub fn evaluate_query_with_metrics(
 ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
     let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
-    let mut rows = Vec::new();
-    let mut sortable = Vec::new();
+    let mut found = Vec::new();
     let mut matched = 0usize;
-    let mut regex_cache = HashMap::new();
+    let mut path = String::new();
     let end = page.offset.saturating_add(page.limit);
     let predicates: Vec<_> = query.predicates().iter().map(normalize_predicate).collect();
-    'partitions: for partition in &engine.partitions {
-        // Borrow sorted posting lists. Unindexed predicates use a range over
-        // the corpus and never allocate a set of every document ID.
-        let mut lists: Vec<&[u32]> = Vec::new();
+    'partitions: for (part, partition) in engine.partitions.iter().enumerate() {
+        let rows = &*partition.rows;
+        // Checks of distinct names come first. They need no text per row.
+        let mut names = Vec::new();
+        let mut others = Vec::new();
         for predicate in &predicates {
             cancellation.check()?;
-            match predicate {
-                QueryPredicate::Literal(value)
-                | QueryPredicate::Phrase(value)
-                | QueryPredicate::Field(FieldPredicate::Path(value)) => {
-                    for trigram in trigrams(value) {
-                        lists.push(
-                            partition
-                                .rows
-                                .trigram_index
-                                .get(&trigram)
-                                .map_or(&[], Vec::as_slice),
-                        );
-                    }
-                }
-                QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-                    lists.push(
-                        partition
-                            .rows
-                            .extension_index
-                            .get(value)
-                            .map_or(&[], Vec::as_slice),
-                    );
-                }
-                _ => {}
+            match RowCheck::new(predicate, rows) {
+                check @ (RowCheck::Text(_) | RowCheck::Extension(_)) => names.push(check),
+                check => others.push(check),
             }
         }
-        lists.retain(|list| list.len() != partition.rows.documents.len());
-        lists.sort_unstable_by_key(|list| list.len());
-        let count = lists
-            .first()
-            .map_or(partition.rows.documents.len(), |list| list.len());
-        for position in 0..count {
+        for row in 0..rows.len() as u32 {
             cancellation.check()?;
-            let index = lists.first().map_or(position as u32, |list| list[position]);
-            if lists
+            if !names
                 .iter()
-                .skip(1)
-                .any(|list| list.binary_search(&index).is_err())
+                .all(|check| check.matches(rows, row, &mut path))
+                || partition.is_hidden(row)
             {
-                continue;
-            }
-            if partition.is_hidden(index) {
                 continue;
             }
             metrics.evaluated_documents += 1;
-            let document = &partition.rows.documents[index as usize];
-            if !predicates
+            if !others
                 .iter()
-                .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))
+                .all(|check| check.matches(rows, row, &mut path))
             {
                 continue;
             }
-            if page.sort.is_some() {
-                // The first row can be anywhere, so every match is needed.
-                sortable.push((matched, document));
-                matched += 1;
-                continue;
-            }
-            if matched >= page.offset && rows.len() < page.limit {
-                rows.push(document.result_row());
+            // With an order the first row can be anywhere, so every match counts.
+            if page.sort.is_some() || (page.offset..end).contains(&matched) {
+                found.push((part as u32, row));
             }
             matched += 1;
             // One match past the page is enough to know a next page exists.
-            if matched > end {
+            if page.sort.is_none() && matched > end {
                 break 'partitions;
             }
         }
     }
     if let Some(sort) = page.sort {
         cancellation.check()?;
-        // The match position separates otherwise equal rows, so pages never
-        // repeat or skip one.
-        let order = |a: &(usize, &SearchDocument), b: &(usize, &SearchDocument)| {
-            a.1.compare(b.1, sort).then(a.0.cmp(&b.0))
-        };
-        if end < sortable.len() {
-            sortable.select_nth_unstable_by(end, order);
-            sortable.truncate(end);
+        // The position separates otherwise equal rows, so pages never repeat
+        // or skip one.
+        let order = |a: &(u32, u32), b: &(u32, u32)| engine.compare(*a, *b, sort).then(a.cmp(b));
+        if end < found.len() {
+            found.select_nth_unstable_by(end, order);
+            found.truncate(end);
         }
-        sortable.sort_unstable_by(order);
-        rows.extend(
-            sortable
-                .iter()
-                .skip(page.offset)
-                .map(|(_, document)| document.result_row()),
-        );
+        found.sort_unstable_by(order);
+        found.drain(..page.offset.min(found.len()));
     }
+    let rows = found
+        .iter()
+        .map(|(part, row)| engine.partitions[*part as usize].rows.result_row(*row))
+        .collect();
     let next_offset = (end < matched).then_some(end);
     Ok((
         SearchResultPage::new(engine.generation, rows, next_offset),
@@ -1329,7 +1191,7 @@ pub struct QueryEvaluationMetrics {
     pub evaluated_documents: usize,
 }
 
-/// Normalizes predicate text once per query, as `predicate_matches` expects.
+/// Normalizes predicate text once per query, as `RowCheck` expects.
 fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
     match predicate {
         QueryPredicate::Literal(value) => QueryPredicate::Literal(normalize_path(value)),
@@ -1345,52 +1207,70 @@ fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
     }
 }
 
-fn predicate_matches(
-    predicate: &QueryPredicate,
-    document: &SearchDocument,
-    regex_cache: &mut HashMap<String, Regex>,
-) -> bool {
-    match predicate {
-        QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-            document.normalized_name().contains(value) || document.normalized_path.contains(value)
-        }
-        QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
-        QueryPredicate::Field(FieldPredicate::Extension(value)) => document.extension() == value,
-        QueryPredicate::Field(FieldPredicate::Path(value)) => {
-            document.normalized_path.contains(value)
-        }
-        QueryPredicate::Field(FieldPredicate::Type(kind)) => match kind {
-            ItemTypePredicate::File => document.kind == ItemKind::File,
-            ItemTypePredicate::Folder => document.kind == ItemKind::Directory,
-            ItemTypePredicate::Other => document.kind == ItemKind::Other,
-        },
-        QueryPredicate::Field(FieldPredicate::Size(size)) => size.matches(document.size_bytes),
-        QueryPredicate::Field(FieldPredicate::Modified(modified)) => {
-            modified.matches(document.modified_yyyymmdd)
-        }
-        QueryPredicate::Not(inner) => !predicate_matches(inner, document, regex_cache),
-    }
+/// A predicate prepared for the rows of one partition.
+enum RowCheck {
+    Text(TextMatch),
+    /// One answer for every distinct name.
+    Extension(Vec<bool>),
+    /// `None` when the pattern is too expensive.
+    Regex(Option<Regex>),
+    Type(ItemKind),
+    Size(SizePredicate),
+    Modified(DatePredicate),
+    Not(Box<RowCheck>),
 }
 
-fn regex_predicate_matches(
-    predicate: &BoundedRegexPredicate,
-    document: &SearchDocument,
-    regex_cache: &mut HashMap<String, Regex>,
-) -> bool {
-    if !regex_cache.contains_key(predicate.pattern()) {
-        let Ok(regex) = RegexBuilder::new(predicate.pattern())
-            .case_insensitive(true)
-            .build()
-        else {
-            return false;
-        };
-        regex_cache.insert(predicate.pattern().to_owned(), regex);
+impl RowCheck {
+    /// Expects normalized text.
+    fn new(predicate: &QueryPredicate, rows: &Rows) -> Self {
+        match predicate {
+            QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
+                Self::Text(TextMatch::new(rows, value, true))
+            }
+            QueryPredicate::Field(FieldPredicate::Path(value)) => {
+                Self::Text(TextMatch::new(rows, value, false))
+            }
+            QueryPredicate::Field(FieldPredicate::Extension(value)) => {
+                Self::Extension(rows.names.matching(|name| {
+                    name.rsplit_once('.').map_or("", |(_, extension)| extension) == value
+                }))
+            }
+            QueryPredicate::Regex(value) => Self::Regex(
+                RegexBuilder::new(value.pattern())
+                    .case_insensitive(true)
+                    .build()
+                    .ok(),
+            ),
+            QueryPredicate::Field(FieldPredicate::Type(kind)) => Self::Type(match kind {
+                ItemTypePredicate::File => ItemKind::File,
+                ItemTypePredicate::Folder => ItemKind::Directory,
+                ItemTypePredicate::Other => ItemKind::Other,
+            }),
+            QueryPredicate::Field(FieldPredicate::Size(size)) => Self::Size(*size),
+            QueryPredicate::Field(FieldPredicate::Modified(days)) => Self::Modified(*days),
+            QueryPredicate::Not(inner) => Self::Not(Box::new(Self::new(inner, rows))),
+        }
     }
 
-    let regex = regex_cache
-        .get(predicate.pattern())
-        .expect("regex cache entry must exist after insertion");
-    regex.is_match(document.normalized_name()) || regex.is_match(&document.normalized_path)
+    /// `path` is a buffer that is reused between rows.
+    fn matches(&self, rows: &Rows, row: u32, path: &mut String) -> bool {
+        let at = row as usize;
+        match self {
+            Self::Text(text) => text.matches(rows, row),
+            Self::Extension(names) => names[rows.display_name(row) as usize],
+            Self::Regex(None) => false,
+            Self::Regex(Some(regex)) => {
+                regex.is_match(rows.names.folded(rows.display_name(row))) || {
+                    rows.folded_path(row, path);
+                    regex.is_match(path)
+                }
+            }
+            Self::Type(kind) => rows.kinds[at] == *kind,
+            Self::Size(size) => size.matches(rows.sizes[at]),
+            Self::Modified(days) => days.matches(rows.days[at]),
+            Self::Not(inner) => !inner.matches(rows, row, path),
+        }
+    }
 }
 
 pub fn synthetic_corpus(size: &str) -> Vec<SearchDocument> {
@@ -1518,17 +1398,6 @@ pub fn normalize_text(value: &str) -> String {
 #[must_use]
 pub fn normalize_path(value: &str) -> String {
     normalize_text(value).replace('\\', "/")
-}
-
-fn trigrams(value: &str) -> BTreeSet<String> {
-    let chars = value.chars().collect::<Vec<_>>();
-    if chars.len() < 3 {
-        return BTreeSet::new();
-    }
-    chars
-        .windows(3)
-        .map(|window| window.iter().collect::<String>())
-        .collect()
 }
 
 #[cfg(test)]

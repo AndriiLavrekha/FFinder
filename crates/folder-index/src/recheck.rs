@@ -90,10 +90,11 @@ pub fn recheck_folders(
             config,
             options: &one_level,
             cancellation,
-            documents: Vec::new(),
+            documents: FolderRows::default(),
             limit_reached: false,
             next_item_id: 0,
-            remaining_bytes: ffinder_query_engine::INDEX_BYTES_BUDGET,
+            budget: ffinder_query_engine::INDEX_BYTES_BUDGET,
+            full: false,
             cache_directory,
             source: Arc::clone(&source),
         };
@@ -133,7 +134,7 @@ pub fn recheck_folders(
             children: true,
         });
         known.insert(path, false);
-        for document in scanner.documents {
+        for document in scanner.documents.documents() {
             if !known.contains_key(document.path()) {
                 known.insert(document.path().to_owned(), false);
                 checks.push(PathCheck {
@@ -250,10 +251,11 @@ fn recheck_real_paths(
                 config,
                 options,
                 cancellation,
-                documents: Vec::new(),
+                documents: FolderRows::default(),
                 limit_reached: false,
                 next_item_id: 0,
-                remaining_bytes: ffinder_query_engine::INDEX_BYTES_BUDGET,
+                budget: ffinder_query_engine::INDEX_BYTES_BUDGET,
+                full: false,
                 cache_directory,
                 source: Arc::clone(&source),
             };
@@ -262,10 +264,10 @@ fn recheck_real_paths(
                 // Like a full scan, list an unreadable folder without contents.
                 Err(FolderScanError::Io { .. }) | Ok(()) => {}
             }
-            if scanner.documents.len() >= options.max_entries || scanner.remaining_bytes == 0 {
+            if scanner.is_full() {
                 return None;
             }
-            checks.extend(scanner.documents.into_iter().map(|document| PathCheck {
+            checks.extend(scanner.documents.documents().map(|document| PathCheck {
                 path: document.path().to_owned(),
                 contents: document.is_folder(),
                 children: false,

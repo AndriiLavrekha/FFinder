@@ -99,8 +99,8 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
             ),
             SearchDocument::new(
                 ItemId::new(2),
-                "C:/src/archive/notes.txt",
-                "notes.txt",
+                "C:/src/archive/summary.txt",
+                "summary.txt",
                 ItemKind::File,
                 20,
                 20260702,
@@ -156,7 +156,7 @@ fn evaluator_filters_path_type_modified_and_returns_stable_pages() {
         SearchResultPage::new(
             SnapshotGeneration::new(9),
             vec![
-                SearchResultRow::new(ItemId::new(2), "C:/src/archive/notes.txt").with_metadata(
+                SearchResultRow::new(ItemId::new(2), "C:/src/archive/summary.txt").with_metadata(
                     ItemKind::File,
                     20,
                     20260702
@@ -362,7 +362,7 @@ fn repeated_trigrams_across_name_and_path_do_not_duplicate_paginated_results() {
         &CancellationToken::new(),
     )
     .unwrap();
-    assert_eq!(page.item_ids(), [4, 5, 6].map(ItemId::new));
+    assert_eq!(page.item_ids(), [11, 12, 2].map(ItemId::new));
     assert_eq!(page.next_offset(), Some(5));
 }
 

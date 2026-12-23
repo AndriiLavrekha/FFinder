@@ -116,7 +116,7 @@ Review warnings for inaccessible folders, offline drives and cache failures. A f
 
 Select the folder count or **Diagnostics** to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
 
-A folder can contribute up to 2,000,000 entries and 64 directory levels. Long paths and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
+A folder can contribute up to 20,000,000 entries and 64 directory levels. Many different names and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
 
 If a folder is offline, reconnect it and refresh. Other folders remain searchable. A completed scan can still be marked stale when recent changes have yet to be verified.
 

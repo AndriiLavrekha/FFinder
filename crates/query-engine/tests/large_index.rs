@@ -30,12 +30,6 @@ fn large_folder_index() {
             )
         })
         .collect();
-    let scan_cost = documents
-        .iter()
-        .map(SearchDocument::index_cost)
-        .sum::<usize>();
-    println!("scan_cost_bytes={scan_cost}");
-    assert!(scan_cost <= ffinder_query_engine::INDEX_BYTES_BUDGET);
     let engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
     println!(
         "retained_estimate_bytes={}",

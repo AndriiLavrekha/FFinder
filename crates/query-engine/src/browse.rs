@@ -28,16 +28,17 @@ impl SearchDocument {
             .with_metadata(self.kind, self.size_bytes, self.modified_yyyymmdd)
             .with_times(self.times)
     }
+}
 
-    fn number(&self, field: SortField) -> u64 {
+impl Rows {
+    fn number(&self, row: u32, field: SortField) -> u64 {
+        let at = row as usize;
         match field {
             // Only files show a size. Everything else sorts below an empty file.
-            SortField::Size if self.kind == ItemKind::File => self.size_bytes.saturating_add(1),
-            SortField::Modified => {
-                u64::from(self.modified_yyyymmdd) << 32 | u64::from(self.times.modified)
-            }
-            SortField::Created => self.times.created.into(),
-            SortField::Kind => match self.kind {
+            SortField::Size if self.kinds[at] == ItemKind::File => self.sizes[at].saturating_add(1),
+            SortField::Modified => u64::from(self.days[at]) << 32 | u64::from(self.modified[at]),
+            SortField::Created => self.created[at].into(),
+            SortField::Kind => match self.kinds[at] {
                 ItemKind::File => 0,
                 ItemKind::Directory => 1,
                 ItemKind::Other => 2,
@@ -45,16 +46,32 @@ impl SearchDocument {
             _ => 0,
         }
     }
+}
 
-    /// Equal values fall back to the path.
-    pub(super) fn compare(&self, other: &Self, sort: SortOrder) -> Ordering {
+impl QueryEngine {
+    /// Compares two rows, each given as partition and row. Equal values fall
+    /// back to the path.
+    pub(super) fn compare(&self, a: (u32, u32), b: (u32, u32), sort: SortOrder) -> Ordering {
+        let rows = |part: u32| &*self.partitions[part as usize].rows;
+        let (a_rows, b_rows) = (rows(a.0), rows(b.0));
         let order = match sort.field {
             SortField::Path => Ordering::Equal,
-            SortField::Name => self.normalized_name().cmp(other.normalized_name()),
-            SortField::Source => self.source.label().cmp(other.source.label()),
-            field => self.number(field).cmp(&other.number(field)),
+            SortField::Name => {
+                let name = |rows: &Rows, row| rows.display_name(row);
+                let a = a_rows.names.folded(name(a_rows, a.1));
+                a.cmp(b_rows.names.folded(name(b_rows, b.1)))
+            }
+            SortField::Source => a_rows.source.label().cmp(b_rows.source.label()),
+            field => a_rows.number(a.1, field).cmp(&b_rows.number(b.1, field)),
         }
-        .then_with(|| self.path_order().cmp(&other.path_order()));
+        .then_with(|| {
+            if a.0 == b.0 {
+                // Rows are stored in path order.
+                a.1.cmp(&b.1)
+            } else {
+                a_rows.compare_paths(a.1, b_rows, b.1)
+            }
+        });
         if sort.descending {
             order.reverse()
         } else {
@@ -64,19 +81,10 @@ impl SearchDocument {
 }
 
 impl Partition {
-    pub(super) fn file_order(documents: &[SearchDocument]) -> Vec<u32> {
-        let mut order: Vec<_> = documents
-            .iter()
-            .enumerate()
-            .filter(|(_, doc)| doc.kind == ItemKind::File)
-            .map(|(i, _)| i as u32)
+    pub(super) fn file_order(rows: &Rows) -> Vec<u32> {
+        let mut order: Vec<_> = (0..rows.len() as u32)
+            .filter(|row| rows.kinds[*row as usize] == ItemKind::File)
             .collect();
-        order.sort_unstable_by(|a, b| {
-            documents[*a as usize]
-                .path_order()
-                .cmp(&documents[*b as usize].path_order())
-                .then(a.cmp(b))
-        });
         order.shrink_to_fit();
         order
     }
@@ -92,20 +100,14 @@ impl Partition {
         if let Some((_, order)) = cached.as_ref().filter(|(cached, _)| *cached == field) {
             return Some(Arc::clone(order));
         }
-        let documents = &self.rows.documents;
+        let rows = &*self.rows;
         let mut order = self.files.clone();
         // Stable sorts keep path order for equal values.
         if field == SortField::Name {
-            order.sort_by_cached_key(|row| {
-                let name = documents[*row as usize].normalized_name();
-                // Most names differ here, which avoids reading the string.
-                let mut start = [0; 8];
-                let length = name.len().min(8);
-                start[..length].copy_from_slice(&name.as_bytes()[..length]);
-                (start, name)
-            });
+            let ranks = rows.names.ranks();
+            order.sort_by_key(|row| ranks[rows.display_name(*row) as usize]);
         } else {
-            order.sort_by_cached_key(|row| documents[*row as usize].number(field));
+            order.sort_by_cached_key(|row| rows.number(*row, field));
         }
         let order: Arc<[u32]> = order.into();
         *cached = Some((field, Arc::clone(&order)));
@@ -119,8 +121,7 @@ impl QueryEngine {
         self.partitions.iter().map(|p| p.files.len()).sum()
     }
 
-    /// Merge immutable per-root orders. Skip whole runs before the
-    /// requested page without cloning paths or visiting every earlier row.
+    /// Merge immutable per-root orders without visiting every earlier row.
     pub fn browse_files(
         &self,
         page: PageRequest,
@@ -143,53 +144,51 @@ impl QueryEngine {
         let head = |root: usize, position: usize| {
             let files = files(root);
             let at = if sort.descending {
-                files.len().checked_sub(position + 1)?
+                files.len().checked_sub(position.checked_add(1)?)?
             } else {
                 position
             };
             Some(Head {
-                document: &self.partitions[root].rows.documents[*files.get(at)? as usize],
+                engine: self,
+                row: (root as u32, *files.get(at)?),
                 root,
                 position,
                 sort,
             })
         };
         token.check()?;
-        let mut heads: BinaryHeap<_> = (0..orders.len()).filter_map(|r| head(r, 0)).collect();
+        let count = orders.len();
+        let mut positions = vec![0_usize; count];
         let mut skip = page.offset;
+        // The list whose entry after an equal share comes first cannot reach
+        // the page with that share, so all of it can be skipped.
+        while skip > 0 && skip >= count {
+            token.check()?;
+            let share = skip / count.max(1);
+            let first = (0..count)
+                .filter_map(|root| head(root, positions[root].checked_add(share - 1)?))
+                .max();
+            let Some(first) = first else {
+                return Ok(Vec::new());
+            };
+            positions[first.root] += share;
+            skip -= share;
+        }
+        let mut heads: BinaryHeap<_> = (0..count)
+            .filter_map(|root| head(root, positions[root]))
+            .collect();
         let mut rows = Vec::new();
         while rows.len() < page.limit {
             token.check()?;
             let Some(first) = heads.pop() else {
                 break;
             };
-            let (root, pos) = (first.root, first.position);
-            let next = if skip == 0 {
-                rows.push(first.document.result_row());
-                pos + 1
+            if skip == 0 {
+                rows.push(self.partitions[first.root].rows.result_row(first.row.1));
             } else {
-                let files = files(root);
-                let bound = pos + skip.min(files.len() - pos);
-                let end = if let Some(other) = heads.peek() {
-                    let before = |&row: &u32| {
-                        self.partitions[root].rows.documents[row as usize]
-                            .compare(other.document, sort)
-                            .then(root.cmp(&other.root))
-                            .is_lt()
-                    };
-                    pos + if sort.descending {
-                        let run = &files[files.len() - bound..files.len() - pos];
-                        run.len() - run.partition_point(|row| !before(row))
-                    } else {
-                        files[pos..bound].partition_point(before)
-                    }
-                } else {
-                    bound
-                };
-                skip -= end - pos;
-                end
-            };
-            heads.extend(head(root, next));
+                skip -= 1;
+            }
+            heads.extend(head(first.root, first.position + 1));
         }
         Ok(rows)
     }
@@ -197,7 +196,8 @@ impl QueryEngine {
 
 /// The next unread file of one root. The heap pops the smallest first.
 struct Head<'a> {
-    document: &'a SearchDocument,
+    engine: &'a QueryEngine,
+    row: (u32, u32),
     root: usize,
     position: usize,
     sort: SortOrder,
@@ -205,9 +205,8 @@ struct Head<'a> {
 
 impl Ord for Head<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .document
-            .compare(self.document, self.sort)
+        self.engine
+            .compare(other.row, self.row, self.sort)
             .then(other.root.cmp(&self.root))
     }
 }
@@ -279,12 +278,15 @@ mod tests {
             for descending in [false, true] {
                 let order = SortOrder { field, descending };
                 let sort = Some(order);
-                let mut expected: Vec<_> = engine
-                    .documents()
-                    .filter(|doc| doc.kind == ItemKind::File)
+                let mut expected: Vec<_> = (0..)
+                    .zip(&engine.partitions)
+                    .flat_map(|(part, rows)| rows.files.iter().map(move |row| (part, *row)))
                     .collect();
-                expected.sort_by(|a, b| a.compare(b, order));
-                let expected: Vec<_> = expected.iter().map(|doc| doc.path()).collect();
+                expected.sort_by(|a, b| engine.compare(*a, *b, order));
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|(part, row)| engine.partitions[*part as usize].rows.path(*row))
+                    .collect();
                 let browsed = engine.browse_files(all.sorted(sort), &token).unwrap();
                 assert_eq!(
                     browsed.iter().map(|r| r.path()).collect::<Vec<_>>(),

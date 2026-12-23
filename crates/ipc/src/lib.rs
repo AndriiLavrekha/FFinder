@@ -24,8 +24,9 @@ use ffinder_folder_index::{
     FolderScanOptions, recheck_folders, recheck_paths, scan_folder_root_observed,
 };
 use ffinder_query_engine::{
-    CancellationToken, FileTimes, FolderPatch, PageRequest, QueryEngine, SearchDocument,
-    SearchResultRow, SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
+    CancellationToken, FileTimes, FolderPatch, FolderRows, PageRequest, QueryEngine,
+    SearchDocument, SearchResultRow, SearchResultSource, SortField, SortOrder, evaluate_query,
+    parse_query,
 };
 use ffinder_winfs_usn::{JournalPosition, changes_since, journal_position};
 
@@ -1743,9 +1744,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                 rows.push(row);
             }
             if let Some((total, scanning, preview)) = browse {
-                if total
-                    > ffinder_query_engine::INDEX_BYTES_BUDGET
-                        / std::mem::size_of::<SearchDocument>()
+                if total > u32::MAX as usize
                     || total < rows.len()
                     || preview && (!scanning || rows.len() > FILE_PAGE_SIZE)
                 {

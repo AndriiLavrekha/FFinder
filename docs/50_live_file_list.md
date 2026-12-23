@@ -13,7 +13,7 @@ With configured locations, an empty or whitespace-only search displays files in 
 - Each immutable index partition stores one additional 32-bit offset per file. The query engine merges the sorted lists and can skip ordered runs before the requested offset. Cached restores rebuild this ordering from validated rows. No snapshot format migration is required. Another order is sorted on first use and kept per partition, which takes a second 32-bit offset per file. Small updates reuse it.
 - Before a first index is available, the scanner tracks a provisional count and the first 100 file paths seen so far. Only admitted files enter the preview. The UI checks progress about every 750 ms. A short scan can finish between checks. Preview rows are not committed to the cache. Scrolling beyond the first 100 becomes available when the first folder publishes.
 - The complete list grows as further folder indexes publish. Background rebuilds retain the prior results until replacement. Idle windows check status about every three seconds. The GUI uses the existing cancellable search lane and an additive protocol 4 file-page response. Upgrade the app and service together.
-- Both the table and stacked layout request 100 rows at a time. The GUI retains at most 300 browse rows, can reload earlier pages and avoids mixing generations. A generation change refreshes the visible area. Typed searches use the same sort choice. Without one they keep index order.
+- Both the table and stacked layout request 100 rows at a time. The GUI retains at most 300 browse rows, can reload earlier pages and avoids mixing generations. A generation change refreshes the visible area. Typed searches use the same sort choice. Without one, each folder root is listed in path order.
 
 ## Validation
 

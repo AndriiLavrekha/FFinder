@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind};
-use ffinder_query_engine::{FileTimes, SearchDocument, SearchResultSource};
+use ffinder_query_engine::{
+    FileTimes, FolderRows, SearchDocument, SearchResultSource, entry_order,
+};
 use std::time::SystemTime;
 
 mod recheck;
@@ -325,7 +327,8 @@ pub struct FolderScanOptions {
 impl Default for FolderScanOptions {
     fn default() -> Self {
         Self {
-            max_entries: 2_000_000,
+            // The memory budget is the limit in practice.
+            max_entries: 20_000_000,
             max_depth: 64,
         }
     }
@@ -362,7 +365,7 @@ pub struct FolderScanReport {
     pub root_id: FolderRootId,
     pub root_path: PathBuf,
     pub state: FolderRootState,
-    pub documents: Vec<SearchDocument>,
+    pub documents: FolderRows,
     pub limit_reached: bool,
     pub offline_reason: Option<String>,
 }
@@ -455,7 +458,7 @@ pub fn scan_folder_root_observed(
             root_id: config.id.clone(),
             root_path: config.root_path.clone(),
             state: FolderRootState::Offline,
-            documents: Vec::new(),
+            documents: FolderRows::default(),
             limit_reached: false,
             offline_reason: Some("folder root is not available".to_owned()),
         });
@@ -465,7 +468,7 @@ pub fn scan_folder_root_observed(
             root_id: config.id.clone(),
             root_path: config.root_path.clone(),
             state: FolderRootState::Offline,
-            documents: Vec::new(),
+            documents: FolderRows::default(),
             limit_reached: false,
             offline_reason: Some("folder root is not a directory".to_owned()),
         });
@@ -477,10 +480,11 @@ pub fn scan_folder_root_observed(
         config,
         options,
         cancellation,
-        documents: Vec::new(),
+        documents: FolderRows::default(),
         limit_reached: false,
         next_item_id: 1,
-        remaining_bytes,
+        budget: remaining_bytes,
+        full: false,
         cache_directory,
         source: Arc::new(SearchResultSource::folder_root(config.id.as_str())),
     };
@@ -571,10 +575,12 @@ struct FolderScanner<'a> {
     config: &'a FolderRootConfig,
     options: &'a FolderScanOptions,
     cancellation: &'a FolderScanCancellation,
-    documents: Vec<SearchDocument>,
+    documents: FolderRows,
     limit_reached: bool,
     next_item_id: u64,
-    remaining_bytes: usize,
+    /// Memory that the index may use for this folder.
+    budget: usize,
+    full: bool,
     cache_directory: Option<&'a Path>,
     source: Arc<SearchResultSource>,
 }
@@ -592,19 +598,16 @@ impl FolderScanner<'_> {
         }
         // Close the listing before going deeper. Windows refuses to rename a
         // folder while anything inside it is open.
-        let entries: Vec<_> = fs::read_dir(dir)
+        let listing: Vec<_> = fs::read_dir(dir)
             .map_err(|source| FolderScanError::Io {
                 operation: "read_dir",
                 path: dir.to_path_buf(),
                 source,
             })?
             .collect();
-        for entry in entries {
+        let mut entries = Vec::with_capacity(listing.len());
+        for entry in listing {
             self.cancellation.check()?;
-            if self.documents.len() >= self.options.max_entries || self.remaining_bytes == 0 {
-                self.limit_reached = true;
-                return Ok(());
-            }
             let Ok(entry) = entry else {
                 self.limit_reached = true;
                 continue;
@@ -623,19 +626,52 @@ impl FolderScanner<'_> {
                 self.limit_reached = true;
                 continue;
             };
+            entries.push((path, relative, name, metadata));
+        }
+        // The index keeps rows in path order, so deliver them that way. A
+        // folder and its contents can have other entries between them.
+        let mut order = Vec::with_capacity(entries.len());
+        for (at, (_, _, name, metadata)) in entries.iter().enumerate() {
+            order.push((entry_order(name, false), at, false));
             if metadata.is_dir() {
-                if self.should_include(&relative, &name) {
-                    self.push_document(&path, &name, ItemKind::Directory, &metadata)?;
-                }
-                match self.scan_dir(&path, depth + 1) {
+                order.push((entry_order(name, true), at, true));
+            }
+        }
+        order.sort_unstable();
+        let order: Vec<_> = order
+            .into_iter()
+            .map(|(_, at, contents)| (at, contents))
+            .collect();
+        for (at, contents) in order {
+            self.cancellation.check()?;
+            if self.is_full() {
+                self.limit_reached = true;
+                return Ok(());
+            }
+            let (path, relative, name, metadata) = &entries[at];
+            if contents {
+                match self.scan_dir(path, depth + 1) {
                     Err(FolderScanError::Io { .. }) => self.limit_reached = true,
                     other => other?,
                 }
-            } else if metadata.is_file() && self.should_include(&relative, &name) {
-                self.push_document(&path, &name, ItemKind::File, &metadata)?;
+                continue;
+            }
+            let kind = if metadata.is_dir() {
+                ItemKind::Directory
+            } else if metadata.is_file() {
+                ItemKind::File
+            } else {
+                continue;
+            };
+            if self.should_include(relative, name) {
+                self.push_document(path, name, kind, metadata);
             }
         }
         Ok(())
+    }
+
+    fn is_full(&self) -> bool {
+        self.full || self.documents.len() >= self.options.max_entries
     }
 
     fn should_include(&self, relative: &str, name: &str) -> bool {
@@ -647,30 +683,24 @@ impl FolderScanner<'_> {
                 .any(|rule| rule.matches(relative, name))
     }
 
-    fn push_document(
-        &mut self,
-        path: &Path,
-        name: &str,
-        kind: ItemKind,
-        metadata: &fs::Metadata,
-    ) -> Result<(), FolderScanError> {
+    fn push_document(&mut self, path: &Path, name: &str, kind: ItemKind, metadata: &fs::Metadata) {
         let id = ItemId::new(self.next_item_id);
         let Some(document) = document(id, path, name, kind, metadata, &self.source) else {
             self.limit_reached = true;
-            return Ok(());
+            return;
         };
-        let Some(remaining) = self.remaining_bytes.checked_sub(document.index_cost()) else {
+        // More than any path can add, even if all its names are new.
+        let most = 256 + 16 * document.path().len();
+        if self.documents.bytes() + most > self.budget {
+            self.full = true;
             self.limit_reached = true;
-            self.remaining_bytes = 0;
-            return Ok(());
-        };
-        self.remaining_bytes = remaining;
+            return;
+        }
         if kind == ItemKind::File {
             (self.on_file)(&document);
         }
-        self.documents.push(document);
+        self.documents.push(&document);
         self.next_item_id += 1;
-        Ok(())
     }
 }
 

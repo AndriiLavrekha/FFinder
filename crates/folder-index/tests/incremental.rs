@@ -156,7 +156,8 @@ fn random_file_and_folder_edits_match_a_fresh_scan() {
     let options = FolderScanOptions::default();
     let scan = |generation| {
         let report = scan_folder_root(&config, &options, &FolderScanCancellation::new()).unwrap();
-        QueryEngine::build(SnapshotGeneration::new(generation), report.documents)
+        let documents = report.documents.documents().collect();
+        QueryEngine::build(SnapshotGeneration::new(generation), documents)
     };
     for i in 0..40 {
         fs::write(root.join(format!("file{i}.txt")), "x").unwrap();

@@ -33,9 +33,10 @@ fn recursive_scan_indexes_files_and_directories_with_folder_source() {
     assert!(!report.limit_reached);
     assert!(report.offline_reason.is_none());
     assert_eq!(report.documents.len(), 1);
-    assert_eq!(report.documents[0].item_id(), ItemId::new(1));
+    let document = report.documents.documents().next().unwrap();
+    assert_eq!(document.item_id(), ItemId::new(1));
     assert_eq!(
-        report.documents[0].path(),
+        document.path(),
         fixture
             .path()
             .join("docs/report.txt")
@@ -43,7 +44,7 @@ fn recursive_scan_indexes_files_and_directories_with_folder_source() {
             .replace('\\', "/")
     );
     assert_eq!(
-        report.documents[0].source(),
+        document.source(),
         &SearchResultSource::folder_root("folder-root-1")
     );
 }
@@ -187,7 +188,7 @@ fn scan_uses_real_local_dates_and_reports_depth_truncation_without_skipping_sibl
     .unwrap();
     let engine = QueryEngine::build(
         ffinder_core_model::SnapshotGeneration::new(1),
-        report.documents,
+        report.documents.documents().collect(),
     );
     for (date, expected) in [("2024-02-28", "before.txt"), ("2024-02-29", "leap.txt")] {
         let query = parse_query(&format!("type:file modified:{date}..{date}")).unwrap();
@@ -211,9 +212,9 @@ fn scan_uses_real_local_dates_and_reports_depth_truncation_without_skipping_sibl
 }
 
 #[test]
-fn default_folder_budget_accepts_two_million_entries_with_a_depth_bound() {
+fn default_folder_budget_accepts_twenty_million_entries_with_a_depth_bound() {
     let options = FolderScanOptions::default();
-    assert_eq!(options.max_entries, 2_000_000);
+    assert_eq!(options.max_entries, 20_000_000);
     assert_eq!(options.max_depth, 64);
 }
 
@@ -257,13 +258,13 @@ fn scans_do_not_collect_cache_files_when_their_parent_is_indexed() {
     assert!(
         report
             .documents
-            .iter()
+            .documents()
             .any(|d| d.path().ends_with("visible.txt"))
     );
     assert!(
         !report
             .documents
-            .iter()
+            .documents()
             .any(|d| d.path().ends_with("private.ffidx"))
     );
 }

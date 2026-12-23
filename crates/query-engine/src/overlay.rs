@@ -2,6 +2,68 @@
 use super::*;
 use std::collections::{BTreeMap, HashSet};
 
+const NONE: u32 = u32::MAX;
+
+/// The checked paths as a tree of names. It finds their rows without building
+/// the path of every row.
+struct Wanted<'a> {
+    children: HashMap<(u32, &'a str), u32>,
+    checks: Vec<Option<&'a PathCheck>>,
+}
+
+impl<'a> Wanted<'a> {
+    fn new(checks: &'a BTreeMap<String, PathCheck>) -> Self {
+        let mut tree = Self {
+            children: HashMap::new(),
+            checks: vec![None],
+        };
+        for (path, check) in checks {
+            let mut node = 0;
+            for name in path.split('/') {
+                node = *tree.children.entry((node, name)).or_insert_with(|| {
+                    tree.checks.push(None);
+                    tree.checks.len() as u32 - 1
+                });
+            }
+            tree.checks[node as usize] = Some(check);
+        }
+        tree
+    }
+
+    fn child(&self, node: u32, name: &str) -> u32 {
+        match node {
+            NONE => NONE,
+            _ => self.children.get(&(node, name)).copied().unwrap_or(NONE),
+        }
+    }
+
+    fn check(&self, node: u32) -> Option<&'a PathCheck> {
+        *self.checks.get(node as usize)?
+    }
+
+    /// The node of every folder, or `NONE`.
+    fn folders(&self, rows: &Rows) -> Vec<u32> {
+        let mut nodes = vec![0; rows.folder_parents.len()];
+        for folder in 1..nodes.len() {
+            let parent = nodes[rows.folder_parents[folder] as usize];
+            if parent == NONE {
+                nodes[folder] = NONE;
+                continue;
+            }
+            let name = rows.names.folded(rows.folder_names[folder]);
+            nodes[folder] = self.child(parent, name.trim_end_matches('/'));
+        }
+        nodes
+    }
+
+    fn row(&self, folders: &[u32], rows: &Rows, row: u32) -> u32 {
+        match folders[rows.folders[row as usize] as usize] {
+            NONE => NONE,
+            folder => self.child(folder, rows.names.folded(rows.row_names[row as usize])),
+        }
+    }
+}
+
 /// Hidden and overlay rows allowed before they are merged into the main rows.
 /// Each batch indexes the overlay again, and a merge indexes every row again.
 pub const MAX_OVERLAY_ROWS: usize = 32 * 1024;
@@ -60,24 +122,37 @@ impl QueryEngine {
             }
         }
 
-        // shortcut: one pass over every row per batch, replace with a path
-        // lookup if this shows up in measurements of multi-million row roots.
+        let tree = Wanted::new(&wanted);
+        let parts: Vec<_> = [(true, Some(base)), (false, overlay)]
+            .into_iter()
+            .filter_map(|(in_base, part)| Some((in_base, part?)))
+            .map(|(in_base, part)| (in_base, part, tree.folders(&part.rows)))
+            .collect();
         let mut found = HashMap::new();
         let mut count = 0;
         let mut last_id = 0;
-        for (in_base, part) in [(true, Some(base)), (false, overlay)] {
-            for (row, doc) in part.into_iter().flat_map(|part| part.visible()) {
-                count += 1;
-                last_id = last_id.max(doc.item_id.get());
-                if wanted.contains_key(&*doc.normalized_path)
+        for (in_base, part, folders) in &parts {
+            count += part.rows.len() - part.hidden.len();
+            last_id = last_id.max(part.rows.last_id());
+            for row in part.visible() {
+                let node = tree.row(folders, &part.rows, row);
+                if tree.check(node).is_some()
                     && found
-                        .insert(&*doc.normalized_path, (in_base, row, doc))
+                        .insert(node, (*in_base, row, part.rows.document(row)))
                         .is_some()
                 {
                     return FolderPatch::NeedsScan;
                 }
             }
         }
+        // By path again. A path without a row has no entry.
+        let found: HashMap<&str, _> = wanted
+            .keys()
+            .filter_map(|key| {
+                let node = key.split('/').fold(0, |node, name| tree.child(node, name));
+                Some((key.as_str(), found.remove(&node)?))
+            })
+            .collect();
 
         let is_folder = SearchDocument::is_folder;
         // Rows of a folder that the last full scan did not reach stay out.
@@ -101,7 +176,7 @@ impl QueryEngine {
         let mut added = Vec::new();
         let mut replaced = HashSet::new();
         for (key, check) in &wanted {
-            let old = found.get(key.as_str()).copied();
+            let old = found.get(key.as_str());
             let was_folder = old.is_some_and(|(_, _, doc)| is_folder(doc));
             let now_folder = check.document.as_ref().is_some_and(is_folder);
             // New folders are always reported with their contents. This one is
@@ -126,10 +201,10 @@ impl QueryEngine {
                 continue;
             }
             if let Some((in_base, row, _)) = old {
-                if in_base {
-                    hidden.push(row);
+                if *in_base {
+                    hidden.push(*row);
                 } else {
-                    dropped.insert(row);
+                    dropped.insert(*row);
                 }
             }
             if let Some(mut document) = check.document.clone() {
@@ -144,28 +219,44 @@ impl QueryEngine {
             }
         }
         if !replaced.is_empty() || !listed.is_empty() {
-            let present = |path: &str| {
-                wanted
-                    .get(path)
+            let is = |set: &dyn Fn(&str) -> bool| -> Vec<bool> {
+                let check = |check: &Option<&PathCheck>| {
+                    check.is_some_and(|check| set(&normalize_path(&check.path)))
+                };
+                tree.checks.iter().map(check).collect()
+            };
+            let (is_replaced, is_listed) = (
+                is(&|path| replaced.contains(path)),
+                is(&|path| listed.contains(path)),
+            );
+            let marked = |marks: &[bool], node: u32| marks.get(node as usize) == Some(&true);
+            let present = |node: u32| {
+                tree.check(node)
                     .is_some_and(|check| check.document.is_some())
             };
-            let gone = |path: &str| {
-                path.match_indices('/').any(|(end, _)| {
-                    let child = path[end + 1..]
-                        .find('/')
-                        .map_or(path.len(), |at| end + 1 + at);
-                    replaced.contains(&path[..end])
-                        || (listed.contains(&path[..end]) && !present(&path[..child]))
-                })
-            };
-            for (in_base, part) in [(true, Some(base)), (false, overlay)] {
-                for (row, doc) in part.into_iter().flat_map(|part| part.visible()) {
-                    if gone(&doc.normalized_path) && !wanted.contains_key(&*doc.normalized_path) {
-                        if in_base {
-                            hidden.push(row);
-                        } else {
-                            dropped.insert(row);
-                        }
+            for (in_base, part, nodes) in &parts {
+                let rows = &part.rows;
+                // Folders with nothing left inside.
+                let mut gone = vec![false; nodes.len()];
+                for folder in 1..nodes.len() {
+                    let parent = rows.folder_parents[folder] as usize;
+                    gone[folder] = gone[parent]
+                        || marked(&is_replaced, nodes[folder])
+                        || (marked(&is_listed, nodes[parent]) && !present(nodes[folder]));
+                }
+                for row in part.visible() {
+                    let folder = rows.folders[row as usize] as usize;
+                    if !gone[folder] && !marked(&is_listed, nodes[folder]) {
+                        continue;
+                    }
+                    // Checked paths are handled above.
+                    if tree.check(tree.row(nodes, rows, row)).is_some() {
+                        continue;
+                    }
+                    if *in_base {
+                        hidden.push(row);
+                    } else {
+                        dropped.insert(row);
                     }
                 }
             }
@@ -178,45 +269,44 @@ impl QueryEngine {
         }
         let mut rows: Vec<_> = overlay
             .into_iter()
-            .flat_map(|part| part.visible())
+            .flat_map(|part| part.visible().map(|row| (row, &part.rows)))
             .filter(|(row, _)| !dropped.contains(row))
-            .map(|(_, doc)| doc.clone())
+            .map(|(row, rows)| rows.document(row))
             .collect();
         rows.append(&mut added);
         hidden.sort_unstable();
+        let mut is_hidden = vec![false; base.rows.len()];
+        for row in &hidden {
+            is_hidden[*row as usize] = true;
+        }
+        let visible = |row: &u32| !is_hidden[*row as usize];
         if hidden.len() + rows.len() > MAX_OVERLAY_ROWS {
-            let kept = base
-                .visible()
-                .filter(|(row, _)| hidden.binary_search(row).is_err())
-                .map(|(_, doc)| doc.clone());
-            let rows = kept.chain(rows).collect();
-            return FolderPatch::Updated(self.rebuild_folder(generation, id, rows));
+            let mut merged = FolderRows::from_rows(Rows::clone(&base.rows));
+            merged.retain(|row| visible(&row));
+            for document in &rows {
+                merged.push(document);
+            }
+            return FolderPatch::Updated(self.rebuild_folder(generation, id, merged));
         }
         let sorted = base.sorted.lock().unwrap_or_else(|e| e.into_inner());
-        let sorted = sorted.as_ref().map(|(field, order)| {
-            let visible = |row: &u32| hidden.binary_search(row).is_err();
-            (*field, order.iter().copied().filter(visible).collect())
-        });
-
-        let mut patched = Partition {
+        let sorted = sorted
+            .as_ref()
+            .map(|(field, order)| (*field, order.iter().copied().filter(visible).collect()));
+        let patched = Partition {
             estimated_bytes: base.estimated_bytes,
             provisional: false,
-            files: base.files.clone(),
+            files: base.files.iter().copied().filter(visible).collect(),
             hidden,
             sorted: Mutex::new(sorted),
             rows: Arc::clone(&base.rows),
         };
-        let hidden = &patched.hidden;
-        patched
-            .files
-            .retain(|row| hidden.binary_search(row).is_err());
         let mut partitions = self.partitions.clone();
         partitions[base_at] = Arc::new(patched);
         if overlay.is_some() {
             partitions.remove(base_at + 1);
         }
         if !rows.is_empty() {
-            partitions.insert(base_at + 1, Arc::new(Partition::build(rows)));
+            partitions.insert(base_at + 1, Arc::new(Partition::build(rows.into())));
         }
         FolderPatch::Updated(Self {
             generation,

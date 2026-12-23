@@ -1,11 +1,11 @@
 //! Disposable, versioned search partitions. Only a complete decode can be
-//! published. Every count is bounded before allocation and every posting
-//! must address a row in this partition. The checksum detects corruption.
+//! published. Every count is bounded before allocation and every name and
+//! folder number must refer to an earlier entry. The checksum detects corruption.
 use super::*;
 use ffinder_core_model::SegmentPayloadChecksum;
-use std::path::{Component, Path};
+use std::path::Path;
 
-const MAGIC: &[u8; 8] = b"FFIDX002";
+const MAGIC: &[u8; 8] = b"FFIDX003";
 pub const MAX_FOLDER_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
 fn put_u32(output: &mut Vec<u8>, n: usize) -> Option<()> {
@@ -35,32 +35,10 @@ impl<'a> Reader<'a> {
         let len = self.u32()? as usize;
         std::str::from_utf8(self.take(len)?).ok()
     }
-    fn postings(&mut self, rows: usize, budget: &mut usize) -> Option<HashMap<String, Vec<u32>>> {
+    /// Reads a count of items that take at least `size` bytes each.
+    fn count(&mut self, size: usize) -> Option<usize> {
         let count = self.u32()? as usize;
-        if count > self.0.len() / 13 {
-            return None;
-        }
-        let mut map = HashMap::new();
-        for _ in 0..count {
-            let key = self.text()?;
-            let len = self.u32()? as usize;
-            if key.is_empty() || len == 0 || len > rows || len > self.0.len() / 4 {
-                return None;
-            }
-            *budget = budget.checked_sub(key.len() + 128 + len * 4)?;
-            let mut list = Vec::with_capacity(len);
-            for _ in 0..len {
-                let value = self.u32()?;
-                if value as usize >= rows || list.last().is_some_and(|last| *last >= value) {
-                    return None;
-                }
-                list.push(value);
-            }
-            if map.insert(key.to_owned(), list).is_some() {
-                return None;
-            }
-        }
-        Some(map)
+        (count <= self.0.len() / size).then_some(count)
     }
 }
 
@@ -73,40 +51,43 @@ impl QueryEngine {
             .iter()
             .filter(|part| part.folder_id() == Some(id));
         let part = parts.next()?;
-        if parts.next().is_some() || !part.hidden.is_empty() {
+        let rows = &part.rows;
+        if parts.next().is_some() || !part.hidden.is_empty() || !rows.aliases.is_empty() {
+            return None;
+        }
+        // Each value below is at least as large in memory.
+        if rows.bytes() > MAX_FOLDER_SNAPSHOT_BYTES {
             return None;
         }
         let mut bytes = Vec::from(*MAGIC);
         put_text(&mut bytes, config)?;
-        put_u32(&mut bytes, part.rows.documents.len())?;
-        for document in &part.rows.documents {
-            if bytes.len() > MAX_FOLDER_SNAPSHOT_BYTES {
-                return None;
+        put_u32(&mut bytes, rows.names.len())?;
+        for name in 0..rows.names.len() as u32 {
+            put_text(&mut bytes, rows.names.original(name))?;
+        }
+        put_u32(&mut bytes, rows.folder_parents.len())?;
+        for (parent, name) in rows.folder_parents.iter().zip(&rows.folder_names) {
+            bytes.extend_from_slice(&parent.to_le_bytes());
+            bytes.extend_from_slice(&name.to_le_bytes());
+        }
+        put_u32(&mut bytes, rows.len())?;
+        for row in 0..rows.len() {
+            for number in [
+                rows.folders[row],
+                rows.row_names[row],
+                rows.days[row],
+                rows.modified[row],
+                rows.created[row],
+            ] {
+                bytes.extend_from_slice(&number.to_le_bytes());
             }
-            put_text(&mut bytes, &document.path)?;
-            bytes.extend_from_slice(&document.item_id.get().to_le_bytes());
-            bytes.push(match document.kind {
+            bytes.extend_from_slice(&rows.sizes[row].to_le_bytes());
+            bytes.extend_from_slice(&rows.id(row as u32).get().to_le_bytes());
+            bytes.push(match rows.kinds[row] {
                 ItemKind::File => 1,
                 ItemKind::Directory => 2,
                 ItemKind::Other => 3,
             });
-            bytes.extend_from_slice(&document.size_bytes.to_le_bytes());
-            bytes.extend_from_slice(&document.modified_yyyymmdd.to_le_bytes());
-            bytes.extend_from_slice(&document.times.modified.to_le_bytes());
-            bytes.extend_from_slice(&document.times.created.to_le_bytes());
-        }
-        for index in [&part.rows.trigram_index, &part.rows.extension_index] {
-            put_u32(&mut bytes, index.len())?;
-            for (key, values) in index {
-                put_text(&mut bytes, key)?;
-                put_u32(&mut bytes, values.len())?;
-                if values.len() > (MAX_FOLDER_SNAPSHOT_BYTES.saturating_sub(bytes.len())) / 4 {
-                    return None;
-                }
-                for value in values {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
-            }
         }
         let checksum = SegmentPayloadChecksum::from_bytes(&bytes);
         bytes.extend_from_slice(&checksum.get().to_le_bytes());
@@ -114,7 +95,7 @@ impl QueryEngine {
     }
 
     /// Restore a configured root into a new snapshot without walking the
-    /// filesystem or regenerating the posting lists. Existing roots win.
+    /// filesystem. Existing roots win.
     #[must_use]
     pub fn restore_folder(
         &self,
@@ -140,77 +121,86 @@ impl QueryEngine {
         if data.take(MAGIC.len())? != MAGIC || data.text()? != config {
             return None;
         }
-        let count = data.u32()? as usize;
-        if count == 0 || count > max_entries || count > data.0.len() / 33 {
+        let budget = self.available_budget(id);
+        let mut folder_rows = FolderRows::default();
+        let rows = &mut folder_rows.rows;
+        rows.source = Arc::new(SearchResultSource::folder_root(id));
+        // The first name and folder are empty and exist already.
+        let names = data.count(4)?;
+        for at in 0..names {
+            let name = data.text()?;
+            if name.is_empty() != (at == 0) || name.contains('\0') || rows.bytes() > budget {
+                return None;
+            }
+            if at > 0 {
+                rows.names.push(name);
+            }
+        }
+        // A name of a file or folder, without any path syntax.
+        let plain = |name: &str| !matches!(name, "" | "." | "..") && !name.contains(['/', '\\']);
+        let mut root = root.to_str()?.replace('\\', "/");
+        if !root.ends_with('/') {
+            root.push('/');
+        }
+        let folders = data.count(8)?;
+        let mut inside = vec![false];
+        for folder in 0..folders as u32 {
+            let (parent, name) = (data.u32()?, data.u32()?);
+            if folder == 0 {
+                if (parent, name) != (0, 0) {
+                    return None;
+                }
+                continue;
+            }
+            if parent >= folder || name as usize >= names || rows.bytes() > budget {
+                return None;
+            }
+            rows.folder_parents.push(parent);
+            rows.folder_names.push(name);
+            inside.push(if inside[parent as usize] {
+                plain(rows.names.original(name).strip_suffix('/')?).then_some(true)?
+            } else {
+                // Only the folders that lead to the root are outside of it.
+                let path = rows.folder_path(folder);
+                if !root.starts_with(&path) {
+                    return None;
+                }
+                path == root
+            });
+        }
+        let count = data.count(37)?;
+        if count == 0 || count > max_entries || rows.bytes() + count * 45 > budget {
             return None;
         }
-        let mut budget = self.available_budget(id);
-        let initial = budget;
-        if count > budget / std::mem::size_of::<SearchDocument>() {
-            return None;
-        }
-        let source = Arc::new(SearchResultSource::folder_root(id));
-        let mut documents = Vec::with_capacity(count);
         for _ in 0..count {
-            let path = data.text()?;
-            let relative = Path::new(path).strip_prefix(root).ok()?;
-            if path.contains('\0')
-                || relative
-                    .components()
-                    .any(|part| !matches!(part, Component::Normal(_)))
+            let (folder, name) = (data.u32()?, data.u32()?);
+            if !*inside.get(folder as usize)?
+                || name as usize >= names
+                || !plain(rows.names.original(name))
             {
                 return None;
             }
-            let name = relative.file_name()?.to_str()?;
-            let item_id = ItemId::new(data.u64()?);
-            let kind = match data.take(1)?[0] {
+            rows.folders.push(folder);
+            rows.row_names.push(name);
+            rows.days.push(data.u32()?);
+            rows.modified.push(data.u32()?);
+            rows.created.push(data.u32()?);
+            rows.sizes.push(data.u64()?);
+            rows.ids.push(data.u64()?);
+            rows.kinds.push(match data.take(1)?[0] {
                 1 => ItemKind::File,
                 2 => ItemKind::Directory,
                 3 => ItemKind::Other,
                 _ => return None,
-            };
-            let document = SearchDocument::new_with_source(
-                item_id,
-                path,
-                name,
-                kind,
-                data.u64()?,
-                data.u32()?,
-                Arc::clone(&source),
-            )
-            .with_times(FileTimes {
-                modified: data.u32()?,
-                created: data.u32()?,
             });
-            budget = budget.checked_sub(document.index_cost())?;
-            documents.push(document);
         }
-        // Bound map allocation separately from the retained document estimate.
-        let mut decode_budget =
-            initial.checked_sub(count * std::mem::size_of::<SearchDocument>())?;
-        let trigram_index = data.postings(count, &mut decode_budget)?;
-        let extension_index = data.postings(count, &mut decode_budget)?;
         if !data.0.is_empty() {
             return None;
         }
-        let estimated_bytes =
-            Partition::retained_bytes(&documents, &trigram_index, &extension_index);
-        if estimated_bytes > initial {
-            return None;
-        }
+        let mut partition = Partition::build(folder_rows);
+        partition.provisional = true;
         let mut partitions = self.partitions.clone();
-        partitions.push(Arc::new(Partition {
-            estimated_bytes,
-            provisional: true,
-            files: Partition::file_order(&documents),
-            hidden: Vec::new(),
-            sorted: Mutex::default(),
-            rows: Arc::new(PartitionRows {
-                documents,
-                trigram_index,
-                extension_index,
-            }),
-        }));
+        partitions.push(Arc::new(partition));
         Some(Self {
             generation,
             partitions,

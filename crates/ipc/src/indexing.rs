@@ -182,7 +182,7 @@ impl IndexJob {
                 message: "Changes need a full folder scan.".into(),
             });
         }
-        let mut documents = Vec::new();
+        let mut documents = FolderRows::default();
         let mut publication_root = None;
         let mut indexed_entries = 0;
         let mut complete = false;
@@ -235,7 +235,11 @@ impl IndexJob {
         let engine = match &self.previous {
             Some(previous) if force => previous.rebuild_folder(self.generation, id, documents),
             Some(previous) => previous.replace_folder(self.generation, id, documents),
-            None => QueryEngine::build(self.generation, documents),
+            None => QueryEngine::build(self.generation, Vec::new()).rebuild_folder(
+                self.generation,
+                id,
+                documents,
+            ),
         };
         if !engine.within_budget() {
             return Err(IpcResponse::Error {

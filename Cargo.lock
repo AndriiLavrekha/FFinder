@@ -1153,6 +1153,7 @@ name = "ffinder-query-engine"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "memchr",
  "regex",
 ]
 

@@ -55,6 +55,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `adr/0005-tray-session-and-shutdown-boundary.md` | Accepted tray Session 0 boundary, single-instance/startup FFI, and shutdown authorization decision. |
 | `adr/0007-update-notice-and-release-signing.md` | Accepted opt-in update notice and release signing key decision. |
 | `adr/0009-change-journal-without-administrator-rights.md` | Accepted use of the change journal in place of repeated full scans. |
+| `adr/0010-compact-in-memory-index.md` | Accepted compact index without a three-letter index. |
 
 ## Core design assumption
 

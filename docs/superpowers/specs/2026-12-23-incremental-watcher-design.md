@@ -51,7 +51,7 @@ The recheck shares the scanner's code for exclusions, path format and metadata. 
 - New and changed rows come after a root's unchanged rows in typed search until the next full scan. The file list stays in path order.
 - Large folder operations, such as `npm install` or a branch switch, keep today's speed.
 - A deleted name can stay in the disk cache until the next completed full scan. That is normally five minutes, or longer if the service stops first.
-- Each batch reads through the root's rows once on the worker. Measure this before raising the two million row limit.
+- Each batch reads through the root's rows once on the worker. [ADR 0010](../../adr/0010-compact-in-memory-index.md) made this pass cheap and raised the row limit.
 
 ## 7. Boundaries
 

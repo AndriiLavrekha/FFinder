@@ -338,3 +338,8 @@ The user approved an overlay design with full scans for folder changes. The 2 s 
 ## 2026-12-23 Incremental file edits
 
 Implemented the approved overlay plan in five code commits. A 300-round random edit test matches a fresh scan each round. The live host test passed ten repeats. The first benchmark run missed the 500 ms target because its rename falls inside the startup catch-up scan, so renames after startup are now measured separately and meet it. The earlier early-exit commit had made the cancel test unreliable: its query now filled a page and finished before the cancel arrived. The test query was corrected and passed 20 debug and 10 release repeats.
+
+
+## 2026-12-23 Preview 22 build
+
+Built the unsigned per-user Preview 22 MSI and ZIP in target/phase22-installer from 6a8389c. Checksums, MSI database, payload comparison and the read-only 21 to 22 preflight were checked. Not installed or published. The user also asked for opt-in updates from GitHub releases. The design is awaiting a decision.

@@ -33,15 +33,15 @@ Preview 21 at 533b349 plus committed search quick wins and incremental file edit
 
 ## Current State
 
-Preview 21 private unsigned MSI in target/phase21-installer. Local feature commit only. Main remains at Preview 20. Existing user installation untouched.
+Preview 22 private unsigned MSI and ZIP in target/phase22-installer, built from 6a8389c. Not installed. Main remains at Preview 20. Existing user installation untouched.
 
 ## Last Session
 
-569 passed, 11 ignored. fmt and clippy clean. On 100,000 files, renames after startup became visible in 182 to 226 ms without a full scan. A rename during the startup catch-up scan still took 2.0 to 2.8 s. Warm search p95 was about 0.33 ms. No installer kept from this work.
+569 passed, 11 ignored. fmt and clippy clean. On 100,000 files, renames after startup became visible in 182 to 226 ms without a full scan. A rename during the startup catch-up scan still took 2.0 to 2.8 s. Warm search p95 was about 0.33 ms.
 
 ## Next Action
 
-Try a new private build that includes these changes on a real desktop, with both GUI and host upgraded together. Preview 21 feedback and the desktop scrolling check remain open. Do not stop or change the user installation without approval.
+Try Preview 22 on a real desktop, upgrading GUI and host together, and check scrolling and live file edits. Decide the opt-in update design: release signing key, and notification before automatic installs. Do not stop or change the user installation without approval.
 
 ## Remaining Work
 

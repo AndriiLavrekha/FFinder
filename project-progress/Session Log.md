@@ -343,3 +343,8 @@ Implemented the approved overlay plan in five code commits. A 300-round random e
 ## 2026-12-23 Preview 22 build
 
 Built the unsigned per-user Preview 22 MSI and ZIP in target/phase22-installer from 6a8389c. Checksums, MSI database, payload comparison and the read-only 21 to 22 preflight were checked. Not installed or published. The user also asked for opt-in updates from GitHub releases. The design is awaiting a decision.
+
+
+## 2026-12-23 Update notice
+
+The user chose a project-owned signing key and approved the notice. Recorded ADR 0007, added opt-in daily checks through the Windows curl.exe, and stamped release versions into the executable. A local server test confirms no request before consent and one per day. Built Preview 23 without installing it. The signing key was not created.

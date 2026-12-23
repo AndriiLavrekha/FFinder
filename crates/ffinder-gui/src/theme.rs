@@ -169,7 +169,7 @@ impl Palette {
     fn apply(&self, visuals: &mut egui::Visuals) {
         visuals.panel_fill = self.background;
         visuals.window_fill = self.surface;
-        visuals.window_stroke = Stroke::new(1.0, self.line);
+        visuals.window_stroke = Stroke::new(1.0_f32, self.line);
         visuals.window_corner_radius = CornerRadius::same(10);
         visuals.menu_corner_radius = CornerRadius::same(10);
         visuals.extreme_bg_color = self.background;
@@ -179,8 +179,8 @@ impl Palette {
         visuals.warn_fg_color = self.warning;
         visuals.error_fg_color = self.error;
         visuals.selection.bg_fill = self.selection;
-        visuals.selection.stroke = Stroke::new(1.0, self.selected_text);
-        visuals.text_cursor.stroke = Stroke::new(2.0, self.accent);
+        visuals.selection.stroke = Stroke::new(1.0_f32, self.selected_text);
+        visuals.text_cursor.stroke = Stroke::new(2.0_f32, self.accent);
         let widgets = &mut visuals.widgets;
         for (widget, fill, border) in [
             (&mut widgets.noninteractive, self.surface, self.line),
@@ -192,8 +192,8 @@ impl Palette {
         ] {
             widget.bg_fill = fill;
             widget.weak_bg_fill = fill;
-            widget.bg_stroke = Stroke::new(1.0, border);
-            widget.fg_stroke = Stroke::new(1.0, self.text);
+            widget.bg_stroke = Stroke::new(1.0_f32, border);
+            widget.fg_stroke = Stroke::new(1.0_f32, self.text);
             widget.corner_radius = CornerRadius::same(5);
             widget.expansion = 0.0;
         }
@@ -267,7 +267,7 @@ pub(super) fn card<R>(
     let colors = palette(ui);
     let result = egui::Frame::new()
         .fill(colors.surface)
-        .stroke(Stroke::new(1.0, colors.line))
+        .stroke(Stroke::new(1.0_f32, colors.line))
         .corner_radius(10)
         .inner_margin(16)
         .show(ui, |ui| {
@@ -284,7 +284,7 @@ pub(super) fn callout(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
     let colors = palette(ui);
     egui::Frame::new()
         .fill(colors.surface)
-        .stroke(Stroke::new(1.0, colors.line))
+        .stroke(Stroke::new(1.0_f32, colors.line))
         .corner_radius(8)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {

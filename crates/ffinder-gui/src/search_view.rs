@@ -228,7 +228,7 @@ impl FFinderGuiApp {
             let width = ui.available_width() - 26.0;
             egui::Frame::new()
                 .fill(colors.surface)
-                .stroke(egui::Stroke::new(1.0, border))
+                .stroke(egui::Stroke::new(1.0_f32, border))
                 .corner_radius(10)
                 .inner_margin(egui::Margin::symmetric(12, 4))
                 .show(ui, |ui| {

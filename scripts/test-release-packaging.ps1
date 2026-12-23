@@ -209,6 +209,11 @@ try {
         } catch { $rejected = $_.Exception.Message -match "test MSI already exists" }
         Assert-True $rejected "A ZIP-only build must reject a colliding test installer."
         Assert-FileExists $msiPath
+        $releaseOut = Join-Path $tempRoot "release-msi"
+        & $packageScript -Version "0.4.0" -TargetDir $fakeTarget -OutputDir $releaseOut -SkipBuild -ReleaseMsi
+        Assert-FileExists (Join-Path $releaseOut "FFinder-0.4.0-windows-x64.msi")
+        Assert-True ((Get-Content -LiteralPath (Join-Path $releaseOut "RELEASE-METADATA.txt")) -contains 'msi-purpose=release') "A release MSI must be labelled."
+
         # Exercise only the non-installing path, including reversed version rejection.
         $before = Join-Path $tempRoot 'msi-0.0.0-private-preview.16'
         $after = Join-Path $tempRoot 'msi-0.0.0-private-preview.17'

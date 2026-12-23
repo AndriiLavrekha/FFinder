@@ -5,11 +5,28 @@ use semver::Version;
 use std::cmp::Ordering;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const REPOSITORY: &str = "https://github.com/AndriiLavrekha/FFinder";
 const HEADER: &str = "FFINDER-UPDATES\t1";
 const DAY: u64 = 86_400;
+
+/// Installs a release. The host provides it only when it can update itself.
+pub trait UpdateInstaller: Send + Sync {
+    /// Downloads the release and checks its signature. Blocks.
+    fn prepare(&self, version: &Version) -> Result<(), String>;
+    /// Starts the installation, which continues once this process exits.
+    fn launch(&self, version: &Version, show: bool) -> Result<(), String>;
+    /// The outcome of the last installation, reported once.
+    fn take_result(&self) -> Option<String>;
+}
+
+struct Preparing {
+    version: Version,
+    manual: bool,
+    done: Receiver<Result<(), String>>,
+}
 
 /// The user's choice and the last answer. No permission unless `enabled` is set.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -18,6 +35,9 @@ struct Saved {
     last_check: u64,
     skipped: Option<Version>,
     available: Option<Version>,
+    install: bool,
+    /// Installed automatically at most once, so a failing update cannot loop.
+    attempted: Option<Version>,
 }
 
 impl Saved {
@@ -26,7 +46,14 @@ impl Saved {
         if let Some(enabled) = self.enabled {
             text += &format!("enabled\t{enabled}\n");
         }
-        for (name, version) in [("skipped", &self.skipped), ("available", &self.available)] {
+        if self.install {
+            text += "install\ttrue\n";
+        }
+        for (name, version) in [
+            ("skipped", &self.skipped),
+            ("available", &self.available),
+            ("attempted", &self.attempted),
+        ] {
             if let Some(version) = version {
                 text += &format!("{name}\t{version}\n");
             }
@@ -46,6 +73,8 @@ impl Saved {
                 ("last_check", value) => saved.last_check = value.parse().ok()?,
                 ("skipped", value) => saved.skipped = Some(Version::parse(value).ok()?),
                 ("available", value) => saved.available = Some(Version::parse(value).ok()?),
+                ("install", value) => saved.install = value.parse().ok()?,
+                ("attempted", value) => saved.attempted = Some(Version::parse(value).ok()?),
                 _ => return None,
             }
         }
@@ -67,6 +96,14 @@ pub(super) struct Updates {
     saved: Saved,
     pending: Option<Receiver<Result<Option<Version>, String>>>,
     notice: Option<String>,
+    installer: Option<Arc<dyn UpdateInstaller>>,
+    preparing: Option<Preparing>,
+    /// Checked and waiting for the window to close.
+    ready: Option<Version>,
+    /// Not downloaded again automatically until the next check.
+    tried: Option<Version>,
+    result: Option<String>,
+    exit: bool,
 }
 
 impl Updates {
@@ -91,6 +128,12 @@ impl Updates {
             saved: Saved::default(),
             pending: None,
             notice: None,
+            installer: None,
+            preparing: None,
+            ready: None,
+            tried: None,
+            result: None,
+            exit: false,
         };
         updates.reload();
         updates
@@ -125,7 +168,84 @@ impl Updates {
         self.change(|saved| {
             saved.enabled = Some(enabled);
             saved.available = None;
+            saved.install &= enabled;
         });
+    }
+
+    fn set_install(&mut self, install: bool) {
+        self.change(|saved| saved.install = install && saved.enabled == Some(true));
+    }
+
+    fn prepare(&mut self, version: Version, manual: bool, ctx: &egui::Context) {
+        let Some(installer) = self.installer.clone() else {
+            return;
+        };
+        let (sender, done) = mpsc::channel();
+        let (target, ctx) = (version.clone(), ctx.clone());
+        self.notice = None;
+        self.ready = None;
+        self.tried = Some(version.clone());
+        self.preparing = Some(Preparing {
+            version,
+            manual,
+            done,
+        });
+        std::thread::spawn(move || {
+            let _ = sender.send(installer.prepare(&target));
+            ctx.request_repaint();
+        });
+    }
+
+    fn launch(&mut self, version: &Version, show: bool) {
+        let Some(installer) = self.installer.clone() else {
+            return;
+        };
+        if !self.change(|saved| saved.attempted = Some(version.clone())) {
+            return;
+        }
+        match installer.launch(version, show) {
+            Ok(()) => self.exit = true,
+            Err(error) => self.notice = Some(error),
+        }
+    }
+
+    fn drive_install(&mut self, hidden: bool, ctx: &egui::Context) {
+        if let Some(preparing) = &self.preparing {
+            let result = match preparing.done.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err("The download stopped early.".into()),
+            };
+            let (version, manual) = (preparing.version.clone(), preparing.manual);
+            self.preparing = None;
+            match result {
+                Ok(()) if manual => self.launch(&version, true),
+                Ok(()) => self.ready = Some(version),
+                Err(error) => self.notice = Some(error),
+            }
+            return;
+        }
+        if self.exit || self.installer.is_none() || !self.saved.install {
+            self.ready = None;
+            return;
+        }
+        if let Some(version) = self.ready.clone() {
+            if hidden {
+                self.ready = None;
+                // Another window may have turned this off or skipped it.
+                self.reload();
+                if self.saved.install && self.newer() == Some(&version) {
+                    self.launch(&version, false);
+                }
+            }
+            return;
+        }
+        if let Some(version) = self.newer().cloned()
+            && self.tried.as_ref() != Some(&version)
+            && self.saved.attempted.as_ref() != Some(&version)
+        {
+            self.prepare(version, false, ctx);
+        }
     }
 
     fn dismiss(&mut self) {
@@ -189,6 +309,7 @@ impl Updates {
             Err(TryRecvError::Disconnected) => Err("The update check stopped early.".into()),
         };
         self.pending = None;
+        self.tried = None;
         match answer {
             Ok(latest) => {
                 let saved = self.change(|saved| {
@@ -208,6 +329,19 @@ impl Updates {
     }
 
     pub(super) fn render_notice(&mut self, ui: &mut egui::Ui) {
+        if let Some(result) = &self.result {
+            let mut close = false;
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(result);
+                    close = ui.button("OK").clicked();
+                });
+            });
+            ui.add_space(8.0);
+            if close {
+                self.result = None;
+            }
+        }
         let Some(current) = &self.current else {
             return;
         };
@@ -216,6 +350,20 @@ impl Updates {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(text);
+                    if self.preparing.is_some() || self.exit {
+                        ui.spinner();
+                        ui.label("Downloading and checking the update…");
+                        return;
+                    }
+                    if self.installer.is_some()
+                        && ui
+                            .button("Install and restart")
+                            .on_hover_text("Search is unavailable for a moment.")
+                            .clicked()
+                        && let Some(version) = self.newer().cloned()
+                    {
+                        self.prepare(version, true, ui.ctx());
+                    }
                     if ui.button("View release").clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
                             "{REPOSITORY}/releases/latest"
@@ -228,6 +376,9 @@ impl Updates {
                         self.dismiss();
                     }
                 });
+                if let Some(notice) = &self.notice {
+                    ui.label(notice);
+                }
             });
             ui.add_space(8.0);
         } else if self.saved.enabled.is_none() {
@@ -271,6 +422,23 @@ impl Updates {
             self.set_enabled(enabled);
         }
         ui.label(DISCLOSURE);
+        if self.installer.is_some() {
+            let mut install = self.saved.install;
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Checkbox::new(&mut install, "Install updates automatically"),
+                )
+                .changed()
+            {
+                self.set_install(install);
+            }
+            ui.label("Signed updates install after you close the window. FFinder then restarts in the tray.");
+        } else {
+            ui.label(
+                "This copy cannot install updates itself. Download them from the release page.",
+            );
+        }
         if ui
             .add_enabled(self.pending.is_none(), egui::Button::new("Check now"))
             .clicked()
@@ -281,14 +449,27 @@ impl Updates {
     }
 }
 
-const DISCLOSURE: &str = "FFinder sends no file names, searches or identifiers. GitHub can see your IP address. Nothing is downloaded or installed.";
+const DISCLOSURE: &str = "FFinder sends no file names, searches or identifiers. GitHub can see your IP address. Nothing is downloaded unless you choose to install.";
 
 impl FFinderGuiApp {
     pub(super) fn drive_updates(&mut self, ctx: &egui::Context) {
         self.updates.receive();
-        if !self.hud_hidden {
+        // Checks stay quiet in the background unless updates may be installed.
+        if !self.hud_hidden || self.updates.saved.install {
             self.updates.check_if_due(unix_time(), ctx);
         }
+        self.updates.drive_install(self.hud_hidden, ctx);
+    }
+
+    /// Lets this copy install releases. Reports the last installation.
+    pub fn enable_updates(&mut self, installer: Arc<dyn UpdateInstaller>) {
+        self.updates.result = installer.take_result();
+        self.updates.installer = Some(installer);
+    }
+
+    /// True once, when the host must exit so an update can continue.
+    pub fn take_update_exit(&mut self) -> bool {
+        std::mem::take(&mut self.updates.exit)
     }
 }
 
@@ -303,7 +484,7 @@ fn latest_release(repository: &str) -> Result<Option<Version>, String> {
     // Only the local test server uses plain HTTP.
     let local = cfg!(test) && repository.starts_with("http://127.0.0.1:");
     let protocol = if local { "=http" } else { "=https" };
-    let output = curl()?
+    let output = system_command("curl.exe")?
         // Must come first: ignores the user's curl configuration.
         .arg("--disable")
         .args(["--silent", "--head", "--max-time", "15"])
@@ -321,21 +502,18 @@ fn latest_release(repository: &str) -> Result<Option<Version>, String> {
     parse_answer(repository, &String::from_utf8_lossy(&output.stdout))
 }
 
+/// A program from the Windows system folder, without a console window.
 #[cfg(windows)]
-fn curl() -> Result<Command, String> {
+pub fn system_command(name: &str) -> Result<Command, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = Command::new(
-        super::windows_directory()?
-            .join("System32")
-            .join("curl.exe"),
-    );
+    let mut command = Command::new(super::windows_directory()?.join("System32").join(name));
     command.creation_flags(CREATE_NO_WINDOW);
     Ok(command)
 }
 
 #[cfg(not(windows))]
-fn curl() -> Result<Command, String> {
+pub fn system_command(_name: &str) -> Result<Command, String> {
     Err("Update checks are only implemented for Windows.".into())
 }
 
@@ -581,6 +759,116 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeInstaller {
+        fail: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl UpdateInstaller for FakeInstaller {
+        fn prepare(&self, version: &Version) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("prepare {version}"));
+            if self.fail {
+                Err("bad signature".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn launch(&self, version: &Version, show: bool) -> Result<(), String> {
+            let call = format!("launch {version} show={show}");
+            self.calls.lock().unwrap().push(call);
+            Ok(())
+        }
+        fn take_result(&self) -> Option<String> {
+            None
+        }
+    }
+
+    fn installable(directory: &Path, fail: bool) -> (Updates, Arc<FakeInstaller>) {
+        let mut app = updates("http://127.0.0.1:9", directory);
+        app.set_enabled(true);
+        app.change(|saved| saved.available = Version::parse("1.1.0").ok());
+        let installer = Arc::new(FakeInstaller {
+            fail,
+            ..Default::default()
+        });
+        app.installer = Some(Arc::clone(&installer) as _);
+        (app, installer)
+    }
+
+    fn drive(app: &mut Updates, hidden: bool) {
+        let ctx = egui::Context::default();
+        for _ in 0..40 {
+            app.drive_install(hidden, &ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn nothing_is_installed_without_the_second_opt_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, installer) = installable(directory.path(), false);
+        drive(&mut app, true);
+        assert!(installer.calls.lock().unwrap().is_empty());
+        assert!(labels(&mut app).contains(&"Install and restart".to_owned()));
+
+        app.prepare(Version::new(1, 1, 0), true, &egui::Context::default());
+        drive(&mut app, false);
+        assert_eq!(
+            *installer.calls.lock().unwrap(),
+            ["prepare 1.1.0", "launch 1.1.0 show=true"]
+        );
+        assert!(app.exit);
+    }
+
+    #[test]
+    fn automatic_installation_waits_for_the_window_to_close_and_runs_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, installer) = installable(directory.path(), false);
+        app.set_install(true);
+        drive(&mut app, false);
+        assert_eq!(*installer.calls.lock().unwrap(), ["prepare 1.1.0"]);
+        assert!(!app.exit);
+        drive(&mut app, true);
+        assert_eq!(installer.calls.lock().unwrap().len(), 2);
+        assert!(app.exit);
+
+        // The old version starts again after a failed installation.
+        let mut app = updates("http://127.0.0.1:9", directory.path());
+        app.installer = Some(Arc::clone(&installer) as _);
+        assert!(app.saved.install && app.newer().is_some());
+        drive(&mut app, true);
+        assert_eq!(installer.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_rejected_download_is_not_installed_or_retried_in_a_loop() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, installer) = installable(directory.path(), true);
+        app.set_install(true);
+        drive(&mut app, true);
+        assert_eq!(*installer.calls.lock().unwrap(), ["prepare 1.1.0"]);
+        assert_eq!(app.notice.as_deref(), Some("bad signature"));
+        assert!(!app.exit);
+    }
+
+    #[test]
+    fn turning_installation_off_cancels_a_waiting_update() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, installer) = installable(directory.path(), false);
+        app.set_install(true);
+        drive(&mut app, false);
+        let mut other = updates("http://127.0.0.1:9", directory.path());
+        other.set_enabled(false);
+        assert!(!other.saved.install);
+        drive(&mut app, true);
+        assert_eq!(*installer.calls.lock().unwrap(), ["prepare 1.1.0"]);
+        assert!(!app.exit);
+    }
+
     #[test]
     fn older_equal_and_rebuilt_versions_are_not_updates() {
         let mut saved = Saved::default();
@@ -605,6 +893,8 @@ mod tests {
             last_check: NOW,
             skipped: Version::parse("1.1.0").ok(),
             available: Version::parse("1.2.0-preview.1").ok(),
+            install: true,
+            attempted: Version::parse("1.0.1").ok(),
         };
         assert_eq!(Saved::from_text(&saved.to_text()), Some(saved.clone()));
         assert_eq!(Saved::from_text(""), None);

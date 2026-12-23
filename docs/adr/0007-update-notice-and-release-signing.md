@@ -1,6 +1,6 @@
 # ADR 0007: Update Notice And Release Signing
 
-Status: accepted, 2026-12-23. Installing updates is not implemented.
+Status: accepted, 2026-12-23. Updated the same day to include installing updates.
 
 ## Context
 
@@ -11,7 +11,7 @@ FFinder made no network requests before this decision. Users asked to learn abou
 ### Update notice
 
 - The GUI may ask GitHub for the latest release version only after the user agrees. The setting is off until then and can be changed in Settings. **Check now** is a single request made on demand.
-- Automatic checks run at most once a day, while the FFinder window is open. Failed attempts count.
+- Automatic checks run at most once a day, while the FFinder window is open. Failed attempts count. With automatic installation on, checks also run while FFinder is in the tray.
 - The request is one HTTPS `HEAD` to `https://github.com/AndriiLavrekha/FFinder/releases/latest`. FFinder reads the version from the redirect and does not follow it. It sends no version, identifier, path or query. GitHub still sees the IP address and the time.
 - FFinder runs `curl.exe` from the Windows system directory with a fixed argument list. This keeps TLS and certificate checks in a component that Windows updates, and adds no HTTP library or unsafe code.
 - The redirect must stay in this repository and end in a valid semantic version. **View release** opens a fixed address, never one received from the network.
@@ -20,9 +20,12 @@ FFinder made no network requests before this decision. Users asked to learn abou
 ### Release signing
 
 - Updates that FFinder installs itself must be signed with a project-owned Ed25519 key in minisign format. The public key is built into the app.
-- The signed data must cover both the version and the SHA-256 of the installer. FFinder must refuse a missing or invalid signature and any version that is not newer.
+- The signature covers the installer and a trusted comment that names the version and platform. FFinder refuses a missing or invalid signature, a comment for another version, and any version that is not newer.
 - The private key stays offline with the publisher. It must never enter this repository, GitHub Actions secrets, command arguments or release files.
 - Installing automatically needs its own opt-in, separate from the notice.
+- Only the copy installed by the MSI can update itself. Portable copies link to the release page.
+- The tray copies the program to `%LOCALAPPDATA%\FFinder\updates` and exits. The copy checks the signature again, keeps the installer file locked against changes, stops the background service, runs Windows Installer without elevation and restarts FFinder.
+- An automatic update installs after the window closes, and is tried once per version. Windows Installer restores the previous version if installation fails.
 - Windows code signing remains a separate requirement for public distribution.
 
 ## Consequences
@@ -30,4 +33,4 @@ FFinder made no network requests before this decision. Users asked to learn abou
 - The notice works only when the repository and its releases are public. Before that GitHub answers 404.
 - GitHub's latest release excludes drafts and prereleases, so those are never announced.
 - Losing the private key means users must install one release by hand to receive a new public key.
-- Work on installing updates must wait for the key, a public release and the installer checks in the [release checklist](../24_alpha_release_checklist.md).
+- A program running under the same Windows account can already change per-user files, so this does not protect against malware on the computer.

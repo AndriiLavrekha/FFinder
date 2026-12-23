@@ -92,8 +92,13 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         exiting: false,
         missing_icon: false,
     };
+    if let Some(updater) = crate::updater::Updater::for_installed_copy() {
+        app.gui.enable_updates(Arc::new(updater));
+    }
     if show_on_launch {
         app.gui.on_hud_shown();
+    } else {
+        app.gui.on_hud_hidden();
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(ffinder_gui::app_icon())
@@ -226,6 +231,9 @@ impl eframe::App for TrayHudApp {
         }
         self.publish_menu();
         eframe::App::update(&mut self.gui, ctx, frame);
+        if self.gui.take_update_exit() {
+            self.execute(TrayAction::ExitTray, ctx);
+        }
         ctx.request_repaint_after(FRAME_WAKE_INTERVAL);
     }
 }
@@ -375,7 +383,7 @@ fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
     }
 }
 
-fn send_service_request(
+pub(crate) fn send_service_request(
     request: IpcRequest,
 ) -> Result<IpcResponse, ffinder_ipc::PipeTransportError> {
     let pipe = NamedPipeName::for_current_user()?;

@@ -24,6 +24,7 @@ use ffinder_user_profile::{
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
     UserProfileSettings, WindowGeometry, default_profile_path,
 };
+pub use updates::{UpdateInstaller, system_command};
 
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
 const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);

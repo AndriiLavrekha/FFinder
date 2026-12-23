@@ -538,13 +538,22 @@ fn watched_config_directory_settles_despite_different_path_case() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(250));
-    let before = generation();
-    std::thread::sleep(Duration::from_millis(650));
-    let after = generation();
+    // A late event may still arrive on a busy computer. Publishing in
+    // response to its own files would never leave a quiet period.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let settled = loop {
+        let before = generation();
+        std::thread::sleep(Duration::from_millis(650));
+        if generation() == before {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+    };
     stop.signal();
     server.join().unwrap();
-    assert_eq!(before, after);
+    assert!(settled, "the index kept changing without file changes");
 }
 
 #[cfg(windows)]

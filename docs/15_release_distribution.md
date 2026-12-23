@@ -63,6 +63,23 @@ SignTool's `/sha1` identifies the certificate by thumbprint. The file and timest
 
 The release workflow stages preview artifacts for manual review with read-only repository permissions. The version is passed as data and validated by the packaging script. No signing key, automatic publication or installer upload is configured. Keep the public release on hold until [the checklist](24_alpha_release_checklist.md) is satisfied.
 
+## Publishing an update
+
+The update key is separate from Windows code signing. Create it once with [minisign](https://jedisct1.github.io/minisign/), choose a strong password and keep an offline backup. The private key must never enter this repository or GitHub. If it is lost, users must install one release by hand.
+
+```powershell
+minisign -G -E -p assets/update-key.pub -s "$HOME\.minisign\ffinder.key"
+```
+
+For each release, use a plain `x.y.z` version:
+
+```powershell
+.\scripts\package-release.ps1 -Version 0.4.1 -ReleaseMsi
+.\scripts\sign-release.ps1 -Version 0.4.1
+```
+
+Publish the MSI, its `.minisig` file, the ZIP, `SHA256SUMS.txt` and `RELEASE-METADATA.txt` under the tag `v0.4.1` and mark it as the latest release. The updater depends on these exact names.
+
 ## Versioning
 
 The packaging script builds the version into the executable. When building separately for `-SkipBuild`, set the `FFINDER_VERSION` environment variable to the same version first. A mismatch is rejected. The app tells users about a release only when GitHub marks it as the latest release and its tag is a semantic version such as `v0.4.0`.

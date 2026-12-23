@@ -156,7 +156,9 @@ Each included log must be a regular file no larger than 1 MiB. The command does 
 
 FFinder asks once whether it may check GitHub for new versions. Nothing is requested before you agree. When a newer version is available, choose **View release** to open its page, **Skip this version** to hide it, or **Later** to be reminded after the next daily check. Checks run while the window is open.
 
-Change this under **Settings → Updates**. **Check now** asks GitHub once and also shows a version you skipped. FFinder does not download or install updates. Prereleases are not announced.
+Change this under **Settings → Updates**. **Check now** asks GitHub once and also shows a version you skipped. Prereleases are not announced.
+
+A copy installed with the MSI can also install updates. Choose **Install and restart** in the notice, or turn on **Install updates automatically** in Settings. Automatic updates install after you close the window, and FFinder restarts in the tray. FFinder installs only files signed with the project's update key. If an update fails, the previous version stays and FFinder shows the reason. The installer log is in `%LOCALAPPDATA%\FFinder\updates\install.log`.
 
 ## Local Profile Data
 

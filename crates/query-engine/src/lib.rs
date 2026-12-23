@@ -1112,6 +1112,8 @@ impl CancellationToken {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    // Renamed to try_update in newer Rust versions than this project requires.
+    #[allow(deprecated)]
     fn check(&self) -> Result<(), QueryEvaluationError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(QueryEvaluationError::Cancelled);

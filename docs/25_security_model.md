@@ -30,7 +30,7 @@ Future public alpha requirements:
 
 ### Update notice
 
-FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded or installed. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](adr/0007-update-notice-and-release-signing.md).
+FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded unless the user chooses to install, or turns on automatic installation separately. Updates must carry a valid signature from the project's offline key for that exact version. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](adr/0007-update-notice-and-release-signing.md).
 
 ## Local Profile Data
 

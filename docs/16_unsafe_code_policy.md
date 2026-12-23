@@ -8,6 +8,7 @@ FFinder will need Windows API calls that require unsafe Rust. Unsafe code must b
 
 - New unsafe code requires an ADR before it is merged.
 - Unsafe code belongs in narrow boundary crates, not in application orchestration, GUI, or CLI code.
+- Crates without unsafe code declare `#![forbid(unsafe_code)]`.
 - Every unsafe block must have a nearby safety comment explaining the invariants.
 - Raw Windows structs must be converted into project-owned safe model types before crossing crate boundaries.
 - Buffer length, alignment, record version, and pointer validity must be checked before parsing.

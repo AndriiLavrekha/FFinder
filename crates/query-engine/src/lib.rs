@@ -1,5 +1,7 @@
 //! Query language and search engine boundaries for FFinder.
 
+#![forbid(unsafe_code)]
+
 mod browse;
 mod folder_snapshot;
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
@@ -1116,15 +1118,19 @@ pub fn evaluate_query_with_metrics(
     let mut rows = Vec::new();
     let mut matched = 0usize;
     let mut regex_cache = HashMap::new();
-    for partition in &engine.partitions {
+    let end = page.offset.saturating_add(page.limit);
+    let predicates: Vec<_> = query.predicates().iter().map(normalize_predicate).collect();
+    'partitions: for partition in &engine.partitions {
         // Borrow sorted posting lists. Unindexed predicates use a range over
         // the corpus and never allocate a set of every document ID.
         let mut lists: Vec<&[u32]> = Vec::new();
-        for predicate in query.predicates() {
+        for predicate in &predicates {
             cancellation.check()?;
             match predicate {
-                QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-                    for trigram in trigrams(&normalize_path(value)) {
+                QueryPredicate::Literal(value)
+                | QueryPredicate::Phrase(value)
+                | QueryPredicate::Field(FieldPredicate::Path(value)) => {
+                    for trigram in trigrams(value) {
                         lists.push(
                             partition
                                 .trigram_index
@@ -1134,11 +1140,10 @@ pub fn evaluate_query_with_metrics(
                     }
                 }
                 QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-                    let key = normalize_text(value.trim_start_matches('.'));
                     lists.push(
                         partition
                             .extension_index
-                            .get(&key)
+                            .get(value)
                             .map_or(&[], Vec::as_slice),
                     );
                 }
@@ -1162,8 +1167,7 @@ pub fn evaluate_query_with_metrics(
             }
             metrics.evaluated_documents += 1;
             let document = &partition.documents[index as usize];
-            if !query
-                .predicates()
+            if !predicates
                 .iter()
                 .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))
             {
@@ -1173,9 +1177,12 @@ pub fn evaluate_query_with_metrics(
                 rows.push(document.result_row());
             }
             matched += 1;
+            // One match past the page is enough to know a next page exists.
+            if matched > end {
+                break 'partitions;
+            }
         }
     }
-    let end = page.offset.saturating_add(page.limit);
     let next_offset = (end < matched).then_some(end);
     Ok((
         SearchResultPage::new(engine.generation, rows, next_offset),
@@ -1188,6 +1195,22 @@ pub struct QueryEvaluationMetrics {
     pub evaluated_documents: usize,
 }
 
+/// Normalizes predicate text once per query, as `predicate_matches` expects.
+fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
+    match predicate {
+        QueryPredicate::Literal(value) => QueryPredicate::Literal(normalize_path(value)),
+        QueryPredicate::Phrase(value) => QueryPredicate::Phrase(normalize_path(value)),
+        QueryPredicate::Field(FieldPredicate::Path(value)) => {
+            QueryPredicate::Field(FieldPredicate::Path(normalize_path(value)))
+        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => QueryPredicate::Field(
+            FieldPredicate::Extension(normalize_text(value.trim_start_matches('.'))),
+        ),
+        QueryPredicate::Not(inner) => QueryPredicate::Not(Box::new(normalize_predicate(inner))),
+        other => other.clone(),
+    }
+}
+
 fn predicate_matches(
     predicate: &QueryPredicate,
     document: &SearchDocument,
@@ -1195,16 +1218,12 @@ fn predicate_matches(
 ) -> bool {
     match predicate {
         QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-            let normalized = normalize_path(value);
-            document.normalized_name().contains(&normalized)
-                || document.normalized_path.contains(&normalized)
+            document.normalized_name().contains(value) || document.normalized_path.contains(value)
         }
         QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
-        QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-            document.extension() == normalize_text(value.trim_start_matches('.'))
-        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => document.extension() == value,
         QueryPredicate::Field(FieldPredicate::Path(value)) => {
-            document.normalized_path.contains(&normalize_path(value))
+            document.normalized_path.contains(value)
         }
         QueryPredicate::Field(FieldPredicate::Type(kind)) => match kind {
             ItemTypePredicate::File => document.kind == ItemKind::File,

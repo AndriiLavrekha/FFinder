@@ -1,5 +1,7 @@
 //! Phase 11 advanced and enterprise model boundaries for FFinder.
 
+#![forbid(unsafe_code)]
+
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

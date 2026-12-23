@@ -1,5 +1,7 @@
 //! GUI state and eframe application boundary for FFinder.
 
+#![forbid(unsafe_code)]
+
 use std::{fs, io::Write, path::Path, process::Command};
 
 mod files;

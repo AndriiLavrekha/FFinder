@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -484,7 +486,13 @@ fn parse_search_args(args: &[String]) -> Result<CliCommand, CliError> {
                 timeout_ms = Some(parse_u64_flag(args.get(index + 1), search_usage())?);
                 index += 2;
             }
-            value if value.starts_with('-') => return Err(CliError::usage(search_usage())),
+            "--" => {
+                query_parts.extend_from_slice(&args[index + 1..]);
+                break;
+            }
+            // A single dash negates a term. Unknown long options stay errors
+            // so a misspelled flag never becomes search text.
+            value if value.starts_with("--") => return Err(CliError::usage(search_usage())),
             value => {
                 query_parts.push(value.to_owned());
                 index += 1;
@@ -2869,7 +2877,7 @@ fn folders_usage() -> &'static str {
 }
 
 fn search_usage() -> &'static str {
-    "usage: ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output <human|json|csv|paths>]"
+    "usage: ffinder search [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output <human|json|csv|paths>] [--] <query>"
 }
 
 fn rebuild_usage() -> &'static str {

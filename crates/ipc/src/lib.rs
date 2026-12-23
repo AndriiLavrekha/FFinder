@@ -2393,12 +2393,7 @@ impl StopSignal {
 
     /// Signals every current and future waiter to stop.
     pub fn signal(&self) {
-        // SAFETY: `self.event.raw` is a live event handle owned by the Arc'd
-        // RAII wrapper; SetEvent on an event handle is documented and safe to
-        // call from any thread.
-        unsafe {
-            let _ = pipe_sys::SetEvent(self.event.raw);
-        }
+        self.event.signal();
     }
 
     fn raw_handle(&self) -> pipe_sys::Handle {
@@ -2433,14 +2428,30 @@ struct OwnedEventHandle {
 #[cfg(windows)]
 impl OwnedEventHandle {
     fn new_manual_reset() -> Result<Self, PipeTransportError> {
+        Self::new(true)
+    }
+
+    fn new_auto_reset() -> Result<Self, PipeTransportError> {
+        Self::new(false)
+    }
+
+    fn new(manual_reset: bool) -> Result<Self, PipeTransportError> {
         // SAFETY: CreateEventW with null attributes and name creates an
-        // unnamed manual-reset (TRUE), initially non-signaled (FALSE) event;
-        // failure is reported as a null handle.
-        let raw = unsafe { pipe_sys::CreateEventW(null_mut(), 1, 0, null()) };
+        // unnamed, initially non-signaled (FALSE) event; failure is reported
+        // as a null handle.
+        let raw = unsafe { pipe_sys::CreateEventW(null_mut(), i32::from(manual_reset), 0, null()) };
         if raw.is_null() {
             return Err(PipeTransportError::win32("CreateEventW"));
         }
         Ok(Self { raw })
+    }
+
+    fn signal(&self) {
+        // SAFETY: `self.raw` is a live event handle owned by this wrapper;
+        // SetEvent is documented and safe to call from any thread.
+        unsafe {
+            let _ = pipe_sys::SetEvent(self.raw);
+        }
     }
 }
 
@@ -2575,9 +2586,10 @@ impl Drop for PendingAccept<'_> {
 ///
 /// Each iteration creates a fresh overlapped pipe instance and starts an
 /// asynchronous `ConnectNamedPipe`, then waits on
-/// `WaitForMultipleObjects(stop_event, connect_event)`: the stop signal
-/// cancels the pending accept and returns, while a completed connect serves
-/// exactly one request through [`serve_connected_request`]. After a served
+/// `WaitForMultipleObjects(stop_event, connect_event, search_done)`: the stop
+/// signal cancels the pending accept and returns, a completed connect serves
+/// exactly one request through [`serve_connected_request`], and a finished
+/// search sends its reply while the accept stays pending. After a served
 /// request the loop also exits when the service core reports that an
 /// authorized shutdown request was accepted.
 #[cfg(windows)]
@@ -2592,7 +2604,7 @@ fn serve_until_stopped_platform(
         Some((interval, tick)) => (Some(interval), Some(tick)),
         None => (None, None),
     };
-    let mut work = work::Work::new(service);
+    let mut work = work::Work::new(service)?;
     let mut last_tick = Instant::now();
     let mut run_tick_if_due = |last_tick: &mut Instant, service: &ServiceCore| -> bool {
         if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
@@ -2661,7 +2673,7 @@ fn serve_until_stopped_platform(
                 operation: &mut overlapped,
                 armed: true,
             };
-            let handles = [stop.raw_handle(), connect_event.raw];
+            let handles = [stop.raw_handle(), connect_event.raw, work.search_done.raw];
             loop {
                 let timeout_ms = match tick_interval {
                     Some(interval) => {
@@ -2675,8 +2687,16 @@ fn serve_until_stopped_platform(
                 } else {
                     timeout_ms
                 };
-                let wait =
-                    unsafe { pipe_sys::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
+                // SAFETY: all three events outlive this wait, and the count
+                // is the length of the handle array.
+                let wait = unsafe {
+                    pipe_sys::WaitForMultipleObjects(
+                        handles.len() as u32,
+                        handles.as_ptr(),
+                        0,
+                        timeout_ms,
+                    )
+                };
                 if wait == pipe_sys::WAIT_OBJECT_0 {
                     // Stop signaled: cancel the pending connect and wait for
                     // the cancellation to complete so the kernel no longer
@@ -2699,8 +2719,9 @@ fn serve_until_stopped_platform(
                     }
                     pending.armed = false;
                     break;
-                } else if wait == pipe_sys::WAIT_TIMEOUT {
-                    // Periodic tick while the accept stays pending.
+                } else if wait == pipe_sys::WAIT_OBJECT_0 + 2 || wait == pipe_sys::WAIT_TIMEOUT {
+                    // Finished search or periodic tick while the accept
+                    // stays pending.
                     if run_tick_if_due(&mut last_tick, service) {
                         return Ok(served);
                     }

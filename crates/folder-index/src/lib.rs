@@ -1,5 +1,7 @@
 //! Folder indexing fallback boundaries for FFinder.
 
+#![forbid(unsafe_code)]
+
 use chrono::{DateTime, Datelike, Utc};
 use std::error::Error;
 use std::fmt;

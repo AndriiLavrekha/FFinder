@@ -2,9 +2,11 @@
 //! and mutable service state stay on the serving thread.
 use super::*;
 use indexing::{IndexAction, Publication};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 pub(super) const MAX_PENDING_CLIENTS: usize = 4;
+// Scans and retiring snapshots have no completion event, so they are polled.
 pub(super) const COMPLETION_POLL_MS: u32 = 5;
 
 pub(super) struct Reply {
@@ -51,8 +53,23 @@ impl Reply {
     }
 }
 
+/// Marks a search finished and wakes the serving thread, also on panic. The
+/// flag is needed because the event fires before the thread itself has exited.
+struct SearchDone {
+    finished: Arc<AtomicBool>,
+    event: Arc<OwnedEventHandle>,
+}
+
+impl Drop for SearchDone {
+    fn drop(&mut self) {
+        self.finished.store(true, Ordering::Release);
+        self.event.signal();
+    }
+}
+
 struct Search {
     id: Option<String>,
+    finished: Arc<AtomicBool>,
     token: Arc<CancellationToken>,
     worker: JoinHandle<IpcResponse>,
     reply: Reply,
@@ -69,6 +86,7 @@ struct Scan {
 }
 
 pub(super) struct Work {
+    pub search_done: Arc<OwnedEventHandle>,
     searches: Vec<Search>,
     scan: Option<Scan>,
     retiring: Option<JoinHandle<()>>,
@@ -85,8 +103,9 @@ fn busy() -> IpcResponse {
 }
 
 impl Work {
-    pub fn new(service: &ServiceCore) -> Self {
-        Self {
+    pub fn new(service: &ServiceCore) -> Result<Self, PipeTransportError> {
+        Ok(Self {
+            search_done: Arc::new(OwnedEventHandle::new_auto_reset()?),
             history: health::History::load(service),
             restore: if service
                 .folder_root_config
@@ -101,7 +120,7 @@ impl Work {
             scan: None,
             retiring: None,
             waiting: BTreeMap::new(),
-        }
+        })
     }
     pub fn running(&self) -> bool {
         self.scan.is_some() || self.retiring.is_some() || !self.searches.is_empty()
@@ -190,11 +209,20 @@ impl Work {
                 job.preview = self.scan.as_ref().and_then(|s| s.preview.clone());
                 let token = Arc::new(CancellationToken::new());
                 let cancel = Arc::clone(&token);
-                let Ok(worker) = thread::Builder::new().spawn(move || job.run(&cancel)) else {
+                let finished = Arc::new(AtomicBool::new(false));
+                let done = SearchDone {
+                    finished: Arc::clone(&finished),
+                    event: Arc::clone(&self.search_done),
+                };
+                let Ok(worker) = thread::Builder::new().spawn(move || {
+                    let _done = done;
+                    job.run(&cancel)
+                }) else {
                     return reply.send(busy());
                 };
                 self.searches.push(Search {
                     id,
+                    finished,
                     token,
                     worker,
                     reply,
@@ -270,7 +298,11 @@ impl Work {
     }
 
     pub fn poll(&mut self, service: &ServiceCore) {
-        while let Some(index) = self.searches.iter().position(|s| s.worker.is_finished()) {
+        while let Some(index) = self
+            .searches
+            .iter()
+            .position(|s| s.finished.load(Ordering::Acquire))
+        {
             let search = self.searches.swap_remove(index);
             let result = search.worker.join().unwrap_or_else(|_| cancelled_search());
             let _ = search.reply.send(if search.cancelled {
@@ -401,7 +433,7 @@ mod tests {
                 path: "C:/sample".into(),
             },
         );
-        let mut work = Work::new(&service);
+        let mut work = Work::new(&service).unwrap();
         let name =
             NamedPipeName::new(format!("ffinder-worker-test-{}", std::process::id())).unwrap();
         let reply = Reply {
@@ -430,5 +462,47 @@ mod tests {
             thread::yield_now();
         }
         assert!(service.folder_root_paths().is_empty());
+    }
+
+    #[test]
+    fn one_poll_after_the_search_event_collects_the_finished_search() {
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        let mut work = Work::new(&service).unwrap();
+        for round in 0..200 {
+            let name = NamedPipeName::new(format!(
+                "ffinder-search-event-{}-{round}",
+                std::process::id()
+            ))
+            .unwrap();
+            let reply = Reply {
+                pipe: PipeHandle::create_server(&name).unwrap(),
+                version: CURRENT_PROTOCOL_VERSION,
+                search_offset: 0,
+                id: RequestId::new(1),
+            };
+            let client = CapturedClientIdentity {
+                sid: "test".into(),
+                is_admin: false,
+            };
+            let request = IpcRequest::Search(SearchRequest {
+                query: "report".into(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 1,
+                },
+                cancellation_id: None,
+            });
+            work.dispatch(&service, client, request, reply).unwrap();
+            assert!(work.running());
+            // SAFETY: the event is owned by `work` for the whole wait.
+            let wait = unsafe { pipe_sys::WaitForSingleObject(work.search_done.raw, 5_000) };
+            assert_eq!(wait, pipe_sys::WAIT_OBJECT_0);
+            work.poll(&service);
+            assert!(!work.running());
+        }
     }
 }

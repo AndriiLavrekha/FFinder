@@ -1164,3 +1164,46 @@ fn cli_enforces_search_deadline_against_a_live_service() {
     server.join().unwrap();
     assert_eq!(outcome.exit_code, EXIT_CANCELLED);
 }
+
+fn sent_search_query(args: &[&str]) -> Option<String> {
+    let mut client = FakeClient::new(vec![
+        negotiated_response(),
+        Ok(IpcResponse::Search {
+            generation: SnapshotGeneration::new(5),
+            rows: vec![],
+            next_offset: None,
+        }),
+    ]);
+    let args = ["ffinder", "search"].iter().chain(args).copied();
+    run_with_ipc(args, unused_scan, &mut client);
+    client
+        .requests
+        .into_iter()
+        .find_map(|request| match request {
+            IpcRequest::Search(search) => Some(search.query),
+            _ => None,
+        })
+}
+
+#[test]
+fn search_accepts_negated_terms() {
+    assert_eq!(
+        sent_search_query(&["report", "-draft", "--limit", "5"]).as_deref(),
+        Some("report -draft")
+    );
+    assert_eq!(sent_search_query(&["-tmp"]).as_deref(), Some("-tmp"));
+}
+
+#[test]
+fn search_double_dash_ends_option_parsing() {
+    assert_eq!(
+        sent_search_query(&["--json", "--", "report", "--limit"]).as_deref(),
+        Some("report --limit")
+    );
+    assert_eq!(sent_search_query(&["--"]), None);
+}
+
+#[test]
+fn search_still_rejects_unknown_long_options() {
+    assert_eq!(sent_search_query(&["report", "--jsn"]), None);
+}

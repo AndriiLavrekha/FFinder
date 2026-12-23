@@ -1,24 +1,24 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-22T13:30:51Z
+checkpoint_at: 2026-12-23T06:25:08Z
 worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
-base_commit: 2073615cb6c09cb81b9aef864db9b6187d0c2273
+base_commit: 533b349c47863d1418aa23331a57f403670ed77f
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
-session_id: 01a299df-1f00-73a0-8a60-6bcadcdc8da3
+session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
 handoff: clean
 project: FFinder
 progress_schema_version: 1
 status: in_progress
 path: C:/Users/user/orca/workspaces/FFinder/hearturchin
-agent_last_used: Codex
-provider_last_used: codex
-model_last_used: gpt-6
+agent_last_used: Claude Code
+provider_last_used: claude
+model_last_used: claude-opus-5-6
 effort_last_used: unknown
-updated: 2026-12-22
-last_milestone: Preview 20 selected for main with prior main preserved
+updated: 2026-12-23
+last_milestone: Search latency and query quick wins after Preview 21
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,19 +29,19 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The user selected Preview 20 (2073615, product code d74565d) as the active tree for main. The merge retains both histories. The prior main tip f579bc1 remains on origin/backup/main-before-preview20-f579bc1.
+Preview 21 at 533b349 plus committed quick wins from the project audit: event-driven search replies, early page exit, indexed path: filter, CLI -term and --, and forbid(unsafe_code) on nine crates. [Live file browsing](../docs/50_live_file_list.md) is unchanged.
 
 ## Current State
 
-Preview 20 remains private and unsigned. The older diagnostics, concurrent IPC and baseline implementation remain available on the backup branch. This is a source checkpoint, not a deployment.
+Preview 21 private unsigned MSI in target/phase21-installer. Local feature commit only. Main remains at Preview 20. Existing user installation untouched.
 
 ## Last Session
 
-539 active tests passed, 11 ignored. Four optimized integration tests and packaging passed. All 24 extracted ZIP files matched. SignTool accepted six Microsoft runtime DLLs. Official mode rejected unsigned application.
+554 passed, 11 ignored. fmt and clippy clean. On the 100,000-file baseline, warm IPC search p95 went from 16.259 ms to 0.251 ms, and p95 during a refresh from 15.968 ms to 0.332 ms. No installer built with these changes.
 
 ## Next Action
 
-Continue from Preview 20 on main. Evaluate older diagnostics and IPC changes individually before porting them. Independent human review and a trusted publisher identity remain pending. Keep the VM off and no overnight workload pending new instructions.
+Design incremental watcher updates for single files, then get the design approved. Preview 21 feedback and the desktop scrolling check remain open. Upgrade both GUI and host together. Do not stop or change the user installation without approval.
 
 ## Remaining Work
 
@@ -49,11 +49,11 @@ Per-file incremental updates inside changed roots, million-real-file evidence, p
 
 ## Done
 
-Phase 20 automated review, remediation and publisher gate tests.
+Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-Human review and trusted signing remain open. Other release gates include clean OS testing, account isolation and full endurance evidence.
+Desktop locked during visual inspection. No live upgrade performed. Human security review, trusted signing and previous release gates remain pending.
 
 ## Deployment
 

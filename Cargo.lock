@@ -1105,6 +1105,7 @@ dependencies = [
  "chrono",
  "ffinder-core-model",
  "ffinder-query-engine",
+ "ffinder-winfs-usn",
  "tempfile",
 ]
 
@@ -1143,6 +1144,7 @@ dependencies = [
  "ffinder-folder-index",
  "ffinder-index-store",
  "ffinder-query-engine",
+ "ffinder-winfs-usn",
  "tempfile",
 ]
 
@@ -1187,6 +1189,7 @@ name = "ffinder-winfs-usn"
 version = "0.0.0"
 dependencies = [
  "ffinder-core-model",
+ "tempfile",
 ]
 
 [[package]]

@@ -27,7 +27,7 @@ One edited file costs a full walk of its root, a full index rebuild and a full c
 5. The service thread publishes it under the existing generation check. If nothing changed, the generation stays the same.
 6. The next full scan replaces the main partition and the overlay together.
 
-The scheduled safety scan stays at five minutes. The host derives its tick number from elapsed time, because wake-ups would otherwise make it run early.
+The scheduled safety scan stays at five minutes. [ADR 0009](../../adr/0009-change-journal-without-administrator-rights.md) later replaced most of these scans. The host derives its tick number from elapsed time, because wake-ups would otherwise make it run early.
 
 ## 4. Recheck rules
 

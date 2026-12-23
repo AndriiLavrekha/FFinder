@@ -17,4 +17,5 @@ ffinder-query-engine = { path = "../query-engine" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
+ffinder-winfs-usn = { path = "../winfs-usn" }
 tempfile = "3.27"

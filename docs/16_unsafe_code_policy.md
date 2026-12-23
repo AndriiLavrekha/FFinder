@@ -18,7 +18,7 @@ FFinder will need Windows API calls that require unsafe Rust. Unsafe code must b
 
 - Named pipe security checks in [ffinder-ipc](adr/0006-private-pipe-ownership.md) keep Windows handles and descriptors inside the transport.
 
-- Windows filesystem API crate for volume handles, USN journal queries, and record enumeration, governed by [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md). It must not expose raw pointers or borrowed OS buffers to higher-level crates.
+- Windows filesystem API crate for volume handles, USN journal queries, and record enumeration, governed by [`adr/0001-windows-filesystem-api-boundary.md`](adr/0001-windows-filesystem-api-boundary.md) and [`adr/0009-change-journal-without-administrator-rights.md`](adr/0009-change-journal-without-administrator-rights.md). It must not expose raw pointers or borrowed OS buffers to higher-level crates.
 - Windows Service Control Manager adapter in `crates/ffinder-service-host`, governed by [`adr/0002-windows-service-control-manager-boundary.md`](adr/0002-windows-service-control-manager-boundary.md). It must not expose raw SCM/service handles or raw pointers to higher-level crates, and live service mutation tests must be ignored/manual.
 - Windows folder watcher adapter in `crates/ffinder-daemon`, governed by [`adr/0003-windows-folder-watcher-boundary.md`](adr/0003-windows-folder-watcher-boundary.md). It must not expose raw directory handles, raw pointers, or borrowed notification buffers to higher-level crates.
 

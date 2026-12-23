@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Smooth window and update notifications
+last_milestone: Change journal instead of repeated full scans
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -31,23 +31,23 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Committed on `release/0.4.0`, not pushed or released: folder changes update the index without a full scan. The same work fixes endless full scans of a system drive, which release 0.4.2 has. Results also show the modification and creation time (IPC version 6). See [the design, section 9](../docs/superpowers/specs/2026-12-23-incremental-watcher-design.md).
+Release 0.4.3 is public. Committed on `release/0.4.0` after it, not pushed or released: scheduled checks read the Windows change journal instead of scanning everything. See [ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md).
 
 ## Current State
 
-Release 0.4.2 is public and signed. It makes resizing smooth, announces updates with a Windows notification and keeps the window hidden when FFinder starts in the tray.
+Release 0.4.3 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
 
 ## Last Session
 
-Folder create, rename and delete now update on their own. A run on real drives showed full scans of the system drive one after another, caused by files that Windows denies access to, short names and a full index budget. All three are fixed. In a four-minute run on real drives, 529 of 530 small updates were applied and the repeated scans stopped. All 598 tests and the packaging check passed.
+Scheduled checks now read the change journal and list only changed folders. On the real system drive such a check took about one second, against 32 to 74 seconds for a full scan. A full index no longer restarts a failing scan for every single change. All 600 tests and the packaging check passed.
 
 ## Next Action
 
-Push `HEAD:main` to `public` and publish release 0.4.3 once the user agrees. The user signs it. Never push branches of the private archive to the public repository.
+Make the index smaller in memory, so that all 11.6 million entries of three large drives fit. Then read several folders at once during the first scan. Push `HEAD:main` to `public` only after the user agrees. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
-The aggregate 768 MiB index budget is too small for three large drives with 11.6 million entries, so coverage is partial. Replace the scheduled full scan with the change journal: tests showed that it can be read without administrator rights, without names, and that folder paths can be found by file ID. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+The aggregate 768 MiB index budget is too small for three large drives with 11.6 million entries, so coverage is partial. Each start still needs one full scan, because the journal position is not saved. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 
@@ -59,7 +59,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.4.2.
+Published as GitHub release v0.4.3.
 
 ## Completion Criteria
 

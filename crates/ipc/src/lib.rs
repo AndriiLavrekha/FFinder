@@ -21,12 +21,13 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
     ChangedPaths, FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderRule, FolderScanCancellation,
-    FolderScanOptions, recheck_paths, scan_folder_root_observed,
+    FolderScanOptions, recheck_folders, recheck_paths, scan_folder_root_observed,
 };
 use ffinder_query_engine::{
     CancellationToken, FileTimes, FolderPatch, PageRequest, QueryEngine, SearchDocument,
     SearchResultRow, SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
 };
+use ffinder_winfs_usn::{JournalPosition, changes_since, journal_position};
 
 mod health;
 mod indexing;
@@ -622,6 +623,7 @@ pub struct ServiceCore {
     query_engine: RefCell<Option<Arc<QueryEngine>>>,
     pending_scans: RefCell<VecDeque<String>>,
     pending_paths: RefCell<BTreeMap<String, ChangedPaths>>,
+    pending_checks: RefCell<BTreeMap<String, Option<Duration>>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
@@ -748,6 +750,7 @@ impl ServiceCore {
             query_engine: RefCell::new(query_engine),
             pending_scans: RefCell::new(VecDeque::new()),
             pending_paths: RefCell::new(BTreeMap::new()),
+            pending_checks: RefCell::new(BTreeMap::new()),
             folder_root_config: None,
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),

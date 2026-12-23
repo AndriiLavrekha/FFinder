@@ -1,3 +1,13 @@
+#[cfg(windows)]
+use std::ffi::OsString;
+#[cfg(windows)]
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+#[cfg(windows)]
+use std::path::{Component, Prefix};
+use std::path::{Path, PathBuf};
+
+use ffinder_core_model::FileKey;
+
 use crate::{
     UsnEnumerationBatch, UsnEnumerationError, UsnEnumerationOptions, UsnJournalReadBatch,
     UsnJournalReadError, UsnJournalReadOptions, parse_usn_enumeration_response,
@@ -573,6 +583,112 @@ pub fn open_volume_handle(_root: &DriveRoot) -> Result<VolumeHandle, VolumeDisco
     Err(VolumeDiscoveryError::UnsupportedPlatform)
 }
 
+/// Opens the root folder of the drive that holds `path`. Unlike the volume
+/// itself, this needs no administrator rights.
+#[cfg(windows)]
+pub(crate) fn open_volume_root(path: &Path) -> Option<VolumeHandle> {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    open_folder(Path::new(&format!("{}:\\", char::from(letter))))
+}
+
+#[cfg(windows)]
+fn open_folder(path: &Path) -> Option<VolumeHandle> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let raw = {
+        // SAFETY: wide is an owned, NUL-terminated UTF-16 string. Null security
+        // attributes and template handle are accepted. The access only covers
+        // attributes, and OPEN_EXISTING never creates anything.
+        unsafe {
+            sys::CreateFileW(
+                wide.as_ptr(),
+                sys::FILE_READ_ATTRIBUTES,
+                sys::FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                sys::OPEN_EXISTING,
+                sys::FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        }
+    };
+    (!sys::is_invalid_handle(raw)).then_some(VolumeHandle { raw })
+}
+
+/// The real path of a folder, with links and letter case resolved.
+#[cfg(windows)]
+pub(crate) fn final_path(path: &Path) -> Option<PathBuf> {
+    handle_path(&open_folder(path)?)
+}
+
+/// The current path of a folder on this volume. `None` if it is gone or
+/// denies access.
+#[cfg(windows)]
+pub(crate) fn path_by_id(volume: &VolumeHandle, key: FileKey) -> Option<PathBuf> {
+    let FileKey::Ntfs64(id) = key else {
+        return None;
+    };
+    let descriptor = sys::FileIdDescriptor {
+        size: std::mem::size_of::<sys::FileIdDescriptor>() as u32,
+        kind: sys::FILE_ID_TYPE,
+        id,
+        unused: 0,
+    };
+    let raw = {
+        // SAFETY: volume.raw is a valid handle on the wanted volume.
+        // descriptor is an owned FILE_ID_DESCRIPTOR with its documented size
+        // and the plain file ID type. Null security attributes are accepted.
+        unsafe {
+            sys::OpenFileById(
+                volume.raw,
+                &descriptor,
+                sys::FILE_READ_ATTRIBUTES,
+                sys::FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                sys::FILE_FLAG_BACKUP_SEMANTICS,
+            )
+        }
+    };
+    if sys::is_invalid_handle(raw) {
+        return None;
+    }
+    handle_path(&VolumeHandle { raw })
+}
+
+#[cfg(windows)]
+fn handle_path(handle: &VolumeHandle) -> Option<PathBuf> {
+    // The longest path that Windows supports, with its end marker.
+    let mut buffer = vec![0_u16; 32 * 1024];
+    let length = {
+        // SAFETY: handle.raw is a valid handle owned by VolumeHandle. buffer is
+        // owned writable storage and its length is passed in characters.
+        unsafe {
+            sys::GetFinalPathNameByHandleW(handle.raw, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        }
+    } as usize;
+    // Zero is an error. A larger value asks for a larger buffer.
+    let path = buffer.get(..length).filter(|path| !path.is_empty())?;
+    Some(PathBuf::from(OsString::from_wide(path)))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_volume_root(_path: &Path) -> Option<VolumeHandle> {
+    None
+}
+
+#[cfg(not(windows))]
+pub(crate) fn final_path(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub(crate) fn path_by_id(_volume: &VolumeHandle, _key: FileKey) -> Option<PathBuf> {
+    None
+}
+
 #[cfg(windows)]
 pub fn query_usn_journal(
     handle: &VolumeHandle,
@@ -712,6 +828,33 @@ pub fn read_usn_journal_batch(
     handle: &VolumeHandle,
     options: &UsnJournalReadOptions,
 ) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    read_journal(handle, options, sys::FSCTL_READ_USN_JOURNAL)
+}
+
+/// Like `read_usn_journal_batch`, but needs no administrator rights. Windows
+/// leaves out the names.
+#[cfg(windows)]
+pub(crate) fn read_unprivileged_journal_batch(
+    handle: &VolumeHandle,
+    options: &UsnJournalReadOptions,
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    read_journal(handle, options, sys::FSCTL_READ_UNPRIVILEGED_USN_JOURNAL)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn read_unprivileged_journal_batch(
+    _handle: &VolumeHandle,
+    _options: &UsnJournalReadOptions,
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
+    Err(VolumeDiscoveryError::UnsupportedPlatform.into())
+}
+
+#[cfg(windows)]
+fn read_journal(
+    handle: &VolumeHandle,
+    options: &UsnJournalReadOptions,
+    control_code: u32,
+) -> Result<UsnJournalReadBatch, UsnJournalReadError> {
     options.validate()?;
 
     let mut input = sys::ReadUsnJournalDataV0 {
@@ -728,13 +871,13 @@ pub fn read_usn_journal_batch(
     let ok = {
         // SAFETY: handle.raw is owned by VolumeHandle and not exposed outside
         // this module. input is an owned READ_USN_JOURNAL_DATA_V0 value with
-        // documented fields for FSCTL_READ_USN_JOURNAL. output is an owned,
+        // documented fields for both journal read control codes. output is an owned,
         // writable byte buffer whose size is passed in bytes. bytes_returned is
         // writable DWORD storage, and this boundary uses synchronous I/O.
         unsafe {
             sys::DeviceIoControl(
                 handle.raw,
-                sys::FSCTL_READ_USN_JOURNAL,
+                control_code,
                 std::ptr::addr_of_mut!(input).cast(),
                 std::mem::size_of::<sys::ReadUsnJournalDataV0>() as u32,
                 output.as_mut_ptr().cast(),
@@ -826,8 +969,22 @@ mod sys {
     pub const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     pub const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
     pub const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
+    pub const FSCTL_READ_UNPRIVILEGED_USN_JOURNAL: u32 = 0x0009_03AB;
+    pub const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    pub const FILE_SHARE_ALL: u32 = 0x0000_0007;
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_ID_TYPE: u32 = 0;
     pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     pub const ERROR_MORE_DATA: u32 = 234;
+
+    /// `FILE_ID_DESCRIPTOR` with the 64-bit member of its 16-byte union.
+    #[repr(C)]
+    pub struct FileIdDescriptor {
+        pub size: u32,
+        pub kind: u32,
+        pub id: u64,
+        pub unused: u64,
+    }
 
     #[repr(C)]
     pub struct MftEnumDataV0 {
@@ -873,6 +1030,20 @@ mod sys {
             hTemplateFile: Handle,
         ) -> Handle;
         pub fn CloseHandle(hObject: Handle) -> i32;
+        pub fn OpenFileById(
+            hVolumeHint: Handle,
+            lpFileId: *const FileIdDescriptor,
+            dwDesiredAccess: u32,
+            dwShareMode: u32,
+            lpSecurityAttributes: *mut c_void,
+            dwFlagsAndAttributes: u32,
+        ) -> Handle;
+        pub fn GetFinalPathNameByHandleW(
+            hFile: Handle,
+            lpszFilePath: *mut u16,
+            cchFilePath: u32,
+            dwFlags: u32,
+        ) -> u32;
         pub fn DeviceIoControl(
             hDevice: Handle,
             dwIoControlCode: u32,

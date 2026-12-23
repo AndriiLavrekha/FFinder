@@ -15,5 +15,6 @@ ffinder-index-store = { path = "../index-store" }
 ffinder-core-model = { path = "../core-model" }
 ffinder-folder-index = { path = "../folder-index" }
 ffinder-query-engine = { path = "../query-engine" }
+ffinder-winfs-usn = { path = "../winfs-usn" }
 tempfile = "3.27"
 chrono = { version = "0.4", default-features = false, features = ["std"] }

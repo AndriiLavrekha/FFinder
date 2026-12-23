@@ -8,8 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use ffinder_core_model::FileKey;
 
+mod changes;
 mod volume;
 
+pub use changes::{JournalChanges, JournalPosition, changes_since, journal_position};
 pub use volume::{
     DriveRoot, DriveRootError, DriveType, FilesystemKind, FilesystemMetadata, NtfsCandidate,
     UsnFileIdentityKind, UsnJournalMetadata, UsnVolumeCandidate, VolumeCandidateRejection,
@@ -38,6 +40,16 @@ const USN_METADATA_REASON_MASK: u32 = USN_REASON_DATA_OVERWRITE
     | USN_REASON_DATA_EXTEND
     | USN_REASON_DATA_TRUNCATION
     | USN_REASON_BASIC_INFO_CHANGE;
+const USN_REASON_HARD_LINK_CHANGE: u32 = 0x0001_0000;
+const USN_REASON_REPARSE_POINT_CHANGE: u32 = 0x0010_0000;
+/// A folder with one of these may hold files that were not there before.
+const USN_ARRIVAL_REASON_MASK: u32 =
+    USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME | USN_REASON_REPARSE_POINT_CHANGE;
+const USN_NAME_REASON_MASK: u32 = USN_ARRIVAL_REASON_MASK
+    | USN_REASON_FILE_DELETE
+    | USN_REASON_RENAME_OLD_NAME
+    | USN_REASON_HARD_LINK_CHANGE;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 
 /// USN record versions accepted by the current safe parser scaffold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

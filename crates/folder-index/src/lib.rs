@@ -15,7 +15,7 @@ use ffinder_query_engine::{FileTimes, SearchDocument, SearchResultSource};
 use std::time::SystemTime;
 
 mod recheck;
-pub use recheck::{ChangedPaths, recheck_paths};
+pub use recheck::{ChangedPaths, recheck_folders, recheck_paths};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderRootId(String);

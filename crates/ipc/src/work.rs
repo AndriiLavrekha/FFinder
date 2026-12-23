@@ -76,8 +76,30 @@ struct Search {
     cancelled: bool,
 }
 
+/// The last successful full scan of a folder.
+struct FullScan {
+    at: Instant,
+    position: Option<JournalPosition>,
+    status: Option<FolderRootStatus>,
+}
+
+/// The journal does not cover everything, for example a second name of the
+/// same file, so a full scan still runs once a day.
+const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScanKind {
+    Full,
+    /// Loads the saved index.
+    Restore,
+    /// Rechecks single paths that the watcher reported.
+    Paths,
+    /// Rechecks the folders that the change journal reports.
+    Journal,
+}
+
 struct Scan {
-    patch: bool,
+    kind: ScanKind,
     preview: Option<indexing::LivePreview>,
     id: String,
     started: Instant,
@@ -96,6 +118,7 @@ pub(super) struct Work {
     restore: std::collections::BTreeSet<String>,
     /// The earliest time for a full scan that a single change asks for.
     scan_after: BTreeMap<String, Instant>,
+    full_scans: BTreeMap<String, FullScan>,
     /// Folders that wait for that time. Other changes still go through.
     postponed: std::collections::BTreeSet<String>,
 }
@@ -103,6 +126,10 @@ pub(super) struct Work {
 /// Such scans use at most a tenth of the time. A file that keeps asking for
 /// one would otherwise keep a large drive busy without end.
 const SCAN_PAUSE_FACTOR: u32 = 9;
+
+/// A scan can fail at once, for example when the index is full. The next
+/// single change must not start it again right away.
+const FAILED_SCAN_PAUSE: Duration = Duration::from_secs(300);
 
 fn busy() -> IpcResponse {
     IpcResponse::Error {
@@ -130,6 +157,7 @@ impl Work {
             retiring: None,
             waiting: BTreeMap::new(),
             scan_after: BTreeMap::new(),
+            full_scans: BTreeMap::new(),
             postponed: Default::default(),
         })
     }
@@ -139,7 +167,9 @@ impl Work {
 
     /// A patch finishes in moments and is not reported as a scan.
     fn scanning(&self) -> bool {
-        self.scan.as_ref().is_some_and(|scan| !scan.patch)
+        self.scan
+            .as_ref()
+            .is_some_and(|scan| matches!(scan.kind, ScanKind::Full | ScanKind::Restore))
     }
 
     pub fn dispatch(
@@ -172,11 +202,9 @@ impl Work {
                 let mut roots = service.folder_roots.borrow().clone();
                 for root in &mut roots {
                     let detail = root.detail.get_or_insert_with(String::new);
-                    if self
-                        .scan
-                        .as_ref()
-                        .is_some_and(|s| !s.patch && s.id == root.id)
-                    {
+                    if self.scan.as_ref().is_some_and(|s| {
+                        matches!(s.kind, ScanKind::Full | ScanKind::Restore) && s.id == root.id
+                    }) {
                         detail.push_str(" | scanning");
                     }
                     if service.pending_scans.borrow().contains(&root.id) {
@@ -317,6 +345,44 @@ impl Work {
         }
     }
 
+    /// Remembers up to where a folder is known to be current.
+    fn note_checked(
+        &mut self,
+        service: &ServiceCore,
+        id: &str,
+        kind: ScanKind,
+        position: Option<JournalPosition>,
+        response: &IpcResponse,
+    ) {
+        let done = matches!(
+            response,
+            IpcResponse::FolderRootReconciled { .. } | IpcResponse::FolderRootRebuilt { .. }
+        );
+        if kind == ScanKind::Journal {
+            if let Some(last) = self.full_scans.get_mut(id).filter(|_| done) {
+                last.position = position;
+                // An overflow or a return from offline is dealt with now.
+                if let Some(status) = last.status.clone() {
+                    service.replace_folder_root_status(status);
+                }
+            }
+        } else if kind != ScanKind::Paths {
+            self.full_scans.remove(id);
+            if done && kind == ScanKind::Full {
+                let roots = service.folder_roots.borrow();
+                let status = roots.iter().find(|root| root.id == id).cloned();
+                drop(roots);
+                let at = Instant::now();
+                let last = FullScan {
+                    at,
+                    position,
+                    status,
+                };
+                self.full_scans.insert(id.to_owned(), last);
+            }
+        }
+    }
+
     pub fn poll(&mut self, service: &ServiceCore) {
         while let Some(index) = self
             .searches
@@ -345,11 +411,20 @@ impl Work {
             // Keep the old snapshot alive through the swap. Releasing its
             // posting lists here can otherwise stall every connected client.
             let previous = service.query_engine.borrow().clone();
-            let refused = scan.patch && result.is_err();
+            let position = result
+                .as_ref()
+                .ok()
+                .and_then(|publication| publication.position);
+            let failed = result.is_err();
+            let refused = scan.kind == ScanKind::Paths && result.is_err();
             let requested = service.pending_scans.borrow().contains(&scan.id);
             let response = service.finish_update(&scan.id, result);
-            if !scan.patch {
-                let pause = scan.started.elapsed() * SCAN_PAUSE_FACTOR;
+            self.note_checked(service, &scan.id, scan.kind, position, &response);
+            if matches!(scan.kind, ScanKind::Full | ScanKind::Restore) {
+                let mut pause = scan.started.elapsed() * SCAN_PAUSE_FACTOR;
+                if failed {
+                    pause = pause.max(FAILED_SCAN_PAUSE);
+                }
                 self.scan_after
                     .insert(scan.id.clone(), Instant::now() + pause);
             } else if refused && !requested {
@@ -410,10 +485,33 @@ impl Work {
         });
         // Scans go first: they cover their folder's paths and cannot be
         // starved by a steady stream of edits.
-        let (id, paths) = if let Some(id) = service.pending_scans.borrow_mut().pop_front() {
-            service.pending_paths.borrow_mut().remove(&id);
-            self.postponed.remove(&id);
-            (id, None)
+        let queued = service.pending_scans.borrow_mut().pop_front();
+        let mut since = None;
+        let queued = queued.or_else(|| {
+            let mut checks = service.pending_checks.borrow_mut();
+            while let Some((id, full_scan_age)) = checks.pop_first() {
+                let Some(last) = self.full_scans.get(&id) else {
+                    return Some(id);
+                };
+                let age = last.at.elapsed();
+                if age < FULL_SCAN_INTERVAL {
+                    since = last.position;
+                    if since.is_none() && full_scan_age.is_some_and(|enough| age < enough) {
+                        continue;
+                    }
+                }
+                return Some(id);
+            }
+            None
+        });
+        let (id, paths) = if let Some(id) = queued {
+            if since.is_some() {
+                (id, Some(ChangedPaths::new()))
+            } else {
+                service.pending_paths.borrow_mut().remove(&id);
+                self.postponed.remove(&id);
+                (id, None)
+            }
         } else if let Some((id, paths)) = service.pending_paths.borrow_mut().pop_first() {
             (id, Some(paths))
         } else {
@@ -435,6 +533,7 @@ impl Work {
         let mut preview = None;
         let result = service.prepare_update(&id, action).and_then(|mut job| {
             job.paths = paths.unwrap_or_default();
+            job.since = since;
             preview = job.preview.clone();
             thread::Builder::new()
                 .spawn(move || job.run(&cancel))
@@ -443,7 +542,12 @@ impl Work {
         match result {
             Ok(worker) => {
                 self.scan = Some(Scan {
-                    patch,
+                    kind: match action {
+                        IndexAction::Restore => ScanKind::Restore,
+                        IndexAction::Patch if since.is_some() => ScanKind::Journal,
+                        IndexAction::Patch => ScanKind::Paths,
+                        _ => ScanKind::Full,
+                    },
                     preview,
                     started: Instant::now(),
                     id,
@@ -581,10 +685,23 @@ mod tests {
         std::fs::write(dir.path().join("d.txt"), "d").unwrap();
         service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
         work.poll(&service);
-        assert!(work.scan.as_ref().is_some_and(|scan| scan.patch));
+        assert!(
+            work.scan
+                .as_ref()
+                .is_some_and(|scan| scan.kind == ScanKind::Paths)
+        );
         service.queue_folder_scan("files".into());
         settle(&mut work);
         assert_eq!(rows(), 4);
+
+        // A failed scan is not repeated for the next doubtful change.
+        std::fs::remove_dir_all(dir.path()).unwrap();
+        service.queue_folder_scan("files".into());
+        settle(&mut work);
+        service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
+        settle(&mut work);
+        settle(&mut work);
+        assert!(work.postponed.contains("files"));
     }
 
     #[test]

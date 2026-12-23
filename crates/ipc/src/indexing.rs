@@ -70,6 +70,8 @@ pub(super) type LivePreview = Arc<std::sync::Mutex<Preview>>;
 
 pub(super) struct IndexJob {
     pub paths: ChangedPaths,
+    /// Read the changes since this position instead of using `paths`.
+    pub since: Option<JournalPosition>,
     pub preview: Option<LivePreview>,
     config: FolderRootConfig,
     cache: Option<ffinder_index_store::folder_cache::FolderCache>,
@@ -82,6 +84,8 @@ pub(super) struct IndexJob {
 pub(super) struct Publication {
     staged: Option<io::Result<ffinder_index_store::folder_cache::StagedFolder>>,
     pub(super) complete: bool,
+    /// Everything up to here is included.
+    pub(super) position: Option<JournalPosition>,
     root: Option<FolderRootStatus>,
     generation: SnapshotGeneration,
     engine: QueryEngine,
@@ -119,6 +123,7 @@ impl IndexJob {
         Some(Publication {
             staged: None,
             complete: false,
+            position: None,
             root: Some(FolderRootStatus::stale(
                 id,
                 self.config.root_path().to_string_lossy(),
@@ -136,13 +141,16 @@ impl IndexJob {
         let id = self.config.id().as_str();
         let options = FolderScanOptions::default();
         let previous = self.previous.as_ref()?;
-        let checks = recheck_paths(
-            &self.config,
-            &options,
-            stop,
-            self.cache.as_ref().map(|cache| cache.directory()),
-            &self.paths,
-        )?;
+        let cache = self.cache.as_ref().map(|cache| cache.directory());
+        let mut position = None;
+        let checks = if let Some(since) = self.since {
+            let changes = changes_since(self.config.root_path(), since)?;
+            position = Some(changes.position);
+            let (parents, moved) = (&changes.parents, &changes.moved);
+            recheck_folders(&self.config, &options, stop, cache, parents, moved)?
+        } else {
+            recheck_paths(&self.config, &options, stop, cache, &self.paths)?
+        };
         let engine = match previous.patch_folder(self.generation, id, checks, options.max_entries) {
             FolderPatch::Unchanged => QueryEngine::clone(previous),
             FolderPatch::Updated(engine) if engine.within_update_budget() => engine,
@@ -151,6 +159,7 @@ impl IndexJob {
         Some(Publication {
             staged: None,
             complete: false,
+            position,
             root: None,
             generation: self.generation,
             indexed_entries: engine.folder_row_count(id).unwrap_or(0),
@@ -177,7 +186,10 @@ impl IndexJob {
         let mut publication_root = None;
         let mut indexed_entries = 0;
         let mut complete = false;
+        let mut position = None;
         if self.action != IndexAction::Remove {
+            // Changes during the scan come after this position.
+            position = journal_position(self.config.root_path());
             let remaining = self
                 .previous
                 .as_ref()
@@ -247,6 +259,7 @@ impl IndexJob {
         Ok(Publication {
             staged,
             complete,
+            position,
             root: publication_root,
             generation: self.generation,
             indexed_entries,
@@ -264,6 +277,16 @@ impl ServiceCore {
         if !queue.contains(&id) {
             queue.push_back(id);
         }
+    }
+
+    /// Queue a routine check for changes that the watcher did not report. A
+    /// full scan is only needed when the change journal cannot tell. Without a
+    /// journal, a full scan younger than `full_scan_age` is good enough.
+    /// `None` means that changes were missed for certain.
+    pub fn queue_folder_check(&self, id: String, full_scan_age: Option<Duration>) {
+        let mut checks = self.pending_checks.borrow_mut();
+        let age = checks.entry(id).or_insert(full_scan_age);
+        *age = (*age).min(full_scan_age);
     }
 
     /// Queue changed paths for a recheck. A queued scan already covers them.
@@ -332,6 +355,7 @@ impl ServiceCore {
         }
         Ok(IndexJob {
             paths: ChangedPaths::new(),
+            since: None,
             preview: (matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
                 && self
                     .query_engine

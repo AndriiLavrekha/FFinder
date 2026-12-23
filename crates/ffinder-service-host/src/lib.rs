@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -1227,6 +1227,10 @@ pub fn run_service_host_until_shutdown(
     })
 }
 
+/// Scheduled checks between full scans of a drive without a change journal.
+/// The watcher reports changes there, and lost ones cause a scan at once.
+const UNJOURNALED_SCAN_FACTOR: u32 = 6;
+
 /// Limits governing the autonomous service runtime's periodic work.
 #[derive(Clone, Copy, Debug)]
 pub struct AutonomousLimits {
@@ -1334,6 +1338,13 @@ pub fn run_service_host_autonomous(
     {
         service.queue_folder_scan(id);
     }
+    // Folders whose watcher lost changes. A routine check does not need as
+    // much certainty as these.
+    let mut missed = BTreeSet::new();
+    let routine_scan_age = limits.tick_interval()
+        * u32::try_from(limits.reconcile_interval_ticks())
+            .unwrap_or(u32::MAX)
+            .saturating_mul(UNJOURNALED_SCAN_FACTOR);
     // Wake signals run extra ticks, so schedules follow elapsed time.
     let started = Instant::now();
     let tick_length = limits.tick_interval().as_millis().max(1);
@@ -1346,6 +1357,8 @@ pub fn run_service_host_autonomous(
             scheduler.remove_root(&id);
             if let Some(path) = path {
                 scheduler.request_scan(&id, tick_index);
+                // New rules can change what is listed without any file change.
+                service.queue_folder_scan(id.clone());
                 start_root_watcher(&mut watchers, service, id, path, &wake);
             }
         }
@@ -1370,6 +1383,7 @@ pub fn run_service_host_autonomous(
                         && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
                     {
                         scheduler.request_scan(&root.id, tick_index);
+                        missed.insert(root.id);
                     }
                 }
             }
@@ -1381,8 +1395,10 @@ pub fn run_service_host_autonomous(
                     && let Some(path) = service.folder_root_paths().remove(&id)
                 {
                     start_root_watcher(&mut watchers, service, id.clone(), path, &wake);
+                    missed.insert(id.clone());
                 }
-                service.queue_folder_scan(id);
+                let age = (!missed.remove(&id)).then_some(routine_scan_age);
+                service.queue_folder_check(id, age);
             }
         }
     };

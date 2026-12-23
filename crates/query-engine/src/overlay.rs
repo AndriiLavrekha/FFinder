@@ -14,6 +14,9 @@ pub struct PathCheck {
     /// The checks list everything inside this folder. Indexed rows below it
     /// that have no check of their own are gone.
     pub contents: bool,
+    /// The checks list the direct children of this folder. Other indexed
+    /// children are gone, with everything inside them.
+    pub children: bool,
 }
 
 #[derive(Debug)]
@@ -77,6 +80,22 @@ impl QueryEngine {
         }
 
         let is_folder = SearchDocument::is_folder;
+        // Rows of a folder that the last full scan did not reach stay out.
+        // Only the root itself has no row.
+        let listed: HashSet<&str> = wanted
+            .iter()
+            .filter(|(key, check)| {
+                let old = found.get(key.as_str());
+                check.children
+                    && (check.document.is_none() || old.is_some_and(|(_, _, doc)| is_folder(doc)))
+            })
+            .map(|(key, _)| key.as_str())
+            .collect();
+        let unreached = |key: &str| {
+            key.rsplit_once('/').is_some_and(|(parent, _)| {
+                !listed.contains(parent) && wanted.get(parent).is_some_and(|check| check.children)
+            })
+        };
         let mut hidden = base.hidden.clone();
         let mut dropped = HashSet::new();
         let mut added = Vec::new();
@@ -87,7 +106,7 @@ impl QueryEngine {
             let now_folder = check.document.as_ref().is_some_and(is_folder);
             // New folders are always reported with their contents. This one is
             // older, but the last full scan reached a limit before it.
-            if old.is_none() && now_folder && !check.contents {
+            if old.is_none() && !check.contents && (now_folder || unreached(key)) {
                 continue;
             }
             if old.is_some_and(|(_, _, doc)| *doc.path != *check.path)
@@ -124,14 +143,24 @@ impl QueryEngine {
                 added.push(document);
             }
         }
-        if !replaced.is_empty() {
-            let inside = |path: &str| {
-                path.match_indices('/')
-                    .any(|(end, _)| replaced.contains(&path[..end]))
+        if !replaced.is_empty() || !listed.is_empty() {
+            let present = |path: &str| {
+                wanted
+                    .get(path)
+                    .is_some_and(|check| check.document.is_some())
+            };
+            let gone = |path: &str| {
+                path.match_indices('/').any(|(end, _)| {
+                    let child = path[end + 1..]
+                        .find('/')
+                        .map_or(path.len(), |at| end + 1 + at);
+                    replaced.contains(&path[..end])
+                        || (listed.contains(&path[..end]) && !present(&path[..child]))
+                })
             };
             for (in_base, part) in [(true, Some(base)), (false, overlay)] {
                 for (row, doc) in part.into_iter().flat_map(|part| part.visible()) {
-                    if inside(&doc.normalized_path) && !wanted.contains_key(&*doc.normalized_path) {
+                    if gone(&doc.normalized_path) && !wanted.contains_key(&*doc.normalized_path) {
                         if in_base {
                             hidden.push(row);
                         } else {
@@ -230,6 +259,7 @@ mod tests {
             path: format!("C:/r/{name}"),
             document,
             contents: false,
+            children: false,
         }
     }
     fn folder(name: &str) -> PathCheck {

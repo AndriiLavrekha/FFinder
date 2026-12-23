@@ -387,3 +387,11 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - One full pass over three drives: 9.9 million files, 1.7 million folders, 8 million file system calls, 1.5 GB of folder listings, at least 568 MB read from disk.
 - Reading folders with eight threads instead of one took 1.0 s instead of 6.0 s for 477,000 files, at about the same total work.
 - The change journal of the system drive, 309,000 records over three hours, was read in 0.1 s without administrator rights. Finding its 5,020 folders took 0.4 s.
+
+## 2026-12-23 - Release 0.4.3 and the change journal
+
+- Published 0.4.3.
+- Scheduled checks read the change journal without administrator rights (ADR 0009). Full scans remain for each start, once a day, and when the journal cannot tell.
+- The random edit test now also compares an index that learns only from the journal with a fresh scan.
+- Real drives, checks every minute for the test: system drive 0.8 to 1.3 s per check, full scan 32 to 74 s. The third drive does not fit into the index. Its failed scans fell from 239 in 220 s to 3 in 130 s after adding a pause.
+- 600 tests passed, 12 ignored; lint and packaging passed. Not run: a long endurance run, and the daily scan.

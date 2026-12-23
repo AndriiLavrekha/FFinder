@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_folder_index::{
     ChangedPaths, FolderRootConfig, FolderRootId, FolderRule, FolderScanCancellation,
-    FolderScanOptions, recheck_paths, scan_folder_root,
+    FolderScanOptions, recheck_folders, recheck_paths, scan_folder_root,
 };
 use ffinder_query_engine::{
     CancellationToken, FolderPatch, PageRequest, PathCheck, QueryEngine, evaluate_query,
@@ -161,7 +161,12 @@ fn random_file_and_folder_edits_match_a_fresh_scan() {
     for i in 0..40 {
         fs::write(root.join(format!("file{i}.txt")), "x").unwrap();
     }
+    // The second index only learns about edits from the change journal, and
+    // only after every third round.
+    let mut position = ffinder_winfs_usn::journal_position(root);
+    assert!(position.is_some() || !cfg!(windows), "no change journal");
     let mut engine = scan(1);
+    let mut from_journal = engine.clone();
     let mut seed = 0x2545_F491_4F6C_DD1D_u64;
     let mut random = move |bound: u64| {
         seed ^= seed << 13;
@@ -217,6 +222,21 @@ fn random_file_and_folder_edits_match_a_fresh_scan() {
             FolderPatch::NeedsScan => panic!("edits must not need a scan, round {round}"),
         }
         assert_eq!(view(&engine), view(&scan(1)), "round {round}");
+        if round % 3 == 2
+            && let Some(since) = position
+        {
+            let changes = ffinder_winfs_usn::changes_since(root, since).unwrap();
+            position = Some(changes.position);
+            let stop = FolderScanCancellation::new();
+            let (parents, moved) = (&changes.parents, &changes.moved);
+            let checks = recheck_folders(&config, &options, &stop, None, parents, moved).unwrap();
+            match from_journal.patch_folder(generation, "r", checks, options.max_entries) {
+                FolderPatch::Updated(next) => from_journal = next,
+                FolderPatch::Unchanged => {}
+                FolderPatch::NeedsScan => panic!("journal needs a scan, round {round}"),
+            }
+            assert_eq!(view(&from_journal), view(&engine), "journal, round {round}");
+        }
         let mut ids: Vec<ItemId> = engine.documents().map(|doc| doc.item_id()).collect();
         let total = ids.len();
         ids.sort_unstable();

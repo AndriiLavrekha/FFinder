@@ -31,21 +31,21 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.4.4 is public, from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
+Release 0.4.5 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
-Not released yet: a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`. It works only after this branch is pushed there.
+Since 0.4.5, a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`.
 
 ## Current State
 
-Release 0.4.4 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
+Release 0.4.5 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
 
 ## Last Session
 
-Added `scripts/install.ps1`, the README command and a CI step. It installs the latest MSI for the current user, turns on start at sign-in and opens FFinder. Tested on this PC with Windows PowerShell 5.1: fresh install, upgrade from a running 0.4.3, and the same version again. PowerShell 7, an elevated window and the CI step were not run.
+Added `scripts/install.ps1`, the README command and a CI step. It installs the latest MSI for the current user, turns on start at sign-in and opens FFinder. Tested on this PC with Windows PowerShell 5.1: fresh install, upgrade from a running 0.4.3, and the same version again. The CI step passed on a clean GitHub runner. PowerShell 7 was not run.
 
 ## Next Action
 
-When the user agrees, push to public `main` so that the one-line install works, and check the new CI step. Release 0.4.5 when the user agrees and signs it. Never push branches of the private archive to the public repository.
+Ask the user how the update to 0.4.5 and the first restarts went. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 
@@ -61,7 +61,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.4.4.
+Published as GitHub release v0.4.5.
 
 ## Completion Criteria
 

@@ -419,3 +419,8 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - It stays a per-user background process. The machine-wide Windows service remains disabled.
 - The first real run failed with Windows Installer code 1603: 0.4.4 was already installed from the updater's `update.msi`, and Windows Installer looks for that name. The script now skips the package when the same version is installed.
 - Passed on this PC: fresh install, upgrade from a running 0.4.3, same version again, refusal of a damaged download and of a running portable copy, and the packaging check.
+
+## 2026-12-23 Release 0.4.5
+
+- Pushed `cdf60e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed, including the one-line install on a clean runner.
+- The user signed 0.4.5. It is public and the latest release. Downloaded files match their checksums and the signature is valid.

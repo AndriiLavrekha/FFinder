@@ -404,3 +404,4 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - An existing test found a wrong order for roots that write the drive letter differently. Fixed.
 - Reading folders on four threads cut the first scan of all three drives from 240 s to 140 s, with another copy of FFinder running.
 - Not run: long endurance run, spinning disks, the daily scan.
+- Published 0.4.4. The update from an installed 0.4.3 and the window with the full index are not checked yet.

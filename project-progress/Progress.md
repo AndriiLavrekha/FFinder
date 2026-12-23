@@ -31,11 +31,11 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.4.3 is public. Release 0.4.4 is being prepared from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
+Release 0.4.4 is public, from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
 ## Current State
 
-Release 0.4.3 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
+Release 0.4.4 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
 
 ## Last Session
 
@@ -43,7 +43,7 @@ Three real drives with 11.2 million entries now fit completely: 580 MB of the 76
 
 ## Next Action
 
-Publish 0.4.4 after the user signs it. Then save the journal position and allow a saved index for drives with unreadable folders, so that a start needs no full scan. Never push branches of the private archive to the public repository.
+Save the journal position and allow a saved index for drives with unreadable folders, so that a start needs no full scan. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
@@ -59,7 +59,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.4.3.
+Published as GitHub release v0.4.4.
 
 ## Completion Criteria
 

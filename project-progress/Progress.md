@@ -31,23 +31,23 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.4.5 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
+Release 0.4.6 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
 Since 0.4.5, a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`.
 
-The window was redesigned after 0.4.5. It is committed on `release/0.4.0`, not pushed or released.
+Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust than this PC has (1.100 and 1.96), so run clippy with the newest stable version before asking for a signature.
 
 ## Current State
 
-Release 0.4.5 is public and signed. The redesigned window is only in the local branch: `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.4.6 is public and signed. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 
-Redesigned search, settings and index status: light and dark colors, Windows fonts and icons, type filters, highlighted matches, double-click and right-click actions, endless scrolling and a two-line layout for narrow windows. Queries accept `type:picture` and similar, `ext:pdf,docx` and `size:>100MB`. All 614 tests, clippy and the packaging check pass. Checked in screenshots with made-up files in both color modes and at several sizes. Not yet run against the real service, by hand or with a screen reader.
+Redesigned search, settings and index status: light and dark colors, Windows fonts and icons, type filters, highlighted matches, double-click and right-click actions, endless scrolling and a two-line layout for narrow windows. Queries accept `type:picture` and similar, `ext:pdf,docx` and `size:>100MB`. All 614 tests, clippy and the packaging check pass. Checked in screenshots with made-up files in both color modes and at several sizes. The packaged program also ran against its real service with one small folder. Not yet used by hand or with a screen reader.
 
 ## Next Action
 
-Let the user try the redesigned window, then ask whether to push and release it as 0.4.6. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask the user how the update from 0.4.4 to 0.4.6 and the redesigned window work. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 
@@ -63,7 +63,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.4.5.
+Published as GitHub release v0.4.6.
 
 ## Completion Criteria
 

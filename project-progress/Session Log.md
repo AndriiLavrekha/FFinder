@@ -431,3 +431,8 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Queries gained file categories, extension lists and size units.
 - The longest category list took 91 ms over two million names in a release build.
 - 614 tests, clippy and the packaging check pass. Not pushed or released.
+
+## 2026-12-23 Release 0.4.6
+
+- The first signed build was not published, because the GitHub check failed on a new Rust 1.100 warning. Fixed, rebuilt and signed again.
+- 0.4.6 is public and the latest release. Downloaded files match their checksums and the signature is valid.

@@ -31,7 +31,7 @@ impl Partition {
     }
 
     fn file(&self, position: usize) -> &SearchDocument {
-        &self.documents[self.files[position] as usize]
+        &self.rows.documents[self.files[position] as usize]
     }
 }
 
@@ -70,7 +70,7 @@ impl QueryEngine {
                 let bound = pos + skip.min(part.files.len() - pos);
                 let end = if let Some(&Reverse((other, other_root, _))) = heads.peek() {
                     pos + part.files[pos..bound].partition_point(|&i| {
-                        (part.documents[i as usize].path_order(), root) < (other, other_root)
+                        (part.rows.documents[i as usize].path_order(), root) < (other, other_root)
                     })
                 } else {
                     bound

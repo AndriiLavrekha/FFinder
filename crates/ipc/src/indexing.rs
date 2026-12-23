@@ -85,7 +85,7 @@ impl IndexJob {
             &data,
             FolderScanOptions::default().max_entries,
         )?;
-        let count = engine.folder_documents(id)?.len();
+        let count = engine.folder_row_count(id)?;
         Some(Publication {
             staged: None,
             complete: false,

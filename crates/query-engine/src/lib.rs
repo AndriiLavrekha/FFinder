@@ -4,7 +4,9 @@
 
 mod browse;
 mod folder_snapshot;
+mod overlay;
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
+pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
@@ -704,7 +706,15 @@ pub struct QueryEngine {
 struct Partition {
     estimated_bytes: usize,
     provisional: bool,
+    /// Visible files in path order.
     files: Vec<u32>,
+    /// Sorted rows replaced or removed since the last full scan.
+    hidden: Vec<u32>,
+    rows: Arc<PartitionRows>,
+}
+
+#[derive(Debug)]
+struct PartitionRows {
     documents: Vec<SearchDocument>,
     trigram_index: HashMap<String, Vec<u32>>,
     extension_index: HashMap<String, Vec<u32>>,
@@ -729,7 +739,7 @@ impl QueryEngine {
     pub fn documents(&self) -> impl Iterator<Item = &SearchDocument> {
         self.partitions
             .iter()
-            .flat_map(|part| part.documents.iter())
+            .flat_map(|part| part.visible().map(|(_, doc)| doc))
     }
 
     #[must_use]
@@ -774,11 +784,18 @@ impl QueryEngine {
     }
 
     #[must_use]
-    pub fn folder_documents(&self, id: &str) -> Option<&[SearchDocument]> {
-        self.partitions
+    pub fn folder_row_count(&self, id: &str) -> Option<usize> {
+        let mut parts = self
+            .partitions
             .iter()
-            .find(|p| p.folder_id() == Some(id))
-            .map(|p| p.documents.as_slice())
+            .filter(|part| part.folder_id() == Some(id))
+            .peekable();
+        parts.peek()?;
+        Some(
+            parts
+                .map(|part| part.rows.documents.len() - part.hidden.len())
+                .sum(),
+        )
     }
 
     /// Replace or remove a folder while retaining the other roots and
@@ -797,7 +814,10 @@ impl QueryEngine {
         let identical = match matches.next() {
             None => documents.is_empty(),
             Some(part) => {
-                !part.provisional && part.documents == documents && matches.next().is_none()
+                !part.provisional
+                    && part.hidden.is_empty()
+                    && part.rows.documents == documents
+                    && matches.next().is_none()
             }
         };
         if identical {
@@ -834,8 +854,21 @@ impl QueryEngine {
 }
 
 impl Partition {
+    fn is_hidden(&self, row: u32) -> bool {
+        self.hidden.binary_search(&row).is_ok()
+    }
+
+    fn visible(&self) -> impl Iterator<Item = (u32, &SearchDocument)> {
+        self.rows
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(row, doc)| (row as u32, doc))
+            .filter(|(row, _)| !self.is_hidden(*row))
+    }
+
     fn folder_id(&self) -> Option<&str> {
-        match self.documents.first()?.source() {
+        match self.rows.documents.first()?.source() {
             SearchResultSource::FolderRoot { id } => Some(id),
             _ => None,
         }
@@ -898,9 +931,12 @@ impl Partition {
             estimated_bytes: Self::retained_bytes(&documents, &trigram_index, &extension_index),
             provisional: false,
             files: Self::file_order(&documents),
-            documents,
-            trigram_index,
-            extension_index,
+            hidden: Vec::new(),
+            rows: Arc::new(PartitionRows {
+                documents,
+                trigram_index,
+                extension_index,
+            }),
         }
     }
 }
@@ -1133,6 +1169,7 @@ pub fn evaluate_query_with_metrics(
                     for trigram in trigrams(value) {
                         lists.push(
                             partition
+                                .rows
                                 .trigram_index
                                 .get(&trigram)
                                 .map_or(&[], Vec::as_slice),
@@ -1142,6 +1179,7 @@ pub fn evaluate_query_with_metrics(
                 QueryPredicate::Field(FieldPredicate::Extension(value)) => {
                     lists.push(
                         partition
+                            .rows
                             .extension_index
                             .get(value)
                             .map_or(&[], Vec::as_slice),
@@ -1150,11 +1188,11 @@ pub fn evaluate_query_with_metrics(
                 _ => {}
             }
         }
-        lists.retain(|list| list.len() != partition.documents.len());
+        lists.retain(|list| list.len() != partition.rows.documents.len());
         lists.sort_unstable_by_key(|list| list.len());
         let count = lists
             .first()
-            .map_or(partition.documents.len(), |list| list.len());
+            .map_or(partition.rows.documents.len(), |list| list.len());
         for position in 0..count {
             cancellation.check()?;
             let index = lists.first().map_or(position as u32, |list| list[position]);
@@ -1165,8 +1203,11 @@ pub fn evaluate_query_with_metrics(
             {
                 continue;
             }
+            if partition.is_hidden(index) {
+                continue;
+            }
             metrics.evaluated_documents += 1;
-            let document = &partition.documents[index as usize];
+            let document = &partition.rows.documents[index as usize];
             if !predicates
                 .iter()
                 .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))

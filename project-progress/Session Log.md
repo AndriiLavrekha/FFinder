@@ -348,3 +348,8 @@ Built the unsigned per-user Preview 22 MSI and ZIP in target/phase22-installer f
 ## 2026-12-23 Update notice
 
 The user chose a project-owned signing key and approved the notice. Recorded ADR 0007, added opt-in daily checks through the Windows curl.exe, and stamped release versions into the executable. A local server test confirms no request before consent and one per day. Built Preview 23 without installing it. The signing key was not created.
+
+
+## 2026-12-23 Public repository and signed updates
+
+Published the project in a new public repository after rewriting history to remove a personal email address. Added signed update installation. Rehearsing it exposed an older bug: about one in twenty tray starts never started the background service, because the child process inherited dead console handles. After the fix, 138 starts had no failure.

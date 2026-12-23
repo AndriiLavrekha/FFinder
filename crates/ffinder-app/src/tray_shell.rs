@@ -369,9 +369,23 @@ pub(crate) fn detach_private_console() {
     let mut processes = [0u32; 2];
     // SAFETY: valid storage for two PIDs. Never detach a shared terminal.
     unsafe {
-        if tray_sys::GetConsoleProcessList(processes.as_mut_ptr(), 2) == 1 {
-            tray_sys::FreeConsole();
+        if tray_sys::GetConsoleProcessList(processes.as_mut_ptr(), 2) != 1 {
+            return;
         }
+        // The console handles die with the console, but Windows can give the
+        // same numbers to unrelated objects. Child processes would inherit
+        // those and sometimes fail to start. Redirected output is kept.
+        for id in [
+            tray_sys::STD_INPUT_HANDLE,
+            tray_sys::STD_OUTPUT_HANDLE,
+            tray_sys::STD_ERROR_HANDLE,
+        ] {
+            let mut mode = 0;
+            if tray_sys::GetConsoleMode(tray_sys::GetStdHandle(id), &mut mode) != 0 {
+                tray_sys::SetStdHandle(id, std::ptr::null_mut());
+            }
+        }
+        tray_sys::FreeConsole();
     }
 }
 
@@ -419,6 +433,9 @@ mod tray_sys {
 
     pub type Hwnd = *mut c_void;
 
+    pub const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    pub const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    pub const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     pub const WM_TIMER: u32 = 0x0113;
     pub const NIM_MODIFY: u32 = 1;
     pub const WM_PAINT: u32 = 0x000F;
@@ -515,6 +532,9 @@ mod tray_sys {
     unsafe extern "system" {
         pub fn GetConsoleProcessList(buffer: *mut u32, count: u32) -> u32;
         pub fn FreeConsole() -> i32;
+        pub fn GetConsoleMode(handle: *mut c_void, mode: *mut u32) -> i32;
+        pub fn GetStdHandle(id: u32) -> *mut c_void;
+        pub fn SetStdHandle(id: u32, handle: *mut c_void) -> i32;
         pub fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
         pub fn GetLastError() -> u32;
     }

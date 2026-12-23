@@ -210,7 +210,7 @@ impl eframe::App for TrayHudApp {
             && Instant::now() >= due
         {
             self.pending_spawn = None;
-            self.spawn_portable_service();
+            self.spawn_portable_service(ctx);
         }
 
         if Instant::now() >= self.next_status_poll {
@@ -306,7 +306,7 @@ impl TrayHudApp {
         }
     }
 
-    fn spawn_portable_service(&mut self) {
+    fn spawn_portable_service(&mut self, ctx: &egui::Context) {
         if self.controller.mode() != TrayServiceMode::Portable || self.child.is_some() {
             return;
         }
@@ -323,6 +323,8 @@ impl TrayHudApp {
             }
             Ok(Err(error)) => {
                 eprintln!("ffinder tray: service spawn failed: {error}");
+                // Retry with the same delays as a service that stopped early.
+                self.dispatch(TrayEvent::ChildServiceExited, ctx);
             }
             Err(error) => {
                 eprintln!("ffinder tray: current_exe failed: {error}");

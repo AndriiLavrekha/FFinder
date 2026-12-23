@@ -1,6 +1,6 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-23T08:03:23Z
+checkpoint_at: 2026-12-23T09:33:41Z
 worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
 base_commit: 533b349c47863d1418aa23331a57f403670ed77f
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Opt-in update notice
+last_milestone: Public repository and signed update installation
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,19 +29,19 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Preview 23 on the audit branch adds an opt-in GitHub update notice to the search quick wins and incremental file edits. Installing updates is not implemented. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and the [design](../docs/superpowers/specs/2026-12-23-update-notice-design.md).
+The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md).
 
 ## Current State
 
-Preview 23 private unsigned MSI and ZIP in target/phase23-installer. Not installed. Main remains at Preview 20. Existing user installation untouched.
+No release is published yet. A rehearsal with a throwaway key updated an installed copy from 0.3.0 to 0.3.1, and refused a changed file and an older version. The computer was then restored to Preview 20.
 
 ## Last Session
 
-577 passed, 12 ignored. fmt, clippy and packaging test passed. The ignored live GitHub check was run separately and passed. The update notice was not checked by eye.
+All crate tests, fmt, clippy on Rust 1.96 and 1.100.1, and the packaging test passed. CI passed on the public repository.
 
 ## Next Action
 
-Try Preview 23 on a real desktop, upgrading GUI and host together. Check the update question, Settings, scrolling and live file edits. Installing updates waits for the publisher to create the offline signing key, a public release and the installer checks. Do not stop or change the user installation without approval.
+The publisher creates the signing key. Then commit the public key, release 0.4.0, install it, release 0.4.1 and test the update from GitHub. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 

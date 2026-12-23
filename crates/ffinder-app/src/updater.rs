@@ -18,8 +18,8 @@ use semver::Version;
 
 use crate::single_instance::{SingleInstance, TRAY_SINGLE_INSTANCE_NAME};
 
-/// Empty until the publisher creates the signing key. Without it no update
-/// can be installed.
+/// The publisher holds the private key offline. Replacing this file means users
+/// of older versions must install the next release by hand.
 const PUBLIC_KEY: &str = include_str!("../../../assets/update-key.pub");
 const DOWNLOADS: &str = "https://github.com/AndriiLavrekha/FFinder/releases/download";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -332,6 +332,12 @@ mod tests {
             downloads,
             key: PublicKey::decode(KEY).unwrap(),
         }
+    }
+
+    #[test]
+    fn the_built_in_key_is_usable_and_does_not_accept_test_signatures() {
+        let key = PublicKey::decode(PUBLIC_KEY).unwrap();
+        assert!(verify(&key, &Version::new(1, 1, 0), PACKAGE, SIGNATURE).is_err());
     }
 
     #[test]

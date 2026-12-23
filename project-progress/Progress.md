@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Change journal instead of repeated full scans
+last_milestone: Complete index of three large drives
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -31,7 +31,7 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.4.3 is public. Committed on `release/0.4.0` after it, not pushed or released: scheduled checks read the Windows change journal instead of scanning everything. See [ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md).
+Release 0.4.3 is public. Release 0.4.4 is being prepared from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
 ## Current State
 
@@ -39,15 +39,15 @@ Release 0.4.3 is public and signed. Folder changes update the index without a fu
 
 ## Last Session
 
-Scheduled checks now read the change journal and list only changed folders. On the real system drive such a check took about one second, against 32 to 74 seconds for a full scan. A full index no longer restarts a failing scan for every single change. All 600 tests and the packaging check passed.
+Three real drives with 11.2 million entries now fit completely: 580 MB of the 768 MiB budget, about 640 MB of process memory. The first scan of all three took 2 minutes 20 seconds, while another copy of FFinder used the same disks. No scan or update failed. All tests and the packaging check passed.
 
 ## Next Action
 
-Make the index smaller in memory, so that all 11.6 million entries of three large drives fit. Then read several folders at once during the first scan. Push `HEAD:main` to `public` only after the user agrees. Never push branches of the private archive to the public repository.
+Publish 0.4.4 after the user signs it. Then save the journal position and allow a saved index for drives with unreadable folders, so that a start needs no full scan. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
-The aggregate 768 MiB index budget is too small for three large drives with 11.6 million entries, so coverage is partial. Each start still needs one full scan, because the journal position is not saved. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+System drives always have unreadable folders, so their coverage shows as partial and their index is not saved. Each start still needs one full scan, because the journal position is not saved. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

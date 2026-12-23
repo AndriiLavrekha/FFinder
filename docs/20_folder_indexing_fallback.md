@@ -73,7 +73,7 @@ Watcher events wake the service, which waits 200 ms to group a burst. File and f
 
 ## Coverage and recovery
 
-The scanner admits up to 20,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for distinct names, folders and entry data across roots, see [ADR 0010](adr/0010-compact-in-memory-index.md). This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
+A full scan reads folders ahead on up to four threads, and at most half of the processor threads. Results do not depend on their timing. The scanner admits up to 20,000,000 entries per root and 64 directory levels. An aggregate estimated 768 MiB budget for retained search data can reduce coverage earlier. It accounts for distinct names, folders and entry data across roots, see [ADR 0010](adr/0010-compact-in-memory-index.md). This estimate does not cap total process memory. A live replacement, cache decode buffer or search still using a prior generation can increase peak memory.
 
 An offline report publishes an empty set for the affected root. An I/O error keeps prior results and reports failure. A partial scan reports its coverage limit and does not replace the last complete scan timestamp. Cached results stay stale until checked. See the user guide for privacy and cache controls.
 

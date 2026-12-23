@@ -68,6 +68,12 @@ pub fn recheck_folders(
         .map(|check| (check.path.clone(), check.contents))
         .collect();
     let exclusions = folded_exclusions(config);
+    let lister = Lister {
+        config,
+        exclusions: &exclusions,
+        cancellation,
+        cache_directory,
+    };
     let source = Arc::new(SearchResultSource::folder_root(config.id.as_str()));
     for folder in parents {
         cancellation.check().ok()?;
@@ -86,16 +92,14 @@ pub fn recheck_folders(
         };
         let mut scanner = FolderScanner {
             on_file: &mut |_| {},
-            exclusions: exclusions.clone(),
-            config,
+            lister,
+            ahead: None,
             options: &one_level,
-            cancellation,
             documents: FolderRows::default(),
             limit_reached: false,
             next_item_id: 0,
             budget: ffinder_query_engine::INDEX_BYTES_BUDGET,
             full: false,
-            cache_directory,
             source: Arc::clone(&source),
         };
         match scanner.scan_dir(folder, depth) {
@@ -193,6 +197,12 @@ fn recheck_real_paths(
         return None;
     }
     let exclusions = folded_exclusions(config);
+    let lister = Lister {
+        config,
+        exclusions: &exclusions,
+        cancellation,
+        cache_directory,
+    };
     let source = Arc::new(SearchResultSource::folder_root(config.id.as_str()));
     let mut checks = Vec::new();
     // Paths are sorted, so a folder comes before everything inside it.
@@ -247,16 +257,14 @@ fn recheck_real_paths(
             listed = Some(path);
             let mut scanner = FolderScanner {
                 on_file: &mut |_| {},
-                exclusions: exclusions.clone(),
-                config,
+                lister,
+                ahead: None,
                 options,
-                cancellation,
                 documents: FolderRows::default(),
                 limit_reached: false,
                 next_item_id: 0,
                 budget: ffinder_query_engine::INDEX_BYTES_BUDGET,
                 full: false,
-                cache_directory,
                 source: Arc::clone(&source),
             };
             match scanner.scan_dir(path, depth) {

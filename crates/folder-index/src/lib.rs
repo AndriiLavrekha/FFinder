@@ -16,7 +16,9 @@ use ffinder_query_engine::{
 };
 use std::time::SystemTime;
 
+mod listing;
 mod recheck;
+use listing::{Entry, Finish, Lister, ReadAhead};
 pub use recheck::{ChangedPaths, recheck_folders, recheck_paths};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -452,6 +454,28 @@ pub fn scan_folder_root_observed(
     cache_directory: Option<&Path>,
     on_file: &mut dyn FnMut(&SearchDocument),
 ) -> Result<FolderScanReport, FolderScanError> {
+    // Reading folders mostly waits. More threads than this gain little.
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get() / 2);
+    scan_with_threads(
+        config,
+        options,
+        cancellation,
+        remaining_bytes,
+        cache_directory,
+        on_file,
+        threads.min(4),
+    )
+}
+
+fn scan_with_threads(
+    config: &FolderRootConfig,
+    options: &FolderScanOptions,
+    cancellation: &FolderScanCancellation,
+    remaining_bytes: usize,
+    cache_directory: Option<&Path>,
+    on_file: &mut dyn FnMut(&SearchDocument),
+    threads: usize,
+) -> Result<FolderScanReport, FolderScanError> {
     cancellation.check()?;
     if !config.root_path.exists() {
         return Ok(FolderScanReport {
@@ -474,21 +498,34 @@ pub fn scan_folder_root_observed(
         });
     }
 
+    let exclusions = folded_exclusions(config);
+    let lister = Lister {
+        config,
+        exclusions: &exclusions,
+        cancellation,
+        cache_directory,
+    };
+    let ahead = ReadAhead::new(lister, options.max_depth);
     let mut scanner = FolderScanner {
         on_file,
-        exclusions: folded_exclusions(config),
-        config,
+        lister,
+        ahead: (threads > 0).then_some(&ahead),
         options,
-        cancellation,
         documents: FolderRows::default(),
         limit_reached: false,
         next_item_id: 1,
         budget: remaining_bytes,
         full: false,
-        cache_directory,
         source: Arc::new(SearchResultSource::folder_root(config.id.as_str())),
     };
-    scanner.scan_dir(&config.root_path, 0)?;
+    std::thread::scope(|scope| {
+        let _finish = Finish(&ahead);
+        for _ in 0..threads {
+            // Without a thread, the scanner reads the folders itself.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, || ahead.run());
+        }
+        scanner.scan_dir(&config.root_path, 0)
+    })?;
     Ok(FolderScanReport {
         root_id: config.id.clone(),
         root_path: config.root_path.clone(),
@@ -571,84 +608,47 @@ fn is_cache_directory(dir: &Path, cache: Option<&Path>) -> bool {
 
 struct FolderScanner<'a> {
     on_file: &'a mut dyn FnMut(&SearchDocument),
-    exclusions: Vec<FolderRule>,
-    config: &'a FolderRootConfig,
+    lister: Lister<'a>,
+    /// Single folders are read without extra threads.
+    ahead: Option<&'a ReadAhead<'a>>,
     options: &'a FolderScanOptions,
-    cancellation: &'a FolderScanCancellation,
     documents: FolderRows,
     limit_reached: bool,
     next_item_id: u64,
     /// Memory that the index may use for this folder.
     budget: usize,
     full: bool,
-    cache_directory: Option<&'a Path>,
     source: Arc<SearchResultSource>,
 }
 
 impl FolderScanner<'_> {
     fn scan_dir(&mut self, dir: &Path, depth: usize) -> Result<(), FolderScanError> {
-        self.cancellation.check()?;
+        self.lister.cancellation.check()?;
         if depth > self.options.max_depth {
             self.limit_reached = true;
             return Ok(());
         }
         // Never index the live snapshot files or their staging names.
-        if is_cache_directory(dir, self.cache_directory) {
+        if is_cache_directory(dir, self.lister.cache_directory) {
             return Ok(());
         }
-        // Close the listing before going deeper. Windows refuses to rename a
-        // folder while anything inside it is open.
-        let listing: Vec<_> = fs::read_dir(dir)
-            .map_err(|source| FolderScanError::Io {
-                operation: "read_dir",
-                path: dir.to_path_buf(),
-                source,
-            })?
-            .collect();
-        let mut entries = Vec::with_capacity(listing.len());
-        for entry in listing {
-            self.cancellation.check()?;
-            let Ok(entry) = entry else {
-                self.limit_reached = true;
-                continue;
-            };
-            let path = entry.path();
-            let relative = relative_slash_path(self.config.root_path(), &path);
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            if is_excluded(&self.exclusions, &relative, &name) {
-                continue;
-            }
-            let Ok(metadata) = entry.metadata() else {
-                self.limit_reached = true;
-                continue;
-            };
-            entries.push((path, relative, name, metadata));
-        }
-        // The index keeps rows in path order, so deliver them that way. A
-        // folder and its contents can have other entries between them.
-        let mut order = Vec::with_capacity(entries.len());
-        for (at, (_, _, name, metadata)) in entries.iter().enumerate() {
-            order.push((entry_order(name, false), at, false));
-            if metadata.is_dir() {
-                order.push((entry_order(name, true), at, true));
-            }
-        }
-        order.sort_unstable();
-        let order: Vec<_> = order
-            .into_iter()
-            .map(|(_, at, contents)| (at, contents))
-            .collect();
-        for (at, contents) in order {
-            self.cancellation.check()?;
+        let listing = match self.ahead {
+            Some(ahead) => ahead.take(dir, depth)?,
+            None => self.lister.list(dir)?,
+        };
+        self.limit_reached |= listing.incomplete;
+        for (at, contents) in listing.order {
+            self.lister.cancellation.check()?;
             if self.is_full() {
                 self.limit_reached = true;
                 return Ok(());
             }
-            let (path, relative, name, metadata) = &entries[at];
+            let Entry {
+                path,
+                relative,
+                name,
+                metadata,
+            } = &listing.entries[at];
             if contents {
                 match self.scan_dir(path, depth + 1) {
                     Err(FolderScanError::Io { .. }) => self.limit_reached = true,
@@ -675,12 +675,8 @@ impl FolderScanner<'_> {
     }
 
     fn should_include(&self, relative: &str, name: &str) -> bool {
-        self.config.include_rules.is_empty()
-            || self
-                .config
-                .include_rules
-                .iter()
-                .any(|rule| rule.matches(relative, name))
+        let rules = &self.lister.config.include_rules;
+        rules.is_empty() || rules.iter().any(|rule| rule.matches(relative, name))
     }
 
     fn push_document(&mut self, path: &Path, name: &str, kind: ItemKind, metadata: &fs::Metadata) {
@@ -766,4 +762,51 @@ fn slash_path(path: &Path) -> String {
     // separators around the standalone Windows RootDir component.
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn threads_do_not_change_the_result_of_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        for a in 0..12 {
+            for b in ["x", "x-1", "X2", "skip", "deep/er/still"] {
+                let folder = dir.path().join(format!("d{a}/{b}"));
+                fs::create_dir_all(&folder).unwrap();
+                for file in 0..a {
+                    fs::write(folder.join(format!("f{file}.txt")), "x").unwrap();
+                }
+            }
+        }
+        let config = FolderRootConfig::new(FolderRootId::new("r").unwrap(), dir.path().into())
+            .with_exclude_rules(vec![FolderRule::name("skip").unwrap()]);
+        let budget = ffinder_query_engine::INDEX_BYTES_BUDGET;
+        for (max_entries, max_depth) in [(10_000, 64), (10_000, 2), (100, 64)] {
+            let options = FolderScanOptions {
+                max_entries,
+                max_depth,
+            };
+            let stop = FolderScanCancellation::new();
+            let scan = |threads| {
+                let ignore = &mut |_: &SearchDocument| {};
+                scan_with_threads(&config, &options, &stop, budget, None, ignore, threads).unwrap()
+            };
+            let expected = scan(0);
+            assert!(expected.documents.len() >= 100);
+            assert_eq!(
+                expected.limit_reached,
+                (max_entries, max_depth) != (10_000, 64)
+            );
+            for _ in 0..20 {
+                assert_eq!(scan(4), expected);
+            }
+        }
+        let stop = FolderScanCancellation::new();
+        let options = FolderScanOptions::default();
+        let cancel = &mut |_: &SearchDocument| stop.cancel();
+        let result = scan_with_threads(&config, &options, &stop, budget, None, cancel, 4);
+        assert!(matches!(result, Err(FolderScanError::Cancelled)));
+    }
 }

@@ -395,3 +395,12 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - The random edit test now also compares an index that learns only from the journal with a fresh scan.
 - Real drives, checks every minute for the test: system drive 0.8 to 1.3 s per check, full scan 32 to 74 s. The third drive does not fit into the index. Its failed scans fell from 239 in 220 s to 3 in 130 s after adding a pause.
 - 600 tests passed, 12 ignored; lint and packaging passed. Not run: a long endurance run, and the daily scan.
+
+## 2026-12-23 - Compact index and parallel scan
+
+- Replaced full paths and the three-letter index with distinct names and a folder tree (ADR 0010). One million synthetic entries went from 316 MB to 62 MB.
+- Three real drives, 11.16 million entries: 580 MB. Most searches took less than 0.2 s, a regular expression over everything 2 to 3 s, one changed file 32 ms.
+- A rare term is slower than before in a small index: about 30 ms instead of 0.1 ms per million entries.
+- An existing test found a wrong order for roots that write the drive letter differently. Fixed.
+- Reading folders on four threads cut the first scan of all three drives from 240 s to 140 s, with another copy of FFinder running.
+- Not run: long endurance run, spinning disks, the daily scan.

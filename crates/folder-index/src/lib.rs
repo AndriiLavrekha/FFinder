@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ffinder_core_model::{ItemId, ItemKind};
 use ffinder_query_engine::{SearchDocument, SearchResultSource};
 
+mod recheck;
+pub use recheck::recheck_paths;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderRootId(String);
 
@@ -467,20 +470,9 @@ pub fn scan_folder_root_observed(
         });
     }
 
-    // Fold exclusion text once per scan, not once per rule per file.
-    let mut exclusions = config.exclude_rules.clone();
-    if cfg!(windows) {
-        for rule in &mut exclusions {
-            let (FolderRule::Prefix(text)
-            | FolderRule::Suffix(text)
-            | FolderRule::Name(text)
-            | FolderRule::Contains(text)) = rule;
-            *text = text.to_lowercase();
-        }
-    }
     let mut scanner = FolderScanner {
         on_file,
-        exclusions,
+        exclusions: folded_exclusions(config),
         config,
         options,
         cancellation,
@@ -499,6 +491,66 @@ pub fn scan_folder_root_observed(
         documents: scanner.documents,
         limit_reached: scanner.limit_reached,
         offline_reason: None,
+    })
+}
+
+/// Fold exclusion text once per scan, not once per rule per file.
+fn folded_exclusions(config: &FolderRootConfig) -> Vec<FolderRule> {
+    let mut exclusions = config.exclude_rules.clone();
+    if cfg!(windows) {
+        for rule in &mut exclusions {
+            let (FolderRule::Prefix(text)
+            | FolderRule::Suffix(text)
+            | FolderRule::Name(text)
+            | FolderRule::Contains(text)) = rule;
+            *text = text.to_lowercase();
+        }
+    }
+    exclusions
+}
+
+fn is_excluded(exclusions: &[FolderRule], relative: &str, name: &str) -> bool {
+    if exclusions.is_empty() {
+        return false;
+    }
+    if cfg!(windows) {
+        let relative = relative.to_lowercase();
+        let name = name.to_lowercase();
+        return exclusions.iter().any(|rule| rule.matches(&relative, &name));
+    }
+    exclusions.iter().any(|rule| rule.matches(relative, name))
+}
+
+/// `None` when the modification time cannot be read.
+fn document(
+    item_id: ItemId,
+    path: &Path,
+    name: &str,
+    kind: ItemKind,
+    metadata: &fs::Metadata,
+    source: &Arc<SearchResultSource>,
+) -> Option<SearchDocument> {
+    let date = DateTime::<Utc>::from(metadata.modified().ok()?);
+    let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
+    let size_bytes = if metadata.is_file() {
+        metadata.len()
+    } else {
+        0
+    };
+    Some(SearchDocument::new_with_source(
+        item_id,
+        slash_path(path),
+        name,
+        kind,
+        size_bytes,
+        yyyymmdd,
+        Arc::clone(source),
+    ))
+}
+
+fn is_cache_directory(dir: &Path, cache: Option<&Path>) -> bool {
+    cache.is_some_and(|cache| {
+        dir == cache || (cfg!(windows) && dir.as_os_str().eq_ignore_ascii_case(cache.as_os_str()))
     })
 }
 
@@ -524,10 +576,7 @@ impl FolderScanner<'_> {
             return Ok(());
         }
         // Never index the live snapshot files or their staging names.
-        if self.cache_directory.is_some_and(|cache| {
-            dir == cache
-                || (cfg!(windows) && dir.as_os_str().eq_ignore_ascii_case(cache.as_os_str()))
-        }) {
+        if is_cache_directory(dir, self.cache_directory) {
             return Ok(());
         }
         let entries = fs::read_dir(dir).map_err(|source| FolderScanError::Io {
@@ -552,7 +601,7 @@ impl FolderScanner<'_> {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default()
                 .to_owned();
-            if self.is_excluded(&relative, &name) {
+            if is_excluded(&self.exclusions, &relative, &name) {
                 continue;
             }
             let Ok(metadata) = entry.metadata() else {
@@ -583,23 +632,6 @@ impl FolderScanner<'_> {
                 .any(|rule| rule.matches(relative, name))
     }
 
-    fn is_excluded(&self, relative: &str, name: &str) -> bool {
-        if self.exclusions.is_empty() {
-            return false;
-        }
-        if cfg!(windows) {
-            let relative = relative.to_lowercase();
-            let name = name.to_lowercase();
-            return self
-                .exclusions
-                .iter()
-                .any(|rule| rule.matches(&relative, &name));
-        }
-        self.exclusions
-            .iter()
-            .any(|rule| rule.matches(relative, name))
-    }
-
     fn push_document(
         &mut self,
         path: &Path,
@@ -607,26 +639,11 @@ impl FolderScanner<'_> {
         kind: ItemKind,
         metadata: &fs::Metadata,
     ) -> Result<(), FolderScanError> {
-        let Ok(modified) = metadata.modified() else {
+        let id = ItemId::new(self.next_item_id);
+        let Some(document) = document(id, path, name, kind, metadata, &self.source) else {
             self.limit_reached = true;
             return Ok(());
         };
-        let date = DateTime::<Utc>::from(modified);
-        let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
-        let size_bytes = if metadata.is_file() {
-            metadata.len()
-        } else {
-            0
-        };
-        let document = SearchDocument::new_with_source(
-            ItemId::new(self.next_item_id),
-            slash_path(path),
-            name,
-            kind,
-            size_bytes,
-            yyyymmdd,
-            Arc::clone(&self.source),
-        );
         let Some(remaining) = self.remaining_bytes.checked_sub(document.index_cost()) else {
             self.limit_reached = true;
             self.remaining_bytes = 0;

@@ -373,3 +373,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Starting in the tray no longer leaves the window open. It is still visible for about 15 ms.
 - Checks: 595 tests passed, 12 ignored; workspace lint and release packaging passed.
 - The computer restarted during a build. Windows named the network adapter driver `rtux64w10.sys`. No project files were damaged.
+
+## 2026-12-23 - Folder changes without full scans
+
+- Created, renamed and deleted folders update the index on their own.
+- Real drives showed endless full scans of the system drive. Causes: denied files, short names and a full index budget. All three are fixed.
+- With all fixes, 529 of 530 small updates were applied in four minutes. After the first scans, processor use was about a quarter of one core and memory about 945 MB.
+- 598 tests and the packaging check passed. Not run: a longer endurance run with the final code.

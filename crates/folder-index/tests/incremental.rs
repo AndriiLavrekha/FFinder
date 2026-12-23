@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use ffinder_core_model::{ItemId, SnapshotGeneration};
 use ffinder_folder_index::{
-    FolderRootConfig, FolderRootId, FolderRule, FolderScanCancellation, FolderScanOptions,
-    recheck_paths, scan_folder_root,
+    ChangedPaths, FolderRootConfig, FolderRootId, FolderRule, FolderScanCancellation,
+    FolderScanOptions, recheck_paths, scan_folder_root,
 };
 use ffinder_query_engine::{
     CancellationToken, FolderPatch, PageRequest, PathCheck, QueryEngine, evaluate_query,
@@ -15,13 +15,14 @@ fn config(root: &Path) -> FolderRootConfig {
     FolderRootConfig::new(FolderRootId::new("r").unwrap(), root.to_path_buf())
 }
 
+/// Reports every path as created, moved or removed.
 fn recheck(config: &FolderRootConfig, paths: &[PathBuf]) -> Option<Vec<PathCheck>> {
     recheck_paths(
         config,
         &FolderScanOptions::default(),
         &FolderScanCancellation::new(),
         None,
-        paths,
+        &paths.iter().map(|path| (path.clone(), true)).collect(),
     )
 }
 
@@ -44,10 +45,10 @@ fn recheck_reports_disk_state_and_skips_excluded_ancestors() {
     )
     .unwrap();
     assert_eq!(checks.len(), 2);
-    assert!(checks[0].path.ends_with("/here.txt"));
-    let row = checks[0].document.as_ref().unwrap().result_row();
+    assert!(checks[1].path.ends_with("/here.txt"));
+    let row = checks[1].document.as_ref().unwrap().result_row();
     assert_eq!(row.metadata().unwrap().size_bytes, 4);
-    assert!(checks[1].document.is_none());
+    assert!(checks[0].document.is_none());
 }
 
 #[test]
@@ -58,11 +59,51 @@ fn doubtful_paths_and_roots_need_a_scan() {
     let plain = config(root);
     assert!(recheck(&plain, &[root.join("LONGFI~1.TXT")]).is_none());
     assert!(recheck(&plain, &[root.join("draft~.txt")]).is_some());
+    // Inside a folder, that folder is listed instead.
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/LongFileName.txt"), "a").unwrap();
+    let checks = recheck(&plain, &[root.join("in/LONGFI~1.TXT")]).unwrap();
+    assert!(checks[0].path.ends_with("/in") && checks[0].contents);
+    assert!(checks[1].path.ends_with("/in/LongFileName.txt"));
+    assert_eq!(checks.len(), 2);
     assert!(recheck(&plain, &[PathBuf::from("Z:/elsewhere/a.txt")]).is_none());
     let included = config(root).with_include_rules(vec![FolderRule::suffix(".txt").unwrap()]);
     assert!(recheck(&included, &[root.join("a.txt")]).is_none());
     let missing = config(&root.join("missing"));
     assert!(recheck(&missing, &[root.join("missing/a.txt")]).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn paths_without_permission_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("a.db"), "a").unwrap();
+    fs::write(dir.path().join("b.txt"), "b").unwrap();
+    let everyone = |change: &[&str]| {
+        let mut command = std::process::Command::new("icacls");
+        assert!(
+            command
+                .arg(&locked)
+                .args(change)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    everyone(&["/deny", "*S-1-1-0:(OI)(CI)(RX)"]);
+    let denied = fs::symlink_metadata(locked.join("a.db")).is_err();
+    let checks = recheck(
+        &config(dir.path()),
+        &[locked.join("a.db"), dir.path().join("b.txt")],
+    );
+    everyone(&["/remove:d", "*S-1-1-0"]);
+    assert!(denied, "the fixture must not be readable");
+    let checks = checks.unwrap();
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].path.ends_with("/b.txt"));
 }
 
 #[test]
@@ -76,7 +117,7 @@ fn cache_contents_are_never_rechecked() {
         &FolderScanOptions::default(),
         &FolderScanCancellation::new(),
         Some(&cache),
-        &[cache.join("r.ffidx")],
+        &ChangedPaths::from([(cache.join("r.ffidx"), true)]),
     );
     assert!(checks.unwrap().is_empty());
 }
@@ -107,7 +148,7 @@ fn view(engine: &QueryEngine) -> (Vec<Row>, Vec<String>) {
 }
 
 #[test]
-fn random_file_edits_match_a_fresh_scan() {
+fn random_file_and_folder_edits_match_a_fresh_scan() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join("sub")).unwrap();
@@ -132,8 +173,29 @@ fn random_file_edits_match_a_fresh_scan() {
         let folder = if random(2) == 0 { "" } else { "sub/" };
         root.join(format!("{folder}file{}.txt", random(60)))
     };
+    let folder = |random: &mut dyn FnMut(u64) -> u64| {
+        let parent = ["", "sub/", "dir0/", "dir1/", "dir1/dir2/"][random(5) as usize];
+        root.join(format!("{parent}dir{}", random(4)))
+    };
     for round in 0..300 {
         let mut changed = vec![root.join("sub")];
+        for _ in 0..random(3) {
+            let target = folder(&mut random);
+            match random(4) {
+                0 => {
+                    let _ = fs::create_dir(&target);
+                    let _ = fs::write(target.join("file1.txt"), "new");
+                }
+                1 => drop(fs::remove_dir_all(&target)),
+                2 => drop(fs::write(&target, "file")),
+                _ => {
+                    let source = folder(&mut random);
+                    let _ = fs::rename(&source, &target);
+                    changed.push(source);
+                }
+            }
+            changed.push(target);
+        }
         for _ in 0..=random(4) {
             let target = path(&mut random);
             match random(3) {
@@ -152,7 +214,7 @@ fn random_file_edits_match_a_fresh_scan() {
         match engine.patch_folder(generation, "r", checks, options.max_entries) {
             FolderPatch::Updated(next) => engine = next,
             FolderPatch::Unchanged => {}
-            FolderPatch::NeedsScan => panic!("file edits must not need a scan, round {round}"),
+            FolderPatch::NeedsScan => panic!("edits must not need a scan, round {round}"),
         }
         assert_eq!(view(&engine), view(&scan(1)), "round {round}");
         let mut ids: Vec<ItemId> = engine.documents().map(|doc| doc.item_id()).collect();

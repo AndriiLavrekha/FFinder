@@ -648,8 +648,8 @@ fn live_cache_controls_clear_and_disable_without_removing_search_results() {
 
 #[cfg(windows)]
 #[test]
-fn a_file_edit_is_published_by_the_wake_signal_without_a_full_scan() {
-    use ffinder_daemon::{FolderReconciliationTickLimits, FolderWatcherPollLimits};
+fn file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan() {
+    use ffinder_daemon::FolderReconciliationTickLimits;
     use ffinder_service_host::FolderRuntimeTickLimits;
 
     let base = tempfile::tempdir().unwrap();
@@ -679,7 +679,7 @@ fn a_file_edit_is_published_by_the_wake_signal_without_a_full_scan() {
     let limits = AutonomousLimits::new(
         Duration::from_secs(60),
         FolderRuntimeTickLimits::new(
-            FolderWatcherPollLimits::new(1024),
+            AutonomousLimits::production().tick_limits().watcher(),
             FolderReconciliationTickLimits::new(8),
         ),
         10_000,
@@ -736,11 +736,46 @@ fn a_file_edit_is_published_by_the_wake_signal_without_a_full_scan() {
     wait_until("rename", &mut || visible("third") && !visible("second"));
     assert_eq!(detail(), scanned, "a file edit must not start a full scan");
 
-    std::fs::create_dir(root.join("folder")).unwrap();
-    wait_until("folder scan", &mut || {
-        visible("folder type:folder") && idle()
+    // More files than waiting paths or separate rows are allowed.
+    let made = base.path().join("made");
+    for folder in 0..50 {
+        let folder = made.join(format!("pack/m{folder}/src"));
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in 0..100 {
+            std::fs::write(folder.join(format!("part{file}.js")), "x").unwrap();
+        }
+    }
+    let count = |query: &str| {
+        let IpcResponse::Search { rows, .. } = send(IpcRequest::Search(SearchRequest {
+            query: query.to_owned(),
+            page: PageSpec {
+                offset: 4_999,
+                limit: 100,
+            },
+            cancellation_id: None,
+            sort: None,
+        })) else {
+            panic!("expected search results")
+        };
+        rows.len()
+    };
+    std::fs::rename(&made, root.join("moved-in")).unwrap();
+    wait_until("folder moved in", &mut || count("ext:js") == 1);
+    // Windows refuses this for a moment while the folder is being listed.
+    wait_until("rename allowed", &mut || {
+        std::fs::rename(root.join("moved-in"), root.join("renamed")).is_ok()
     });
-    assert_ne!(detail(), scanned, "a new folder falls back to a full scan");
+    wait_until("folder renamed", &mut || {
+        count("path:renamed ext:js") == 1 && !visible("moved-in")
+    });
+    std::fs::remove_dir_all(root.join("renamed")).unwrap();
+    wait_until("folder deleted", &mut || !visible("renamed"));
+    assert!(visible("third"));
+    assert_eq!(
+        detail(),
+        scanned,
+        "folder changes must not start a full scan"
+    );
 
     stop.signal();
     server.join().unwrap();

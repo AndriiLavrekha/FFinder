@@ -1,7 +1,7 @@
 # Incremental Watcher Updates Design
 
 - Date: 2026-12-23
-- Status: Approved in conversation. Folder changes use a full scan in this version.
+- Status: Approved in conversation. Section 9 replaces the parts about folder changes.
 - Scope: make single-file edits searchable without rescanning the whole root.
 - Related: ADR 0003, ADR 0006, `docs/20_folder_indexing_fallback.md`, `docs/39_index_scalability_and_persistence.md`.
 
@@ -63,3 +63,17 @@ The IPC protocol does not change. There are no new unsafe blocks or Windows APIs
 - Each index and recheck fallback has a direct test.
 - A live host test uses a 60 s tick, so only the wake signal can make an edit visible in time. It also checks that no full scan ran.
 - `folder_baseline` provides the before and after timing.
+
+## 9. Folder changes
+
+Added later on 2026-12-23. Folder changes no longer need a full scan.
+
+- A path from a created, removed or renamed event is marked. If it is a folder, the worker lists everything inside it with the scanner's own code. Indexed rows inside it that the list does not contain are removed. This also covers a folder that took the place of another one.
+- A folder that is missing or became a file loses all its rows. A modified event on a known folder only updates its date. An unknown folder without the mark is skipped, because the last full scan reached a limit before it.
+- Above 1,024 waiting paths, the deepest paths are replaced by the folders that contain them, marked, until half of the limit is left. A full scan follows only if this reaches the root itself. The watcher now holds 16,384 events.
+- Above 32,768 hidden and changed rows, the overlay is merged into a new main partition in memory. The disk is not read.
+- A path that Windows denies access to is skipped. A full scan cannot read it either, and system files that change all the time caused one full scan after another on a real system drive.
+- A possible short name inside a folder makes the worker list that folder. Only a short name directly in the root needs a full scan.
+- A full scan requested by a refused update waits until nine times the length of the last scan has passed. Scheduled and other requested scans do not wait.
+- Updates may exceed the 768 MiB index budget by one sixteenth, so a root that fills the budget still receives changes.
+- The seeded random test now also creates, replaces, renames and deletes folders.

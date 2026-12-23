@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
-    FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
+    ChangedPaths, FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderRule, FolderScanCancellation,
     FolderScanOptions, recheck_paths, scan_folder_root_observed,
 };
@@ -351,7 +351,7 @@ pub enum FolderRootFreshness {
     Offline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FolderRootWatchEventKind {
     Created,
     Modified,
@@ -621,7 +621,7 @@ pub struct ServiceCore {
     generation: RefCell<Option<SnapshotGeneration>>,
     query_engine: RefCell<Option<Arc<QueryEngine>>>,
     pending_scans: RefCell<VecDeque<String>>,
-    pending_paths: RefCell<BTreeMap<String, Vec<PathBuf>>>,
+    pending_paths: RefCell<BTreeMap<String, ChangedPaths>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
     shutdown_policy: RefCell<ShutdownPolicy>,

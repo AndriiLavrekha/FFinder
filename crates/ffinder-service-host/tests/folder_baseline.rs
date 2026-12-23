@@ -136,6 +136,44 @@ fn local_folder_baseline() {
     }
     println!("settled_rename_visible_ms={settled:?}");
     println!("settled_full_scan={}", detail() != before);
+    // Shaped like a package installation: many small folders at once.
+    let visible_after = |change: &dyn Fn(), term: &str, wanted: bool| {
+        let before = detail();
+        let now = Instant::now();
+        change();
+        let changed = now.elapsed().as_millis();
+        while (query(term).0 > 0) != wanted || detail().contains("| scan") {
+            assert!(now.elapsed() < Duration::from_secs(180));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let visible = now.elapsed().as_millis();
+        (changed, visible - changed, detail() != before)
+    };
+    let modules = dir.join("modules");
+    let install = || {
+        for i in 0..2_000 {
+            let folder = modules.join(format!("group{}/pack{i}", i % 40));
+            std::fs::create_dir_all(&folder).unwrap();
+            for file in 0..10 {
+                std::fs::write(folder.join(format!("part{file}.js")), "x").unwrap();
+            }
+        }
+        std::fs::write(modules.join("installed.lock"), "x").unwrap();
+    };
+    println!("change: (change_ms, visible_after_ms, full_scan)");
+    println!(
+        "install={:?}",
+        visible_after(&install, "installed.lock", true)
+    );
+    let moved = dir.join("moved");
+    let rename = || std::fs::rename(&modules, &moved).unwrap();
+    println!(
+        "rename={:?}",
+        visible_after(&rename, "path:moved installed.lock", true)
+    );
+    assert_eq!(query("path:modules").0, 0);
+    let delete = || std::fs::remove_dir_all(&moved).unwrap();
+    println!("delete={:?}", visible_after(&delete, "path:moved", false));
     let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
         panic!("missing diagnostics")
     };
@@ -145,7 +183,7 @@ fn local_folder_baseline() {
             .detail
             .as_deref()
             .unwrap()
-            .contains("100000 entries")
+            .contains("last complete scan")
     );
     // The first file above the original ceiling must now be searchable.
     std::fs::File::create(dir.join("extra.txt")).unwrap();

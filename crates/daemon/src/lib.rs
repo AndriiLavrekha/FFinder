@@ -1,6 +1,6 @@
 //! Service-hosted live replay orchestration for FFinder.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::fmt;
@@ -480,7 +480,8 @@ impl FolderWatcherRuntime for WindowsFolderWatcherRuntime {
 /// Default per-poll notification buffer for thread-hosted watchers.
 pub const THREADED_WATCHER_BUFFER_BYTES: usize = 64 * 1024;
 const THREADED_WATCHER_OFFLINE_RETRY: Duration = Duration::from_millis(500);
-const THREADED_WATCHER_DEFAULT_DRAIN: usize = 1024;
+/// Events held per root between two service ticks.
+pub const THREADED_WATCHER_QUEUE_EVENTS: usize = 16 * 1024;
 
 /// Thread-hosted nonblocking watcher runtime.
 ///
@@ -662,7 +663,7 @@ impl FolderWatcherRuntime for ThreadedFolderWatcherRuntime {
             }
             self.registration = None;
         }
-        self.poll_available_events(THREADED_WATCHER_DEFAULT_DRAIN)
+        self.poll_available_events(THREADED_WATCHER_QUEUE_EVENTS)
     }
 }
 
@@ -674,7 +675,6 @@ fn enqueue_watcher_events(
     events: Vec<FolderWatcherEvent>,
 ) {
     let same_root = |event: &FolderWatcherEvent| event.root_id() == config.root_id();
-    let queued = pending.iter().filter(|event| same_root(event));
     let marker = events.iter().find_map(|event| match event.kind() {
         kind @ (FolderRootWatchEventKind::Offline
         | FolderRootWatchEventKind::Online
@@ -683,12 +683,18 @@ fn enqueue_watcher_events(
     });
     let kind = if let Some(kind) = marker {
         kind
-    } else if queued
-        .clone()
-        .any(|event| event.kind() == FolderRootWatchEventKind::Overflow)
+    } else if pending
+        .iter()
+        .rev()
+        .find(|event| same_root(event))
+        .is_some_and(|event| event.kind() == FolderRootWatchEventKind::Overflow)
     {
+        // A marker is always the last event of its root.
         return;
-    } else if queued.count() + events.len() > THREADED_WATCHER_DEFAULT_DRAIN {
+    } else if pending.len() + events.len() > THREADED_WATCHER_QUEUE_EVENTS
+        && pending.iter().filter(|event| same_root(event)).count() + events.len()
+            > THREADED_WATCHER_QUEUE_EVENTS
+    {
         FolderRootWatchEventKind::Overflow
     } else {
         pending.extend(events);
@@ -722,9 +728,9 @@ mod watcher_backlog_tests {
         enqueue_watcher_events(
             &mut pending,
             &config,
-            vec![event("busy"); THREADED_WATCHER_DEFAULT_DRAIN],
+            vec![event("busy"); THREADED_WATCHER_QUEUE_EVENTS],
         );
-        assert_eq!(pending.len(), THREADED_WATCHER_DEFAULT_DRAIN + 1);
+        assert_eq!(pending.len(), THREADED_WATCHER_QUEUE_EVENTS + 1);
         for _ in 0..100 {
             enqueue_watcher_events(&mut pending, &config, vec![event("busy")]);
         }
@@ -984,7 +990,7 @@ impl FullReconcileReason {
 }
 
 /// One validated change inside a configured root.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TargetedChange {
     kind: FolderRootWatchEventKind,
     path: PathBuf,
@@ -1044,6 +1050,7 @@ pub fn coalesce_folder_watch_events(
     let mut order: Vec<String> = Vec::new();
     let mut escalations: BTreeMap<String, FullReconcileReason> = BTreeMap::new();
     let mut targeted: BTreeMap<String, Vec<TargetedChange>> = BTreeMap::new();
+    let mut seen = HashSet::new();
 
     for event in events {
         let root_id = event.root_id().to_owned();
@@ -1076,9 +1083,8 @@ pub fn coalesce_folder_watch_events(
             kind: event.kind(),
             path: event.path().clone(),
         };
-        let changes = targeted.entry(root_id).or_default();
-        if !changes.contains(&change) {
-            changes.push(change);
+        if seen.insert((root_id.clone(), change.clone())) {
+            targeted.entry(root_id).or_default().push(change);
         }
     }
 

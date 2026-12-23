@@ -1,9 +1,9 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-23T10:52:33Z
-worktree_dirty: false
-base_branch: AndriiLavrekha/audit-project-release-readiness
-base_commit: 533b349c47863d1418aa23331a57f403670ed77f
+checkpoint_at: 2026-12-23T12:52:57Z
+worktree_dirty: true
+base_branch: release/0.4.0
+base_commit: beb360aae0abc3b7576a6017003e4fb27708a89d
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
@@ -11,7 +11,7 @@ session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
 handoff: clean
 project: FFinder
 progress_schema_version: 1
-status: in_progress
+status: active
 path: C:/Users/user/orca/workspaces/FFinder/hearturchin
 agent_last_used: Claude Code
 provider_last_used: claude
@@ -31,21 +31,23 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
+Committed on `release/0.4.0`, not pushed or released: folder changes update the index without a full scan. The same work fixes endless full scans of a system drive, which release 0.4.2 has. See [the design, section 9](../docs/superpowers/specs/2026-12-23-incremental-watcher-design.md).
+
 ## Current State
 
 Release 0.4.2 is public and signed. It makes resizing smooth, announces updates with a Windows notification and keeps the window hidden when FFinder starts in the tray.
 
 ## Last Session
 
-Each size change in the real window fell from 184 ms to 16 to 20 ms. The notification and its click worked in Windows. All 595 tests and the packaging check passed.
+Folder create, rename and delete now update on their own. A run on real drives showed full scans of the system drive one after another, caused by files that Windows denies access to, short names and a full index budget. All three are fixed. In a four-minute run on real drives, 529 of 530 small updates were applied and the repeated scans stopped. All 598 tests and the packaging check passed.
 
 ## Next Action
 
-Test automatic installation from 0.4.1 to 0.4.2. Watch for a rare stall while dragging a column: one of five runs had a 2.4 second stall of unknown cause. Never push branches of the private archive to the public repository.
+Push `HEAD:main` to `public` and publish release 0.4.3 once the user agrees. The user signs it. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
-Incremental folder changes, million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+The aggregate 768 MiB index budget is too small for three large drives, so coverage is partial. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

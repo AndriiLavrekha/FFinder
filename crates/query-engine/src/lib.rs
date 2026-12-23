@@ -670,6 +670,11 @@ impl SearchDocument {
         &self.source
     }
 
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.kind == ItemKind::Directory
+    }
+
     fn normalized_name(&self) -> &str {
         self.alias
             .as_deref()
@@ -779,11 +784,18 @@ impl QueryEngine {
 
     #[must_use]
     pub fn within_budget(&self) -> bool {
-        self.partitions
-            .iter()
-            .map(|p| p.estimated_bytes)
-            .sum::<usize>()
-            <= INDEX_BYTES_BUDGET
+        self.estimated_bytes() <= INDEX_BYTES_BUDGET
+    }
+
+    /// Lets small updates through when full scans already fill the budget.
+    /// The next full scan returns to the normal limit.
+    #[must_use]
+    pub fn within_update_budget(&self) -> bool {
+        self.estimated_bytes() <= INDEX_BYTES_BUDGET + INDEX_BYTES_BUDGET / 16
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.partitions.iter().map(|p| p.estimated_bytes).sum()
     }
 
     #[must_use]

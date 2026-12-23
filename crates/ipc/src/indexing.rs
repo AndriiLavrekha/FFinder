@@ -12,8 +12,32 @@ pub(super) enum IndexAction {
     Patch,
 }
 
-/// Changed paths held per folder before a full scan is cheaper and safer.
+/// Changed paths held per folder before the deepest ones are grouped.
 pub const MAX_PENDING_PATHS: usize = 1024;
+
+/// Replaces the deepest paths with the folders that contain them. Returns
+/// `false` when that would mean the whole root.
+fn group_deepest(paths: &mut ChangedPaths, root: &Path) -> bool {
+    while paths.len() > MAX_PENDING_PATHS / 2 {
+        let depth = |path: &Path| path.components().count();
+        let deepest = paths.keys().map(|path| depth(path)).max().unwrap_or(0);
+        let grouped: Vec<_> = paths
+            .keys()
+            .filter(|path| depth(path) == deepest)
+            .cloned()
+            .collect();
+        for path in grouped {
+            paths.remove(&path);
+            match path.parent() {
+                Some(folder) if folder != root && folder.starts_with(root) => {
+                    paths.insert(folder.to_owned(), true);
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
+}
 
 /// Bounded, memory-only preview for the first scan. Never replace a
 /// published index with an incomplete traversal.
@@ -45,7 +69,7 @@ impl Preview {
 pub(super) type LivePreview = Arc<std::sync::Mutex<Preview>>;
 
 pub(super) struct IndexJob {
-    pub paths: Vec<PathBuf>,
+    pub paths: ChangedPaths,
     pub preview: Option<LivePreview>,
     config: FolderRootConfig,
     cache: Option<ffinder_index_store::folder_cache::FolderCache>,
@@ -121,7 +145,7 @@ impl IndexJob {
         )?;
         let engine = match previous.patch_folder(self.generation, id, checks, options.max_entries) {
             FolderPatch::Unchanged => QueryEngine::clone(previous),
-            FolderPatch::Updated(engine) if engine.within_budget() => engine,
+            FolderPatch::Updated(engine) if engine.within_update_budget() => engine,
             _ => return None,
         };
         Some(Publication {
@@ -243,7 +267,7 @@ impl ServiceCore {
     }
 
     /// Queue changed paths for a recheck. A queued scan already covers them.
-    pub fn queue_folder_paths(&self, id: &str, paths: Vec<PathBuf>) {
+    pub fn queue_folder_paths(&self, id: &str, paths: impl IntoIterator<Item = (PathBuf, bool)>) {
         if self
             .pending_scans
             .borrow()
@@ -254,14 +278,26 @@ impl ServiceCore {
         }
         let mut pending = self.pending_paths.borrow_mut();
         let queued = pending.entry(id.to_owned()).or_default();
-        for path in paths {
-            if !queued.contains(&path) {
-                queued.push(path);
+        let mut grouped = false;
+        for (path, moved) in paths {
+            if grouped
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .any(|folder| queued.get(folder) == Some(&true))
+            {
+                continue;
             }
+            *queued.entry(path).or_default() |= moved;
             if queued.len() > MAX_PENDING_PATHS {
-                pending.remove(id);
-                self.queue_folder_scan(id.to_owned());
-                return;
+                grouped = self
+                    .folder_root_config_for_id(id)
+                    .is_some_and(|config| group_deepest(queued, config.root_path()));
+                if !grouped {
+                    pending.remove(id);
+                    self.queue_folder_scan(id.to_owned());
+                    return;
+                }
             }
         }
     }
@@ -295,7 +331,7 @@ impl ServiceCore {
             });
         }
         Ok(IndexJob {
-            paths: Vec::new(),
+            paths: ChangedPaths::new(),
             preview: (matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
                 && self
                     .query_engine
@@ -822,9 +858,10 @@ mod recovery_tests {
         assert_eq!(*service.generation.borrow(), verified);
     }
 
+    /// Reports every path as created, moved or removed.
     fn patch(service: &ServiceCore, paths: Vec<PathBuf>) -> IpcResponse {
         let mut job = service.prepare_update("files", IndexAction::Patch).unwrap();
-        job.paths = paths;
+        job.paths = paths.into_iter().map(|path| (path, true)).collect();
         service.finish_update("files", job.run(&FolderScanCancellation::new()))
     }
 
@@ -869,6 +906,8 @@ mod recovery_tests {
         let docs = dir.path().join("docs");
         std::fs::create_dir(docs.join("new")).unwrap();
         patch(&service, vec![docs.join("new")]);
+        assert!(service.pending_scans.borrow().is_empty());
+        patch(&service, vec![docs.join("SHORT~1")]);
         assert_eq!(
             service.pending_scans.borrow_mut().pop_front().as_deref(),
             Some("files")
@@ -876,7 +915,7 @@ mod recovery_tests {
 
         let mut job = service.prepare_update("files", IndexAction::Patch).unwrap();
         std::fs::write(docs.join("late.txt"), "x").unwrap();
-        job.paths = vec![docs.join("late.txt")];
+        job.paths = ChangedPaths::from([(docs.join("late.txt"), true)]);
         let result = job.run(&FolderScanCancellation::new());
         service.run_update("files", IndexAction::Rebuild);
         service.finish_update("files", result);
@@ -884,15 +923,25 @@ mod recovery_tests {
     }
 
     #[test]
-    fn path_queue_deduplicates_and_overflows_into_a_scan() {
-        let (_dir, _cache, service) = setup();
-        let path = |i: usize| PathBuf::from(format!("C:/x/{i}"));
-        service.queue_folder_paths("files", vec![path(1), path(1), path(2)]);
-        assert_eq!(service.pending_paths.borrow()["files"].len(), 2);
-        service.queue_folder_paths("files", (0..=MAX_PENDING_PATHS).map(path).collect());
+    fn path_queue_groups_many_changes_and_scans_only_for_the_whole_root() {
+        let (dir, _cache, service) = setup();
+        let docs = dir.path().join("docs");
+        let file = |folder: &str, i: usize| (docs.join(folder).join(i.to_string()), false);
+        let queued = || service.pending_paths.borrow()["files"].clone();
+        let one = |moved| (docs.join("app/one"), moved);
+        service.queue_folder_paths("files", [one(false), one(true), one(false)]);
+        assert_eq!(queued(), ChangedPaths::from([one(true)]));
+
+        let many = 0..=3 * MAX_PENDING_PATHS;
+        service.queue_folder_paths("files", many.clone().map(|i| file("app/deep/er", i)));
+        let expected = [one(true), (docs.join("app/deep/er"), true)];
+        assert_eq!(queued(), ChangedPaths::from(expected));
+        assert!(service.pending_scans.borrow().is_empty());
+
+        service.queue_folder_paths("files", many.map(|i| file("", i)));
         assert!(service.pending_paths.borrow().is_empty());
         assert_eq!(service.pending_scans.borrow().len(), 1);
-        service.queue_folder_paths("files", vec![path(3)]);
+        service.queue_folder_paths("files", [one(true)]);
         assert!(service.pending_paths.borrow().is_empty());
     }
 }

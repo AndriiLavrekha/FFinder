@@ -20,8 +20,9 @@ use ffinder_core_model::SnapshotGeneration;
 use ffinder_daemon::{
     FolderReconciliationError, FolderReconciliationScheduler, FolderReconciliationTickLimits,
     FolderReconciliationTickReport, FolderWatcherPollError, FolderWatcherPollLimits,
-    FolderWatcherPollReport, FolderWatcherRuntime, RootWatchOutcome, ThreadedFolderWatcherRuntime,
-    dispatch_folder_watcher_poll_once, dispatch_root_outcome, poll_root_outcomes,
+    FolderWatcherPollReport, FolderWatcherRuntime, RootWatchOutcome, THREADED_WATCHER_QUEUE_EVENTS,
+    ThreadedFolderWatcherRuntime, dispatch_folder_watcher_poll_once, dispatch_root_outcome,
+    poll_root_outcomes,
 };
 use ffinder_ipc::{
     ClientIdentity, FolderRootWatchEventKind, IpcError, IpcRequest, IpcResponse,
@@ -1255,7 +1256,7 @@ impl AutonomousLimits {
         Self::new(
             Duration::from_secs(2),
             FolderRuntimeTickLimits::new(
-                FolderWatcherPollLimits::new(1024),
+                FolderWatcherPollLimits::new(THREADED_WATCHER_QUEUE_EVENTS),
                 FolderReconciliationTickLimits::new(4),
             ),
             150,
@@ -1356,7 +1357,10 @@ pub fn run_service_host_autonomous(
             };
             for outcome in outcomes {
                 if let RootWatchOutcome::Targeted { root_id, changes } = outcome {
-                    let paths = changes.iter().map(|change| change.path().clone()).collect();
+                    let paths = changes.iter().map(|change| {
+                        let moved = change.kind() != FolderRootWatchEventKind::Modified;
+                        (change.path().clone(), moved)
+                    });
                     service.queue_folder_paths(&root_id, paths);
                     continue;
                 }

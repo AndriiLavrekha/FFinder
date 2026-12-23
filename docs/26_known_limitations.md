@@ -6,14 +6,14 @@ This document must be reviewed before publishing any release artifact.
 
 ## Packaging
 
-- The unsigned portable ZIP includes the runtime DLLs. Verify the checksum before running it. Only per-user mode is supported. No MSI ships with this preview. Machine service installation and startup are disabled.
+- The unsigned portable ZIP includes the runtime DLLs. Verify the checksum before running it. Only per-user mode is supported. The per-user MSI is unsigned as well. Machine service installation and startup are disabled.
 - Login startup is optional and applies to the current account. Shared root lists are not imported.
 
 ## Indexing And Freshness
 
-- The service role watches configured folder roots with thread-hosted watchers. A file that is created, changed, renamed or deleted is rechecked and published on its own, without scanning the rest of the root. Creating, renaming or deleting a folder still scans the whole root, so `npm install` or a branch switch takes as long as a full scan. A scheduled scan checks every root about every five minutes.
-- File edits wait while any full scan is running or queued. Changed rows are listed after a root's other rows in typed search until its next full scan. With the disk cache enabled, a deleted name can stay in the cache file until the next completed full scan.
-- When a change cannot be applied safely, that one root gets a full scan. This covers watcher overflow, offline and online transitions, more than 1,024 waiting events or paths, more than 4,096 changed rows since the last full scan, possible Windows short names such as `LONGFI~1.TXT`, names that differ only by case, roots with include rules, and paths that cannot be read.
+- The service role watches configured folder roots with thread-hosted watchers. A file or folder that is created, changed, renamed or deleted is rechecked and published on its own, without scanning the rest of the root. A new or moved folder is read with everything inside it. When more than 1,024 paths wait, the deepest ones are grouped and their folders are read instead. A scheduled scan checks every root about every five minutes.
+- Changes wait while any full scan is running or queued. Changed rows are listed after a root's other rows in typed search until its next full scan. With the disk cache enabled, a deleted name can stay in the cache file until the next completed full scan.
+- When a change cannot be applied safely, that one root gets a full scan. This covers watcher overflow, offline and online transitions, more than 16,384 waiting events, more than 1,024 waiting changes that have no common folder below the root, possible Windows short names such as `LONGFI~1.TXT` directly in the root, names that differ only by case, roots with include rules, and read errors other than denied access. When one changed path asks for such a scan, it can wait up to nine times as long as the last scan took. Other changes still go through. Changes to paths that Windows does not let FFinder read are skipped.
 - The unified-shell clean-VM smoke (service startup, tray connect, HUD lifecycle, file-detection, authorized shutdown, restart recovery) has not been recorded yet; treat lifecycle claims as locally tested until that evidence exists.
 - ReFS is classified as a USN-capable filesystem shape when `FILE_SUPPORTS_USN_JOURNAL` is present, but live ReFS enumeration and manual smoke verification are not implemented yet.
 - A missing root can lose visible rows until recovery. Failed traversals retain previous rows. A 2,000,000-entry limit per root, a 64-level depth limit or the aggregate 768 MiB estimated index budget can yield partial results. The budget does not cap temporary memory or total working set.

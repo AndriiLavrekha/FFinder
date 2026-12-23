@@ -136,3 +136,15 @@ Measured on 2026-12-23 with the same 100,000-file harness. The before column is 
 | Rename visible, after startup | not measured separately | 182 to 226 ms |
 
 None of the renames after startup caused a full scan. A rename right after startup still waits for the watcher's one-time catch-up scan.
+
+## Incremental folder changes
+
+Measured on 2026-12-23 with the same harness, one run each. The times start when the change on disk has finished.
+
+| Change next to 100,000 indexed files | Before | After |
+|---|---:|---:|
+| 20,000 files in 2,000 new folders | 4,980 ms | 898 ms |
+| Rename the folder that holds them | 2,981 ms | 1,265 ms |
+| Delete it | 4,226 ms | 175 ms |
+
+Each change caused a full scan before and none after.

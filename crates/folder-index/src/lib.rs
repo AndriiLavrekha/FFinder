@@ -14,7 +14,7 @@ use ffinder_core_model::{ItemId, ItemKind};
 use ffinder_query_engine::{SearchDocument, SearchResultSource};
 
 mod recheck;
-pub use recheck::recheck_paths;
+pub use recheck::{ChangedPaths, recheck_paths};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FolderRootId(String);
@@ -579,11 +579,15 @@ impl FolderScanner<'_> {
         if is_cache_directory(dir, self.cache_directory) {
             return Ok(());
         }
-        let entries = fs::read_dir(dir).map_err(|source| FolderScanError::Io {
-            operation: "read_dir",
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        // Close the listing before going deeper. Windows refuses to rename a
+        // folder while anything inside it is open.
+        let entries: Vec<_> = fs::read_dir(dir)
+            .map_err(|source| FolderScanError::Io {
+                operation: "read_dir",
+                path: dir.to_path_buf(),
+                source,
+            })?
+            .collect();
         for entry in entries {
             self.cancellation.check()?;
             if self.documents.len() >= self.options.max_entries || self.remaining_bytes == 0 {

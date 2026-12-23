@@ -94,7 +94,15 @@ pub(super) struct Work {
     waiting: BTreeMap<String, (IndexAction, Reply)>,
     history: health::History,
     restore: std::collections::BTreeSet<String>,
+    /// The earliest time for a full scan that a single change asks for.
+    scan_after: BTreeMap<String, Instant>,
+    /// Folders that wait for that time. Other changes still go through.
+    postponed: std::collections::BTreeSet<String>,
 }
+
+/// Such scans use at most a tenth of the time. A file that keeps asking for
+/// one would otherwise keep a large drive busy without end.
+const SCAN_PAUSE_FACTOR: u32 = 9;
 
 fn busy() -> IpcResponse {
     IpcResponse::Error {
@@ -121,6 +129,8 @@ impl Work {
             scan: None,
             retiring: None,
             waiting: BTreeMap::new(),
+            scan_after: BTreeMap::new(),
+            postponed: Default::default(),
         })
     }
     pub fn running(&self) -> bool {
@@ -335,7 +345,20 @@ impl Work {
             // Keep the old snapshot alive through the swap. Releasing its
             // posting lists here can otherwise stall every connected client.
             let previous = service.query_engine.borrow().clone();
+            let refused = scan.patch && result.is_err();
+            let requested = service.pending_scans.borrow().contains(&scan.id);
             let response = service.finish_update(&scan.id, result);
+            if !scan.patch {
+                let pause = scan.started.elapsed() * SCAN_PAUSE_FACTOR;
+                self.scan_after
+                    .insert(scan.id.clone(), Instant::now() + pause);
+            } else if refused && !requested {
+                service
+                    .pending_scans
+                    .borrow_mut()
+                    .retain(|id| *id != scan.id);
+                self.postponed.insert(scan.id.clone());
+            }
             if let IpcResponse::FolderRootRemoved { id } = &response {
                 self.history.records.remove(id);
                 self.history.save(service);
@@ -377,10 +400,19 @@ impl Work {
             return;
         }
         self.retiring = None;
+        let now = Instant::now();
+        self.postponed.retain(|id| {
+            let wait = self.scan_after.get(id).is_some_and(|after| *after > now);
+            if !wait {
+                service.queue_folder_scan(id.clone());
+            }
+            wait
+        });
         // Scans go first: they cover their folder's paths and cannot be
         // starved by a steady stream of edits.
         let (id, paths) = if let Some(id) = service.pending_scans.borrow_mut().pop_front() {
             service.pending_paths.borrow_mut().remove(&id);
+            self.postponed.remove(&id);
             (id, None)
         } else if let Some((id, paths)) = service.pending_paths.borrow_mut().pop_first() {
             (id, Some(paths))
@@ -486,6 +518,73 @@ mod tests {
             thread::yield_now();
         }
         assert!(service.folder_root_paths().is_empty());
+    }
+
+    #[test]
+    fn a_scan_for_a_doubtful_change_waits_and_other_changes_go_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: dir.path().to_string_lossy().into_owned(),
+            },
+        );
+        let mut work = Work::new(&service).unwrap();
+        let settle = |work: &mut Work| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                work.poll(&service);
+                if !work.running() {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+        };
+        let rows = || {
+            let engine = service.query_engine.borrow();
+            engine
+                .as_ref()
+                .map_or(0, |engine| engine.documents().count())
+        };
+        service.queue_folder_scan("files".into());
+        settle(&mut work);
+        assert_eq!(rows(), 1);
+        let later = Instant::now() + Duration::from_secs(60);
+        work.scan_after.insert("files".into(), later);
+
+        std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+        service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
+        settle(&mut work);
+        assert!(work.postponed.contains("files"));
+        assert_eq!(rows(), 1);
+        service.queue_folder_paths("files", [(dir.path().join("b.txt"), true)]);
+        settle(&mut work);
+        assert_eq!(rows(), 2);
+
+        std::fs::write(dir.path().join("c.txt"), "c").unwrap();
+        work.scan_after.insert("files".into(), Instant::now());
+        settle(&mut work);
+        assert_eq!(rows(), 3);
+        assert!(work.postponed.is_empty());
+
+        // A scan that something else requested meanwhile does not wait.
+        let later = Instant::now() + Duration::from_secs(60);
+        work.scan_after.insert("files".into(), later);
+        std::fs::write(dir.path().join("d.txt"), "d").unwrap();
+        service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
+        work.poll(&service);
+        assert!(work.scan.as_ref().is_some_and(|scan| scan.patch));
+        service.queue_folder_scan("files".into());
+        settle(&mut work);
+        assert_eq!(rows(), 4);
     }
 
     #[test]

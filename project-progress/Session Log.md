@@ -328,3 +328,8 @@ Preview 21 at 533b349 on the audit worktree. [Live file browsing](../docs/50_liv
 ## 2026-12-23 Audit quick wins
 
 Checked the audit's first-priority items against the code, then implemented them test-first. A finished search now signals an auto-reset event instead of waiting for the 5 ms poll. Scans and snapshot retirement still poll. Query evaluation stops one match past the page, normalizes predicates once, and uses trigrams for path:. The CLI accepts -term and --, but still rejects unknown long options so typos do not become search text. Nine crates without unsafe code now forbid it. 554 passed, 11 ignored. Warm search p95 16.259 ms before, 0.251 ms after. Committed on the audit branch.
+
+
+## 2026-12-23 Incremental watcher design
+
+The user approved an overlay design with full scans for folder changes. The 2 s watcher tick adds to the 1.5 s scan, so the plan includes a wake signal. Spec and six-task plan are in docs/superpowers. The plan's code has not been compiled.

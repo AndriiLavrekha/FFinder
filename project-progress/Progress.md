@@ -41,7 +41,7 @@ Preview 21 private unsigned MSI in target/phase21-installer. Local feature commi
 
 ## Next Action
 
-Design incremental watcher updates for single files, then get the design approved. Preview 21 feedback and the desktop scrolling check remain open. Upgrade both GUI and host together. Do not stop or change the user installation without approval.
+Implement docs/superpowers/plans/2026-12-23-incremental-watcher.md, starting at Task 1. The design is approved. No code for it exists yet. Preview 21 feedback and the desktop scrolling check remain open. Upgrade both GUI and host together. Do not stop or change the user installation without approval.
 
 ## Remaining Work
 

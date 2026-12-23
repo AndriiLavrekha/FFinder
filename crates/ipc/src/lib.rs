@@ -2368,12 +2368,51 @@ impl NamedPipeDevServer {
         tick_interval: Duration,
         tick: &mut dyn FnMut(&ServiceCore),
     ) -> Result<usize, PipeTransportError> {
-        serve_until_stopped_platform(pipe_name, service, stop, Some((tick_interval, tick)))
+        serve_until_stopped_platform(
+            pipe_name,
+            service,
+            stop,
+            Some(ServeTick {
+                interval: tick_interval,
+                tick,
+                wake: None,
+            }),
+        )
+    }
+
+    /// Like [`Self::serve_until_stopped_with_tick`], and also runs `tick`
+    /// shortly after `wake` is signaled.
+    pub fn serve_until_stopped_with_wake(
+        pipe_name: &NamedPipeName,
+        service: &ServiceCore,
+        stop: &StopSignal,
+        tick_interval: Duration,
+        wake: &WakeSignal,
+        tick: &mut dyn FnMut(&ServiceCore),
+    ) -> Result<usize, PipeTransportError> {
+        serve_until_stopped_platform(
+            pipe_name,
+            service,
+            stop,
+            Some(ServeTick {
+                interval: tick_interval,
+                tick,
+                wake: Some(wake),
+            }),
+        )
     }
 }
 
-/// Periodic tick callback with its interval for interruptible serving.
-type ServeTick<'a> = (Duration, &'a mut dyn FnMut(&ServiceCore));
+/// Periodic tick for interruptible serving. A wake signal runs it early.
+struct ServeTick<'a> {
+    interval: Duration,
+    tick: &'a mut dyn FnMut(&ServiceCore),
+    wake: Option<&'a WakeSignal>,
+}
+
+/// Groups a burst of wake signals. Later signals do not extend the wait.
+#[cfg(windows)]
+const WAKE_DELAY: Duration = Duration::from_millis(200);
 
 /// Cloneable signal used to unblock a pending named-pipe accept so a
 /// stopping service can exit its serve loop promptly.
@@ -2411,6 +2450,42 @@ pub struct StopSignal;
 
 #[cfg(not(windows))]
 impl StopSignal {
+    pub fn new() -> Result<Self, PipeTransportError> {
+        Err(PipeTransportError::new(
+            PipeTransportErrorCode::UnsupportedPlatform,
+            "named-pipe transport is only implemented on Windows",
+        ))
+    }
+
+    pub fn signal(&self) {}
+}
+
+/// Cloneable signal that asks the serve loop to run its tick early.
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct WakeSignal {
+    event: Arc<OwnedEventHandle>,
+}
+
+#[cfg(windows)]
+impl WakeSignal {
+    pub fn new() -> Result<Self, PipeTransportError> {
+        Ok(Self {
+            event: Arc::new(OwnedEventHandle::new_auto_reset()?),
+        })
+    }
+
+    pub fn signal(&self) {
+        self.event.signal();
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Clone)]
+pub struct WakeSignal;
+
+#[cfg(not(windows))]
+impl WakeSignal {
     pub fn new() -> Result<Self, PipeTransportError> {
         Err(PipeTransportError::new(
             PipeTransportErrorCode::UnsupportedPlatform,
@@ -2602,25 +2677,29 @@ fn serve_until_stopped_platform(
     tick: Option<ServeTick<'_>>,
 ) -> Result<usize, PipeTransportError> {
     let mut served = 0_usize;
-    let (tick_interval, mut tick) = match tick {
-        Some((interval, tick)) => (Some(interval), Some(tick)),
-        None => (None, None),
+    let (tick_interval, mut tick, wake) = match tick {
+        Some(tick) => (Some(tick.interval), Some(tick.tick), tick.wake),
+        None => (None, None, None),
     };
     let mut work = work::Work::new(service)?;
     let mut last_tick = Instant::now();
-    let mut run_tick_if_due = |last_tick: &mut Instant, service: &ServiceCore| -> bool {
-        if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
-            && last_tick.elapsed() >= interval
-        {
-            tick(service);
-            *last_tick = Instant::now();
-            return service.shutdown_requested();
-        }
-        false
-    };
+    let mut wake_at: Option<Instant> = None;
+    let mut run_tick_if_due =
+        |last_tick: &mut Instant, wake_at: &mut Option<Instant>, service: &ServiceCore| -> bool {
+            if let (Some(interval), Some(tick)) = (tick_interval, tick.as_mut())
+                && (last_tick.elapsed() >= interval
+                    || wake_at.is_some_and(|at| Instant::now() >= at))
+            {
+                *wake_at = None;
+                tick(service);
+                *last_tick = Instant::now();
+                return service.shutdown_requested();
+            }
+            false
+        };
     loop {
         // Run periodic work first so a busy accept loop cannot starve ticks.
-        if run_tick_if_due(&mut last_tick, service) {
+        if run_tick_if_due(&mut last_tick, &mut wake_at, service) {
             return Ok(served);
         }
         work.poll(service);
@@ -2675,11 +2754,21 @@ fn serve_until_stopped_platform(
                 operation: &mut overlapped,
                 armed: true,
             };
-            let handles = [stop.raw_handle(), connect_event.raw, work.search_done.raw];
+            let handles = [
+                stop.raw_handle(),
+                connect_event.raw,
+                work.search_done.raw,
+                wake.map_or(null_mut(), |wake| wake.event.raw),
+            ];
+            // The last handle is only valid when a wake signal was supplied.
+            let handle_count = if wake.is_some() { 4 } else { 3 };
             loop {
                 let timeout_ms = match tick_interval {
                     Some(interval) => {
-                        let remaining = interval.saturating_sub(last_tick.elapsed());
+                        let mut remaining = interval.saturating_sub(last_tick.elapsed());
+                        if let Some(at) = wake_at {
+                            remaining = remaining.min(at.saturating_duration_since(Instant::now()));
+                        }
                         (remaining.as_millis() as u32).max(1)
                     }
                     None => pipe_sys::INFINITE,
@@ -2689,15 +2778,9 @@ fn serve_until_stopped_platform(
                 } else {
                     timeout_ms
                 };
-                // SAFETY: all three events outlive this wait, and the count
-                // is the length of the handle array.
+                // SAFETY: every counted event outlives this wait.
                 let wait = unsafe {
-                    pipe_sys::WaitForMultipleObjects(
-                        handles.len() as u32,
-                        handles.as_ptr(),
-                        0,
-                        timeout_ms,
-                    )
+                    pipe_sys::WaitForMultipleObjects(handle_count, handles.as_ptr(), 0, timeout_ms)
                 };
                 if wait == pipe_sys::WAIT_OBJECT_0 {
                     // Stop signaled: cancel the pending connect and wait for
@@ -2721,10 +2804,15 @@ fn serve_until_stopped_platform(
                     }
                     pending.armed = false;
                     break;
-                } else if wait == pipe_sys::WAIT_OBJECT_0 + 2 || wait == pipe_sys::WAIT_TIMEOUT {
-                    // Finished search or periodic tick while the accept
-                    // stays pending.
-                    if run_tick_if_due(&mut last_tick, service) {
+                } else if wait == pipe_sys::WAIT_TIMEOUT
+                    || (pipe_sys::WAIT_OBJECT_0 + 2..=pipe_sys::WAIT_OBJECT_0 + 3).contains(&wait)
+                {
+                    if wait == pipe_sys::WAIT_OBJECT_0 + 3 {
+                        wake_at.get_or_insert_with(|| Instant::now() + WAKE_DELAY);
+                    }
+                    // Finished search, wake or periodic tick while the
+                    // accept stays pending.
+                    if run_tick_if_due(&mut last_tick, &mut wake_at, service) {
                         return Ok(served);
                     }
                     work.poll(service);

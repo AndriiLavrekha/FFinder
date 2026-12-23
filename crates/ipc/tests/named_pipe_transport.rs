@@ -3,7 +3,7 @@ use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, IpcErrorCode, IpcRequest, IpcResponse,
     NamedPipeDevServer, NamedPipeName, NamedPipeTransport, PageSpec, PipeFrame,
     PipeSecurityDescriptor, PipeTransportErrorCode, SearchRequest, ServiceCore, ServiceHealth,
-    ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus,
+    ServiceState, ShutdownPolicy, StatusResponse, StopSignal, VolumeStatus, WakeSignal,
 };
 use ffinder_query_engine::{SearchDocument, SearchResultRow};
 
@@ -864,5 +864,46 @@ fn unwinding_a_tick_releases_the_pending_accept_before_rebinding() {
         NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status),
         Ok(IpcResponse::Status(_))
     ));
+    server.join().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn wake_signal_runs_the_tick_before_its_interval() {
+    let pipe = NamedPipeName::new(format!("ffinder-wake-{}", std::process::id())).unwrap();
+    let stop = StopSignal::new().unwrap();
+    let wake = WakeSignal::new().unwrap();
+    let (server_stop, server_wake) = (stop.clone(), wake.clone());
+    let (ticked, ticks) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        NamedPipeDevServer::serve_until_stopped_with_wake(
+            &pipe,
+            &service,
+            &server_stop,
+            std::time::Duration::from_secs(3600),
+            &server_wake,
+            &mut |_: &ServiceCore| ticked.send(()).unwrap(),
+        )
+        .unwrap();
+    });
+    for _ in 0..2 {
+        wake.signal();
+        wake.signal();
+        ticks
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("wake runs the tick");
+    }
+    // Signals close together share one tick.
+    assert!(
+        ticks
+            .recv_timeout(std::time::Duration::from_millis(600))
+            .is_err()
+    );
+    stop.signal();
     server.join().unwrap();
 }

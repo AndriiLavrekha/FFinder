@@ -15,3 +15,7 @@ ffinder-winfs-usn = { path = "../winfs-usn" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-query-engine = { path = "../query-engine" }
 ffinder-user-profile = { path = "../user-profile" }
+semver = "1.0.28"
+
+[dev-dependencies]
+tempfile = "3.27"

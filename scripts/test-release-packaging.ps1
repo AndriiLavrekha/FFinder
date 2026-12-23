@@ -57,6 +57,15 @@ try {
     } catch { $rejected = $_.Exception.Message -match "signature" }
     Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An unsigned executable must fail the signer gate before staging."
 
+    $otherTarget = Join-Path $tempRoot "other-version"
+    New-Item -ItemType Directory -Path $otherTarget -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot "System32/curl.exe") -Destination (Join-Path $otherTarget "ffinder.exe")
+    $rejected = $false
+    try {
+        & $packageScript -Version $Version -TargetDir $otherTarget -OutputDir $invalidOut -SkipBuild
+    } catch { $rejected = $_.Exception.Message -match "was built as version" }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An executable built for another version must be rejected."
+
     & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "package-release.ps1 exited with $LASTEXITCODE"

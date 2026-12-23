@@ -65,6 +65,8 @@ The release workflow stages preview artifacts for manual review with read-only r
 
 ## Versioning
 
+The packaging script builds the version into the executable. When building separately for `-SkipBuild`, set the `FFINDER_VERSION` environment variable to the same version first. A mismatch is rejected. The app tells users about a release only when GitHub marks it as the latest release and its tag is a semantic version such as `v0.4.0`.
+
 Use semantic versioning once public releases begin.
 
 Before the first stable release, use `0.x.y` versions:

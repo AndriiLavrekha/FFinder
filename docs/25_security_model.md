@@ -28,6 +28,10 @@ Future public alpha requirements:
 - no telemetry unless a future decision explicitly approves it;
 - no remote API enabled by default.
 
+### Update notice
+
+FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded or installed. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](adr/0007-update-notice-and-release-signing.md).
+
 ## Local Profile Data
 
 Phase 10 introduces project-owned local profile formats for optional search/run history, saved filters, bookmarks, and file-list export/import. Search and run history can reveal sensitive paths and search intent, so callers must preserve a clear history-disabled mode when wiring this model into automatic GUI persistence.

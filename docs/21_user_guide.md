@@ -152,6 +152,12 @@ The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. Add expl
 
 Each included log must be a regular file no larger than 1 MiB. The command does not repair indexes, include search results, discover logs automatically, read local profile files, or enable telemetry.
 
+## Update checks
+
+FFinder asks once whether it may check GitHub for new versions. Nothing is requested before you agree. When a newer version is available, choose **View release** to open its page, **Skip this version** to hide it, or **Later** to be reminded after the next daily check. Checks run while the window is open.
+
+Change this under **Settings → Updates**. **Check now** asks GitHub once and also shows a version you skipped. FFinder does not download or install updates. Prereleases are not announced.
+
 ## Local Profile Data
 
 Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. The CLI can read and write explicit local profile files:

@@ -1079,6 +1079,8 @@ dependencies = [
  "ffinder-query-engine",
  "ffinder-user-profile",
  "ffinder-winfs-usn",
+ "semver",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,33 @@
+# ADR 0007: Update Notice And Release Signing
+
+Status: accepted, 2026-12-23. Installing updates is not implemented.
+
+## Context
+
+FFinder made no network requests before this decision. Users asked to learn about new GitHub releases and, later, to install them automatically. Release files and their checksums share one GitHub account, so a checksum cannot protect users if that account is taken over.
+
+## Decision
+
+### Update notice
+
+- The GUI may ask GitHub for the latest release version only after the user agrees. The setting is off until then and can be changed in Settings. **Check now** is a single request made on demand.
+- Automatic checks run at most once a day, while the FFinder window is open. Failed attempts count.
+- The request is one HTTPS `HEAD` to `https://github.com/AndriiLavrekha/FFinder/releases/latest`. FFinder reads the version from the redirect and does not follow it. It sends no version, identifier, path or query. GitHub still sees the IP address and the time.
+- FFinder runs `curl.exe` from the Windows system directory with a fixed argument list. This keeps TLS and certificate checks in a component that Windows updates, and adds no HTTP library or unsafe code.
+- The redirect must stay in this repository and end in a valid semantic version. **View release** opens a fixed address, never one received from the network.
+- The background service makes no network requests.
+
+### Release signing
+
+- Updates that FFinder installs itself must be signed with a project-owned Ed25519 key in minisign format. The public key is built into the app.
+- The signed data must cover both the version and the SHA-256 of the installer. FFinder must refuse a missing or invalid signature and any version that is not newer.
+- The private key stays offline with the publisher. It must never enter this repository, GitHub Actions secrets, command arguments or release files.
+- Installing automatically needs its own opt-in, separate from the notice.
+- Windows code signing remains a separate requirement for public distribution.
+
+## Consequences
+
+- The notice works only when the repository and its releases are public. Before that GitHub answers 404.
+- GitHub's latest release excludes drafts and prereleases, so those are never announced.
+- Losing the private key means users must install one release by hand to receive a new public key.
+- Work on installing updates must wait for the key, a public release and the installer checks in the [release checklist](../24_alpha_release_checklist.md).

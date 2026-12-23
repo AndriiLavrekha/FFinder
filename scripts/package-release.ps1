@@ -103,13 +103,24 @@ if (-not $SkipBuild) {
     $env:RUSTC = (& rustup which rustc).Trim()
     $env:RUSTDOC = (& rustup which rustdoc).Trim()
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target/stable-msvc"
-    & rustup run stable cargo build --locked --release -p ffinder-app
+    # The update notice compares this version with the latest release.
+    $previousVersion = $env:FFINDER_VERSION
+    $env:FFINDER_VERSION = $Version
+    try {
+        & rustup run stable cargo build --locked --release -p ffinder-app
+    } finally {
+        $env:FFINDER_VERSION = $previousVersion
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
 }
 
 $executable = Join-Path $TargetDir "ffinder.exe"
+$builtVersion = (Get-Item -LiteralPath $executable).VersionInfo.ProductVersion
+if ($builtVersion -and $builtVersion -ne $Version) {
+    throw "The executable was built as version $builtVersion, not $Version. Set FFINDER_VERSION when building."
+}
 $signature = Get-AuthenticodeSignature -LiteralPath $executable
 $signing = "unsigned"
 if ($ExpectedSignerThumbprint) {

@@ -49,6 +49,7 @@ rustup run stable cargo tree --locked -p ffinder-app --target x86_64-pc-windows-
 Local fixture inspection after a release build, without installing anything
 
 ```powershell
+# Build with $env:FFINDER_VERSION set to the same version. A mismatch is rejected.
 .\scripts\package-release.ps1 -Version 0.0.0-private-preview.16 -SkipBuild -TestMsi -OutputDir target/phase16-msi-test
 $msi = (Get-Item target/phase16-msi-test/FFinder-0.0.0-private-preview.16-windows-x64.msi).FullName
 powershell.exe -NoProfile -File scripts/inspect-msi-database.ps1 -MsiPath $msi -ExpectedVersion 0.0.16

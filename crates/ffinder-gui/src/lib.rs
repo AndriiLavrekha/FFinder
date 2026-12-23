@@ -7,6 +7,7 @@ use std::{fs, io::Write, path::Path, process::Command};
 mod files;
 mod reindex;
 mod setup;
+mod updates;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -1865,6 +1866,7 @@ pub struct FFinderGuiApp {
     last_refresh_attempt: Option<std::time::Instant>,
     observed_window_geometry: Option<WindowGeometry>,
     scroll_to_selection: bool,
+    updates: updates::Updates,
 }
 
 impl FFinderGuiApp {
@@ -1872,7 +1874,9 @@ impl FFinderGuiApp {
     pub fn new(client: impl GuiIpcClient + Clone + Send + 'static) -> Self {
         let mut state = FFinderGuiState::new();
         state.load_default_profile_if_available();
-        Self::with_state(client, state)
+        let mut app = Self::with_state(client, state);
+        app.updates = updates::Updates::load();
+        app
     }
 
     fn with_state(
@@ -1909,6 +1913,7 @@ impl FFinderGuiApp {
             last_refresh_attempt: None,
             observed_window_geometry,
             scroll_to_selection: false,
+            updates: updates::Updates::disabled(),
         }
     }
 
@@ -2211,6 +2216,7 @@ impl FFinderGuiApp {
             }
         }
         self.drive_auto_retry();
+        self.drive_updates(ctx);
         if self.control_pending || self.search_stage.is_some() || self.pending_cancels > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
@@ -2279,6 +2285,9 @@ impl FFinderGuiApp {
             let mut content = |ui: &mut egui::Ui| {
                 self.render_connection_banner(ui);
                 self.render_metadata_warning(ui);
+                if !self.state.should_show_metadata_warning() {
+                    self.updates.render_notice(ui);
+                }
                 match panel {
                     GuiPanel::Search => self.render_search(ui),
                     GuiPanel::Settings => self.render_settings(ui),
@@ -2956,6 +2965,8 @@ impl FFinderGuiApp {
         }
         ui.add_space(8.0);
         ui.separator();
+        self.updates.render_settings(ui);
+        ui.separator();
         self.render_profile_settings(ui);
     }
 
@@ -3188,11 +3199,15 @@ fn explorer_for_result(path: &str) -> Result<Command, String> {
     if !ffinder_core_model::is_absolute_filesystem_path(Path::new(path)) {
         return Err("The result has no absolute filesystem path.".into());
     }
-    let windows = std::env::var_os("SystemRoot")
+    Ok(Command::new(windows_directory()?.join("explorer.exe")))
+}
+
+#[cfg(windows)]
+fn windows_directory() -> Result<std::path::PathBuf, String> {
+    std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .filter(|root| root.is_absolute())
-        .ok_or("Windows directory is unavailable.")?;
-    Ok(Command::new(windows.join("explorer.exe")))
+        .ok_or_else(|| "Windows directory is unavailable.".into())
 }
 
 fn platform_open_file(path: &str) -> Result<(), String> {

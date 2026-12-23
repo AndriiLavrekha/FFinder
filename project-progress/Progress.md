@@ -7,8 +7,8 @@ base_commit: 533b349c47863d1418aa23331a57f403670ed77f
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
-session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
-handoff: clean
+session_id: 87497a16-a4e1-417f-9d14-1667e35a4281
+handoff: interrupted
 project: FFinder
 progress_schema_version: 1
 status: in_progress

@@ -195,6 +195,17 @@ Consequences:
 - Future shell commands must pass literal path arguments, require explicit confirmation for mutations, and route service changes through IPC authorization.
 - MSI/installer work must not silently enable shell integration.
 
+### 2026-12-23: Update notice and release signing key
+
+Decision: the GUI may check GitHub for new releases after the user opts in. Updates that FFinder installs itself will require a signature from a project-owned offline key. See [ADR 0007](adr/0007-update-notice-and-release-signing.md).
+
+Rationale: checksums stored beside a release cannot protect users if the GitHub account is taken over.
+
+Consequences:
+
+- Update checks are off by default and send no user data.
+- Installing updates is not implemented and needs a separate opt-in.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

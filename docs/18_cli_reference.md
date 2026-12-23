@@ -28,7 +28,7 @@ Use admin shutdown under the account that started the background process. Machin
 
 The standard per-user profile enables caching by default. Check `admin cache status` at any time. Use Settings for live changes. For CLI changes, exit the tray and stop the service first. The admin tool locks the default settings file while it changes the preference. Clear removes the saved indexes but preserves the setting. Disable also keeps caching off on future launches. Enable permits the next complete scan to write snapshots.
 
-IPC version 4 adds cache controls and returns the storage directory. Version 3 added indexed size, UTC modification date and item kind. The new service replies to older requests in their original format. Stop older processes before upgrading. Large pages may contain fewer rows than requested. Resume at the returned `next_offset` and repeat the query if its generation changes.
+IPC version 5 adds the sort order of a search. Version 4 added cache controls and the storage directory. Version 3 added indexed size, UTC modification date and item kind. The new service replies to older requests in their original format. Stop older processes before upgrading. Large pages may contain fewer rows than requested. Resume at the returned `next_offset` and repeat the query if its generation changes.
 
 ## Commands
 

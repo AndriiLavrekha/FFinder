@@ -48,6 +48,7 @@ fn search(host: &Host, changed_only: bool) -> Inventory {
             .into(),
             page: PageSpec { offset, limit: 500 },
             cancellation_id: None,
+            sort: None,
         });
         let IpcResponse::Search {
             rows,

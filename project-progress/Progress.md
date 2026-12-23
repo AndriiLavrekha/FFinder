@@ -1,14 +1,14 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-23T09:33:41Z
+checkpoint_at: 2026-12-23T10:24:10Z
 worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
 base_commit: 533b349c47863d1418aa23331a57f403670ed77f
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
-session_id: 87497a16-a4e1-417f-9d14-1667e35a4281
-handoff: clean
+session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
+handoff: interrupted
 project: FFinder
 progress_schema_version: 1
 status: in_progress
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Public repository and signed update installation
+last_milestone: Release 0.4.0 published
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -33,15 +33,15 @@ The repository is public with rewritten history. The earlier repository is a pri
 
 ## Current State
 
-No release is published yet. A rehearsal with a throwaway key updated an installed copy from 0.3.0 to 0.3.1, and refused a changed file and an older version. The computer was then restored to Preview 20.
+Release 0.4.0 is public, signed and installed on the development computer. Version 0.4.1 adds sorting by every column and readable sizes. It is built but not signed or published.
 
 ## Last Session
 
-All crate tests, fmt, clippy on Rust 1.96 and 1.100.1, and the packaging test passed. CI passed on the public repository.
+Sorting was checked in the real window with about 957,000 files. Two million synthetic files took at most 0.51 seconds for the first sort. All crate tests, fmt and clippy passed.
 
 ## Next Action
 
-The publisher creates the signing key. Then commit the public key, release 0.4.0, install it, release 0.4.1 and test the update from GitHub. Never push branches of the private archive to the public repository.
+The publisher signs 0.4.1. Then publish it and test the update from the installed 0.4.0. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 

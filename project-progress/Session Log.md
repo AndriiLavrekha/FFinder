@@ -353,3 +353,8 @@ The user chose a project-owned signing key and approved the notice. Recorded ADR
 ## 2026-12-23 Public repository and signed updates
 
 Published the project in a new public repository after rewriting history to remove a personal email address. Added signed update installation. Rehearsing it exposed an older bug: about one in twenty tray starts never started the background service, because the child process inherited dead console handles. After the fix, 138 starts had no failure.
+
+
+## 2026-12-23 Release 0.4.0 and sorting
+
+Published 0.4.0 with the signing key of the publisher. Added sorting by every column in the service, so it covers the whole index, and decimal size units. The protocol is now version 5 and still reads older messages.

@@ -16,6 +16,7 @@ fn page(host: &Host, offset: usize) -> IpcResponse {
             limit: FILE_PAGE_SIZE,
         },
         cancellation_id: None,
+        sort: None,
     }))
 }
 

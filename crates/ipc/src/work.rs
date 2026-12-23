@@ -519,6 +519,7 @@ mod tests {
                     limit: 1,
                 },
                 cancellation_id: None,
+                sort: None,
             });
             work.dispatch(&service, client, request, reply).unwrap();
             assert!(work.running());

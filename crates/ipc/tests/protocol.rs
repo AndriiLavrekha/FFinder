@@ -396,7 +396,7 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 
 #[test]
 fn shutdown_request_and_responses_round_trip_under_current_protocol() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 4);
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 5);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(
@@ -437,4 +437,54 @@ fn permission_denied_error_code_roundtrips() {
     let decoded = IpcEnvelope::decode(&response.encode()).expect("response decodes");
 
     assert_eq!(decoded.payload(), response.payload());
+}
+
+#[test]
+fn search_order_round_trips_and_older_messages_stay_readable() {
+    use ffinder_ipc::{PageSpec, SearchRequest};
+    use ffinder_query_engine::{SortField, SortOrder};
+    let envelope = |sort| {
+        IpcEnvelope::request(
+            RequestId::new(3),
+            ClientIdentity::local_user("S-1-5-21-test"),
+            IpcRequest::Search(SearchRequest {
+                query: "a".into(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 5,
+                },
+                cancellation_id: None,
+                sort,
+            }),
+        )
+    };
+    let plain = envelope(None);
+    assert_eq!(IpcEnvelope::decode(&plain.encode()).unwrap(), plain);
+    for field in [
+        SortField::Name,
+        SortField::Path,
+        SortField::Size,
+        SortField::Modified,
+        SortField::Kind,
+        SortField::Source,
+    ] {
+        for descending in [false, true] {
+            let sorted = envelope(Some(SortOrder { field, descending }));
+            assert_eq!(IpcEnvelope::decode(&sorted.encode()).unwrap(), sorted);
+        }
+    }
+    // The order is the last byte. Version 4 ends before it.
+    let mut bytes = plain.encode();
+    *bytes.last_mut().unwrap() = 13;
+    assert!(IpcEnvelope::decode(&bytes).is_err());
+    bytes.pop();
+    let version = bytes
+        .iter()
+        .position(|byte| *byte == CURRENT_PROTOCOL_VERSION)
+        .unwrap();
+    bytes[version] = 4;
+    assert_eq!(
+        IpcEnvelope::decode(&bytes).unwrap().payload(),
+        plain.payload()
+    );
 }

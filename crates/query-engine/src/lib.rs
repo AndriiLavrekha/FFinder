@@ -5,13 +5,14 @@
 mod browse;
 mod folder_snapshot;
 mod overlay;
+pub use browse::{SortField, SortOrder};
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use regex::{Regex, RegexBuilder};
@@ -689,7 +690,7 @@ impl SearchDocument {
             + self.normalized_path.len() * 5
             + self.alias.as_deref().map_or(0, |name| name.len() * 5)
             + 64
-            + std::mem::size_of::<u32>()
+            + 2 * std::mem::size_of::<u32>()
     }
 }
 
@@ -710,6 +711,8 @@ struct Partition {
     files: Vec<u32>,
     /// Sorted rows replaced or removed since the last full scan.
     hidden: Vec<u32>,
+    /// `files` in the last requested order, kept so scrolling never sorts.
+    sorted: Mutex<Option<(SortField, Arc<[u32]>)>>,
     rows: Arc<PartitionRows>,
 }
 
@@ -898,7 +901,8 @@ impl Partition {
                         .sum::<usize>()
             })
             .sum::<usize>();
-        rows + maps + documents.len() * std::mem::size_of::<u32>()
+        // Path order plus one sorted order.
+        rows + maps + documents.len() * 2 * std::mem::size_of::<u32>()
     }
 
     fn build(documents: Vec<SearchDocument>) -> Self {
@@ -932,6 +936,7 @@ impl Partition {
             provisional: false,
             files: Self::file_order(&documents),
             hidden: Vec::new(),
+            sorted: Mutex::default(),
             rows: Arc::new(PartitionRows {
                 documents,
                 trigram_index,
@@ -945,12 +950,24 @@ impl Partition {
 pub struct PageRequest {
     offset: usize,
     limit: usize,
+    sort: Option<SortOrder>,
 }
 
 impl PageRequest {
     #[must_use]
     pub const fn new(offset: usize, limit: usize) -> Self {
-        Self { offset, limit }
+        Self {
+            offset,
+            limit,
+            sort: None,
+        }
+    }
+
+    /// Without an order, searches use index order and browsing uses paths.
+    #[must_use]
+    pub const fn sorted(mut self, sort: Option<SortOrder>) -> Self {
+        self.sort = sort;
+        self
     }
 }
 
@@ -1040,6 +1057,15 @@ impl SearchResultSource {
     #[must_use]
     pub fn folder_root(id: impl Into<String>) -> Self {
         Self::FolderRoot { id: id.into() }
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Volume { root } => root,
+            Self::FolderRoot { id } => id,
+        }
     }
 }
 
@@ -1154,6 +1180,7 @@ pub fn evaluate_query_with_metrics(
     let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
     let mut rows = Vec::new();
+    let mut sortable = Vec::new();
     let mut matched = 0usize;
     let mut regex_cache = HashMap::new();
     let end = page.offset.saturating_add(page.limit);
@@ -1216,6 +1243,12 @@ pub fn evaluate_query_with_metrics(
             {
                 continue;
             }
+            if page.sort.is_some() {
+                // The first row can be anywhere, so every match is needed.
+                sortable.push((matched, document));
+                matched += 1;
+                continue;
+            }
             if matched >= page.offset && rows.len() < page.limit {
                 rows.push(document.result_row());
             }
@@ -1225,6 +1258,25 @@ pub fn evaluate_query_with_metrics(
                 break 'partitions;
             }
         }
+    }
+    if let Some(sort) = page.sort {
+        cancellation.check()?;
+        // The match position separates otherwise equal rows, so pages never
+        // repeat or skip one.
+        let order = |a: &(usize, &SearchDocument), b: &(usize, &SearchDocument)| {
+            a.1.compare(b.1, sort).then(a.0.cmp(&b.0))
+        };
+        if end < sortable.len() {
+            sortable.select_nth_unstable_by(end, order);
+            sortable.truncate(end);
+        }
+        sortable.sort_unstable_by(order);
+        rows.extend(
+            sortable
+                .iter()
+                .skip(page.offset)
+                .map(|(_, document)| document.result_row()),
+        );
     }
     let next_offset = (end < matched).then_some(end);
     Ok((

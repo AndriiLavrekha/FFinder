@@ -18,7 +18,7 @@ use ffinder_ipc::{
     PageSpec, PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth,
     StatusResponse, VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::SearchResultSource;
+use ffinder_query_engine::{SearchResultSource, SortOrder};
 use ffinder_user_profile::{
     Bookmark, GuiPanelPreference, GuiPreferences, GuiResultColumn, GuiResultColumnPreference,
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
@@ -162,11 +162,9 @@ pub struct GuiProfileIssue {
     pub message: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GuiSortColumn {
-    Name,
-    Path,
-}
+pub use ffinder_query_engine::SortField as GuiSortColumn;
+const SORT_UP: char = '⏶';
+const SORT_DOWN: char = '⏷';
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SortDirection {
@@ -918,6 +916,10 @@ impl FFinderGuiState {
                 },
             },
             cancellation_id: Some(id),
+            sort: self.sort.map(|(field, direction)| SortOrder {
+                field,
+                descending: direction == SortDirection::Descending,
+            }),
         }
     }
 
@@ -957,7 +959,6 @@ impl FFinderGuiState {
             }
             self.search_results
                 .extend(rows.iter().map(row_to_gui_result));
-            self.apply_sort();
             self.next_offset = next_offset;
             self.search_issue = None;
             self.clamp_selection();
@@ -990,7 +991,6 @@ impl FFinderGuiState {
                 self.selected_result = None;
                 self.result_generation = Some(generation);
                 self.search_results = rows.iter().map(row_to_gui_result).collect();
-                self.apply_sort();
                 self.next_offset = next_offset;
                 self.search_issue = None;
                 // Only an automatic refresh retains the old rows. Follow
@@ -1115,8 +1115,38 @@ impl FFinderGuiState {
 
     pub fn set_sort(&mut self, column: GuiSortColumn, direction: SortDirection) {
         self.sort = Some((column, direction));
-        self.apply_sort();
+        // Rows on screen stay until the service returns the new order. They
+        // must not be merged with it.
+        self.result_generation = None;
+        self.next_offset = None;
         self.persist_gui_preferences();
+    }
+
+    /// The order on screen. The full file list uses paths by default.
+    fn shown_sort(&self) -> Option<(GuiSortColumn, SortDirection)> {
+        self.sort.or_else(|| {
+            self.files
+                .is_some()
+                .then_some((GuiSortColumn::Path, SortDirection::Ascending))
+        })
+    }
+
+    /// Choosing the current column reverses it. Sizes and dates start with
+    /// the largest and newest.
+    fn toggle_sort(&mut self, column: GuiSortColumn) {
+        let direction = match self.shown_sort() {
+            Some((current, SortDirection::Ascending)) if current == column => {
+                SortDirection::Descending
+            }
+            Some((current, SortDirection::Descending)) if current == column => {
+                SortDirection::Ascending
+            }
+            _ if matches!(column, GuiSortColumn::Size | GuiSortColumn::Modified) => {
+                SortDirection::Descending
+            }
+            _ => SortDirection::Ascending,
+        };
+        self.set_sort(column, direction);
     }
 
     pub fn set_panel(&mut self, panel: GuiPanel) {
@@ -1337,7 +1367,6 @@ impl FFinderGuiState {
         self.sort = preferences.sort().map(gui_sort_from_preference);
         self.result_columns = preferences.result_columns().to_vec();
         self.metadata_warning_accepted = preferences.is_metadata_warning_accepted();
-        self.apply_sort();
     }
 
     fn persist_gui_preferences(&mut self) {
@@ -1369,34 +1398,6 @@ impl FFinderGuiState {
         );
         self.next_search_number += 1;
         id
-    }
-
-    fn apply_sort(&mut self) {
-        if self.files.is_some() {
-            return;
-        }
-        let Some((column, direction)) = self.sort else {
-            return;
-        };
-        // Sorting moves rows, so the highlight has to follow the selected
-        // file rather than staying on its old row index.
-        let selected_path = self.selected_result_path().map(ToOwned::to_owned);
-        self.search_results.sort_by(|left, right| {
-            let ordering = match column {
-                GuiSortColumn::Name => left.name.cmp(&right.name),
-                GuiSortColumn::Path => left.path.cmp(&right.path),
-            };
-            match direction {
-                SortDirection::Ascending => ordering,
-                SortDirection::Descending => ordering.reverse(),
-            }
-        });
-        if let Some(path) = selected_path {
-            self.selected_result = self
-                .search_results
-                .iter()
-                .position(|result| result.path == path);
-        }
     }
 }
 
@@ -1462,6 +1463,10 @@ fn gui_sort_from_preference(preference: GuiSortPreference) -> (GuiSortColumn, So
         match preference.column() {
             GuiSortColumnPreference::Name => GuiSortColumn::Name,
             GuiSortColumnPreference::Path => GuiSortColumn::Path,
+            GuiSortColumnPreference::Size => GuiSortColumn::Size,
+            GuiSortColumnPreference::Modified => GuiSortColumn::Modified,
+            GuiSortColumnPreference::Kind => GuiSortColumn::Kind,
+            GuiSortColumnPreference::Source => GuiSortColumn::Source,
         },
         match preference.direction() {
             SortDirectionPreference::Ascending => SortDirection::Ascending,
@@ -1477,12 +1482,45 @@ fn gui_sort_to_preference(
         match column {
             GuiSortColumn::Name => GuiSortColumnPreference::Name,
             GuiSortColumn::Path => GuiSortColumnPreference::Path,
+            GuiSortColumn::Size => GuiSortColumnPreference::Size,
+            GuiSortColumn::Modified => GuiSortColumnPreference::Modified,
+            GuiSortColumn::Kind => GuiSortColumnPreference::Kind,
+            GuiSortColumn::Source => GuiSortColumnPreference::Source,
         },
         match direction {
             SortDirection::Ascending => SortDirectionPreference::Ascending,
             SortDirection::Descending => SortDirectionPreference::Descending,
         },
     )
+}
+
+fn sort_column(column: GuiResultColumn) -> GuiSortColumn {
+    match column {
+        GuiResultColumn::Name => GuiSortColumn::Name,
+        GuiResultColumn::Path => GuiSortColumn::Path,
+        GuiResultColumn::Size => GuiSortColumn::Size,
+        GuiResultColumn::Modified => GuiSortColumn::Modified,
+        GuiResultColumn::Kind => GuiSortColumn::Kind,
+        GuiResultColumn::Source => GuiSortColumn::Source,
+    }
+}
+
+/// Decimal units: 1 KB is 1000 bytes.
+fn size_text(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut size = bytes as f64;
+    let mut unit = "";
+    for next in ["KB", "MB", "GB", "TB"] {
+        // 999.95 would be shown as 1000.0.
+        if size < 999.95 {
+            break;
+        }
+        size /= 1000.0;
+        unit = next;
+    }
+    format!("{size:.1} {unit}")
 }
 
 fn gui_result_column_label(column: GuiResultColumn) -> &'static str {
@@ -1668,7 +1706,7 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
     use ffinder_core_model::ItemKind;
     let (size_text, modified_text, kind_text) = if let Some(metadata) = row.metadata() {
         let size = if metadata.kind == ItemKind::File {
-            format!("{} B", metadata.size_bytes)
+            size_text(metadata.size_bytes)
         } else {
             "—".to_owned()
         };
@@ -1847,6 +1885,8 @@ pub struct FFinderGuiApp {
     // The UI owns the newest pending edit. Never queue obsolete text behind
     // a search that is still negotiating or draining a cancellation.
     pending_search: Option<(f64, usize)>,
+    /// The order changed. Search again as soon as the worker is free.
+    resort: bool,
     observed_generation: Option<SnapshotGeneration>,
     last_file_request: f64,
     hud_hidden: bool,
@@ -1894,6 +1934,7 @@ impl FFinderGuiApp {
             pending_cancels: 0,
             search_stage: None,
             pending_search: None,
+            resort: false,
             observed_generation: None,
             last_file_request: 0.0,
             hud_hidden: false,
@@ -2207,8 +2248,8 @@ impl FFinderGuiApp {
                 self.state.active_cancellation_id = None;
                 self.state.next_offset = None;
             } else if request.page.offset == 0 {
-                if self.state.files.is_none() && matches!(result, Ok(IpcResponse::FilePage { .. }))
-                {
+                // A new list or a new order starts from the top.
+                if self.state.result_generation.is_none() {
                     self.scroll_to_selection = true;
                 }
                 self.state.apply_search_response(result);
@@ -2304,6 +2345,12 @@ impl FFinderGuiApp {
                     .show(ui, content);
             }
         });
+        if self.resort && self.search_stage.is_none() {
+            self.resort = false;
+            self.pending_search = None;
+            self.dispatch_search(0);
+            ctx.request_repaint();
+        }
         self.refresh_live_results(ctx);
         if let Some((due, offset)) = self.pending_search {
             let remaining = due - ctx.input(|i| i.time);
@@ -2522,7 +2569,7 @@ impl FFinderGuiApp {
                         for (label, query) in [
                             ("PDF files", "ext:pdf"),
                             ("Folders", "type:folder"),
-                            ("Over 1 MiB", "size:>1048576"),
+                            ("Over 1 MB", "size:>1000000"),
                         ] {
                             if ui.button(label).on_hover_text(query).clicked() {
                                 self.state.set_search_text(query);
@@ -2671,19 +2718,12 @@ impl FFinderGuiApp {
             .map(|column| column.column())
             .filter(|kind| !matches!(kind, GuiResultColumn::Name | GuiResultColumn::Path))
             .collect();
-        if (name || path) && self.state.files.is_none() {
-            ui.horizontal(|ui| {
-                ui.label("Sort by");
-                if name && ui.button("Name").clicked() {
-                    self.state
-                        .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
-                }
-                if path && ui.button("Path").clicked() {
-                    self.state
-                        .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
-                }
-            });
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Sort by");
+            for column in columns {
+                self.render_sort_button(ui, column.column());
+            }
+        });
         let lines = usize::from(name) + usize::from(path) + usize::from(!metadata.is_empty());
         let height =
             (ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 3.0) * lines as f32 + 4.0;
@@ -2738,6 +2778,31 @@ impl FFinderGuiApp {
         });
     }
 
+    fn render_sort_button(&mut self, ui: &mut egui::Ui, column: GuiResultColumn) {
+        let name = gui_result_column_label(column);
+        let direction = self
+            .state
+            .shown_sort()
+            .filter(|(sorted, _)| *sorted == sort_column(column))
+            .map(|(_, direction)| direction);
+        let (text, state) = match direction {
+            Some(SortDirection::Ascending) => (format!("{name} {SORT_UP}"), ", ascending"),
+            Some(SortDirection::Descending) => (format!("{name} {SORT_DOWN}"), ", descending"),
+            None => (name.to_owned(), ""),
+        };
+        let button = accessible(
+            ui.button(text)
+                .on_hover_text(format!("Sort by {}", name.to_lowercase())),
+            &format!("Sort by {}{state}", name.to_lowercase()),
+        );
+        if button.clicked() {
+            self.state.toggle_sort(sort_column(column));
+            self.cancel_active_search();
+            self.state.search_issue = None;
+            self.resort = true;
+        }
+    }
+
     fn render_result_table(&mut self, ui: &mut egui::Ui, columns: Vec<GuiResultColumnPreference>) {
         let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
         let mut table = TableBuilder::new(ui)
@@ -2760,35 +2825,7 @@ impl FFinderGuiApp {
         table
             .header(row_height, |mut header| {
                 for column in &columns {
-                    header.col(|ui| match column.column() {
-                        kind if self.state.files.is_some() => {
-                            ui.strong(gui_result_column_label(kind));
-                        }
-                        GuiResultColumn::Name => {
-                            if ui.button("Name").clicked() {
-                                self.state
-                                    .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
-                            }
-                        }
-                        GuiResultColumn::Path => {
-                            if ui.button("Path").clicked() {
-                                self.state
-                                    .set_sort(GuiSortColumn::Path, SortDirection::Ascending);
-                            }
-                        }
-                        GuiResultColumn::Size => {
-                            ui.strong("Size");
-                        }
-                        GuiResultColumn::Modified => {
-                            ui.strong("Modified");
-                        }
-                        GuiResultColumn::Kind => {
-                            ui.strong("Kind");
-                        }
-                        GuiResultColumn::Source => {
-                            ui.strong("Source");
-                        }
-                    });
+                    header.col(|ui| self.render_sort_button(ui, column.column()));
                 }
             })
             .body(|body| {
@@ -3360,6 +3397,35 @@ mod indexed_columns {
         let folder = row_to_gui_result(&rows[1]);
         assert_eq!(folder.kind_text, "Folder");
         assert_eq!(folder.size_text, "—");
+    }
+
+    #[test]
+    fn sizes_change_unit_at_one_thousand() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1_000, "1.0 KB"),
+            (1_550, "1.6 KB"),
+            (999_949, "999.9 KB"),
+            (999_950, "1.0 MB"),
+            (8_358_770, "8.4 MB"),
+            (2_500_000_000, "2.5 GB"),
+            (1_000_000_000_000, "1.0 TB"),
+            (4_200_000_000_000_000, "4200.0 TB"),
+        ] {
+            assert_eq!(size_text(bytes), text);
+        }
+    }
+
+    #[test]
+    fn the_interface_font_has_the_sort_arrows() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let font = egui::TextStyle::Button.resolve(&ctx.style());
+            assert!(
+                ctx.fonts(|fonts| { fonts.has_glyphs(&font, &format!("{SORT_UP}{SORT_DOWN}")) })
+            );
+        });
     }
 }
 

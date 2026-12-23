@@ -126,12 +126,18 @@ impl QueryEngine {
             return FolderPatch::NeedsScan;
         }
         hidden.sort_unstable();
+        let sorted = base.sorted.lock().unwrap_or_else(|e| e.into_inner());
+        let sorted = sorted.as_ref().map(|(field, order)| {
+            let visible = |row: &u32| hidden.binary_search(row).is_err();
+            (*field, order.iter().copied().filter(visible).collect())
+        });
 
         let mut patched = Partition {
             estimated_bytes: base.estimated_bytes,
             provisional: false,
             files: base.files.clone(),
             hidden,
+            sorted: Mutex::new(sorted),
             rows: Arc::clone(&base.rows),
         };
         let hidden = &patched.hidden;
@@ -217,6 +223,33 @@ mod tests {
             .iter()
             .map(|row| row.path().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_patched_folder_keeps_the_requested_order() {
+        let by_size = PageRequest::new(0, 50).sorted(Some(SortOrder {
+            field: SortField::Size,
+            descending: true,
+        }));
+        let sizes = |engine: &QueryEngine| -> Vec<u64> {
+            let rows = engine.browse_files(by_size, &CancellationToken::new());
+            let rows = rows.unwrap();
+            rows.iter()
+                .map(|r| r.metadata().unwrap().size_bytes)
+                .collect()
+        };
+        let base = engine();
+        assert_eq!(sizes(&base), [3, 2, 1]);
+        let next = updated(
+            &base,
+            vec![
+                check("c.txt", None),
+                check("a.txt", Some(file("a.txt", 9))),
+                check("d.txt", Some(file("d.txt", 1))),
+            ],
+        );
+        assert_eq!(sizes(&next), [9, 2, 1]);
+        assert_eq!(sizes(&base), [3, 2, 1]);
     }
 
     #[test]

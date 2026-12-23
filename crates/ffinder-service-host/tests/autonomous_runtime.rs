@@ -58,6 +58,7 @@ fn autonomous_service_indexes_newly_created_files_and_recovers_on_restart() {
                         limit: 10,
                     },
                     cancellation_id: None,
+                    sort: None,
                 }),
             );
             if let Ok(IpcResponse::Search { rows, .. }) = response
@@ -225,6 +226,7 @@ fn watcher_events_trigger_prompt_reconcile_despite_long_schedule() {
                     limit: 10,
                 },
                 cancellation_id: None,
+                sort: None,
             }),
         );
         if let Ok(IpcResponse::Search { rows, .. }) = response
@@ -298,6 +300,7 @@ fn live_edits_scan_watch_remove_and_reuse_a_root_without_restart() {
             limit: 10,
         },
         cancellation_id: None,
+        sort: None,
     })) {
         IpcResponse::Search { rows, .. } => rows.len(),
         other => panic!("search failed {other:?}"),
@@ -399,6 +402,7 @@ fn startup_serves_status_before_publishing_a_large_scan() {
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         })) && rows.len() == 1
         {
             break generation;
@@ -636,7 +640,7 @@ fn live_cache_controls_clear_and_disable_without_removing_search_results() {
     assert!(!cache.enabled().unwrap());
     assert!(cache.read("docs", 1_000_000).is_err());
     assert!(
-        matches!(send(IpcRequest::Search(SearchRequest{query:"cached.txt".into(),page:PageSpec{offset:0,limit:10},cancellation_id:None})),IpcResponse::Search{rows,..} if rows.len()==1)
+        matches!(send(IpcRequest::Search(SearchRequest{query:"cached.txt".into(),page:PageSpec{offset:0,limit:10},cancellation_id:None,sort:None})),IpcResponse::Search{rows,..} if rows.len()==1)
     );
     stop.signal();
     server.join().unwrap();
@@ -696,6 +700,7 @@ fn a_file_edit_is_published_by_the_wake_signal_without_a_full_scan() {
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         })) else {
             panic!("expected search results")
         };

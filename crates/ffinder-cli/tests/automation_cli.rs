@@ -893,6 +893,7 @@ fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
                     limit: 20,
                 },
                 cancellation_id: None,
+                sort: None,
             })
         ]
     );
@@ -1055,6 +1056,7 @@ fn timeout_search_sends_cancel_request_with_cancellation_id() {
                     limit: 50,
                 },
                 cancellation_id: Some("cli-search-1".to_owned()),
+                sort: None,
             }),
             IpcRequest::Cancel(CancelRequest {
                 cancellation_id: "cli-search-1".to_owned(),

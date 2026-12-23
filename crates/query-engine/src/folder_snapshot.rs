@@ -198,6 +198,7 @@ impl QueryEngine {
             provisional: true,
             files: Partition::file_order(&documents),
             hidden: Vec::new(),
+            sorted: Mutex::default(),
             rows: Arc::new(PartitionRows {
                 documents,
                 trigram_index,

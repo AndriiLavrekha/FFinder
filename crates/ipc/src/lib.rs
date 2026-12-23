@@ -25,7 +25,7 @@ use ffinder_folder_index::{
 };
 use ffinder_query_engine::{
     CancellationToken, FolderPatch, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
-    SearchResultSource, evaluate_query, parse_query,
+    SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
 };
 
 mod health;
@@ -35,7 +35,7 @@ pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 4;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -230,6 +230,8 @@ pub struct SearchRequest {
     pub query: String,
     pub page: PageSpec,
     pub cancellation_id: Option<String>,
+    /// Older clients and services do not send or read this.
+    pub sort: Option<SortOrder>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -658,13 +660,14 @@ struct SearchJob {
     engine: Arc<QueryEngine>,
     query: Option<ffinder_query_engine::ParsedQuery>,
     page: PageSpec,
+    sort: Option<SortOrder>,
     preview: Option<indexing::LivePreview>,
     scanning: bool,
 }
 
 impl SearchJob {
     fn run(self, token: &CancellationToken) -> IpcResponse {
-        let page = PageRequest::new(self.page.offset, self.page.limit);
+        let page = PageRequest::new(self.page.offset, self.page.limit).sorted(self.sort);
         let Some(query) = self.query else {
             let generation = self.engine.generation();
             if let Some(preview) = self.preview
@@ -978,6 +981,7 @@ impl ServiceCore {
             engine,
             query,
             page: request.page,
+            sort: request.sort,
             scanning: false,
             preview: None,
         })
@@ -1447,6 +1451,9 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             write_u64(output, request.page.offset as u64);
             write_u64(output, request.page.limit as u64);
             write_optional_string(output, request.cancellation_id.as_deref());
+            if version >= 5 {
+                output.push(encode_sort(request.sort));
+            }
         }
         IpcPayload::Request(IpcRequest::Cancel(request)) => {
             output.push(4);
@@ -1627,6 +1634,11 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                 limit: cursor.read_usize()?,
             },
             cancellation_id: cursor.read_optional_string()?,
+            sort: if version >= 5 {
+                decode_sort(cursor.read_u8()?)?
+            } else {
+                None
+            },
         }))),
         4 => Ok(IpcPayload::Request(IpcRequest::Cancel(CancelRequest {
             cancellation_id: cursor.read_string()?,
@@ -1781,6 +1793,44 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
         })),
         _ => Err(malformed("unknown IPC payload tag")),
     }
+}
+
+const SORT_FIELDS: [SortField; 6] = [
+    SortField::Name,
+    SortField::Path,
+    SortField::Size,
+    SortField::Modified,
+    SortField::Kind,
+    SortField::Source,
+];
+
+/// Zero means no order. Each field then takes an ascending and a descending
+/// value.
+fn encode_sort(sort: Option<SortOrder>) -> u8 {
+    sort.map_or(0, |sort| {
+        let field = match sort.field {
+            SortField::Name => 0,
+            SortField::Path => 1,
+            SortField::Size => 2,
+            SortField::Modified => 3,
+            SortField::Kind => 4,
+            SortField::Source => 5,
+        };
+        1 + field * 2 + u8::from(sort.descending)
+    })
+}
+
+fn decode_sort(value: u8) -> Result<Option<SortOrder>, IpcError> {
+    let Some(value) = value.checked_sub(1) else {
+        return Ok(None);
+    };
+    let field = SORT_FIELDS
+        .get(usize::from(value / 2))
+        .ok_or_else(|| malformed("invalid sort tag"))?;
+    Ok(Some(SortOrder {
+        field: *field,
+        descending: value % 2 == 1,
+    }))
 }
 
 fn decode_bool(value: u8) -> Result<bool, IpcError> {

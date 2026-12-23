@@ -307,6 +307,7 @@ fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshnes
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
 
@@ -406,6 +407,7 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
     assert_eq!(
@@ -445,6 +447,7 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
     let IpcResponse::Search {
@@ -511,6 +514,7 @@ fn service_core_runs_search_against_phase03_query_engine() {
                 limit: 10,
             },
             cancellation_id: Some("search-1".to_owned()),
+            sort: None,
         }),
     );
 
@@ -550,6 +554,7 @@ fn service_core_enforces_limits_and_returns_structured_query_errors() {
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
     assert_eq!(too_large.error_code(), Some(IpcErrorCode::RequestTooLarge));
@@ -563,6 +568,7 @@ fn service_core_enforces_limits_and_returns_structured_query_errors() {
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
     assert_eq!(invalid.error_code(), Some(IpcErrorCode::InvalidQuery));
@@ -585,6 +591,7 @@ fn service_core_cancellation_contract_is_explicit() {
                 limit: 10,
             },
             cancellation_id: Some("search-1".to_owned()),
+            sort: None,
         }),
     );
 
@@ -896,6 +903,7 @@ fn zero_page_size_cannot_produce_a_nonadvancing_offset() {
                 limit: 0,
             },
             cancellation_id: None,
+            sort: None,
         }),
     );
     assert_eq!(response.error_code(), Some(IpcErrorCode::PageLimitExceeded));

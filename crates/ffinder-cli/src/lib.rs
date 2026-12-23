@@ -1193,6 +1193,7 @@ fn run_search<C: CliIpcClient>(
         query: query.to_owned(),
         page: PageSpec { offset, limit },
         cancellation_id,
+        sort: None,
     };
 
     match client.send_search(request, timeout_ms, cancellation_signal) {

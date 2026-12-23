@@ -1,8 +1,8 @@
 //! An opt-in in-memory test. The filesystem baseline lives in the service host.
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultSource,
-    evaluate_query, parse_query,
+    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultSource, SortField,
+    SortOrder, evaluate_query, parse_query,
 };
 use std::time::Instant;
 
@@ -60,6 +60,27 @@ fn large_folder_index() {
         assert_eq!(rows.len(), 100);
         assert!(rows.windows(2).all(|pair| pair[0].path() < pair[1].path()));
         assert_eq!(rows[0].item_id(), ItemId::new(offset as u64 + 1));
+    }
+    for field in [SortField::Name, SortField::Size, SortField::Modified] {
+        let page = PageRequest::new(count / 2, 100).sorted(Some(SortOrder {
+            field,
+            descending: true,
+        }));
+        let token = CancellationToken::new();
+        let mut times = [0; 3];
+        for time in &mut times[..2] {
+            let start = Instant::now();
+            assert_eq!(engine.browse_files(page, &token).unwrap().len(), 100);
+            *time = start.elapsed().as_micros();
+        }
+        let start = Instant::now();
+        let all = evaluate_query(&engine, &parse_query("report").unwrap(), page, &token);
+        assert_eq!(all.unwrap().rows().len(), 100);
+        times[2] = start.elapsed().as_micros();
+        println!(
+            "sort={field:?} first_us={} cached_us={} search_us={}",
+            times[0], times[1], times[2]
+        );
     }
     let mut samples = Vec::new();
     for i in 0..50 {

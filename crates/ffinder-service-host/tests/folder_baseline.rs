@@ -70,6 +70,7 @@ fn local_folder_baseline() {
                 limit: 50,
             },
             cancellation_id: None,
+            sort: None,
         })) else {
             panic!("expected search response")
         };

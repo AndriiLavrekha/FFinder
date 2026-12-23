@@ -549,6 +549,7 @@ fn search_maps_path_rows_to_table_ready_results() {
                     limit: 50,
                 },
                 cancellation_id: Some(format!("gui-search-{}-1", std::process::id())),
+                sort: None,
             }),
         ]
     );
@@ -584,30 +585,42 @@ fn search_maps_folder_source_to_table_ready_result() {
 }
 
 #[test]
-fn search_results_can_be_sorted_by_name_and_path_without_refetching() {
-    let mut client = FakeGuiClient::new(vec![
-        negotiated_response(),
+fn a_new_order_is_requested_from_the_service_and_keeps_the_selected_file() {
+    let page = |paths: [&str; 2]| {
         Ok(IpcResponse::Search {
             generation: SnapshotGeneration::new(7),
-            rows: vec![
-                SearchResultRow::new(ItemId::new(1), "C:/src/zeta.rs"),
-                SearchResultRow::new(ItemId::new(2), "C:/docs/alpha.md"),
-            ],
-            next_offset: None,
-        }),
+            rows: paths
+                .iter()
+                .map(|path| SearchResultRow::new(ItemId::new(1), *path))
+                .collect(),
+            next_offset: Some(2),
+        })
+    };
+    let mut client = FakeGuiClient::new(vec![
+        negotiated_response(),
+        page(["C:/src/zeta.rs", "C:/src/alpha.rs"]),
     ]);
     let mut state = FFinderGuiState::new();
-    state.set_search_text("a");
+    state.set_search_text("src");
+    state.set_sort(GuiSortColumn::Size, SortDirection::Descending);
     state.run_search(&mut client);
-
+    let Some(IpcRequest::Search(request)) = client.requests.last() else {
+        panic!("expected a search");
+    };
+    assert_eq!(
+        request.sort,
+        Some(ffinder_query_engine::SortOrder {
+            field: GuiSortColumn::Size,
+            descending: true
+        })
+    );
+    // Rows keep the order of the service, which covers every match.
+    assert_eq!(state.search_results()[0].name, "zeta.rs");
+    state.select_next_result();
     state.set_sort(GuiSortColumn::Name, SortDirection::Ascending);
-    assert_eq!(state.search_results()[0].name, "alpha.md");
-    assert_eq!(state.search_results()[1].name, "zeta.rs");
-
-    state.set_sort(GuiSortColumn::Path, SortDirection::Descending);
-    assert_eq!(state.search_results()[0].path, "C:/src/zeta.rs");
-    assert_eq!(state.search_results()[1].path, "C:/docs/alpha.md");
-    assert_eq!(client.requests.len(), 2);
+    assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
+    // A page of the previous order must not be added to the new one.
+    assert_eq!(state.next_offset(), None);
 }
 
 #[test]
@@ -1374,32 +1387,6 @@ fn hiding_and_reopening_the_hud_keeps_results_and_selection() {
     state.on_hud_shown();
 
     assert_eq!(state.search_results().len(), 3);
-    assert_eq!(state.selected_result(), Some(1));
-}
-
-#[test]
-fn sorting_keeps_the_highlight_on_the_same_file() {
-    let mut client = FakeGuiClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Search {
-            generation: SnapshotGeneration::new(7),
-            rows: vec![
-                SearchResultRow::new(ItemId::new(1), "C:/src/zeta.rs"),
-                SearchResultRow::new(ItemId::new(2), "C:/src/alpha.rs"),
-            ],
-            next_offset: None,
-        }),
-    ]);
-    let mut state = FFinderGuiState::new();
-    state.set_search_text("src");
-    state.run_search(&mut client);
-    state.select_next_result();
-    assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
-
-    state.set_sort(GuiSortColumn::Name, SortDirection::Ascending);
-
-    // The row moved, but the highlight must follow the file, not the index.
-    assert_eq!(state.selected_result_path(), Some("C:/src/zeta.rs"));
     assert_eq!(state.selected_result(), Some(1));
 }
 

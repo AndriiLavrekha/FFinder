@@ -126,6 +126,10 @@ impl WindowGeometry {
 pub enum GuiSortColumnPreference {
     Name,
     Path,
+    Size,
+    Modified,
+    Kind,
+    Source,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -744,6 +748,10 @@ fn gui_sort_column_to_text(value: GuiSortColumnPreference) -> &'static str {
     match value {
         GuiSortColumnPreference::Name => "name",
         GuiSortColumnPreference::Path => "path",
+        GuiSortColumnPreference::Size => "size",
+        GuiSortColumnPreference::Modified => "modified",
+        GuiSortColumnPreference::Kind => "kind",
+        GuiSortColumnPreference::Source => "source",
     }
 }
 
@@ -751,6 +759,10 @@ fn parse_gui_sort_column(value: &str) -> Result<GuiSortColumnPreference, Profile
     match value {
         "name" => Ok(GuiSortColumnPreference::Name),
         "path" => Ok(GuiSortColumnPreference::Path),
+        "size" => Ok(GuiSortColumnPreference::Size),
+        "modified" => Ok(GuiSortColumnPreference::Modified),
+        "kind" => Ok(GuiSortColumnPreference::Kind),
+        "source" => Ok(GuiSortColumnPreference::Source),
         _ => Err(ProfileFormatError::InvalidField),
     }
 }

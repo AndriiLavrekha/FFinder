@@ -25,6 +25,7 @@ impl Host {
                     limit: 500,
                 },
                 cancellation_id: None,
+                sort: None,
             }));
             let IpcResponse::Search {
                 rows,
@@ -104,6 +105,7 @@ fn setup_commits_locations_and_exclusions_together_across_restart() {
                         limit: 10,
                     },
                     cancellation_id: None,
+                    sort: None,
                 }))
             else {
                 panic!("search failed")
@@ -168,6 +170,7 @@ fn forced_reindex_replaces_cached_rows_and_discards_an_empty_root() {
                 limit: 10,
             },
             cancellation_id: None,
+            sort: None,
         })) else {
             panic!("search failed")
         };

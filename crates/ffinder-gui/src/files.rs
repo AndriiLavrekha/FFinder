@@ -134,12 +134,16 @@ impl FFinderGuiState {
         let position = self
             .table_selection()
             .map_or_else(String::new, |i| format!("{} of ", i + 1));
-        let mut label = format!("{activity}  ·  {position}{count} {noun}  ·  Sorted by path");
+        let mut label = format!("{activity}  ·  {position}{count} {noun}");
         if window.preview && count > self.search_results.len() {
             label.push_str(&format!(
                 "  ·  Previewing first {}",
                 self.search_results.len()
             ));
+        }
+        // Files arrive in path order until the first index is complete.
+        if window.preview && self.sort.is_some() {
+            label.push_str("  ·  Sorted after indexing");
         }
         label
     }

@@ -667,6 +667,7 @@ mod recovery_tests {
                     limit: 100,
                 },
                 cancellation_id: None,
+                sort: None,
             })
             .unwrap();
         job.preview = Some(preview);

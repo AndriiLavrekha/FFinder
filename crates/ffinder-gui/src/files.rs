@@ -134,7 +134,7 @@ impl FFinderGuiState {
         let position = self
             .table_selection()
             .map_or_else(String::new, |i| format!("{} of ", i + 1));
-        let mut label = format!("{activity}  ·  {position}{count} {noun}  ·  Path ↑");
+        let mut label = format!("{activity}  ·  {position}{count} {noun}  ·  Sorted by path");
         if window.preview && count > self.search_results.len() {
             label.push_str(&format!(
                 "  ·  Previewing first {}",

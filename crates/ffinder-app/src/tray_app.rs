@@ -92,6 +92,7 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         next_status_poll: Instant::now(),
         exiting: false,
         missing_icon: false,
+        hide_first_frame: !show_on_launch,
     };
     if let Some(updater) = crate::updater::Updater::for_installed_copy() {
         app.gui.enable_updates(Arc::new(updater));
@@ -104,20 +105,19 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(ffinder_gui::app_icon())
         .with_visible(show_on_launch)
+        // The first frame shows the window even when it starts hidden. Do
+        // not take the focus from the program in use.
+        .with_active(show_on_launch)
         .with_title("FFinder");
     if let Some(geometry) = app.gui.initial_window_geometry() {
         viewport = viewport
             .with_position([geometry.x() as f32, geometry.y() as f32])
             .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
     let creation_ctx = Arc::clone(&egui_ctx);
     match eframe::run_native(
         "FFinder",
-        options,
+        ffinder_gui::window_options(viewport),
         Box::new(move |cc| {
             use raw_window_handle::HasWindowHandle;
             crate::tray_shell::install_hidden_wake(cc.window_handle()?, FRAME_WAKE_INTERVAL)?;
@@ -151,6 +151,7 @@ struct TrayHudApp {
     next_status_poll: Instant,
     exiting: bool,
     missing_icon: bool,
+    hide_first_frame: bool,
 }
 
 impl eframe::App for TrayHudApp {
@@ -159,6 +160,12 @@ impl eframe::App for TrayHudApp {
         if !self.exiting && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dispatch(TrayEvent::HudCloseRequested, ctx);
+        }
+
+        // The window library shows the window after the first frame, then runs
+        // the commands of that frame.
+        if std::mem::take(&mut self.hide_first_frame) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
 
         // A second `ffinder tray` invocation asks us to surface the HUD.
@@ -232,6 +239,16 @@ impl eframe::App for TrayHudApp {
         }
         self.publish_menu();
         eframe::App::update(&mut self.gui, ctx, frame);
+        if let Some(version) = self
+            .gui
+            .take_update_announcement(ctx, crate::tray_shell::accepts_notifications)
+            && let Some(shell) = &self.shell
+        {
+            shell.notify(
+                &format!("FFinder {version} is available"),
+                "Select this message to see your options.",
+            );
+        }
         if self.gui.take_update_exit() {
             self.execute(TrayAction::ExitTray, ctx);
         }
@@ -239,7 +256,8 @@ impl eframe::App for TrayHudApp {
     }
 
     /// Exiting closes all of FFinder, so nothing keeps indexing unseen.
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
+        self.gui.save_window_geometry();
         // This also reaches a service that an earlier tray started.
         if let Err(error) = send_service_request(IpcRequest::Shutdown) {
             eprintln!("ffinder tray: service shutdown failed: {error:?}");

@@ -38,6 +38,8 @@ struct Saved {
     install: bool,
     /// Installed automatically at most once, so a failing update cannot loop.
     attempted: Option<Version>,
+    /// Announced once, also across restarts.
+    announced: Option<Version>,
 }
 
 impl Saved {
@@ -53,6 +55,7 @@ impl Saved {
             ("skipped", &self.skipped),
             ("available", &self.available),
             ("attempted", &self.attempted),
+            ("announced", &self.announced),
         ] {
             if let Some(version) = version {
                 text += &format!("{name}\t{version}\n");
@@ -75,6 +78,7 @@ impl Saved {
                 ("available", value) => saved.available = Some(Version::parse(value).ok()?),
                 ("install", value) => saved.install = value.parse().ok()?,
                 ("attempted", value) => saved.attempted = Some(Version::parse(value).ok()?),
+                ("announced", value) => saved.announced = Some(Version::parse(value).ok()?),
                 _ => return None,
             }
         }
@@ -246,6 +250,33 @@ impl Updates {
         {
             self.prepare(version, false, ctx);
         }
+    }
+
+    /// A new version to announce outside the window. `seen` means the user is
+    /// already looking at FFinder. Otherwise it waits until `can_show`.
+    fn announce(&mut self, seen: bool, can_show: impl FnOnce() -> bool) -> Option<Version> {
+        let version = self.newer()?.clone();
+        if self.saved.announced.as_ref() == Some(&version) || self.exit {
+            return None;
+        }
+        // Automatic installation needs no attention unless it fails.
+        let failed = self.saved.attempted.as_ref() == Some(&version)
+            || (self.tried.as_ref() == Some(&version)
+                && self.preparing.is_none()
+                && self.ready.is_none());
+        if self.saved.install && self.installer.is_some() && !failed {
+            return None;
+        }
+        if !seen && !can_show() {
+            return None;
+        }
+        let mut repeated = false;
+        let saved = self.change(|saved| {
+            repeated = saved.announced.as_ref() == Some(&version);
+            saved.announced = Some(version.clone());
+        });
+        // Another window may have announced or skipped it.
+        (saved && !seen && !repeated && self.newer() == Some(&version)).then_some(version)
     }
 
     fn dismiss(&mut self) {
@@ -446,6 +477,11 @@ impl Updates {
             self.check_now(unix_time(), ui.ctx());
         }
         self.render_result(ui);
+        if let Some(version) = self.newer() {
+            ui.strong(format!(
+                "FFinder {version} is available. Open Search to see your options."
+            ));
+        }
     }
 }
 
@@ -454,10 +490,7 @@ const DISCLOSURE: &str = "FFinder sends no file names, searches or identifiers. 
 impl FFinderGuiApp {
     pub(super) fn drive_updates(&mut self, ctx: &egui::Context) {
         self.updates.receive();
-        // Checks stay quiet in the background unless updates may be installed.
-        if !self.hud_hidden || self.updates.saved.install {
-            self.updates.check_if_due(unix_time(), ctx);
-        }
+        self.updates.check_if_due(unix_time(), ctx);
         self.updates.drive_install(self.hud_hidden, ctx);
     }
 
@@ -465,6 +498,18 @@ impl FFinderGuiApp {
     pub fn enable_updates(&mut self, installer: Arc<dyn UpdateInstaller>) {
         self.updates.result = installer.take_result();
         self.updates.installer = Some(installer);
+    }
+
+    /// A new version that the host should announce, once per version.
+    pub fn take_update_announcement(
+        &mut self,
+        ctx: &egui::Context,
+        can_show: impl FnOnce() -> bool,
+    ) -> Option<String> {
+        let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+        self.updates
+            .announce(focused && !self.hud_hidden, can_show)
+            .map(|version| version.to_string())
     }
 
     /// True once, when the host must exit so an update can continue.
@@ -870,6 +915,40 @@ mod tests {
     }
 
     #[test]
+    fn each_new_version_is_announced_once_unless_the_user_already_saw_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = installable(directory.path(), false);
+        assert_eq!(app.announce(false, || false), None);
+        assert_eq!(app.announce(false, || true), Some(Version::new(1, 1, 0)));
+        assert_eq!(app.announce(false, || true), None);
+        let mut restarted = updates("http://127.0.0.1:9", directory.path());
+        assert_eq!(restarted.announce(false, || true), None);
+
+        restarted.change(|saved| saved.available = Some(Version::new(1, 2, 0)));
+        assert_eq!(restarted.announce(true, || true), None);
+        assert_eq!(restarted.announce(false, || true), None);
+        // This window still holds the old answer.
+        assert_eq!(app.announce(false, || true), None);
+
+        app.change(|saved| saved.available = Some(Version::new(1, 3, 0)));
+        restarted.skip();
+        app.saved.available = Some(Version::new(1, 3, 0));
+        assert_eq!(app.announce(false, || true), None);
+    }
+
+    #[test]
+    fn automatic_installation_is_announced_only_after_it_fails() {
+        for fail in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut app, _) = installable(directory.path(), fail);
+            app.set_install(true);
+            assert_eq!(app.announce(false, || true), None);
+            drive(&mut app, false);
+            assert_eq!(app.announce(false, || true).is_some(), fail);
+        }
+    }
+
+    #[test]
     fn older_equal_and_rebuilt_versions_are_not_updates() {
         let mut saved = Saved::default();
         let current = Version::parse("1.0.0").unwrap();
@@ -895,6 +974,7 @@ mod tests {
             available: Version::parse("1.2.0-preview.1").ok(),
             install: true,
             attempted: Version::parse("1.0.1").ok(),
+            announced: Version::parse("1.2.0-preview.1").ok(),
         };
         assert_eq!(Saved::from_text(&saved.to_text()), Some(saved.clone()));
         assert_eq!(Saved::from_text(""), None);

@@ -1765,6 +1765,47 @@ fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
     }
 }
 
+const GEOMETRY_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+const MIN_COLUMN_WIDTH: u32 = 70;
+const MIN_PATH_WIDTH: u32 = 160;
+
+/// Column widths on screen. The path fills the space that is left when the
+/// window or the set of columns changes. Dragged widths stay until then.
+#[derive(Default)]
+struct ResultLayout {
+    columns: Vec<GuiResultColumnPreference>,
+    browsing: bool,
+    available: f32,
+    widths: Vec<f32>,
+    /// The table must drop the widths it stored itself.
+    changed: bool,
+}
+
+impl ResultLayout {
+    fn fit(&mut self, columns: &[GuiResultColumnPreference], browsing: bool, available: f32) {
+        let new_columns = self.columns != columns;
+        if new_columns {
+            self.columns = columns.to_vec();
+            self.widths = columns
+                .iter()
+                .map(|column| column.width().max(MIN_COLUMN_WIDTH) as f32)
+                .collect();
+        }
+        if new_columns || (self.available - available).abs() > 0.5 {
+            self.available = available;
+            let flexible = columns
+                .iter()
+                .position(|column| column.column() == GuiResultColumn::Path)
+                .unwrap_or_default();
+            let others: f32 = self.widths.iter().sum::<f32>() - self.widths[flexible];
+            self.widths[flexible] = (available - others).max(MIN_PATH_WIDTH as f32);
+            self.changed = true;
+        }
+        // Browsing and searching use separate tables with the same widths.
+        self.changed |= std::mem::replace(&mut self.browsing, browsing) != browsing;
+    }
+}
+
 fn accessible(response: egui::Response, label: &str) -> egui::Response {
     response
         .ctx
@@ -1906,6 +1947,9 @@ pub struct FFinderGuiApp {
     profile_bookmark_path: String,
     last_refresh_attempt: Option<std::time::Instant>,
     observed_window_geometry: Option<WindowGeometry>,
+    /// When the window last moved or changed size without being saved.
+    geometry_changed: Option<std::time::Instant>,
+    result_layout: ResultLayout,
     scroll_to_selection: bool,
     updates: updates::Updates,
 }
@@ -1954,6 +1998,8 @@ impl FFinderGuiApp {
             profile_bookmark_path: String::new(),
             last_refresh_attempt: None,
             observed_window_geometry,
+            geometry_changed: None,
+            result_layout: ResultLayout::default(),
             scroll_to_selection: false,
             updates: updates::Updates::disabled(),
         }
@@ -2284,14 +2330,8 @@ impl FFinderGuiApp {
                     }
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(!self.control_pending, egui::Button::new("Refresh"))
-                    .clicked()
-                {
+                if ui.button("Refresh").clicked() {
                     self.refresh_status();
-                }
-                if self.control_pending {
-                    ui.spinner();
                 }
                 if self.state.actions_enabled() {
                     let summary = self
@@ -2387,9 +2427,27 @@ impl FFinderGuiApp {
             None => self.observed_window_geometry = Some(geometry),
             Some(previous) if previous != geometry => {
                 self.observed_window_geometry = Some(geometry);
-                self.state.set_window_geometry(Some(geometry));
+                self.geometry_changed = Some(std::time::Instant::now());
             }
             Some(_) => {}
+        }
+        // Saving waits for the disk. Doing it for every step of a drag makes
+        // the window stutter.
+        if let Some(changed) = self.geometry_changed {
+            let remaining = GEOMETRY_SAVE_DELAY.saturating_sub(changed.elapsed());
+            if remaining.is_zero() {
+                self.save_window_geometry();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+    }
+
+    /// Saves a pending window position now, for example before exiting.
+    pub fn save_window_geometry(&mut self) {
+        if self.geometry_changed.take().is_some() {
+            self.state
+                .set_window_geometry(self.observed_window_geometry);
         }
     }
 
@@ -2593,7 +2651,8 @@ impl FFinderGuiApp {
                 format!("{count} results")
             });
             if self.state.files.as_ref().is_some_and(|w| w.scanning) {
-                ui.spinner();
+                // A spinner would redraw the window at full speed until the end.
+                ui.weak("Scanning…");
             }
             if let Some(offset) = self.state.next_offset
                 && ui
@@ -2698,11 +2757,23 @@ impl FFinderGuiApp {
         }
         let required = columns
             .iter()
-            .map(|column| column.width().max(70) as f32 + ui.spacing().item_spacing.x)
+            .map(|column| {
+                // The path gives up its space before the layout changes.
+                let width = match column.column() {
+                    GuiResultColumn::Path => column.width().min(MIN_PATH_WIDTH),
+                    _ => column.width(),
+                };
+                width.max(MIN_COLUMN_WIDTH) as f32 + ui.spacing().item_spacing.x
+            })
             .sum::<f32>();
         if required > ui.available_width() {
             self.render_compact_results(ui, &columns);
         } else {
+            let spacing = ui.spacing();
+            let gaps = columns.len().saturating_sub(1) as f32 * spacing.item_spacing.x;
+            let width = ui.available_width() - spacing.scroll.allocated_width() - gaps;
+            self.result_layout
+                .fit(&columns, self.state.files.is_some(), width);
             egui::ScrollArea::horizontal()
                 .id_salt("result_columns")
                 .show(ui, |ui| self.render_result_table(ui, columns));
@@ -2753,12 +2824,10 @@ impl FFinderGuiApp {
                                 egui::Label::new(egui::RichText::new(&result.name).strong())
                                     .truncate()
                                     .selectable(false),
-                            )
-                            .on_hover_text(&result.name);
+                            );
                         }
                         if path {
-                            ui.add(egui::Label::new(&result.path).truncate().selectable(false))
-                                .on_hover_text(&result.path);
+                            ui.add(egui::Label::new(&result.path).truncate().selectable(false));
                         }
                         if !metadata.is_empty() {
                             let summary = metadata
@@ -2766,8 +2835,7 @@ impl FFinderGuiApp {
                                 .map(|kind| result.value(*kind))
                                 .collect::<Vec<_>>()
                                 .join("   ·   ");
-                            ui.add(egui::Label::new(&summary).truncate().selectable(false))
-                                .on_hover_text(summary);
+                            ui.add(egui::Label::new(summary).truncate().selectable(false));
                         }
                     });
                 });
@@ -2814,18 +2882,25 @@ impl FFinderGuiApp {
         if std::mem::take(&mut self.scroll_to_selection) {
             table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
         }
-        for column in &columns {
+        for width in &self.result_layout.widths {
             table = table.column(
-                Column::initial(column.width() as f32)
-                    .at_least(70.0)
+                Column::initial(*width)
+                    .at_least(MIN_COLUMN_WIDTH as f32)
                     .clip(true),
             );
+        }
+        if std::mem::take(&mut self.result_layout.changed) {
+            table.reset();
         }
 
         table
             .header(row_height, |mut header| {
-                for column in &columns {
-                    header.col(|ui| self.render_sort_button(ui, column.column()));
+                for (index, column) in columns.iter().enumerate() {
+                    header.col(|ui| {
+                        // Remember widths that the user dragged.
+                        self.result_layout.widths[index] = ui.max_rect().width();
+                        self.render_sort_button(ui, column.column());
+                    });
                 }
             })
             .body(|body| {
@@ -2841,8 +2916,7 @@ impl FFinderGuiApp {
                     for column in &columns {
                         row.col(|ui| {
                             let value = result.value(column.column());
-                            ui.add(egui::Label::new(value).truncate().selectable(false))
-                                .on_hover_text(value);
+                            ui.add(egui::Label::new(value).truncate().selectable(false));
                         });
                     }
                     if row.response().clicked() {
@@ -3298,11 +3372,40 @@ pub fn run_gui_app() -> eframe::Result {
             .with_position([geometry.x() as f32, geometry.y() as f32])
             .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
     }
-    let options = eframe::NativeOptions {
+    eframe::run_native(
+        "FFinder",
+        window_options(viewport),
+        Box::new(move |_cc| Ok(Box::new(app))),
+    )
+}
+
+/// Draws with Direct3D 12, see ADR 0008.
+#[must_use]
+pub fn window_options(viewport: egui::ViewportBuilder) -> eframe::NativeOptions {
+    use eframe::egui_wgpu::{SurfaceErrorAction, WgpuConfiguration, WgpuSetupCreateNew};
+    eframe::NativeOptions {
         viewport,
+        wgpu_options: WgpuConfiguration {
+            // Fewer waiting frames keep the content close to the pointer.
+            desired_maximum_frame_latency: Some(1),
+            wgpu_setup: WgpuSetupCreateNew {
+                power_preference: wgpu::PowerPreference::LowPower,
+                // The defaults reserve hundreds of megabytes.
+                device_descriptor: Arc::new(|_| wgpu::DeviceDescriptor {
+                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .into(),
+            on_surface_error: Arc::new(|error| match error {
+                wgpu::SurfaceError::Lost => SurfaceErrorAction::RecreateSurface,
+                _ => SurfaceErrorAction::SkipFrame,
+            }),
+            ..Default::default()
+        },
         ..Default::default()
-    };
-    eframe::run_native("FFinder", options, Box::new(move |_cc| Ok(Box::new(app))))
+    }
 }
 
 #[derive(Clone)]
@@ -3397,6 +3500,36 @@ mod indexed_columns {
         let folder = row_to_gui_result(&rows[1]);
         assert_eq!(folder.kind_text, "Folder");
         assert_eq!(folder.size_text, "—");
+    }
+
+    #[test]
+    fn the_path_column_follows_the_window_and_other_widths_stay() {
+        let column = |kind, width| GuiResultColumnPreference::new(kind, true, width);
+        let columns = [
+            column(GuiResultColumn::Name, 180),
+            column(GuiResultColumn::Path, 320),
+            column(GuiResultColumn::Size, 80),
+        ];
+        let mut layout = ResultLayout::default();
+        layout.fit(&columns, true, 1000.0);
+        assert_eq!(layout.widths, [180.0, 740.0, 80.0]);
+        assert!(std::mem::take(&mut layout.changed));
+        // The user drags a column. Nothing moves back.
+        layout.widths = vec![250.0, 500.0, 80.0];
+        layout.fit(&columns, true, 1000.0);
+        assert_eq!(layout.widths, [250.0, 500.0, 80.0]);
+        assert!(!layout.changed);
+        layout.fit(&columns, true, 800.0);
+        assert_eq!(layout.widths, [250.0, 470.0, 80.0]);
+        // Much smaller and back again.
+        layout.fit(&columns, true, 100.0);
+        assert_eq!(layout.widths[1], 160.0);
+        layout.fit(&columns, true, 800.0);
+        assert_eq!(layout.widths, [250.0, 470.0, 80.0]);
+        layout.changed = false;
+        layout.fit(&columns, false, 800.0);
+        assert!(layout.changed);
+        assert_eq!(layout.widths, [250.0, 470.0, 80.0]);
     }
 
     #[test]
@@ -3742,7 +3875,7 @@ mod responsiveness {
                 let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(800.0, 720.0) / scale,
+                        egui::vec2(700.0, 720.0) / scale,
                     )),
                     ..Default::default()
                 };
@@ -3786,7 +3919,7 @@ mod responsiveness {
                     .unwrap_or_else(|| panic!("missing {label} at {scale}"));
                 let bounds = node.bounds().unwrap();
                 assert!(
-                    bounds.x0 >= 0.0 && bounds.x1 <= 800.0 / f64::from(scale),
+                    bounds.x0 >= 0.0 && bounds.x1 <= 700.0 / f64::from(scale),
                     "{label}: {bounds:?}"
                 );
             }

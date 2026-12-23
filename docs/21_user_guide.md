@@ -158,6 +158,8 @@ FFinder asks once whether it may check GitHub for new versions. Nothing is reque
 
 Change this under **Settings → Updates**. **Check now** asks GitHub once and also shows a version you skipped. Prereleases are not announced.
 
+When FFinder is in the tray, a Windows notification announces each new version once. Select it to open the window with the update options. It waits while a full-screen program runs or the screen is locked. Windows can hide it during Do not disturb.
+
 A copy installed with the MSI can also install updates. Choose **Install and restart** in the notice, or turn on **Install updates automatically** in Settings. Automatic updates install after you close the window, and FFinder restarts in the tray. FFinder installs only files signed with the project's update key. If an update fails, the previous version stays and FFinder shows the reason. The installer log is in `%LOCALAPPDATA%\FFinder\updates\install.log`.
 
 ## Local Profile Data

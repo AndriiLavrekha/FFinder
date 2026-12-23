@@ -3,6 +3,10 @@
 use super::*;
 use ffinder_ipc::FILE_PAGE_SIZE;
 
+/// Load the next page this many rows early, so scrolling rarely waits. Less
+/// than a page, or loading one end would discard rows needed at the other.
+const PREFETCH_ROWS: usize = 50;
+
 #[derive(Default)]
 pub(super) struct Files {
     pub start: usize,
@@ -103,17 +107,16 @@ impl FFinderGuiState {
                 } else {
                     absolute / FILE_PAGE_SIZE * FILE_PAGE_SIZE
                 });
-            } else if absolute + 1 == end
-                && end < window.total
-                && self.selected_result == self.search_results.len().checked_sub(1)
-            {
-                window.missing = Some(end);
             } else if absolute >= end && absolute < window.total {
                 window.missing = Some(if absolute - end < FILE_PAGE_SIZE {
                     end
                 } else {
                     absolute / FILE_PAGE_SIZE * FILE_PAGE_SIZE
                 });
+            } else if absolute + PREFETCH_ROWS >= end && end < window.total {
+                window.missing = Some(end);
+            } else if window.start > 0 && absolute < window.start + PREFETCH_ROWS {
+                window.missing = Some(window.start.saturating_sub(FILE_PAGE_SIZE));
             }
         }
         (window.start..end)

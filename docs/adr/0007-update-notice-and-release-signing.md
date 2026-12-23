@@ -11,7 +11,8 @@ FFinder made no network requests before this decision. Users asked to learn abou
 ### Update notice
 
 - The GUI may ask GitHub for the latest release version only after the user agrees. The setting is off until then and can be changed in Settings. **Check now** is a single request made on demand.
-- Automatic checks run at most once a day, while the FFinder window is open. Failed attempts count. With automatic installation on, checks also run while FFinder is in the tray.
+- Automatic checks run at most once a day, while FFinder is running, also in the tray. Failed attempts count.
+- A Windows notification announces each new version once, as soon as Windows accepts notifications. It is not shown while the user is in the FFinder window, or while automatic installation handles the version. Selecting it opens the window.
 - The request is one HTTPS `HEAD` to `https://github.com/AndriiLavrekha/FFinder/releases/latest`. FFinder reads the version from the redirect and does not follow it. It sends no version, identifier, path or query. GitHub still sees the IP address and the time.
 - FFinder runs `curl.exe` from the Windows system directory with a fixed argument list. This keeps TLS and certificate checks in a component that Windows updates, and adds no HTTP library or unsafe code.
 - The redirect must stay in this repository and end in a valid semantic version. **View release** opens a fixed address, never one received from the network.

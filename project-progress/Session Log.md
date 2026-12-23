@@ -363,3 +363,13 @@ Published 0.4.0 with the signing key of the publisher. Added sorting by every co
 ## 2026-12-23 Release 0.4.1 and the first real update
 
 Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signature, installed it and restarted. Folder settings were unchanged. Automatic installation is not tested with a public release yet.
+
+## 2026-12-23 - Smooth window and update notifications
+
+- Moved window drawing from OpenGL to Direct3D 12 (ADR 0008). The window position is saved once after a move instead of on every frame.
+- The path column fills the free width, dragged column widths stay, and the next rows load before they are needed.
+- Removed two spinners that redrew the window constantly or moved the header.
+- A Windows notification announces each new version once. Checked with the real notification and its click.
+- Starting in the tray no longer leaves the window open. It is still visible for about 15 ms.
+- Checks: 595 tests passed, 12 ignored; workspace lint and release packaging passed.
+- The computer restarted during a build. Windows named the network adapter driver `rtux64w10.sys`. No project files were damaged.

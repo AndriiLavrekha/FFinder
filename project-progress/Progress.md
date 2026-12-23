@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: First update installed from a public release
+last_milestone: Smooth window and update notifications
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,19 +29,19 @@ commit_progress: true
 
 ## Resume Snapshot
 
-The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md).
+The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
 ## Current State
 
-Release 0.4.1 is public and signed. It adds sorting by every column, readable sizes and an exit that also stops the service. The installed 0.4.0 updated itself to 0.4.1 from GitHub.
+Release 0.4.1 is public and signed. Version 0.4.2 is ready to sign. It makes resizing smooth, announces updates with a Windows notification and keeps the window hidden when FFinder starts in the tray.
 
 ## Last Session
 
-The publisher started the update from the notice. Windows Installer took about two seconds, reported success, and FFinder restarted with its folders and settings.
+Each size change in the real window fell from 184 ms to 16 to 20 ms. The notification and its click worked in Windows. All 595 tests and the packaging check passed.
 
 ## Next Action
 
-Test automatic installation with the next release. Decide whether to add a Windows notification for new versions. Never push branches of the private archive to the public repository.
+Sign and publish 0.4.2, then test automatic installation with it. Watch for a rare stall while dragging a column: one of five runs had a 2.4 second stall of unknown cause. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 

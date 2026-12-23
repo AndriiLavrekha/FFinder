@@ -90,6 +90,27 @@ impl TrayShell {
         }
     }
 
+    /// Shows a Windows notification. Selecting it acts like the tray icon.
+    pub fn notify(&self, title: &str, text: &str) -> bool {
+        // SAFETY: the structure is zeroed, sized and names an icon of this
+        // process. Copies stop before the last unit, so both strings stay
+        // terminated. Windows reads them during the call only.
+        unsafe {
+            let mut data = std::mem::zeroed::<tray_sys::NotifyIconDataW>();
+            data.cb_size = std::mem::size_of::<tray_sys::NotifyIconDataW>() as u32;
+            data.hwnd = self.hwnd as tray_sys::Hwnd;
+            data.id = TRAY_ICON_ID;
+            data.flags = tray_sys::NIF_INFO;
+            for (slot, unit) in data.info_title[..63].iter_mut().zip(title.encode_utf16()) {
+                *slot = unit;
+            }
+            for (slot, unit) in data.info[..255].iter_mut().zip(text.encode_utf16()) {
+                *slot = unit;
+            }
+            tray_sys::Shell_NotifyIconW(tray_sys::NIM_MODIFY, &mut data) != 0
+        }
+    }
+
     /// Removes the tray icon and joins the tray thread.
     pub fn shutdown(mut self) {
         // SAFETY: posting WM_CLOSE to a window owned by the still-running
@@ -191,7 +212,7 @@ unsafe extern "system" fn tray_window_proc(
                 let state = shell_state(hwnd);
                 if let Some(state) = state {
                     match lparam as u32 {
-                        tray_sys::WM_LBUTTONUP => {
+                        tray_sys::WM_LBUTTONUP | tray_sys::NIN_BALLOONUSERCLICK => {
                             deliver(state, TrayEvent::IconClicked);
                         }
                         tray_sys::WM_RBUTTONUP | tray_sys::WM_CONTEXTMENU => {
@@ -365,6 +386,20 @@ unsafe fn remove_tray_icon(hwnd: tray_sys::Hwnd) {
     }
 }
 
+/// Windows drops notifications while the screen is locked, during
+/// presentations and while a full-screen program runs.
+pub(crate) fn accepts_notifications() -> bool {
+    let mut state = 0;
+    // SAFETY: Windows writes one integer to valid storage.
+    let result = unsafe { tray_sys::SHQueryUserNotificationState(&mut state) };
+    // An unknown state must not hide the message forever.
+    result < 0
+        || matches!(
+            state,
+            tray_sys::QUNS_ACCEPTS_NOTIFICATIONS | tray_sys::QUNS_APP
+        )
+}
+
 pub(crate) fn detach_private_console() {
     let mut processes = [0u32; 2];
     // SAFETY: valid storage for two PIDs. Never detach a shared terminal.
@@ -458,6 +493,10 @@ mod tray_sys {
     pub const NIF_MESSAGE: u32 = 0x0001;
     pub const NIF_ICON: u32 = 0x0002;
     pub const NIF_TIP: u32 = 0x0004;
+    pub const NIF_INFO: u32 = 0x0010;
+    pub const QUNS_ACCEPTS_NOTIFICATIONS: i32 = 5;
+    pub const QUNS_APP: i32 = 7;
+    pub const NIN_BALLOONUSERCLICK: u32 = 0x0405;
     pub const IMAGE_ICON: u32 = 1;
     pub const SM_CXSMICON: i32 = 49;
     pub const SM_CYSMICON: i32 = 50;
@@ -611,6 +650,7 @@ mod tray_sys {
 
     #[link(name = "shell32")]
     unsafe extern "system" {
+        pub fn SHQueryUserNotificationState(state: *mut i32) -> i32;
         pub fn Shell_NotifyIconW(dwMessage: u32, lpData: *mut NotifyIconDataW) -> i32;
     }
 }

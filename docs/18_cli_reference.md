@@ -87,6 +87,8 @@ ffinder folders rebuild docs-root --force --output json
 ffinder folders remove docs-root --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
+ffinder search "type:picture size:>5MB" --limit 20
+ffinder search "ext:pdf,docx report" --output paths
 ffinder search report -draft --limit 20
 ffinder search --output paths -- $query
 ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json

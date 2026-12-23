@@ -684,7 +684,7 @@ fn system_wide_metadata_warning_is_present_until_accepted() {
     let mut state = FFinderGuiState::new();
 
     assert!(state.should_show_metadata_warning());
-    assert!(METADATA_PRIVACY_WARNING.contains("not ACL-aware"));
+    assert!(METADATA_PRIVACY_WARNING.contains("not filtered by Windows folder permissions"));
 
     state.accept_metadata_warning();
 
@@ -1453,7 +1453,7 @@ fn folder_summary_counts_offline_roots_without_dumping_private_paths() {
         Ok(IpcResponse::FolderRoots { roots }),
     ]);
     state.refresh_status_and_folder_roots(&mut client);
-    assert_eq!(state.folder_summary(), "9 folders  ·  1 offline");
+    assert_eq!(state.folder_summary(), "9 locations  ·  1 offline");
     assert_eq!(state.root_advisories().len(), 9);
 }
 

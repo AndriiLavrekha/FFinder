@@ -26,15 +26,15 @@ FFinder can check for new versions and install them. Both are off until you turn
 
 Status: early preview. Expect bugs, and read the [known limitations](docs/26_known_limitations.md).
 
-Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps FFinder running in the tray. Right-click the blue folder and magnifier for Diagnostics, service controls and **Exit FFinder**, which also stops the background service. Windows may put the icon under **Show hidden icons**.
+Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps FFinder running in the tray. Right-click the blue folder and magnifier for **Index status**, service controls and **Exit FFinder**, which also stops the background service. Windows may put the icon under **Show hidden icons**.
 
-Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list.
+Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list. The buttons under the search box show only folders, documents, pictures and other types. The **?** button lists search examples and keyboard shortcuts. Double-click a result to open it, or right-click it for more actions. Colors follow the light or dark mode of Windows.
 
-Use **Settings → Reindex** to rescan all saved locations and remove outdated results.
+Use **Settings → Rescan all** to rescan all saved locations and remove outdated results.
 
 ## Faster restarts
 
-FFinder saves a separate search index per folder under the standard Windows user profile. Cached results are provisional while live scans check for changes. Choose **Settings → Index cache → Disable and clear** to keep search in memory only, or **Clear cache** to discard saved indexes without turning caching off. See [the user guide](docs/21_user_guide.md).
+FFinder saves a separate search index per folder under the standard Windows user profile. Cached results are provisional while live scans check for changes. Choose **Settings → Faster start → Disable and clear** to keep search in memory only, or **Clear saved files** to discard saved indexes without turning caching off. See [the user guide](docs/21_user_guide.md).
 
 ## MVP Direction
 

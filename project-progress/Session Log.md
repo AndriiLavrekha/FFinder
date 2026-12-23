@@ -424,3 +424,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 
 - Pushed `cdf60e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed, including the one-line install on a clean runner.
 - The user signed 0.4.5. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+
+## 2026-12-23 Window redesign
+
+- New look and layout for search, settings, setup and index status. See `docs/19_gui_mvp.md`.
+- Queries gained file categories, extension lists and size units.
+- The longest category list took 91 ms over two million names in a release build.
+- 614 tests, clippy and the packaging check pass. Not pushed or released.

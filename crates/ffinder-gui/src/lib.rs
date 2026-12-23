@@ -6,8 +6,12 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 mod files;
 mod reindex;
+mod search_view;
+mod settings_view;
 mod setup;
+mod theme;
 mod updates;
+
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -24,11 +28,14 @@ use ffinder_user_profile::{
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
     UserProfileSettings, WindowGeometry, default_profile_path,
 };
+pub use theme::install_theme;
 pub use updates::{UpdateInstaller, system_command};
 
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
+/// The service sends at most this many rows of a search.
+const MAX_SEARCH_ROWS: usize = 1000;
 const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
-pub const METADATA_PRIVACY_WARNING: &str = "Apps running under your Windows account can search indexed filenames and paths. Search is not ACL-aware. Review Index cache in Settings to control saved file metadata. Run FFinder without elevation.";
+pub const METADATA_PRIVACY_WARNING: &str = "Any app running under your Windows account can search the file and folder names that FFinder knows. Results are not filtered by Windows folder permissions. Settings, under Faster start, controls what is saved on this PC. Do not run FFinder as administrator.";
 
 pub trait GuiIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError>;
@@ -294,6 +301,8 @@ pub struct FFinderGuiState {
     request_offset: usize,
     result_generation: Option<SnapshotGeneration>,
     next_offset: Option<usize>,
+    /// Rows to ask for. Grows as the user scrolls down.
+    search_limit: usize,
     is_searching: bool,
     active_cancellation_id: Option<String>,
     next_search_number: u64,
@@ -335,6 +344,7 @@ impl FFinderGuiState {
             request_offset: 0,
             result_generation: None,
             next_offset: None,
+            search_limit: DEFAULT_PAGE_LIMIT,
             is_searching: false,
             active_cancellation_id: None,
             next_search_number: 1,
@@ -531,9 +541,9 @@ impl FFinderGuiState {
             .filter(|root| root.freshness == FolderRootFreshness::Offline)
             .count();
         let mut summary = if total == 1 {
-            "1 folder".to_owned()
+            "1 location".to_owned()
         } else {
-            format!("{total} folders")
+            format!("{total} locations")
         };
         if offline > 0 {
             summary.push_str(&format!("  ·  {offline} offline"));
@@ -546,6 +556,14 @@ impl FFinderGuiState {
             summary.push_str("  ·  Checking cached results");
         }
         summary
+    }
+
+    /// Where a result was indexed, as a path instead of an internal name.
+    fn location_path(&self, id: &str) -> String {
+        self.folder_roots
+            .iter()
+            .find(|root| root.id == id)
+            .map_or_else(|| id.to_owned(), |root| windows_path(&root.path))
     }
 
     #[must_use]
@@ -913,6 +931,8 @@ impl FFinderGuiState {
                 offset,
                 limit: if self.search_text.trim().is_empty() {
                     ffinder_ipc::FILE_PAGE_SIZE
+                } else if offset == 0 {
+                    self.search_limit
                 } else {
                     DEFAULT_PAGE_LIMIT
                 },
@@ -1042,6 +1062,7 @@ impl FFinderGuiState {
         self.search_results.clear();
         self.selected_result = None;
         self.next_offset = None;
+        self.search_limit = DEFAULT_PAGE_LIMIT;
         self.result_generation = None;
         self.last_action_issue = None;
     }
@@ -1535,12 +1556,12 @@ fn size_text(bytes: u64) -> String {
 fn gui_result_column_label(column: GuiResultColumn) -> &'static str {
     match column {
         GuiResultColumn::Name => "Name",
-        GuiResultColumn::Path => "Path",
+        GuiResultColumn::Path => "Folder",
         GuiResultColumn::Size => "Size",
         GuiResultColumn::Modified => "Modified",
         GuiResultColumn::Created => "Created",
-        GuiResultColumn::Kind => "Kind",
-        GuiResultColumn::Source => "Source",
+        GuiResultColumn::Kind => "Type",
+        GuiResultColumn::Source => "Location",
     }
 }
 
@@ -1767,6 +1788,11 @@ fn source_text(source: &SearchResultSource) -> String {
     }
 }
 
+/// The index stores forward slashes. Windows and its programs expect these.
+fn windows_path(path: &str) -> String {
+    path.replace('/', "\\")
+}
+
 fn display_name_from_path(path: &str) -> String {
     path.rsplit(['/', '\\'])
         .next()
@@ -1947,6 +1973,8 @@ pub struct FFinderGuiApp {
     pending_search: Option<(f64, usize)>,
     /// The order changed. Search again as soon as the worker is free.
     resort: bool,
+    /// Rows of the last query, shown until the next ones arrive.
+    previous_rows: Vec<GuiSearchResult>,
     observed_generation: Option<SnapshotGeneration>,
     last_file_request: f64,
     hud_hidden: bool,
@@ -1998,6 +2026,7 @@ impl FFinderGuiApp {
             search_stage: None,
             pending_search: None,
             resort: false,
+            previous_rows: Vec::new(),
             observed_generation: None,
             last_file_request: 0.0,
             hud_hidden: false,
@@ -2024,9 +2053,19 @@ impl FFinderGuiApp {
         }
     }
 
+    /// The window where the user left it, or in a comfortable size.
     #[must_use]
-    pub const fn initial_window_geometry(&self) -> Option<WindowGeometry> {
-        self.state.window_geometry()
+    pub fn viewport(&self) -> egui::ViewportBuilder {
+        let viewport = egui::ViewportBuilder::default()
+            .with_title("FFinder")
+            .with_icon(app_icon())
+            .with_min_inner_size([480.0, 360.0]);
+        match self.state.window_geometry() {
+            Some(geometry) => viewport
+                .with_position([geometry.x() as f32, geometry.y() as f32])
+                .with_inner_size([geometry.width() as f32, geometry.height() as f32]),
+            None => viewport.with_inner_size([1100.0, 720.0]),
+        }
     }
 
     /// The tray made the HUD visible again.
@@ -2281,16 +2320,6 @@ impl FFinderGuiApp {
             ctx.request_repaint();
         }
     }
-
-    fn render_connection_banner(&self, ui: &mut egui::Ui) {
-        if let Some(banner) = self.state.connection_banner() {
-            ui.colored_label(ui.visuals().warn_fg_color, banner);
-            if let Some(action) = self.state.connection_next_action() {
-                ui.label(action);
-            }
-            ui.add_space(4.0);
-        }
-    }
 }
 
 impl eframe::App for FFinderGuiApp {
@@ -2327,83 +2356,10 @@ impl FFinderGuiApp {
         if self.control_pending || self.search_stage.is_some() || self.pending_cancels > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-            ui.horizontal_wrapped(|ui| {
-                for (panel, label) in [
-                    (GuiPanel::Search, "Search"),
-                    (GuiPanel::Settings, "Settings"),
-                    (GuiPanel::Diagnostics, "Diagnostics"),
-                ] {
-                    if ui
-                        .selectable_label(self.state.panel == panel, label)
-                        .clicked()
-                    {
-                        self.state.set_panel(panel);
-                        if panel == GuiPanel::Search {
-                            self.state.on_hud_shown();
-                        } else {
-                            self.refresh_status();
-                        }
-                    }
-                }
-                ui.separator();
-                if ui.button("Refresh").clicked() {
-                    self.refresh_status();
-                }
-                if self.state.actions_enabled() {
-                    let summary = self
-                        .state
-                        .folder_summary()
-                        .replace(" folder", "\u{a0}folder");
-                    let color = if self
-                        .state
-                        .folder_roots
-                        .iter()
-                        .any(|r| r.freshness == FolderRootFreshness::Offline)
-                    {
-                        ui.visuals().warn_fg_color
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    if ui
-                        .link(egui::RichText::new(summary).color(color))
-                        .on_hover_text("View folder status")
-                        .clicked()
-                    {
-                        self.show_diagnostics();
-                    }
-                }
-            });
-            ui.add_space(6.0);
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
-            let panel = self.state.panel;
-            let mut content = |ui: &mut egui::Ui| {
-                self.render_connection_banner(ui);
-                self.render_metadata_warning(ui);
-                if !self.state.should_show_metadata_warning() {
-                    self.updates.render_notice(ui);
-                }
-                match panel {
-                    GuiPanel::Search => self.render_search(ui),
-                    GuiPanel::Settings => self.render_settings(ui),
-                    GuiPanel::Diagnostics => self.render_diagnostics(ui),
-                }
-            };
-            if panel == GuiPanel::Search && ui.available_height() >= 340.0 {
-                content(ui);
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt(("panel", panel as u8))
-                    .auto_shrink([false, false])
-                    .show(ui, content);
-            }
-        });
+        match self.state.panel {
+            GuiPanel::Search => self.render_search_screen(ctx),
+            panel => self.render_page(ctx, panel),
+        }
         if self.resort && self.search_stage.is_none() {
             self.resort = false;
             self.pending_search = None;
@@ -2470,22 +2426,6 @@ impl FFinderGuiApp {
         }
     }
 
-    fn render_metadata_warning(&mut self, ui: &mut egui::Ui) {
-        if !self.state.should_show_metadata_warning() {
-            return;
-        }
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Search privacy");
-                if ui.button("Got it").clicked() {
-                    self.state.accept_metadata_warning();
-                }
-            });
-            ui.label(METADATA_PRIVACY_WARNING);
-        });
-        ui.add_space(8.0);
-    }
-
     fn submit_search(&mut self, offset: usize) {
         self.cancel_active_search();
         if self.state.search_text.trim().is_empty()
@@ -2531,189 +2471,6 @@ impl FFinderGuiApp {
                 )));
         }
     }
-    fn render_search(&mut self, ui: &mut egui::Ui) {
-        let mut search_box_focused = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
-            let response = accessible(
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.state.search_text)
-                        .id(egui::Id::new("search_input"))
-                        .hint_text("Search filenames and paths")
-                        .margin(egui::Margin::symmetric(8, 6))
-                        .desired_width((ui.available_width() - 158.0).max(54.0)),
-                ),
-                "Search filenames and paths",
-            );
-            if response.changed() {
-                self.cancel_active_search();
-                self.state.clear_results();
-                self.state.search_issue = None;
-                if !self.state.search_text.trim().is_empty() {
-                    let due = ui.input(|i| i.time) + LIVE_SEARCH_DELAY.as_secs_f64();
-                    self.pending_search = Some((due, 0));
-                }
-            }
-            if self.state.take_search_focus_request()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                response.request_focus();
-                response.scroll_to_me(None);
-            }
-            if response.has_focus()
-                && !self.state.search_results.is_empty()
-                && ui.input(|i| {
-                    i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)
-                })
-            {
-                response.surrender_focus();
-            }
-            // Enter can submit the query and surrender focus in the same frame.
-            search_box_focused = response.has_focus() || response.lost_focus();
-            let pressed_enter =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if ui
-                .add(egui::Button::new("Search").fill(ui.visuals().selection.bg_fill))
-                .clicked()
-                || pressed_enter
-            {
-                self.submit_search(0);
-            }
-            if ui
-                .add_enabled(
-                    self.state.is_searching || self.pending_search.is_some(),
-                    egui::Button::new("Stop"),
-                )
-                .clicked()
-            {
-                self.cancel_active_search();
-            }
-        });
-
-        self.handle_result_keyboard(ui, search_box_focused);
-
-        if let Some(issue) = &self.state.search_issue {
-            ui.colored_label(ui.visuals().error_fg_color, search_issue_text(issue));
-        }
-        if let Some(issue) = &self.state.service_issue {
-            ui.colored_label(ui.visuals().error_fg_color, service_issue_text(issue));
-        }
-
-        if self.state.is_searching && self.state.files.is_none() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Searching…");
-            });
-        }
-        if self.state.search_results.is_empty() {
-            if self.state.is_searching
-                || self.pending_search.is_some()
-                || self.state.search_issue.is_some()
-                || !self.state.actions_enabled()
-            {
-                return;
-            }
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| {
-                if self.state.folder_roots.is_empty() && self.state.volumes.is_empty() {
-                    ui.heading("Choose a folder to search");
-                    ui.label("Add a local folder in Settings. Indexing starts automatically.");
-                    if ui.button("Add a folder").clicked() {
-                        self.state.set_panel(GuiPanel::Settings);
-                    }
-                } else if self.state.search_text.trim().is_empty() {
-                    if self.state.files.as_ref().is_some_and(|w| w.scanning) {
-                        ui.heading("Indexing files…");
-                        ui.label("Files will appear here as they are found.");
-                    } else {
-                        ui.heading("No indexed files yet");
-                        ui.label("Check folder coverage in Diagnostics.");
-                    }
-                } else if self.state.has_completed_search() {
-                    ui.heading("No matches");
-                    ui.label("Try a shorter name or remove a filter.");
-                    if ui.button("Clear search").clicked() {
-                        self.state.set_search_text("");
-                        self.state.on_hud_shown();
-                    }
-                } else {
-                    ui.heading("Find a file or folder");
-                    ui.label("Start typing a name or path to see matching files.");
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let inset = ((ui.available_width() - 306.0) / 2.0).max(0.0);
-                        ui.add_space(inset);
-                        for (label, query) in [
-                            ("PDF files", "ext:pdf"),
-                            ("Folders", "type:folder"),
-                            ("Over 1 MB", "size:>1000000"),
-                        ] {
-                            if ui.button(label).on_hover_text(query).clicked() {
-                                self.state.set_search_text(query);
-                                self.submit_search(0);
-                            }
-                        }
-                    });
-                }
-            });
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            let count = self.state.search_results.len();
-            ui.strong(if let Some(files) = &self.state.files {
-                self.state.browser_label(files)
-            } else if let Some(index) = self.state.selected_result() {
-                format!("{} of {count}", index + 1)
-            } else if count == 1 {
-                "1 result".into()
-            } else {
-                format!("{count} results")
-            });
-            if self.state.files.as_ref().is_some_and(|w| w.scanning) {
-                // A spinner would redraw the window at full speed until the end.
-                ui.weak("Scanning…");
-            }
-            if let Some(offset) = self.state.next_offset
-                && ui
-                    .add_enabled(!self.state.is_searching, egui::Button::new("Load more"))
-                    .clicked()
-            {
-                self.submit_search(offset);
-            }
-            ui.separator();
-            let selected = self.state.selected_result().is_some() && !self.state.is_searching;
-            for (label, action, shortcut) in [
-                ("Open", GuiResultAction::Open, "Enter"),
-                (
-                    "Show in folder",
-                    GuiResultAction::OpenContainingFolder,
-                    "Ctrl+Enter",
-                ),
-                ("Copy path", GuiResultAction::CopyPath, "Ctrl+C"),
-            ] {
-                if ui
-                    .add_enabled(selected, egui::Button::new(label))
-                    .on_hover_text(shortcut)
-                    .clicked()
-                {
-                    let mut shell = PlatformGuiShell { ctx: ui.ctx() };
-                    self.state.activate_selected_result(&mut shell, action);
-                }
-            }
-        });
-        if let Some(issue) = &self.state.last_action_issue {
-            ui.colored_label(ui.visuals().error_fg_color, issue);
-        }
-        ui.separator();
-        // In short windows the outer panel can also scroll. Reveal the
-        // actual table viewport after the table scrolls to the selected row.
-        let reveal = self.scroll_to_selection;
-        let start = ui.cursor().min;
-        self.render_results(ui);
-        if reveal {
-            ui.scroll_to_rect(egui::Rect::from_min_max(start, ui.min_rect().max), None);
-        }
-    }
     /// Keyboard-first result actions. Arrow keys always move the highlight;
     /// the activating keys are ignored while the search box has focus so
     /// Enter there still runs the search.
@@ -2757,534 +2514,6 @@ impl FFinderGuiApp {
                 .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
         }
     }
-
-    fn render_results(&mut self, ui: &mut egui::Ui) {
-        if let Some(files) = self.state.files.as_mut() {
-            files.first_visible = None;
-            files.missing = None;
-        }
-        let columns: Vec<_> = self
-            .state
-            .result_columns
-            .iter()
-            .copied()
-            .filter(GuiResultColumnPreference::is_visible)
-            .collect();
-        if columns.is_empty() {
-            ui.label("Enable at least one result column in Settings.");
-            return;
-        }
-        let required = columns
-            .iter()
-            .map(|column| {
-                // The path gives up its space before the layout changes.
-                let width = match column.column() {
-                    GuiResultColumn::Path => column.width().min(MIN_PATH_WIDTH),
-                    _ => column.width(),
-                };
-                width.max(MIN_COLUMN_WIDTH) as f32 + ui.spacing().item_spacing.x
-            })
-            .sum::<f32>();
-        if required > ui.available_width() {
-            self.render_compact_results(ui, &columns);
-        } else {
-            let spacing = ui.spacing();
-            let gaps = columns.len().saturating_sub(1) as f32 * spacing.item_spacing.x;
-            let width = ui.available_width() - spacing.scroll.allocated_width() - gaps;
-            self.result_layout
-                .fit(&columns, self.state.files.is_some(), width);
-            egui::ScrollArea::horizontal()
-                .id_salt("result_columns")
-                .show(ui, |ui| self.render_result_table(ui, columns));
-        }
-    }
-
-    fn render_compact_results(&mut self, ui: &mut egui::Ui, columns: &[GuiResultColumnPreference]) {
-        let visible = |kind| columns.iter().any(|column| column.column() == kind);
-        let name = visible(GuiResultColumn::Name);
-        let path = visible(GuiResultColumn::Path);
-        let metadata: Vec<_> = columns
-            .iter()
-            .map(|column| column.column())
-            .filter(|kind| !matches!(kind, GuiResultColumn::Name | GuiResultColumn::Path))
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Sort by");
-            for column in columns {
-                self.render_sort_button(ui, column.column());
-            }
-        });
-        let lines = usize::from(name) + usize::from(path) + usize::from(!metadata.is_empty());
-        let height =
-            (ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 3.0) * lines as f32 + 4.0;
-        let mut table = TableBuilder::new(ui)
-            .id_salt(("compact_results", self.state.files.is_some()))
-            .striped(true)
-            .sense(egui::Sense::click())
-            .column(Column::remainder().clip(true));
-        if std::mem::take(&mut self.scroll_to_selection) {
-            table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
-        }
-        table.body(|body| {
-            body.rows(height, self.state.table_len(), |mut row| {
-                let Some(index) = self.state.visible_row(row.index()) else {
-                    row.col(|ui| {
-                        ui.weak("Loading…");
-                    });
-                    return;
-                };
-                row.set_selected(self.state.selected_result() == Some(index));
-                let result = &self.state.search_results[index];
-                row.col(|ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        if name {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&result.name).strong())
-                                    .truncate()
-                                    .selectable(false),
-                            );
-                        }
-                        if path {
-                            ui.add(egui::Label::new(&result.path).truncate().selectable(false));
-                        }
-                        if !metadata.is_empty() {
-                            let summary = metadata
-                                .iter()
-                                .map(|kind| match kind {
-                                    // Two bare dates would look the same here.
-                                    GuiResultColumn::Modified | GuiResultColumn::Created => {
-                                        let label = gui_result_column_label(*kind);
-                                        format!("{label} {}", result.value(*kind))
-                                    }
-                                    _ => result.value(*kind).to_owned(),
-                                })
-                                .collect::<Vec<_>>()
-                                .join("   ·   ");
-                            ui.add(egui::Label::new(summary).truncate().selectable(false));
-                        }
-                    });
-                });
-                if row.response().clicked() {
-                    self.state.select_result(index);
-                }
-            })
-        });
-    }
-
-    fn render_sort_button(&mut self, ui: &mut egui::Ui, column: GuiResultColumn) {
-        let name = gui_result_column_label(column);
-        let direction = self
-            .state
-            .shown_sort()
-            .filter(|(sorted, _)| *sorted == sort_column(column))
-            .map(|(_, direction)| direction);
-        let (text, state) = match direction {
-            Some(SortDirection::Ascending) => (format!("{name} {SORT_UP}"), ", ascending"),
-            Some(SortDirection::Descending) => (format!("{name} {SORT_DOWN}"), ", descending"),
-            None => (name.to_owned(), ""),
-        };
-        let button = accessible(
-            ui.button(text)
-                .on_hover_text(format!("Sort by {}", name.to_lowercase())),
-            &format!("Sort by {}{state}", name.to_lowercase()),
-        );
-        if button.clicked() {
-            self.state.toggle_sort(sort_column(column));
-            self.cancel_active_search();
-            self.state.search_issue = None;
-            self.resort = true;
-        }
-    }
-
-    fn render_result_table(&mut self, ui: &mut egui::Ui, columns: Vec<GuiResultColumnPreference>) {
-        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
-        let mut table = TableBuilder::new(ui)
-            .id_salt(("result_table", self.state.files.is_some()))
-            .striped(true)
-            .resizable(true)
-            .sense(egui::Sense::click())
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        if std::mem::take(&mut self.scroll_to_selection) {
-            table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
-        }
-        for width in &self.result_layout.widths {
-            table = table.column(
-                Column::initial(*width)
-                    .at_least(MIN_COLUMN_WIDTH as f32)
-                    .clip(true),
-            );
-        }
-        if std::mem::take(&mut self.result_layout.changed) {
-            table.reset();
-        }
-
-        table
-            .header(row_height, |mut header| {
-                for (index, column) in columns.iter().enumerate() {
-                    header.col(|ui| {
-                        // Remember widths that the user dragged.
-                        self.result_layout.widths[index] = ui.max_rect().width();
-                        self.render_sort_button(ui, column.column());
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(row_height, self.state.table_len(), |mut row| {
-                    let Some(index) = self.state.visible_row(row.index()) else {
-                        row.col(|ui| {
-                            ui.weak("Loading…");
-                        });
-                        return;
-                    };
-                    row.set_selected(self.state.selected_result() == Some(index));
-                    let result = &self.state.search_results[index];
-                    for column in &columns {
-                        row.col(|ui| {
-                            let value = result.value(column.column());
-                            ui.add(egui::Label::new(value).truncate().selectable(false));
-                        });
-                    }
-                    if row.response().clicked() {
-                        self.state.select_result(index);
-                    }
-                });
-            });
-    }
-    fn render_settings(&mut self, ui: &mut egui::Ui) {
-        let actions_enabled = self.state.actions_enabled() && !self.control_pending;
-        if let Some(setup) = &mut self.setup {
-            let mut action = None;
-            ui.add_enabled_ui(!self.control_pending, |ui| {
-                action = setup.render(ui, actions_enabled);
-            });
-            if let Some(request) = action {
-                self.submit_control(request);
-            }
-            if ui
-                .add_enabled(!self.control_pending, egui::Button::new("Back to settings"))
-                .clicked()
-            {
-                self.setup = None;
-            }
-            ui.separator();
-        } else {
-            if ui
-                .add_enabled(
-                    actions_enabled,
-                    egui::Button::new("Set up drives, folders and exclusions"),
-                )
-                .clicked()
-            {
-                self.setup = Some(setup::Setup::new(self.state.folder_roots.is_empty()));
-            }
-            self.render_reindex(ui, actions_enabled);
-            ui.separator();
-        }
-        ui.heading("Index cache");
-        ui.label("Save filenames, paths, sizes and dates for faster startup. File contents are never cached.");
-        if let Some(directory) = &self.cache_directory {
-            ui.add(egui::Label::new(directory).wrap().selectable(true));
-        }
-        ui.horizontal_wrapped(|ui| {
-            if let Some(enabled) = self.cache_enabled {
-                ui.strong(if enabled { "On" } else { "Off" });
-                let (label, action) = if enabled {
-                    ("Disable and clear", CacheAction::Disable)
-                } else {
-                    ("Enable cache", CacheAction::Enable)
-                };
-                if ui
-                    .add_enabled(actions_enabled, egui::Button::new(label))
-                    .clicked()
-                {
-                    self.submit_control(IpcRequest::Cache(action));
-                }
-                if enabled
-                    && ui
-                        .add_enabled(actions_enabled, egui::Button::new("Clear cache"))
-                        .on_hover_text(
-                            "Keep caching enabled. The next scan can save a new snapshot.",
-                        )
-                        .clicked()
-                {
-                    self.submit_control(IpcRequest::Cache(CacheAction::Clear));
-                }
-            } else if ui
-                .add_enabled(actions_enabled, egui::Button::new("Check cache status"))
-                .clicked()
-            {
-                self.submit_control(IpcRequest::Cache(CacheAction::Status));
-            }
-        });
-        if let Some(notice) = &self.cache_notice {
-            ui.label(notice);
-        }
-        ui.separator();
-        if self.setup.is_some() {
-            return;
-        }
-        ui.heading("Folders");
-        ui.label("Use a short, unique name for each folder. FFinder indexes filenames and paths.");
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.add_enabled_ui(actions_enabled, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Folder ID");
-                    accessible(
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.folder_root_id)
-                                .hint_text("e.g. projects")
-                                .desired_width(165.0),
-                        ),
-                        "Folder ID",
-                    );
-                });
-                ui.label("Folder path");
-                accessible(
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.folder_root_path)
-                            .hint_text(r"C:\Projects")
-                            .desired_width(f32::INFINITY),
-                    ),
-                    "Folder path",
-                );
-                let ready = !self.folder_root_id.trim().is_empty()
-                    && !self.folder_root_path.trim().is_empty();
-                if ui
-                    .add_enabled(ready, egui::Button::new("Add folder"))
-                    .clicked()
-                {
-                    self.submit_control(IpcRequest::FolderRootAdd {
-                        id: self.folder_root_id.trim().to_owned(),
-                        path: self.folder_root_path.trim().to_owned(),
-                    });
-                }
-            });
-        });
-        if self.control_pending {
-            ui.label("Waiting for the service…");
-        } else if !actions_enabled {
-            ui.label("Reconnect to the service before managing folders.");
-        }
-        if let Some(issue) = self.state.folder_root_issue() {
-            ui.colored_label(ui.visuals().error_fg_color, issue);
-        }
-        for root in self.state.folder_roots.clone() {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&root.id);
-                if root.freshness == FolderRootFreshness::Offline {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Offline");
-                }
-                if accessible(
-                    ui.add_enabled(actions_enabled, egui::Button::new("Rebuild")),
-                    &format!("Rebuild {}", root.id),
-                )
-                .clicked()
-                {
-                    self.submit_control(IpcRequest::FolderRootRebuild {
-                        id: root.id.clone(),
-                        force: true,
-                    });
-                }
-                if accessible(
-                    ui.add_enabled(actions_enabled, egui::Button::new("Remove")),
-                    &format!("Remove {}", root.id),
-                )
-                .on_hover_text("Stop indexing this folder. Files on disk are unaffected.")
-                .clicked()
-                {
-                    self.submit_control(IpcRequest::FolderRootRemove {
-                        id: root.id.clone(),
-                    });
-                }
-            });
-            ui.add(egui::Label::new(&root.path).wrap().selectable(true));
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        self.updates.render_settings(ui);
-        ui.separator();
-        self.render_profile_settings(ui);
-    }
-
-    fn render_profile_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Local profile");
-        ui.label("Profile file");
-        accessible(
-            ui.add(
-                egui::TextEdit::singleline(&mut self.state.profile_path)
-                    .desired_width(f32::INFINITY),
-            ),
-            "Profile file",
-        );
-        if ui.button("Load profile").clicked() {
-            self.state.load_profile();
-        }
-        if let Some(issue) = &self.state.profile_issue {
-            ui.colored_label(ui.visuals().error_fg_color, &issue.message);
-        }
-        ui.separator();
-        ui.strong("Saved searches");
-        ui.horizontal_wrapped(|ui| {
-            accessible(
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.profile_filter_name)
-                        .hint_text("Filter name")
-                        .desired_width(180.0),
-                ),
-                "Filter name",
-            );
-            if ui.button("Save current search").clicked() {
-                self.state
-                    .save_current_search_filter(self.profile_filter_name.clone());
-            }
-        });
-        ui.strong("Bookmarks");
-        ui.horizontal_wrapped(|ui| {
-            accessible(
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.profile_bookmark_name)
-                        .hint_text("Name")
-                        .desired_width(150.0),
-                ),
-                "Bookmark name",
-            );
-            accessible(
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.profile_bookmark_path)
-                        .hint_text("Folder path")
-                        .desired_width(250.0),
-                ),
-                "Bookmark path",
-            );
-            if ui.button("Save bookmark").clicked() {
-                self.state.save_bookmark(
-                    self.profile_bookmark_name.clone(),
-                    self.profile_bookmark_path.clone(),
-                );
-            }
-        });
-        ui.label(format!("Saved filters: {}", self.state.saved_filters.len()));
-        let filters = self.state.saved_filters.clone();
-        for filter in filters {
-            ui.horizontal(|ui| {
-                if ui.button("Use").clicked() {
-                    self.state.set_search_text(filter.query.clone());
-                    self.state.set_panel(GuiPanel::Search);
-                    self.submit_search(0);
-                }
-                ui.label(filter.name);
-                ui.label(filter.query);
-            });
-        }
-
-        ui.label(format!("Bookmarks: {}", self.state.bookmarks.len()));
-        for bookmark in &self.state.bookmarks {
-            ui.horizontal(|ui| {
-                ui.label(&bookmark.name);
-                ui.label(&bookmark.path);
-            });
-        }
-
-        ui.separator();
-        ui.heading("Result Columns");
-        let columns = self.state.result_columns.clone();
-        for preference in columns {
-            let column = preference.column();
-            let mut visible = preference.is_visible();
-            let mut width = preference.width();
-            ui.horizontal(|ui| {
-                if ui
-                    .checkbox(&mut visible, gui_result_column_label(column))
-                    .changed()
-                {
-                    self.state.set_result_column_visible(column, visible);
-                }
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut width)
-                            .range(70..=1_000)
-                            .prefix("width "),
-                    )
-                    .changed()
-                {
-                    self.state.set_result_column_width(column, width);
-                }
-            });
-        }
-    }
-
-    fn render_diagnostics(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Service");
-        if let Some(status) = &self.state.status {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("{:?}", status.health));
-                if let Some(generation) = status.generation {
-                    ui.label(format!("Index generation {}", generation.get()));
-                }
-            });
-            ui.collapsing("Windows account details", |ui| {
-                ui.label(format!("Client SID: {}", status.client_sid));
-            });
-        } else {
-            ui.label("Waiting for service status.");
-        }
-        if let Some(issue) = &self.state.service_issue {
-            ui.colored_label(ui.visuals().error_fg_color, service_issue_text(issue));
-        }
-        for volume in &self.state.volumes {
-            ui.label(format!("{}  ·  {:?}", volume.root, volume.freshness));
-            if let Some(reason) = &volume.dirty_reason {
-                ui.label(reason);
-            }
-        }
-        ui.separator();
-        ui.heading("Folder status");
-        if self.state.folder_roots.is_empty() && self.state.actions_enabled() {
-            ui.label("Add a folder in Settings to begin indexing.");
-        } else {
-            ui.label("Refresh to check progress. A completed scan can still be marked stale when recent changes are unverified.");
-        }
-        for root in &self.state.folder_roots {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(&root.id);
-                match root.freshness {
-                    FolderRootFreshness::Offline => {
-                        ui.colored_label(ui.visuals().warn_fg_color, "Offline");
-                    }
-                    FolderRootFreshness::Stale => {
-                        ui.label("Freshness unverified");
-                    }
-                    FolderRootFreshness::Fresh => {
-                        ui.label("Up to date");
-                    }
-                }
-            });
-            ui.add(egui::Label::new(&root.path).wrap().selectable(true));
-            if let Some(detail) = &root.detail {
-                for part in detail.split(" | ") {
-                    ui.label(match part {
-                        "reconciliation completed; stale until watcher baseline is active" => {
-                            "Scan complete. New changes may take a moment to appear."
-                        }
-                        "configured; scan required" => "Waiting for the first scan.",
-                        "recursive scan completed; stale until reconciliation" => {
-                            "Rebuild complete. New changes may take a moment to appear."
-                        }
-                        other => other,
-                    });
-                }
-            }
-            if root.freshness == FolderRootFreshness::Offline {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Reconnect the folder and refresh to check recovery.",
-                );
-            }
-        }
-    }
 }
 
 /// The real shell boundary: Explorer for open/reveal, the egui clipboard for
@@ -3296,15 +2525,15 @@ struct PlatformGuiShell<'a> {
 
 impl GuiShell for PlatformGuiShell<'_> {
     fn open_file(&mut self, path: &str) -> Result<(), String> {
-        platform_open_file(path)
+        platform_open_file(&windows_path(path))
     }
 
     fn open_containing_folder(&mut self, path: &str) -> Result<(), String> {
-        platform_open_containing_folder(path)
+        platform_open_containing_folder(&windows_path(path))
     }
 
     fn copy_text(&mut self, text: &str) -> Result<(), String> {
-        self.ctx.copy_text(text.to_owned());
+        self.ctx.copy_text(windows_path(text));
         Ok(())
     }
 }
@@ -3392,16 +2621,14 @@ pub fn run_gui_app() -> eframe::Result {
         Ok(client) => FFinderGuiApp::new(client),
         Err(error) => FFinderGuiApp::new(StartupErrorClient { error }),
     };
-    let mut viewport = egui::ViewportBuilder::default().with_icon(app_icon());
-    if let Some(geometry) = app.initial_window_geometry() {
-        viewport = viewport
-            .with_position([geometry.x() as f32, geometry.y() as f32])
-            .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
-    }
+    let viewport = app.viewport();
     eframe::run_native(
         "FFinder",
         window_options(viewport),
-        Box::new(move |_cc| Ok(Box::new(app))),
+        Box::new(move |cc| {
+            install_theme(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -3606,6 +2833,7 @@ mod qualification {
         let mut state = FFinderGuiState::new();
         state.panel = panel;
         state.connection_state = ConnectionState::Connected;
+        state.is_searching = true;
         state.folder_roots = (0..9)
             .map(|id| {
                 FolderRootStatus::stale(
@@ -3634,6 +2862,11 @@ mod qualification {
             .get_mut(&egui::ViewportId::ROOT)
             .unwrap()
             .native_pixels_per_point = Some(scale);
+        // The service never answers here, so the search stays active.
+        let (_unanswered, replies) = std::sync::mpsc::channel();
+        app.search.replies = replies;
+        // The height of the status bar is known from the second frame on.
+        let _ = ctx.run(input.clone(), |ctx| app.render_frame(ctx));
         let output = ctx.run(input, |ctx| app.render_frame(ctx));
         assert_eq!(output.pixels_per_point, scale);
         output
@@ -3647,8 +2880,11 @@ mod qualification {
         for scale in [1.0, 1.5, 2.0] {
             let tree = render(GuiPanel::Search, scale);
             for (role, label) in [
-                (Role::TextInput, "Search filenames and paths"),
-                (Role::Button, "Search"),
+                (Role::TextInput, "Search files and folders"),
+                (Role::Button, "Search tips"),
+                (Role::Button, "Settings"),
+                (Role::Button, "Code"),
+                (Role::Button, "Copy path"),
                 (Role::Button, "Stop"),
             ] {
                 let node = tree
@@ -3681,15 +2917,12 @@ mod qualification {
     fn settings_exposes_identifiable_inputs_and_per_folder_actions() {
         let tree = render(GuiPanel::Settings, 1.5);
         for label in [
-            "Folder ID",
-            "Folder path",
-            "Reindex",
-            "Rebuild folder-0",
-            "Remove folder-0",
-            "Profile file",
-            "Filter name",
-            "Bookmark name",
-            "Bookmark path",
+            "Back to search",
+            "Add drives or folders",
+            "Rescan all",
+            "Rescan C:/documents/0",
+            "Remove C:/documents/0",
+            "Name for the search",
         ] {
             assert!(
                 tree.nodes.iter().any(|(_, node)| matches!(
@@ -3940,11 +3173,7 @@ mod responsiveness {
             assert!(!ctx.memory(|m| m.has_focus(search)));
             let tree = frame(&mut app, Some(egui::Key::Escape));
             assert!(ctx.memory(|m| m.has_focus(search)));
-            for label in [
-                "atlas.txt",
-                "C:/test/atlas.txt",
-                "9 B   ·   Modified 2026-12-22 14:05   ·   Created 2026-12-21 09:30   ·   File   ·   fixture",
-            ] {
+            for label in ["atlas.txt", "C:\\test", "9 B", "2026-12-22 14:05"] {
                 let node = tree
                     .nodes
                     .iter()
@@ -3958,6 +3187,98 @@ mod responsiveness {
                 );
             }
         }
+    }
+
+    fn rows(count: usize) -> Vec<GuiSearchResult> {
+        (0..count)
+            .map(|index| GuiSearchResult {
+                name: format!("example {index}.txt"),
+                path: format!("C:/test/example {index}.txt"),
+                size_text: "9 B".into(),
+                modified_text: String::new(),
+                created_text: String::new(),
+                kind_text: "File".into(),
+                source_text: "fixture".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scrolling_near_the_end_asks_for_a_longer_list_up_to_the_limit() {
+        for (count, scrolled, expected) in [
+            (50, true, Some(100)),
+            (800, true, Some(MAX_SEARCH_ROWS)),
+            (800, false, None),
+            (MAX_SEARCH_ROWS, true, None),
+        ] {
+            let (mut app, _calls, _release) = app(false);
+            let (jobs, pending) = mpsc::sync_channel(1);
+            app.search.requests = jobs;
+            app.state.search_results = rows(count);
+            app.state.result_generation = Some(SnapshotGeneration::new(1));
+            app.state.next_offset = Some(count);
+            app.state.select_result(3);
+            app.load_more(if scrolled { count - 1 } else { 10 });
+            let asked = pending.try_recv().ok().map(|job| match job.request {
+                IpcRequest::Search(request) => (request.page.offset, request.page.limit),
+                other => panic!("unexpected {other:?}"),
+            });
+            assert_eq!(asked, expected.map(|limit| (0, limit)));
+            // The rows and the selection stay while the longer list loads.
+            assert_eq!(app.state.search_results.len(), count);
+            assert_eq!(app.state.selected_result(), Some(3));
+        }
+    }
+
+    #[test]
+    fn typing_keeps_the_old_rows_visible_but_nothing_can_open_them() {
+        let (mut app, _calls, _release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.search_results = rows(3);
+        app.state.result_generation = Some(SnapshotGeneration::new(1));
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        input_frame(&mut app, &ctx, 0.01, "x");
+        assert_eq!(app.previous_rows.len(), 3);
+        assert!(app.state.search_results.is_empty());
+        let click = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(60.0, 200.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            time: Some(0.02),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(60.0, 200.0)),
+                click(true),
+                click(false),
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_frame(ctx));
+        assert_eq!(app.state.selected_result(), None);
+        // An answer without matches replaces them.
+        app.pending_search = None;
+        app.state.result_generation = Some(SnapshotGeneration::new(1));
+        input_frame(&mut app, &ctx, 0.03, "");
+        assert!(app.previous_rows.is_empty());
+    }
+
+    #[test]
+    fn a_dragged_column_width_is_saved_except_for_the_folder_column() {
+        let (mut app, _calls, _release) = app(false);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        app.state.set_profile_path(path.to_string_lossy());
+        let columns: Vec<_> = app.state.result_columns[..3].to_vec();
+        app.result_layout.widths = vec![401.6, 700.0, columns[2].width() as f32];
+        app.save_dragged_widths(&columns);
+        let saved = &app.state.result_columns;
+        assert_eq!(saved[0].width(), 402);
+        assert_eq!(saved[1].width(), columns[1].width());
+        assert_eq!(saved[2], columns[2]);
+        assert!(std::fs::read_to_string(path).unwrap().contains("402"));
     }
 
     #[test]

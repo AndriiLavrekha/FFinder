@@ -4,7 +4,7 @@ December 22, 2026 · Windows x64 · private Preview 14
 
 ## Reindex
 
-[Settings → Reindex](21_user_guide.md#reindex-every-location) requests the current location list and sends one forced rebuild per location in order. The existing control worker waits for each reply while search runs independently. The GUI reports progress, continues after individual errors and refreshes service status at the end. Keep the app running because exiting the tray stops issuing remaining requests.
+[Settings → Rescan all](21_user_guide.md#rescan-every-location) requests the current location list and sends one forced rebuild per location in order. The existing control worker waits for each reply while search runs independently. The GUI reports progress, continues after individual errors and refreshes service status at the end. Keep the app running because exiting the tray stops issuing remaining requests.
 
 Publication is per location. A successful scan replaces live rows, including file metadata, and refreshes an enabled snapshot. Empty locations discard their old snapshots. Partial coverage, offline locations and cache failures warrant attention. A failed traversal can retain old results. Reindex does not delete source files, reset preferences or purge unrelated files.
 

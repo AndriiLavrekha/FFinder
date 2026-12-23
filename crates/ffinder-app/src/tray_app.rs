@@ -102,18 +102,13 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
     } else {
         app.gui.on_hud_hidden();
     }
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_icon(ffinder_gui::app_icon())
+    let viewport = app
+        .gui
+        .viewport()
         .with_visible(show_on_launch)
         // The first frame shows the window even when it starts hidden. Do
         // not take the focus from the program in use.
-        .with_active(show_on_launch)
-        .with_title("FFinder");
-    if let Some(geometry) = app.gui.initial_window_geometry() {
-        viewport = viewport
-            .with_position([geometry.x() as f32, geometry.y() as f32])
-            .with_inner_size([geometry.width() as f32, geometry.height() as f32]);
-    }
+        .with_active(show_on_launch);
     let creation_ctx = Arc::clone(&egui_ctx);
     match eframe::run_native(
         "FFinder",
@@ -121,6 +116,7 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         Box::new(move |cc| {
             use raw_window_handle::HasWindowHandle;
             crate::tray_shell::install_hidden_wake(cc.window_handle()?, FRAME_WAKE_INTERVAL)?;
+            ffinder_gui::install_theme(&cc.egui_ctx);
             if let Ok(mut slot) = creation_ctx.lock() {
                 *slot = Some(cc.egui_ctx.clone());
             }
@@ -418,7 +414,7 @@ fn menu_label(item: TrayMenuItem, controller: &TrayController) -> String {
     match item {
         TrayMenuItem::ShowHud => "Show search window".to_string(),
         TrayMenuItem::HideHud => "Hide search window".to_string(),
-        TrayMenuItem::Diagnostics => "Diagnostics".to_string(),
+        TrayMenuItem::Diagnostics => "Index status".to_string(),
         TrayMenuItem::RefreshReconnect => "Refresh connection".to_string(),
         TrayMenuItem::ServiceStatusLabel => controller.status_label(),
         TrayMenuItem::StartService => "Start service".to_string(),

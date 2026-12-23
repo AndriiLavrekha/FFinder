@@ -68,7 +68,7 @@ impl FFinderGuiApp {
                 "No locations configured.".into()
             } else if run.warnings.is_empty() {
                 format!(
-                    "Reindex complete. {} {}, {} {}.",
+                    "Rescan complete. {} {}, {} {}.",
                     run.total,
                     if run.total == 1 {
                         "location"
@@ -80,7 +80,7 @@ impl FFinderGuiApp {
                 )
             } else {
                 format!(
-                    "Reindex finished with warnings for {} of {} locations.\n{}",
+                    "Rescan finished with warnings for {} of {} locations.\n{}",
                     run.warnings.len(),
                     run.total,
                     run.warnings.join("\n")
@@ -92,30 +92,32 @@ impl FFinderGuiApp {
         }
     }
 
-    pub(super) fn render_reindex(&mut self, ui: &mut egui::Ui, ready: bool) {
-        ui.horizontal_wrapped(|ui| {
-            let enabled = ready && !self.state.folder_roots.is_empty();
-            if ui
-                .add_enabled(enabled, egui::Button::new("Reindex"))
-                .clicked()
-            {
-                self.start_reindex();
-            }
-            ui.label("Rescan every location and remove outdated results. Files stay untouched.");
-        });
+    pub(super) fn render_reindex_button(&mut self, ui: &mut egui::Ui, ready: bool) {
+        let enabled = ready && !self.state.folder_roots.is_empty();
+        if ui
+            .add_enabled(enabled, egui::Button::new("Rescan all"))
+            .on_hover_text("Read every place again and remove outdated results.")
+            .clicked()
+        {
+            self.start_reindex();
+        }
+    }
+
+    pub(super) fn render_reindex_progress(&self, ui: &mut egui::Ui) {
         if let Some(run) = &self.reindex {
             if let Some(id) = run.pending.front() {
                 ui.label(format!(
-                    "Reindexing {} of {} · {id}",
+                    "Scanning {} of {}: {}",
                     run.total - run.pending.len() + 1,
-                    run.total
+                    run.total,
+                    self.state.location_path(id)
                 ));
             } else {
                 ui.label("Loading locations…");
             }
         }
-        if let Some(msg) = &self.reindex_notice {
-            ui.label(msg);
+        if let Some(notice) = &self.reindex_notice {
+            ui.label(notice);
         }
     }
 }

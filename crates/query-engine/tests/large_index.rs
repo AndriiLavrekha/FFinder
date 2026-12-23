@@ -104,6 +104,17 @@ fn large_folder_index() {
     assert_eq!(last.item_ids(), [ItemId::new(count as u64)]);
     assert_eq!(last.next_offset(), None);
     println!("deep_page_ms={}", now.elapsed().as_millis());
+    // The longest extension list, compared with every name.
+    let now = Instant::now();
+    let none = evaluate_query(
+        &engine,
+        &parse_query("type:code").unwrap(),
+        PageRequest::new(0, 50),
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    assert!(none.rows().is_empty());
+    println!("category_ms={}", now.elapsed().as_millis());
     let snapshot = engine
         .encode_folder("archive", "archive", &Default::default())
         .unwrap();

@@ -4,7 +4,7 @@ Local Windows evidence, 2026-12-22. Baseline commit `8dccf76` preserves Preview 
 
 ## What changes for users
 
-- Standard local Windows profiles cache search data by default. **Settings → Index cache** displays the actual location. **Clear cache** removes the saved indexes. **Disable and clear** also persists an opt-out outside the disposable directory. This does not remove source files or configured folders.
+- Standard local Windows profiles cache search data by default. **Settings → Faster start** displays the actual location. **Clear saved files** removes the saved indexes. **Disable and clear** also persists an opt-out outside the disposable directory. This does not remove source files or configured folders.
 - When the service is stopped, `ffinder admin cache enable`, `disable` and `clear` manage the default configuration. `ffinder admin cache status` is read-only. Use Settings for a running host. Active indexing can temporarily prevent changes.
 - Old search rows can appear before startup checks finish. Use Diagnostics to check each folder. A stale snapshot is provisional, and searches can show files renamed or deleted while the service was stopped.
 - The limit is now 20 million entries per root, subject to depth 64 and an aggregate estimated index budget of 768 MiB. The working set can exceed the estimate while replacing a snapshot or serving older readers. A 512 MiB cap applies to each serialized snapshot.

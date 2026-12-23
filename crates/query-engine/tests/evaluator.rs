@@ -409,3 +409,53 @@ fn negated_path_filter_ignores_case_and_separator_style() {
     let (page, _) = evaluated_for(r"-path:FIXTURE\0000", PageRequest::new(0, 1));
     assert_eq!(page.item_ids(), [ItemId::new(2)]);
 }
+
+#[test]
+fn file_categories_extension_lists_and_size_units_find_the_same_files() {
+    let file = |id, name: &str, size| {
+        SearchDocument::new(
+            ItemId::new(id),
+            format!("C:/files/{name}"),
+            name,
+            ItemKind::File,
+            size,
+            20260701,
+        )
+    };
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(1),
+        vec![
+            file(1, "beach.JPG", 2_500_000),
+            file(2, "icon.png", 900),
+            file(3, "report.pdf", 1_000_000),
+            file(4, "jpg", 0),
+        ],
+    );
+    let found = |query: &str| {
+        evaluate_query(
+            &engine,
+            &parse_query(query).unwrap(),
+            PageRequest::new(0, 10),
+            &CancellationToken::new(),
+        )
+        .unwrap()
+        .rows()
+        .iter()
+        .map(|row| row.path().trim_start_matches("C:/files/").to_owned())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(found("type:picture"), ["beach.JPG", "icon.png"]);
+    assert_eq!(found("-type:picture"), ["jpg", "report.pdf"]);
+    assert_eq!(found("ext:pdf,.jpg"), ["beach.JPG", "report.pdf"]);
+    assert_eq!(found("size:>=1MB"), ["beach.JPG", "report.pdf"]);
+    assert_eq!(found("size:1kb..2.4mb"), ["report.pdf"]);
+    for invalid in [
+        "type:unknown",
+        "size:>MB",
+        "size:>-1MB",
+        "size:>1XB",
+        "size:>infMB",
+    ] {
+        assert!(parse_query(invalid).is_err(), "{invalid}");
+    }
+}

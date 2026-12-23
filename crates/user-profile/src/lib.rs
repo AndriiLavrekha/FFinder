@@ -218,21 +218,26 @@ pub struct GuiPreferences {
 /// Fits a day with its time.
 const DATE_WIDTH: u32 = 130;
 
+/// All columns in their order. `details` shows the type and the location too.
+fn columns(widths: [u32; 7], details: bool) -> Vec<GuiResultColumnPreference> {
+    use GuiResultColumn::{Created, Kind, Modified, Name, Path, Size, Source};
+    [Name, Path, Size, Modified, Created, Kind, Source]
+        .into_iter()
+        .zip(widths)
+        .map(|(column, width)| {
+            let visible = details || !matches!(column, Kind | Source);
+            GuiResultColumnPreference::new(column, visible, width)
+        })
+        .collect()
+}
+
 impl Default for GuiPreferences {
     fn default() -> Self {
         Self {
             panel: GuiPanelPreference::Search,
             window_geometry: None,
             sort: None,
-            result_columns: vec![
-                GuiResultColumnPreference::new(GuiResultColumn::Name, true, 180),
-                GuiResultColumnPreference::new(GuiResultColumn::Path, true, 320),
-                GuiResultColumnPreference::new(GuiResultColumn::Size, true, 80),
-                GuiResultColumnPreference::new(GuiResultColumn::Modified, true, DATE_WIDTH),
-                GuiResultColumnPreference::new(GuiResultColumn::Created, true, DATE_WIDTH),
-                GuiResultColumnPreference::new(GuiResultColumn::Kind, true, 80),
-                GuiResultColumnPreference::new(GuiResultColumn::Source, true, 120),
-            ],
+            result_columns: columns([320, 360, 90, 140, 140, 80, 120], false),
             metadata_warning_accepted: false,
         }
     }
@@ -552,6 +557,11 @@ impl UserProfile {
                 ..*column
             };
             columns.insert(modified + 1, created);
+        }
+        // Up to 0.4.5 every profile stored these defaults. Nobody chose them,
+        // and the new ones differ in width, so this never undoes a choice.
+        if *columns == self::columns([180, 320, 80, DATE_WIDTH, DATE_WIDTH, 80, 120], true) {
+            *columns = GuiPreferences::default().result_columns;
         }
         profile.trim_history();
         Ok(profile)

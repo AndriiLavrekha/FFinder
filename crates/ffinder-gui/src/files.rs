@@ -1,5 +1,6 @@
 //! A virtual table over a single published generation. Retain the visible
 //! page and its neighbours, never a copy of the complete index.
+use super::search_view::count_text;
 use super::*;
 use ffinder_ipc::FILE_PAGE_SIZE;
 
@@ -136,8 +137,8 @@ impl FFinderGuiState {
         };
         let position = self
             .table_selection()
-            .map_or_else(String::new, |i| format!("{} of ", i + 1));
-        let mut label = format!("{activity}  ·  {position}{count} {noun}");
+            .map_or_else(String::new, |i| format!("{} of ", count_text(i + 1)));
+        let mut label = format!("{activity}  ·  {position}{} {noun}", count_text(count));
         if window.preview && count > self.search_results.len() {
             label.push_str(&format!(
                 "  ·  Previewing first {}",

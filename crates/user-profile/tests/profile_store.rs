@@ -110,6 +110,29 @@ fn older_columns_gain_the_creation_date() {
 }
 
 #[test]
+fn untouched_old_columns_get_the_new_defaults_and_choices_stay() {
+    let profile = |source: &str| {
+        let text = format!(
+            "FFINDER-USER-PROFILE\t2\nhistory_enabled\tfalse\nhistory_limit\t0\n\
+             gui_column\tname\ttrue\t180\ngui_column\tpath\ttrue\t320\n\
+             gui_column\tsize\ttrue\t80\ngui_column\tmodified\ttrue\t130\n\
+             gui_column\tcreated\ttrue\t130\ngui_column\tkind\ttrue\t80\n\
+             gui_column\tsource\t{source}\n"
+        );
+        UserProfile::from_project_text(&text).unwrap()
+    };
+    let visible = |profile: &UserProfile| {
+        let columns = profile.gui_preferences().result_columns();
+        columns.iter().filter(|column| column.is_visible()).count()
+    };
+    let untouched = profile("true\t120");
+    assert_eq!(untouched.gui_preferences(), &GuiPreferences::default());
+    assert_eq!(visible(&untouched), 5);
+    assert_eq!(visible(&profile("true\t121")), 7);
+    assert_eq!(visible(&profile("false\t120")), 6);
+}
+
+#[test]
 fn version_two_rejects_invalid_gui_preference_values() {
     let invalid_panel = concat!(
         "FFINDER-USER-PROFILE\t2\n",

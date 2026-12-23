@@ -21,16 +21,16 @@ The portable package (no installer) contains:
 1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
 2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size, the modification and creation time in your time zone, and type. Folders show a dash for size.
 3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
-4. Right-click the icon for **Diagnostics**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
+4. Right-click the icon for **Index status**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
 
 For quiet startup, run `.\bin\ffinder.exe tray`. For optional sign-in startup, run `.\bin\ffinder.exe admin startup enable`. The explicit `gui` command opens a standalone window without a tray.
 
 ## Choose drives and exclusions
 
-The first time you open the search window with no saved locations, FFinder offers setup. Installing or starting the background service alone does not enroll drives. Use **Settings → Set up drives, folders and exclusions** to return to setup. Existing profiles keep their saved locations.
+The first time you open the search window with no saved locations, FFinder offers setup. Installing or starting the background service alone does not enroll drives. Use **Settings → Add drives or folders** to return to setup. Existing profiles keep their saved locations.
 
 1. Review the checked local fixed drives. Removable drives start unchecked. Windows may classify an external SSD as fixed. Selections use drive letters, so a different disk mounted under the same letter can be scanned later.
-2. To index only specific folders on a drive, uncheck the drive and paste full paths, one per line. For example, enter `C:\Users\Sam\Documents` and `D:\Photos` on separate lines. Avoid overlapping paths, including locations already added.
+2. To index only specific folders on a drive, uncheck the drive and drop the folders on the window, or paste full paths, one per line. For example, enter `C:\Users\Sam\Documents` and `D:\Photos` on separate lines. Avoid overlapping paths, including locations already added.
 3. Review the exclusions. The initial list skips `$Recycle.Bin` and `System Volume Information`. Delete either line to include accessible entries. Each rule applies to every new location in this batch.
 
 | Rule | What FFinder skips |
@@ -43,13 +43,13 @@ Matching ignores case on Windows. Do not enter absolute paths in the exclusion b
 
 4. Choose **Start indexing**. You can search while the background process scans. Choose **Back to settings** to leave without adding locations.
 
-Check **Diagnostics** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
+Check **Index status** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
 
 ## Browse all indexed files
 
-After choosing your locations, leave the search box empty. **All files** shows indexed files across all locations in ascending full-path order, ignoring case. The first request loads 100 files. Scroll down for more, scroll back up or drag the scrollbar to jump. The number above the list counts the available files, not just the page on screen. Folder rows are omitted. Use `type:folder` to find folders.
+After choosing your locations, leave the search box empty. **All files** shows indexed files across all locations in ascending full-path order, ignoring case. The first request loads 100 files. Scroll down for more, scroll back up or drag the scrollbar to jump. The number below the list counts the available files, not just the page on screen. Folder rows are omitted. Use `type:folder` to find folders.
 
-During the first scan, **Found so far** shows a running count and up to the first 100 paths discovered so far. The order can change as earlier paths are found. Once a folder finishes, the full published list becomes scrollable. Further folders join as their scans finish. Existing results remain available during rebuilds. Check **Diagnostics** for offline or partial coverage.
+During the first scan, **Found so far** shows a running count and up to the first 100 paths discovered so far. The order can change as earlier paths are found. Once a folder finishes, the full published list becomes scrollable. Further folders join as their scans finish. Existing results remain available during rebuilds. Check **Index status** for offline or partial coverage.
 
 Type to filter immediately. Clear the query to return to the beginning of the file list. Install the matching app and background process together. Close the older tray and stop its server before upgrading.
 
@@ -61,9 +61,22 @@ The CLI search command is:
 .\bin\ffinder.exe search "src ext:rs" --limit 50 --output human
 ```
 
-When no folders are configured, select **Add a folder** to open Settings. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. You can also choose a saved filter or type `type:folder` or `size:>1048576`.
+When no folders are configured, select **Choose drives and folders** to open setup. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. The **?** button shows examples to try:
 
-**Enter** or **Search** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Select a result to enable **Open**, **Show in folder** and **Copy path**. Hover over a shortened path to read it in full.
+| Type | To find |
+| --- | --- |
+| `report 2026` | Both words, in the name or folder |
+| `"annual report"` | Exactly this text |
+| `report -draft` | Names and folders without a word |
+| `ext:pdf,docx` | Some file types |
+| `type:folder` | Folders. Also `file`, `document`, `picture`, `video`, `audio`, `archive`, `app` and `code` |
+| `size:>100MB` | Larger files. Units are B, KB, MB, GB and TB; 1 KB is 1000 bytes |
+| `modified:>=2026-01-01` | Files changed since a date |
+| `path:projects` | Files inside folders with this name |
+
+The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
+
+**Enter** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. The list grows as you scroll, up to the first 1,000 matches. Add a word to narrow longer lists.
 
 Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
 
@@ -77,24 +90,24 @@ Regex patterns are capped at 128 bytes, parsed before evaluation, and remain can
 
 ### Keyboard Shortcuts
 
-Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box. Editing the query clears the selection. If the index changes between result pages, repeat the search to avoid mixing snapshots.
+Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
 
-When your chosen columns do not fit, FFinder stacks the visible fields for each result. Widen the window or reduce the configured column widths to restore the table. Hover over truncated text to read it in full.
+When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns.
 
 Hiding the search window keeps your results and highlight; reopening it from
 the tray puts the caret back in the search box.
 
-## Index cache
+## Faster start
 
-FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Index cache**.
+FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
 
-- **Clear cache** removes saved indexes. If caching remains on, FFinder saves them again later, within about 30 minutes or after the next full scan.
+- **Clear saved files** removes saved indexes. If caching remains on, FFinder saves them again later, within about 30 minutes or after the next full scan.
 - **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.
-- **Enable cache** turns saving back on and queues fresh scans.
+- **Turn on** turns saving back on and queues fresh scans.
 
 The controls leave your files, configured folders, saved filters and preferences intact. If a scan is running, wait for it to finish and try again. If you want to opt out before opening the new build for the first time, stop earlier versions, then run `.\bin\ffinder.exe admin cache disable` from the extracted directory.
 
-After a start, FFinder shows the saved results and then checks what changed since. Until that check or a full scan finishes, results can include old names. Refresh Diagnostics to see each folder’s status. If the cache is missing or damaged, FFinder scans the folder again.
+After a start, FFinder shows the saved results and then checks what changed since. Until that check or a full scan finishes, results can include old names. Open Index status to see each folder’s status. If the cache is missing or damaged, FFinder scans the folder again.
 
 ## Folder Roots
 
@@ -104,17 +117,17 @@ Folder fallback state can be inspected with:
 .\bin\ffinder.exe folders --output human
 ```
 
-In **Settings**, enter a short, unique folder ID and an absolute path such as `C:\Projects`. Use **Rebuild** to scan a folder again or **Remove** to stop indexing it. Removing a folder from FFinder leaves your files on disk intact. An invalid path retained from an older configuration can be removed and re-added with an absolute path.
+In **Settings**, choose **Add drives or folders** and enter an absolute path such as `C:\Projects`. Use **Rescan** to scan a folder again or **Remove** to stop indexing it. Removing a folder from FFinder leaves your files on disk intact. An invalid path retained from an older configuration can be removed and re-added with an absolute path.
 
-### Reindex every location
+### Rescan every location
 
-Choose **Settings → Reindex** to force a fresh scan of all saved drives and folders. FFinder checks the current location list and scans each location in turn, using your saved exclusions. Keep FFinder running until the summary appears. You can search or hide the window in the tray while it works.
+Choose **Settings → Rescan all** to force a fresh scan of all saved drives and folders. FFinder checks the current location list and scans each location in turn, using your saved exclusions. Keep FFinder running until the summary appears. You can search or hide the window in the tray while it works.
 
-Each successful scan replaces that location’s results, drops deleted paths, updates metadata and refreshes the saved index when caching is enabled. An empty location loses its old snapshot. Reindex leaves your files and settings intact. **Clear cache** only removes the saved indexes.
+Each successful scan replaces that location’s results, drops deleted paths, updates metadata and refreshes the saved index when caching is enabled. An empty location loses its old snapshot. Rescanning leaves your files and settings intact. **Clear saved files** only removes the saved indexes.
 
-Review warnings for inaccessible folders, offline drives and cache failures. A failed scan can leave previous results in place. Correct the problem and use **Rebuild** beside that folder to retry.
+Review warnings for inaccessible folders, offline drives and cache failures. A failed scan can leave previous results in place. Correct the problem and use **Rescan** beside that folder to retry.
 
-Select the folder count or **Diagnostics** to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
+Select the number of locations in the status bar to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
 
 A folder can contribute up to 20,000,000 entries and 64 directory levels. Many different names and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
 

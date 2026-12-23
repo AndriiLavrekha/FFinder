@@ -1,6 +1,6 @@
 //! Opt-in notice about new GitHub releases, governed by ADR 0007.
 
-use super::{AllowOverwrite, AtomicFile, Command, FFinderGuiApp, Write, egui, fs};
+use super::{AllowOverwrite, AtomicFile, Command, FFinderGuiApp, Write, egui, fs, theme};
 use semver::Version;
 use std::cmp::Ordering;
 use std::path::PathBuf;
@@ -362,13 +362,12 @@ impl Updates {
     pub(super) fn render_notice(&mut self, ui: &mut egui::Ui) {
         if let Some(result) = &self.result {
             let mut close = false;
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            theme::callout(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(result);
+                    ui.label(theme::strong(result.as_str()));
                     close = ui.button("OK").clicked();
                 });
             });
-            ui.add_space(8.0);
             if close {
                 self.result = None;
             }
@@ -378,9 +377,9 @@ impl Updates {
         };
         if let Some(version) = self.newer() {
             let text = format!("FFinder {version} is available. You have {current}.");
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            theme::callout(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(text);
+                    ui.label(theme::strong(text));
                     if self.preparing.is_some() || self.exit {
                         ui.spinner();
                         ui.label("Downloading and checking the update…");
@@ -411,11 +410,10 @@ impl Updates {
                     ui.label(notice);
                 }
             });
-            ui.add_space(8.0);
         } else if self.saved.enabled.is_none() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            theme::callout(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong("Check GitHub for new versions?");
+                    ui.label(theme::strong("Check GitHub for new versions?"));
                     if ui.button("Yes, check daily").clicked() {
                         self.set_enabled(true);
                     }
@@ -423,10 +421,9 @@ impl Updates {
                         self.set_enabled(false);
                     }
                 });
-                ui.label(DISCLOSURE);
+                theme::muted(ui, DISCLOSURE);
                 self.render_result(ui);
             });
-            ui.add_space(8.0);
         }
     }
 
@@ -439,7 +436,6 @@ impl Updates {
     }
 
     pub(super) fn render_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Updates");
         let Some(current) = &self.current else {
             ui.label("This is a development build. Update checks are unavailable.");
             return;
@@ -452,7 +448,7 @@ impl Updates {
         {
             self.set_enabled(enabled);
         }
-        ui.label(DISCLOSURE);
+        theme::muted(ui, DISCLOSURE);
         if self.installer.is_some() {
             let mut install = self.saved.install;
             if ui
@@ -478,9 +474,9 @@ impl Updates {
         }
         self.render_result(ui);
         if let Some(version) = self.newer() {
-            ui.strong(format!(
+            ui.label(theme::strong(format!(
                 "FFinder {version} is available. Open Search to see your options."
-            ));
+            )));
         }
     }
 }

@@ -3,7 +3,7 @@ gate_implementation: in-progress
 checkpoint_at: 2026-12-23T12:52:57Z
 worktree_dirty: true
 base_branch: release/0.4.0
-base_commit: beb360aae0abc3b7576a6017003e4fb27708a89d
+base_commit: 9129093
 gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: One-line install
+last_milestone: Window redesign
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -35,17 +35,19 @@ Release 0.4.5 is public, from `release/0.4.0`. Since 0.4.4, the change journal r
 
 Since 0.4.5, a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`.
 
+The window was redesigned after 0.4.5. It is committed on `release/0.4.0`, not pushed or released.
+
 ## Current State
 
-Release 0.4.5 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
+Release 0.4.5 is public and signed. The redesigned window is only in the local branch: `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 
-Added `scripts/install.ps1`, the README command and a CI step. It installs the latest MSI for the current user, turns on start at sign-in and opens FFinder. Tested on this PC with Windows PowerShell 5.1: fresh install, upgrade from a running 0.4.3, and the same version again. The CI step passed on a clean GitHub runner. PowerShell 7 was not run.
+Redesigned search, settings and index status: light and dark colors, Windows fonts and icons, type filters, highlighted matches, double-click and right-click actions, endless scrolling and a two-line layout for narrow windows. Queries accept `type:picture` and similar, `ext:pdf,docx` and `size:>100MB`. All 614 tests, clippy and the packaging check pass. Checked in screenshots with made-up files in both color modes and at several sizes. Not yet run against the real service, by hand or with a screen reader.
 
 ## Next Action
 
-Ask the user how the update to 0.4.5 and the first restarts went. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Let the user try the redesigned window, then ask whether to push and release it as 0.4.6. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 

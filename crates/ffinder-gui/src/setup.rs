@@ -1,4 +1,4 @@
-use super::{IpcRequest, accessible, egui};
+use super::{IpcRequest, accessible, egui, theme};
 use ffinder_winfs_usn::{DriveType, classify_drive_root, discover_drive_roots};
 
 struct Drive {
@@ -59,11 +59,22 @@ impl Setup {
             .collect()
     }
 
+    /// Adds folders that the user dropped on the window.
+    fn receive_dropped(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        for path in dropped.into_iter().filter_map(|file| file.path) {
+            let text = path.to_string_lossy();
+            if path.is_dir() && !lines(&self.folders).any(|line| line == text) {
+                if !self.folders.is_empty() && !self.folders.ends_with('\n') {
+                    self.folders.push('\n');
+                }
+                self.folders.push_str(&text);
+                self.folders.push('\n');
+            }
+        }
+    }
+
     pub fn render(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<IpcRequest> {
-        ui.heading("Choose what to index");
-        ui.label("Search by filename and path. FFinder scans subfolders and can save file metadata in your local cache. File contents stay out of the index.");
-        ui.add_space(6.0);
-        ui.strong("1   Select drives");
         if self
             .discovering
             .as_ref()
@@ -71,59 +82,77 @@ impl Setup {
         {
             self.drives = self.discovering.take().unwrap().join().unwrap_or_default();
         }
-        if self.discovering.is_some() {
-            ui.label("Looking for drives…");
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        } else if self.drives.is_empty() {
-            ui.label("No local drives detected. Enter locations below.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            for drive in &mut self.drives {
-                let kind = if drive.removable {
-                    "Removable"
-                } else {
-                    "Local"
-                };
-                ui.checkbox(&mut drive.selected, format!("{}  {kind}", drive.path));
+        self.receive_dropped(ui.ctx());
+        ui.heading("Choose what to search");
+        theme::muted(
+            ui,
+            "FFinder reads names, sizes and dates in the places you choose, including all folders inside. It never reads what is in your files.",
+        );
+        theme::card(ui, "Drives", |ui| {
+            if self.discovering.is_some() {
+                ui.label("Looking for drives…");
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            } else if self.drives.is_empty() {
+                ui.label("No local drives found. Add folders below.");
             }
+            ui.horizontal_wrapped(|ui| {
+                for drive in &mut self.drives {
+                    let label = if drive.removable {
+                        format!("{}  Removable", drive.path)
+                    } else {
+                        drive.path.clone()
+                    };
+                    ui.checkbox(&mut drive.selected, label);
+                    ui.add_space(12.0);
+                }
+            });
         });
-        ui.strong("2   Add individual folders (optional)");
-        ui.label(
-            "One full path per line. To index only part of a drive, uncheck that drive first.",
-        );
-        accessible(
-            ui.add(
-                egui::TextEdit::multiline(&mut self.folders)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("C:\\Projects\nD:\\Photos"),
-            ),
-            "Additional folders",
-        );
-        ui.strong("3   Exclude files and folders");
-        ui.label("One rule per line for every new location. Use a name anywhere (node_modules), an extension (*.tmp) or a relative path prefix (Users\\Shared). Matching ignores case.");
-        accessible(
-            ui.add(
-                egui::TextEdit::multiline(&mut self.exclusions)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            ),
-            "Exclusions",
-        );
+        theme::card(ui, "Only some folders", |ui| {
+            theme::muted(
+                ui,
+                "Optional. Drop folders on this window, or type one full path per line. To search only part of a drive, uncheck the drive.",
+            );
+            accessible(
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.folders)
+                        .desired_rows(2)
+                        .margin(egui::vec2(8.0, 6.0))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("C:\\Projects\nD:\\Photos"),
+                ),
+                "Additional folders",
+            );
+        });
+        theme::card(ui, "Leave out", |ui| {
+            theme::muted(
+                ui,
+                "One rule per line for every place you add now: a name (node_modules), an ending (*.tmp) or a folder path inside the place (Users\\Shared).",
+            );
+            accessible(
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.exclusions)
+                        .desired_rows(3)
+                        .margin(egui::vec2(8.0, 6.0))
+                        .desired_width(f32::INFINITY),
+                ),
+                "Exclusions",
+            );
+        });
         let paths = self.paths();
-        ui.label(
-            "Protected folders and scan limits can leave gaps. Check Diagnostics for coverage.",
-        );
         if let Some(message) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
         let start = ui
             .add_enabled(
                 ready && self.discovering.is_none() && !paths.is_empty(),
-                egui::Button::new(format!("Start indexing ({})", paths.len())),
+                theme::primary_button(ui, format!("Start indexing ({})", paths.len())),
             )
             .clicked();
+        theme::muted(
+            ui,
+            "Windows protects some folders. Index status shows if any could not be read.",
+        );
         start.then(|| IpcRequest::FolderSetup {
             paths,
             exclusions: lines(&self.exclusions).collect(),

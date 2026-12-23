@@ -115,8 +115,29 @@ impl BoundedRegexPredicate {
     }
 }
 
+/// Names for `type:` that stand for a list of file extensions.
+pub const FILE_CATEGORIES: [(&str, &str); 7] = [
+    (
+        "document",
+        "pdf,doc,docx,odt,rtf,txt,md,xls,xlsx,ods,csv,ppt,pptx,odp,epub",
+    ),
+    (
+        "picture",
+        "jpg,jpeg,png,gif,webp,bmp,svg,tif,tiff,heic,avif,ico,psd,cr2,nef,dng",
+    ),
+    ("video", "mp4,mkv,avi,mov,wmv,webm,m4v,mpg,mpeg,flv"),
+    ("audio", "mp3,flac,wav,m4a,ogg,opus,aac,wma,aiff,mid"),
+    ("archive", "zip,7z,rar,tar,gz,bz2,xz,zst,tgz,iso,cab"),
+    ("app", "exe,msi,msix,appx,bat,cmd,lnk"),
+    (
+        "code",
+        "rs,c,h,cc,cpp,hpp,cs,java,kt,go,py,rb,php,js,jsx,ts,tsx,html,css,json,xml,yaml,yml,toml,sql,sh,ps1,swift,lua",
+    ),
+];
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FieldPredicate {
+    /// One extension, or several separated by commas.
     Extension(String),
     Path(String),
     Type(ItemTypePredicate),
@@ -498,7 +519,11 @@ fn parse_field(
             "file" => Ok(FieldPredicate::item_type_file()),
             "folder" | "directory" => Ok(FieldPredicate::item_type_folder()),
             "other" => Ok(FieldPredicate::item_type_other()),
-            _ => Err(invalid_field_value(token)),
+            _ => FILE_CATEGORIES
+                .iter()
+                .find(|(name, _)| *name == raw_value)
+                .map(|(_, extensions)| FieldPredicate::extension(*extensions))
+                .ok_or_else(|| invalid_field_value(token)),
         },
         "size" => parse_size_predicate(raw_value)
             .map(FieldPredicate::size)
@@ -513,15 +538,31 @@ fn parse_field(
 fn parse_size_predicate(raw: &str) -> Option<SizePredicate> {
     if let Some((min, max)) = raw.split_once("..") {
         return Some(SizePredicate::RangeInclusive {
-            min: min.parse().ok()?,
-            max: max.parse().ok()?,
+            min: parse_bytes(min)?,
+            max: parse_bytes(max)?,
         });
     }
     let (op, value) = parse_range_operator(raw);
     Some(SizePredicate::Compare {
         op,
-        bytes: value.parse().ok()?,
+        bytes: parse_bytes(value)?,
     })
+}
+
+/// Bytes, or a number with a decimal unit such as `1.5GB`.
+fn parse_bytes(raw: &str) -> Option<u64> {
+    let digits = raw.trim_end_matches(|letter: char| letter.is_ascii_alphabetic());
+    let unit = match raw[digits.len()..].to_ascii_lowercase().as_str() {
+        "" => return raw.parse().ok(),
+        "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        _ => return None,
+    };
+    let number = digits.parse::<f64>().ok().filter(|number| *number >= 0.0)?;
+    Some((number * unit).round() as u64)
 }
 
 fn parse_date_predicate(raw: &str) -> Option<DatePredicate> {
@@ -1234,8 +1275,12 @@ impl RowCheck {
                 Self::Text(TextMatch::new(rows, value, false))
             }
             QueryPredicate::Field(FieldPredicate::Extension(value)) => {
+                let wanted: Vec<_> = value
+                    .split(',')
+                    .map(|extension| extension.trim_start_matches('.'))
+                    .collect();
                 Self::Extension(rows.names.matching(|name| {
-                    name.rsplit_once('.').map_or("", |(_, extension)| extension) == value
+                    wanted.contains(&name.rsplit_once('.').map_or("", |(_, extension)| extension))
                 }))
             }
             QueryPredicate::Regex(value) => Self::Regex(

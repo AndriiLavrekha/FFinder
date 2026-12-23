@@ -20,7 +20,7 @@ See `docs/35_unified_app_shell.md` for tray menu behavior, hide-on-close, single
 
 An empty or whitespace-only field opens the file list. The service sorts indexed files across locations, by full path unless another column is chosen, then returns 100 at a time. Both layouts fetch more as rows scroll into view. The window keeps up to three pages, discards old generations and shows a provisional first-scan preview before the first full list is available. Folder entries are available via a typed query.
 
-Search runs automatically 120 ms after the last edit in both the tray window and the standalone GUI. Each edit cancels the previous search, clears its selection and starts a new first page. While the worker finishes a superseded request, the GUI keeps only the newest pending query. Clearing the field cancels the timer and the request. Enter and Search skip the delay. Stop cancels either pending or running work. Saved filters run on selection.
+Search runs automatically 120 ms after the last edit in both the tray window and the standalone GUI. Each edit cancels the previous search, clears its selection and starts a new first page. While the worker finishes a superseded request, the GUI keeps only the newest pending query. Clearing the field cancels the timer and the request. While a new search runs, the previous rows stay visible but cannot be selected or opened. Enter skips the delay. Stop cancels either pending or running work. Saved filters run on selection.
 
 A visible, completed search checks for a new index generation every three seconds. When the index changes, the GUI refreshes the first page in the background. The selected path stays highlighted if it is still on that page. Pending edits and cancelled searches take priority. The service connection retry schedule remains separate. Queries interrupted by service unavailability can resume after reconnecting.
 
@@ -32,17 +32,20 @@ src ext:rs
 
 The result table shows:
 
-- name, derived from the returned path;
-- path, returned by IPC search rows;
+- name with an icon for its type; words of the query are highlighted in names and folders;
+- folder that contains it (the full path if the name column is hidden);
 - indexed size in decimal units (1 KB is 1000 bytes), modification and creation time in the local time zone and item kind, with a dash for folder size and `unknown` for legacy rows missing metadata,
-- source, which identifies volume or folder-root origin when the service provides it;
-- actions to open the file, open its containing folder, or copy the path.
+- location, the indexed drive or folder it belongs to. Type and location are hidden until chosen.
 
-Select a column heading to sort by it, and again to reverse the order. Size and modification date start with the largest and newest. The service sorts every match, not only the loaded rows. The choice is saved. A first-scan preview stays in path order until the index is complete. The virtualized table supports horizontal scrolling. Select a row to enable **Open**, **Show in folder** and **Copy path** above the table. Hover over clipped cells to read their full values. Pages from different index generations cannot be combined. If the index changes while paging, search again.
+Double-click a row to open it. Right-click it to open it, show it in its folder, or copy its path or name. Right-click a column heading to choose columns. The dragged width of a column is saved, except for the folder column, which fills the window.
+
+A narrow window shows two lines per file and a **Sort** menu instead of the table. The type buttons under the search box add or replace a `type:` term in the visible query, so the query always says what is searched.
+
+Select a column heading to sort by it, and again to reverse the order. Size and modification date start with the largest and newest. The service sorts every match, not only the loaded rows. The choice is saved. A first-scan preview stays in path order until the index is complete. The virtualized table supports horizontal scrolling. Select a row to enable **Open**, **Show in folder** and **Copy path** in the status bar. Near the end of the list, the GUI asks for a longer first page, up to 1,000 matches, which avoids mixing two index generations.
 
 ## Status And Freshness
 
-The Settings and Diagnostics views show indexed volumes, folder roots, service health, current generation, client SID, dirty/replaying volumes, stale/offline folder roots, rebuild-required state, and service-unavailable state.
+The Settings and Index status pages show indexed volumes, folder roots, service health, current generation, client SID, dirty/replaying volumes, stale/offline folder roots, rebuild-required state, and service-unavailable state.
 
 `rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
 
@@ -64,7 +67,7 @@ The **connection state** covers the client's relationship with the service. Each
 
 `Starting` and `Rebuilding` keep actions enabled because the service does answer requests; results may be incomplete and the banner says so. `Disconnected` and `PermissionDenied` both auto-retry on a doubling backoff capped at 30 seconds — permission can be regained, so denial is retried, but never at the initial one-second rate.
 
-The header shows the configured folder count and any offline count. Click it for scrollable Diagnostics. Each folder shows its path, freshness and available scan details. An offline folder does not disconnect the service. In Settings, the folder ID and absolute path fields stay above the scrollable list of folders and preferences.
+The status bar shows the number of locations and any offline count. Click it for Index status. Each location shows its path, freshness and available scan details. An offline folder does not disconnect the service. Settings lists the locations with **Rescan** and **Remove**. **Add drives or folders** opens setup, which also accepts folders dropped on the window.
 
 ## Keyboard-First Result Actions
 
@@ -76,22 +79,23 @@ Results can be driven entirely from the keyboard:
 | `Enter` | Open the highlighted result |
 | `Ctrl+Enter` | Open the containing folder |
 | `Ctrl+C` | Copy the highlighted path |
+| `Esc` | Return to the search box; in the search box, clear it; in Settings, return to search |
 
 The first Down selects the first result. Enter in the search field runs the query immediately. File shortcuts are suppressed while typing or waiting for a search. Editing the query or removing a folder clears results and disarms the previous selection.
 
-Sorting moves rows, so the highlight follows the selected *file* if it is in the first page of the new order. Loading another page keeps the current highlight; running a new search clears it.
+Sorting moves rows, so the highlight follows the selected *file* if it is in the first page of the new order. Loading more rows keeps the current highlight; running a new search clears it.
 
-Actions use the installed Windows Explorer executable and the egui clipboard. Launch requests require an absolute filesystem path. A launch failure produces feedback above the results.
+Actions use the installed Windows Explorer executable and the egui clipboard. Launch requests require an absolute filesystem path. A launch failure produces feedback above the results. Paths are copied and opened with backslashes.
 
 Reopening the HUD after hiding it restores focus to the search box and retains the previous results and highlight, so a hidden HUD resumes where it left off. Closing the window continues to hide rather than exit.
 
-## Index cache
+## Faster start
 
-Settings displays the active cache directory and preference reported by the host. **Clear cache** discards saved indexes, **Disable and clear** also persists an opt-out, and **Enable cache** queues fresh indexing. Changes during an active scan can be refused. Wait for the scan to finish and retry. The folder count can show **Checking cached results** during startup. Use Diagnostics for per-folder status.
+Settings displays the active cache directory and preference reported by the host. **Clear saved files** discards saved indexes, **Disable and clear** also persists an opt-out, and **Turn on** queues fresh indexing. Changes during an active scan can be refused. Wait for the scan to finish and retry. Use Index status for the state of each location.
 
 ## Local Profile
 
-The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, sort choice, and result-column visibility/width.
+The Settings view includes a local profile surface. On startup, it resolves `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been selected and loads it when present; users can still enter another profile file path under **Advanced**, load saved filters/bookmarks, save the current search text as a named filter, and save a named bookmark path. It also retains the selected panel, accepted metadata warning, window placement/size, sort choice, and result-column visibility/width.
 
 Profile files use the project-owned versioned `FFINDER-USER-PROFILE` text format. These controls operate on local files only. They do not contact IPC, do not query the service directly, and do not bypass service authorization. Saves occur after user preference changes through an atomic local-file replacement; search results, IPC responses, service status, and credentials are not profile data.
 

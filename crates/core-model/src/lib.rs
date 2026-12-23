@@ -3,6 +3,8 @@
 //! This crate intentionally contains no Windows API calls. Platform-specific
 //! crates convert raw filesystem records into these project-owned types.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{HashMap, HashSet};
 
 /// Check that a path identifies a filesystem location independently of

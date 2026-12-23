@@ -57,6 +57,15 @@ try {
     } catch { $rejected = $_.Exception.Message -match "signature" }
     Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An unsigned executable must fail the signer gate before staging."
 
+    $otherTarget = Join-Path $tempRoot "other-version"
+    New-Item -ItemType Directory -Path $otherTarget -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot "System32/curl.exe") -Destination (Join-Path $otherTarget "ffinder.exe")
+    $rejected = $false
+    try {
+        & $packageScript -Version $Version -TargetDir $otherTarget -OutputDir $invalidOut -SkipBuild
+    } catch { $rejected = $_.Exception.Message -match "was built as version" }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An executable built for another version must be rejected."
+
     & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "package-release.ps1 exited with $LASTEXITCODE"
@@ -200,6 +209,11 @@ try {
         } catch { $rejected = $_.Exception.Message -match "test MSI already exists" }
         Assert-True $rejected "A ZIP-only build must reject a colliding test installer."
         Assert-FileExists $msiPath
+        $releaseOut = Join-Path $tempRoot "release-msi"
+        & $packageScript -Version "0.4.0" -TargetDir $fakeTarget -OutputDir $releaseOut -SkipBuild -ReleaseMsi
+        Assert-FileExists (Join-Path $releaseOut "FFinder-0.4.0-windows-x64.msi")
+        Assert-True ((Get-Content -LiteralPath (Join-Path $releaseOut "RELEASE-METADATA.txt")) -contains 'msi-purpose=release') "A release MSI must be labelled."
+
         # Exercise only the non-installing path, including reversed version rejection.
         $before = Join-Path $tempRoot 'msi-0.0.0-private-preview.16'
         $after = Join-Path $tempRoot 'msi-0.0.0-private-preview.17'

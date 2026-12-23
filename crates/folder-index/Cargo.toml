@@ -15,3 +15,6 @@ ffinder-core-model = { path = "../core-model" }
 ffinder-query-engine = { path = "../query-engine" }
 
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3.27"

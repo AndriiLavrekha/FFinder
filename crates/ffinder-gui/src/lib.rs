@@ -1,9 +1,13 @@
 //! GUI state and eframe application boundary for FFinder.
 
+#![forbid(unsafe_code)]
+
 use std::{fs, io::Write, path::Path, process::Command};
 
+mod files;
 mod reindex;
 mod setup;
+mod updates;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -20,6 +24,7 @@ use ffinder_user_profile::{
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
     UserProfileSettings, WindowGeometry, default_profile_path,
 };
+pub use updates::{UpdateInstaller, system_command};
 
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
 const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
@@ -285,6 +290,8 @@ pub struct FFinderGuiState {
     service_issue: Option<GuiServiceIssue>,
     search_issue: Option<GuiSearchIssue>,
     search_results: Vec<GuiSearchResult>,
+    files: Option<files::Files>,
+    request_offset: usize,
     result_generation: Option<SnapshotGeneration>,
     next_offset: Option<usize>,
     is_searching: bool,
@@ -324,6 +331,8 @@ impl FFinderGuiState {
             service_issue: None,
             search_issue: None,
             search_results: Vec::new(),
+            files: None,
+            request_offset: 0,
             result_generation: None,
             next_offset: None,
             is_searching: false,
@@ -363,7 +372,12 @@ impl FFinderGuiState {
         }
         let last = self.search_results.len() - 1;
         self.selected_result = Some(match self.selected_result {
-            None => 0,
+            None => self
+                .files
+                .as_ref()
+                .and_then(|w| w.first_visible?.checked_sub(w.start))
+                .filter(|&i| i < self.search_results.len())
+                .unwrap_or_default(),
             Some(current) => current.saturating_add(1).min(last),
         });
     }
@@ -375,7 +389,12 @@ impl FFinderGuiState {
             return;
         }
         self.selected_result = Some(match self.selected_result {
-            None => 0,
+            None => self
+                .files
+                .as_ref()
+                .and_then(|w| w.first_visible?.checked_sub(w.start))
+                .filter(|&i| i < self.search_results.len())
+                .unwrap_or_default(),
             Some(current) => current.saturating_sub(1),
         });
     }
@@ -869,13 +888,6 @@ impl FFinderGuiState {
         if self.active_cancellation_id.is_some() {
             self.cancel_search(client);
         }
-        if self.search_text.trim().is_empty() {
-            self.search_issue = Some(GuiSearchIssue::InvalidQuery {
-                message: "enter a search query".into(),
-            });
-            self.clear_results();
-            return None;
-        }
         if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
             self.search_issue = Some(issue);
             if offset == 0 {
@@ -890,6 +902,7 @@ impl FFinderGuiState {
     }
 
     fn prepare_search(&mut self, offset: usize) -> SearchRequest {
+        self.request_offset = offset;
         let id = self.next_cancellation_id();
         self.active_cancellation_id = Some(id.clone());
         self.is_searching = true;
@@ -898,7 +911,11 @@ impl FFinderGuiState {
             query: self.search_text.clone(),
             page: PageSpec {
                 offset,
-                limit: DEFAULT_PAGE_LIMIT,
+                limit: if self.search_text.trim().is_empty() {
+                    ffinder_ipc::FILE_PAGE_SIZE
+                } else {
+                    DEFAULT_PAGE_LIMIT
+                },
             },
             cancellation_id: Some(id),
         }
@@ -955,6 +972,15 @@ impl FFinderGuiState {
             return;
         }
         match response {
+            Ok(IpcResponse::FilePage {
+                generation,
+                rows,
+                total,
+                scanning,
+                preview,
+            }) if self.search_text.trim().is_empty() => {
+                self.receive_files(generation, rows, total, scanning, preview);
+            }
             Ok(IpcResponse::Search {
                 generation,
                 rows,
@@ -1010,6 +1036,7 @@ impl FFinderGuiState {
     }
 
     fn clear_results(&mut self) {
+        self.files = None;
         self.search_results.clear();
         self.selected_result = None;
         self.next_offset = None;
@@ -1345,6 +1372,9 @@ impl FFinderGuiState {
     }
 
     fn apply_sort(&mut self) {
+        if self.files.is_some() {
+            return;
+        }
         let Some((column, direction)) = self.sort else {
             return;
         };
@@ -1818,6 +1848,7 @@ pub struct FFinderGuiApp {
     // a search that is still negotiating or draining a cancellation.
     pending_search: Option<(f64, usize)>,
     observed_generation: Option<SnapshotGeneration>,
+    last_file_request: f64,
     hud_hidden: bool,
     retry_cancel: Option<Job>,
     deferred_refresh: bool,
@@ -1836,6 +1867,7 @@ pub struct FFinderGuiApp {
     last_refresh_attempt: Option<std::time::Instant>,
     observed_window_geometry: Option<WindowGeometry>,
     scroll_to_selection: bool,
+    updates: updates::Updates,
 }
 
 impl FFinderGuiApp {
@@ -1843,7 +1875,9 @@ impl FFinderGuiApp {
     pub fn new(client: impl GuiIpcClient + Clone + Send + 'static) -> Self {
         let mut state = FFinderGuiState::new();
         state.load_default_profile_if_available();
-        Self::with_state(client, state)
+        let mut app = Self::with_state(client, state);
+        app.updates = updates::Updates::load();
+        app
     }
 
     fn with_state(
@@ -1861,6 +1895,7 @@ impl FFinderGuiApp {
             search_stage: None,
             pending_search: None,
             observed_generation: None,
+            last_file_request: 0.0,
             hud_hidden: false,
             retry_cancel: None,
             deferred_refresh: false,
@@ -1879,6 +1914,7 @@ impl FFinderGuiApp {
             last_refresh_attempt: None,
             observed_window_geometry,
             scroll_to_selection: false,
+            updates: updates::Updates::disabled(),
         }
     }
 
@@ -2089,7 +2125,6 @@ impl FFinderGuiApp {
             || self.pending_search.is_some()
             || self.search_stage.is_some()
             || !self.state.actions_enabled()
-            || self.state.search_text.trim().is_empty()
         {
             return;
         }
@@ -2101,6 +2136,10 @@ impl FFinderGuiApp {
             }
             Some(_) => return,
             None => {}
+        }
+        if self.state.search_text.trim().is_empty() {
+            self.refresh_files(ctx);
+            return;
         }
         let Some(displayed) = self.state.result_generation else {
             return;
@@ -2168,12 +2207,17 @@ impl FFinderGuiApp {
                 self.state.active_cancellation_id = None;
                 self.state.next_offset = None;
             } else if request.page.offset == 0 {
+                if self.state.files.is_none() && matches!(result, Ok(IpcResponse::FilePage { .. }))
+                {
+                    self.scroll_to_selection = true;
+                }
                 self.state.apply_search_response(result);
             } else {
                 self.state.apply_next_page(result);
             }
         }
         self.drive_auto_retry();
+        self.drive_updates(ctx);
         if self.control_pending || self.search_stage.is_some() || self.pending_cancels > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
@@ -2242,6 +2286,9 @@ impl FFinderGuiApp {
             let mut content = |ui: &mut egui::Ui| {
                 self.render_connection_banner(ui);
                 self.render_metadata_warning(ui);
+                if !self.state.should_show_metadata_warning() {
+                    self.updates.render_notice(ui);
+                }
                 match panel {
                     GuiPanel::Search => self.render_search(ui),
                     GuiPanel::Settings => self.render_settings(ui),
@@ -2317,11 +2364,11 @@ impl FFinderGuiApp {
 
     fn submit_search(&mut self, offset: usize) {
         self.cancel_active_search();
-        if self.state.search_text.trim().is_empty() {
+        if self.state.search_text.trim().is_empty()
+            && self.state.folder_roots.is_empty()
+            && self.state.volumes.is_empty()
+        {
             self.state.clear_results();
-            self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
-                message: "enter a search query".into(),
-            });
             return;
         }
         if self.search_stage.is_some() {
@@ -2428,7 +2475,7 @@ impl FFinderGuiApp {
             ui.colored_label(ui.visuals().error_fg_color, service_issue_text(issue));
         }
 
-        if self.state.is_searching {
+        if self.state.is_searching && self.state.files.is_none() {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Searching…");
@@ -2449,6 +2496,14 @@ impl FFinderGuiApp {
                     ui.label("Add a local folder in Settings. Indexing starts automatically.");
                     if ui.button("Add a folder").clicked() {
                         self.state.set_panel(GuiPanel::Settings);
+                    }
+                } else if self.state.search_text.trim().is_empty() {
+                    if self.state.files.as_ref().is_some_and(|w| w.scanning) {
+                        ui.heading("Indexing files…");
+                        ui.label("Files will appear here as they are found.");
+                    } else {
+                        ui.heading("No indexed files yet");
+                        ui.label("Check folder coverage in Diagnostics.");
                     }
                 } else if self.state.has_completed_search() {
                     ui.heading("No matches");
@@ -2481,13 +2536,18 @@ impl FFinderGuiApp {
         }
         ui.horizontal_wrapped(|ui| {
             let count = self.state.search_results.len();
-            ui.strong(if let Some(index) = self.state.selected_result() {
+            ui.strong(if let Some(files) = &self.state.files {
+                self.state.browser_label(files)
+            } else if let Some(index) = self.state.selected_result() {
                 format!("{} of {count}", index + 1)
             } else if count == 1 {
                 "1 result".into()
             } else {
                 format!("{count} results")
             });
+            if self.state.files.as_ref().is_some_and(|w| w.scanning) {
+                ui.spinner();
+            }
             if let Some(offset) = self.state.next_offset
                 && ui
                     .add_enabled(!self.state.is_searching, egui::Button::new("Load more"))
@@ -2574,6 +2634,10 @@ impl FFinderGuiApp {
     }
 
     fn render_results(&mut self, ui: &mut egui::Ui) {
+        if let Some(files) = self.state.files.as_mut() {
+            files.first_visible = None;
+            files.missing = None;
+        }
         let columns: Vec<_> = self
             .state
             .result_columns
@@ -2607,7 +2671,7 @@ impl FFinderGuiApp {
             .map(|column| column.column())
             .filter(|kind| !matches!(kind, GuiResultColumn::Name | GuiResultColumn::Path))
             .collect();
-        if name || path {
+        if (name || path) && self.state.files.is_none() {
             ui.horizontal(|ui| {
                 ui.label("Sort by");
                 if name && ui.button("Name").clicked() {
@@ -2624,18 +2688,21 @@ impl FFinderGuiApp {
         let height =
             (ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 3.0) * lines as f32 + 4.0;
         let mut table = TableBuilder::new(ui)
-            .id_salt("compact_results")
+            .id_salt(("compact_results", self.state.files.is_some()))
             .striped(true)
             .sense(egui::Sense::click())
             .column(Column::remainder().clip(true));
-        if std::mem::take(&mut self.scroll_to_selection)
-            && let Some(index) = self.state.selected_result()
-        {
-            table = table.scroll_to_row(index, None);
+        if std::mem::take(&mut self.scroll_to_selection) {
+            table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
         }
         table.body(|body| {
-            body.rows(height, self.state.search_results.len(), |mut row| {
-                let index = row.index();
+            body.rows(height, self.state.table_len(), |mut row| {
+                let Some(index) = self.state.visible_row(row.index()) else {
+                    row.col(|ui| {
+                        ui.weak("Loading…");
+                    });
+                    return;
+                };
                 row.set_selected(self.state.selected_result() == Some(index));
                 let result = &self.state.search_results[index];
                 row.col(|ui| {
@@ -2674,14 +2741,13 @@ impl FFinderGuiApp {
     fn render_result_table(&mut self, ui: &mut egui::Ui, columns: Vec<GuiResultColumnPreference>) {
         let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0) + 10.0;
         let mut table = TableBuilder::new(ui)
+            .id_salt(("result_table", self.state.files.is_some()))
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        if std::mem::take(&mut self.scroll_to_selection)
-            && let Some(index) = self.state.selected_result()
-        {
-            table = table.scroll_to_row(index, None);
+        if std::mem::take(&mut self.scroll_to_selection) {
+            table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
         }
         for column in &columns {
             table = table.column(
@@ -2695,6 +2761,9 @@ impl FFinderGuiApp {
             .header(row_height, |mut header| {
                 for column in &columns {
                     header.col(|ui| match column.column() {
+                        kind if self.state.files.is_some() => {
+                            ui.strong(gui_result_column_label(kind));
+                        }
                         GuiResultColumn::Name => {
                             if ui.button("Name").clicked() {
                                 self.state
@@ -2723,8 +2792,13 @@ impl FFinderGuiApp {
                 }
             })
             .body(|body| {
-                body.rows(row_height, self.state.search_results.len(), |mut row| {
-                    let index = row.index();
+                body.rows(row_height, self.state.table_len(), |mut row| {
+                    let Some(index) = self.state.visible_row(row.index()) else {
+                        row.col(|ui| {
+                            ui.weak("Loading…");
+                        });
+                        return;
+                    };
                     row.set_selected(self.state.selected_result() == Some(index));
                     let result = &self.state.search_results[index];
                     for column in &columns {
@@ -2891,6 +2965,8 @@ impl FFinderGuiApp {
             ui.add(egui::Label::new(&root.path).wrap().selectable(true));
         }
         ui.add_space(8.0);
+        ui.separator();
+        self.updates.render_settings(ui);
         ui.separator();
         self.render_profile_settings(ui);
     }
@@ -3124,11 +3200,15 @@ fn explorer_for_result(path: &str) -> Result<Command, String> {
     if !ffinder_core_model::is_absolute_filesystem_path(Path::new(path)) {
         return Err("The result has no absolute filesystem path.".into());
     }
-    let windows = std::env::var_os("SystemRoot")
+    Ok(Command::new(windows_directory()?.join("explorer.exe")))
+}
+
+#[cfg(windows)]
+fn windows_directory() -> Result<std::path::PathBuf, String> {
+    std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .filter(|root| root.is_absolute())
-        .ok_or("Windows directory is unavailable.")?;
-    Ok(Command::new(windows.join("explorer.exe")))
+        .ok_or_else(|| "Windows directory is unavailable.".into())
 }
 
 fn platform_open_file(path: &str) -> Result<(), String> {

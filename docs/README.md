@@ -53,6 +53,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `adr/0003-windows-folder-watcher-boundary.md` | Accepted Windows folder watcher unsafe boundary decision. |
 | `adr/0004-shell-integration-security.md` | Proposed shell integration security boundary and implementation gate. |
 | `adr/0005-tray-session-and-shutdown-boundary.md` | Accepted tray Session 0 boundary, single-instance/startup FFI, and shutdown authorization decision. |
+| `adr/0007-update-notice-and-release-signing.md` | Accepted opt-in update notice and release signing key decision. |
 
 ## Core design assumption
 

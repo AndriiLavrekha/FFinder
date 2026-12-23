@@ -420,9 +420,12 @@ fn unavailable_root_opens_in_background_and_retires_during_recovery() {
     use ffinder_daemon::FolderWatcherRuntime;
     use std::time::{Duration, Instant};
     let missing = std::env::temp_dir().join(format!("ffinder-offline-{}", std::process::id()));
-    let mut watcher =
-        ffinder_daemon::ThreadedFolderWatcherRuntime::start_background("missing".into(), missing)
-            .unwrap();
+    let mut watcher = ffinder_daemon::ThreadedFolderWatcherRuntime::start_background(
+        "missing".into(),
+        missing,
+        None,
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while !watcher
         .poll_once()

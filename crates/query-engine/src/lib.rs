@@ -1,7 +1,12 @@
 //! Query language and search engine boundaries for FFinder.
 
+#![forbid(unsafe_code)]
+
+mod browse;
 mod folder_snapshot;
+mod overlay;
 pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
+pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Not;
@@ -684,6 +689,7 @@ impl SearchDocument {
             + self.normalized_path.len() * 5
             + self.alias.as_deref().map_or(0, |name| name.len() * 5)
             + 64
+            + std::mem::size_of::<u32>()
     }
 }
 
@@ -700,6 +706,15 @@ pub struct QueryEngine {
 struct Partition {
     estimated_bytes: usize,
     provisional: bool,
+    /// Visible files in path order.
+    files: Vec<u32>,
+    /// Sorted rows replaced or removed since the last full scan.
+    hidden: Vec<u32>,
+    rows: Arc<PartitionRows>,
+}
+
+#[derive(Debug)]
+struct PartitionRows {
     documents: Vec<SearchDocument>,
     trigram_index: HashMap<String, Vec<u32>>,
     extension_index: HashMap<String, Vec<u32>>,
@@ -724,7 +739,7 @@ impl QueryEngine {
     pub fn documents(&self) -> impl Iterator<Item = &SearchDocument> {
         self.partitions
             .iter()
-            .flat_map(|part| part.documents.iter())
+            .flat_map(|part| part.visible().map(|(_, doc)| doc))
     }
 
     #[must_use]
@@ -769,11 +784,18 @@ impl QueryEngine {
     }
 
     #[must_use]
-    pub fn folder_documents(&self, id: &str) -> Option<&[SearchDocument]> {
-        self.partitions
+    pub fn folder_row_count(&self, id: &str) -> Option<usize> {
+        let mut parts = self
+            .partitions
             .iter()
-            .find(|p| p.folder_id() == Some(id))
-            .map(|p| p.documents.as_slice())
+            .filter(|part| part.folder_id() == Some(id))
+            .peekable();
+        parts.peek()?;
+        Some(
+            parts
+                .map(|part| part.rows.documents.len() - part.hidden.len())
+                .sum(),
+        )
     }
 
     /// Replace or remove a folder while retaining the other roots and
@@ -792,7 +814,10 @@ impl QueryEngine {
         let identical = match matches.next() {
             None => documents.is_empty(),
             Some(part) => {
-                !part.provisional && part.documents == documents && matches.next().is_none()
+                !part.provisional
+                    && part.hidden.is_empty()
+                    && part.rows.documents == documents
+                    && matches.next().is_none()
             }
         };
         if identical {
@@ -829,8 +854,21 @@ impl QueryEngine {
 }
 
 impl Partition {
+    fn is_hidden(&self, row: u32) -> bool {
+        self.hidden.binary_search(&row).is_ok()
+    }
+
+    fn visible(&self) -> impl Iterator<Item = (u32, &SearchDocument)> {
+        self.rows
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(row, doc)| (row as u32, doc))
+            .filter(|(row, _)| !self.is_hidden(*row))
+    }
+
     fn folder_id(&self) -> Option<&str> {
-        match self.documents.first()?.source() {
+        match self.rows.documents.first()?.source() {
             SearchResultSource::FolderRoot { id } => Some(id),
             _ => None,
         }
@@ -860,7 +898,7 @@ impl Partition {
                         .sum::<usize>()
             })
             .sum::<usize>();
-        rows + maps
+        rows + maps + documents.len() * std::mem::size_of::<u32>()
     }
 
     fn build(documents: Vec<SearchDocument>) -> Self {
@@ -892,9 +930,13 @@ impl Partition {
         Self {
             estimated_bytes: Self::retained_bytes(&documents, &trigram_index, &extension_index),
             provisional: false,
-            documents,
-            trigram_index,
-            extension_index,
+            files: Self::file_order(&documents),
+            hidden: Vec::new(),
+            rows: Arc::new(PartitionRows {
+                documents,
+                trigram_index,
+                extension_index,
+            }),
         }
     }
 }
@@ -1070,6 +1112,8 @@ impl CancellationToken {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    // Renamed to try_update in newer Rust versions than this project requires.
+    #[allow(deprecated)]
     fn check(&self) -> Result<(), QueryEvaluationError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(QueryEvaluationError::Cancelled);
@@ -1112,17 +1156,22 @@ pub fn evaluate_query_with_metrics(
     let mut rows = Vec::new();
     let mut matched = 0usize;
     let mut regex_cache = HashMap::new();
-    for partition in &engine.partitions {
+    let end = page.offset.saturating_add(page.limit);
+    let predicates: Vec<_> = query.predicates().iter().map(normalize_predicate).collect();
+    'partitions: for partition in &engine.partitions {
         // Borrow sorted posting lists. Unindexed predicates use a range over
         // the corpus and never allocate a set of every document ID.
         let mut lists: Vec<&[u32]> = Vec::new();
-        for predicate in query.predicates() {
+        for predicate in &predicates {
             cancellation.check()?;
             match predicate {
-                QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-                    for trigram in trigrams(&normalize_path(value)) {
+                QueryPredicate::Literal(value)
+                | QueryPredicate::Phrase(value)
+                | QueryPredicate::Field(FieldPredicate::Path(value)) => {
+                    for trigram in trigrams(value) {
                         lists.push(
                             partition
+                                .rows
                                 .trigram_index
                                 .get(&trigram)
                                 .map_or(&[], Vec::as_slice),
@@ -1130,22 +1179,22 @@ pub fn evaluate_query_with_metrics(
                     }
                 }
                 QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-                    let key = normalize_text(value.trim_start_matches('.'));
                     lists.push(
                         partition
+                            .rows
                             .extension_index
-                            .get(&key)
+                            .get(value)
                             .map_or(&[], Vec::as_slice),
                     );
                 }
                 _ => {}
             }
         }
-        lists.retain(|list| list.len() != partition.documents.len());
+        lists.retain(|list| list.len() != partition.rows.documents.len());
         lists.sort_unstable_by_key(|list| list.len());
         let count = lists
             .first()
-            .map_or(partition.documents.len(), |list| list.len());
+            .map_or(partition.rows.documents.len(), |list| list.len());
         for position in 0..count {
             cancellation.check()?;
             let index = lists.first().map_or(position as u32, |list| list[position]);
@@ -1156,33 +1205,27 @@ pub fn evaluate_query_with_metrics(
             {
                 continue;
             }
+            if partition.is_hidden(index) {
+                continue;
+            }
             metrics.evaluated_documents += 1;
-            let document = &partition.documents[index as usize];
-            if !query
-                .predicates()
+            let document = &partition.rows.documents[index as usize];
+            if !predicates
                 .iter()
                 .all(|predicate| predicate_matches(predicate, document, &mut regex_cache))
             {
                 continue;
             }
             if matched >= page.offset && rows.len() < page.limit {
-                rows.push(
-                    SearchResultRow::new_with_source(
-                        document.item_id(),
-                        document.path(),
-                        document.source().clone(),
-                    )
-                    .with_metadata(
-                        document.kind,
-                        document.size_bytes,
-                        document.modified_yyyymmdd,
-                    ),
-                );
+                rows.push(document.result_row());
             }
             matched += 1;
+            // One match past the page is enough to know a next page exists.
+            if matched > end {
+                break 'partitions;
+            }
         }
     }
-    let end = page.offset.saturating_add(page.limit);
     let next_offset = (end < matched).then_some(end);
     Ok((
         SearchResultPage::new(engine.generation, rows, next_offset),
@@ -1195,6 +1238,22 @@ pub struct QueryEvaluationMetrics {
     pub evaluated_documents: usize,
 }
 
+/// Normalizes predicate text once per query, as `predicate_matches` expects.
+fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
+    match predicate {
+        QueryPredicate::Literal(value) => QueryPredicate::Literal(normalize_path(value)),
+        QueryPredicate::Phrase(value) => QueryPredicate::Phrase(normalize_path(value)),
+        QueryPredicate::Field(FieldPredicate::Path(value)) => {
+            QueryPredicate::Field(FieldPredicate::Path(normalize_path(value)))
+        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => QueryPredicate::Field(
+            FieldPredicate::Extension(normalize_text(value.trim_start_matches('.'))),
+        ),
+        QueryPredicate::Not(inner) => QueryPredicate::Not(Box::new(normalize_predicate(inner))),
+        other => other.clone(),
+    }
+}
+
 fn predicate_matches(
     predicate: &QueryPredicate,
     document: &SearchDocument,
@@ -1202,16 +1261,12 @@ fn predicate_matches(
 ) -> bool {
     match predicate {
         QueryPredicate::Literal(value) | QueryPredicate::Phrase(value) => {
-            let normalized = normalize_path(value);
-            document.normalized_name().contains(&normalized)
-                || document.normalized_path.contains(&normalized)
+            document.normalized_name().contains(value) || document.normalized_path.contains(value)
         }
         QueryPredicate::Regex(value) => regex_predicate_matches(value, document, regex_cache),
-        QueryPredicate::Field(FieldPredicate::Extension(value)) => {
-            document.extension() == normalize_text(value.trim_start_matches('.'))
-        }
+        QueryPredicate::Field(FieldPredicate::Extension(value)) => document.extension() == value,
         QueryPredicate::Field(FieldPredicate::Path(value)) => {
-            document.normalized_path.contains(&normalize_path(value))
+            document.normalized_path.contains(value)
         }
         QueryPredicate::Field(FieldPredicate::Type(kind)) => match kind {
             ItemTypePredicate::File => document.kind == ItemKind::File,

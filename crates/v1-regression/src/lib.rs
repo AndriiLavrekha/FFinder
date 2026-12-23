@@ -1,5 +1,7 @@
 //! Deterministic V1 regression gate scaffolding for FFinder.
 
+#![forbid(unsafe_code)]
+
 use ffinder_query_engine::{
     QueryBenchmarkReport, v1_query_benchmark_reports, v1_regex_benchmark_reports,
 };

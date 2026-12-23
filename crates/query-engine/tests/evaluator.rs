@@ -365,3 +365,47 @@ fn repeated_trigrams_across_name_and_path_do_not_duplicate_paginated_results() {
     assert_eq!(page.item_ids(), [4, 5, 6].map(ItemId::new));
     assert_eq!(page.next_offset(), Some(5));
 }
+
+fn evaluated_for(query: &str, page: PageRequest) -> (SearchResultPage, usize) {
+    let engine = QueryEngine::build(
+        SnapshotGeneration::new(1),
+        ffinder_query_engine::synthetic_corpus("medium"),
+    );
+    let (page, metrics) = ffinder_query_engine::evaluate_query_with_metrics(
+        &engine,
+        &parse_query(query).unwrap(),
+        page,
+        &CancellationToken::new(),
+    )
+    .unwrap();
+    (page, metrics.evaluated_documents)
+}
+
+#[test]
+fn full_page_stops_after_proving_another_match_exists() {
+    let (page, evaluated) = evaluated_for("type:file", PageRequest::new(5, 10));
+    assert_eq!(page.rows().len(), 10);
+    assert_eq!(page.next_offset(), Some(15));
+    assert_eq!(evaluated, 16);
+}
+
+#[test]
+fn page_ending_on_the_last_match_has_no_next_offset() {
+    let (page, evaluated) = evaluated_for("type:file", PageRequest::new(246, 10));
+    assert_eq!(page.rows().len(), 10);
+    assert_eq!(page.next_offset(), None);
+    assert_eq!(evaluated, 256);
+}
+
+#[test]
+fn path_filter_uses_the_trigram_index() {
+    let (page, evaluated) = evaluated_for(r"path:FIXTURE\0042", PageRequest::new(0, 10));
+    assert_eq!(page.item_ids(), [ItemId::new(43)]);
+    assert!(evaluated < 256, "visited {evaluated} documents");
+}
+
+#[test]
+fn negated_path_filter_ignores_case_and_separator_style() {
+    let (page, _) = evaluated_for(r"-path:FIXTURE\0000", PageRequest::new(0, 1));
+    assert_eq!(page.item_ids(), [ItemId::new(2)]);
+}

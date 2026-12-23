@@ -6,11 +6,19 @@ FFinder is not affiliated with, endorsed by, or sponsored by Voidtools, Everythi
 
 ## Current Status
 
-Status: pre-alpha implementation workspace.
+Status: early preview. Expect bugs, and read the [known limitations](docs/26_known_limitations.md).
 
-Extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
+Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search and the FFinder notification-area icon without elevation. On first launch, review the selected fixed drives, optional removable drives, extra folders and exclusions. Choose **Start indexing** to confirm. Existing profiles keep their current locations. Closing the window keeps the tray running. Right-click the blue folder and magnifier for Diagnostics, service controls and Exit tray. Windows may put the icon under **Show hidden icons**.
+
+Leave the search box empty to browse files sorted by full path. The list starts with 100 files and loads more as you scroll. Type to filter and clear the box to return to the list.
 
 Use **Settings → Reindex** to rescan all saved locations and remove outdated results.
+
+## Install
+
+Download the MSI from [Releases](https://github.com/AndriiLavrekha/FFinder/releases/latest). It installs for your Windows account without administrator rights. The program is not signed with a Windows certificate yet, so Windows may show a warning. Compare the file with `SHA256SUMS.txt`, or check its signature with [minisign](https://jedisct1.github.io/minisign/) and [the update key](assets/update-key.pub). A portable ZIP is also available.
+
+FFinder can check for new versions and install them. Both are off until you turn them on.
 
 ## Faster restarts
 
@@ -42,8 +50,8 @@ FFinder saves a separate search index per folder under the standard Windows user
 - `crates/v1-regression/` - deterministic local V1 regression gate scaffold.
 - `crates/v2-advanced/` - Phase 11 capability/threat-model/opt-in gate foundation.
 - `.github/workflows/` - CI baseline.
-- `installer/` - WiX v5 per-user MSI test fixture. Current previews ship as portable ZIPs only.
-- `scripts/package-release.ps1` builds the portable ZIP. WiX sources are retained for developer database tests.
+- `installer/` - WiX v5 per-user MSI.
+- `scripts/package-release.ps1` builds the portable ZIP, and the MSI with `-ReleaseMsi`.
 - `LICENSE*`, `NOTICE` - licensing and attribution.
 
 ## Build From Source
@@ -85,7 +93,7 @@ Artifacts are written under `artifacts/release/`:
 - `SHA256SUMS.txt`
 - `RELEASE-METADATA.txt`
 
-The ZIP is unsigned. Verify its checksum before running it.
+The program has no Windows code signature. Verify its checksum before running it.
 
 ## Project Decisions
 

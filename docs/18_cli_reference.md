@@ -39,7 +39,7 @@ ffinder folders [--output human|json|csv]
 ffinder folders add <id> <path> [--output human|json|csv]
 ffinder folders remove <id> [--output human|json|csv]
 ffinder folders rebuild <id> --force [--output human|json|csv]
-ffinder search <query> [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths]
+ffinder search [--limit <n>] [--offset <n>] [--timeout-ms <n>] [--output human|json|csv|paths] [--] <query>
 ffinder rebuild <target> --force [--output human|json|csv]
 ffinder diagnostics collect [--output human|json|csv]
 ffinder diagnostics repair-plan [--output human|json|csv]
@@ -87,6 +87,8 @@ ffinder folders rebuild docs-root --force --output json
 ffinder folders remove docs-root --output json
 ffinder search "src ext:rs" --limit 50 --offset 0 --output paths
 ffinder search "name:report" --output json
+ffinder search report -draft --limit 20
+ffinder search --output paths -- $query
 ffinder search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
 ffinder rebuild C:\ --force --output json
 ffinder diagnostics collect --output json

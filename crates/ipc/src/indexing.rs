@@ -8,9 +8,45 @@ pub(super) enum IndexAction {
     Reconcile,
     Rebuild,
     Remove,
+    /// Recheck single paths instead of walking the folder.
+    Patch,
 }
 
+/// Changed paths held per folder before a full scan is cheaper and safer.
+pub const MAX_PENDING_PATHS: usize = 1024;
+
+/// Bounded, memory-only preview for the first scan. Never replace a
+/// published index with an incomplete traversal.
+#[derive(Default)]
+pub(super) struct Preview {
+    pub count: usize,
+    pub first: Vec<SearchDocument>,
+}
+
+impl Preview {
+    fn observe(&mut self, doc: &SearchDocument) {
+        self.count += 1;
+        if self.first.len() == FILE_PAGE_SIZE
+            && self
+                .first
+                .last()
+                .is_some_and(|last| last.path_order() <= doc.path_order())
+        {
+            return;
+        }
+        let at = self
+            .first
+            .partition_point(|prev| prev.path_order() <= doc.path_order());
+        self.first.insert(at, doc.clone());
+        self.first.truncate(FILE_PAGE_SIZE);
+    }
+}
+
+pub(super) type LivePreview = Arc<std::sync::Mutex<Preview>>;
+
 pub(super) struct IndexJob {
+    pub paths: Vec<PathBuf>,
+    pub preview: Option<LivePreview>,
     config: FolderRootConfig,
     cache: Option<ffinder_index_store::folder_cache::FolderCache>,
     previous: Option<Arc<QueryEngine>>,
@@ -55,7 +91,7 @@ impl IndexJob {
             &data,
             FolderScanOptions::default().max_entries,
         )?;
-        let count = engine.folder_documents(id)?.len();
+        let count = engine.folder_row_count(id)?;
         Some(Publication {
             staged: None,
             complete: false,
@@ -71,11 +107,46 @@ impl IndexJob {
         })
     }
 
+    /// `None` asks for a full scan.
+    fn patch(&self, stop: &FolderScanCancellation) -> Option<Publication> {
+        let id = self.config.id().as_str();
+        let options = FolderScanOptions::default();
+        let previous = self.previous.as_ref()?;
+        let checks = recheck_paths(
+            &self.config,
+            &options,
+            stop,
+            self.cache.as_ref().map(|cache| cache.directory()),
+            &self.paths,
+        )?;
+        let engine = match previous.patch_folder(self.generation, id, checks, options.max_entries) {
+            FolderPatch::Unchanged => QueryEngine::clone(previous),
+            FolderPatch::Updated(engine) if engine.within_budget() => engine,
+            _ => return None,
+        };
+        Some(Publication {
+            staged: None,
+            complete: false,
+            root: None,
+            generation: self.generation,
+            indexed_entries: engine.folder_row_count(id).unwrap_or(0),
+            engine,
+            action: IndexAction::Patch,
+        })
+    }
+
     pub(super) fn run(self, stop: &FolderScanCancellation) -> Result<Publication, IpcResponse> {
         if self.action == IndexAction::Restore {
             return self.restore().ok_or_else(|| IpcResponse::Error {
                 code: IpcErrorCode::NotFound,
                 message: "No valid cached index; scan queued.".into(),
+            });
+        }
+        if self.action == IndexAction::Patch {
+            // `finish_update` turns NotFound into a queued full scan.
+            return self.patch(stop).ok_or_else(|| IpcResponse::Error {
+                code: IpcErrorCode::NotFound,
+                message: "Changes need a full folder scan.".into(),
             });
         }
         let mut documents = Vec::new();
@@ -89,12 +160,19 @@ impl IndexJob {
                 .map_or(ffinder_query_engine::INDEX_BYTES_BUDGET, |engine| {
                     engine.available_budget(self.config.id().as_str())
                 });
-            let report = scan_folder_root_with_budget(
+            let report = scan_folder_root_observed(
                 &self.config,
                 &FolderScanOptions::default(),
                 stop,
                 remaining,
                 self.cache.as_ref().map(|cache| cache.directory()),
+                &mut |doc| {
+                    if let Some(preview) = &self.preview
+                        && let Ok(mut view) = preview.lock()
+                    {
+                        view.observe(doc)
+                    }
+                },
             )
             .map_err(|_| IpcResponse::Error {
                 code: IpcErrorCode::PermissionDenied,
@@ -164,6 +242,30 @@ impl ServiceCore {
         }
     }
 
+    /// Queue changed paths for a recheck. A queued scan already covers them.
+    pub fn queue_folder_paths(&self, id: &str, paths: Vec<PathBuf>) {
+        if self
+            .pending_scans
+            .borrow()
+            .iter()
+            .any(|queued| queued == id)
+        {
+            return;
+        }
+        let mut pending = self.pending_paths.borrow_mut();
+        let queued = pending.entry(id.to_owned()).or_default();
+        for path in paths {
+            if !queued.contains(&path) {
+                queued.push(path);
+            }
+            if queued.len() > MAX_PENDING_PATHS {
+                pending.remove(id);
+                self.queue_folder_scan(id.to_owned());
+                return;
+            }
+        }
+    }
+
     fn following_generation(&self) -> SnapshotGeneration {
         SnapshotGeneration::new(
             self.generation
@@ -193,6 +295,14 @@ impl ServiceCore {
             });
         }
         Ok(IndexJob {
+            paths: Vec::new(),
+            preview: (matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
+                && self
+                    .query_engine
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|engine| engine.file_count() == 0))
+            .then(LivePreview::default),
             persisted: self
                 .folder_root_config
                 .as_ref()
@@ -262,6 +372,27 @@ impl ServiceCore {
         }
         let changed = engine.generation() == generation;
         let generation = engine.generation();
+        if action == IndexAction::Patch {
+            self.generation.replace(Some(generation));
+            self.query_engine.replace(Some(Arc::new(engine)));
+            let root = self
+                .folder_roots
+                .borrow()
+                .iter()
+                .find(|root| root.id == id)
+                .cloned();
+            return match root {
+                Some(root) => IpcResponse::FolderRootReconciled {
+                    root,
+                    generation,
+                    indexed_entries,
+                },
+                None => IpcResponse::Error {
+                    code: IpcErrorCode::NotFound,
+                    message: "folder root id was not found".into(),
+                },
+            };
+        }
         let response = if let Some(mut root) = root {
             if action == IndexAction::Restore {
                 self.queue_folder_scan(id.to_owned());
@@ -503,6 +634,64 @@ mod recovery_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn first_scan_preview_is_bounded_sorted_and_never_admits_exclusions() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("folder");
+        std::fs::create_dir_all(dir.join("skip")).unwrap();
+        std::fs::write(dir.join("skip/000.txt"), b"private").unwrap();
+        for i in (0..150).rev() {
+            std::fs::write(dir.join(format!("file-{i:03}.txt")), b"file").unwrap();
+        }
+        let service = open(&base.path().join("settings"));
+        let IpcResponse::FolderRoots { roots } = service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderSetup {
+                paths: vec![dir.to_string_lossy().to_string()],
+                exclusions: vec!["skip".into()],
+            },
+        ) else {
+            panic!("setup failed")
+        };
+        let scan = service
+            .prepare_update(&roots[0].id, IndexAction::Rebuild)
+            .unwrap();
+        let preview = scan.preview.clone().unwrap();
+        let result = scan.run(&FolderScanCancellation::new());
+        assert!(result.is_ok());
+        let mut job = service
+            .prepare_search(SearchRequest {
+                query: "".into(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 100,
+                },
+                cancellation_id: None,
+            })
+            .unwrap();
+        job.preview = Some(preview);
+        let IpcResponse::FilePage {
+            rows,
+            total,
+            scanning,
+            preview,
+            ..
+        } = job.run(&CancellationToken::new())
+        else {
+            panic!("no preview")
+        };
+        assert!(scanning && preview);
+        assert_eq!(total, 150);
+        assert_eq!(rows.len(), 100);
+        for (i, row) in rows.iter().enumerate() {
+            assert!(row.path().ends_with(&format!("file-{i:03}.txt")));
+        }
+        assert_eq!(
+            service.query_engine.borrow().as_ref().unwrap().file_count(),
+            0
+        );
+    }
+
     fn setup() -> (tempfile::TempDir, FolderCache, ServiceCore) {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("settings");
@@ -630,5 +819,79 @@ mod recovery_tests {
         let verified = *service.generation.borrow();
         service.run_update("files", IndexAction::Reconcile);
         assert_eq!(*service.generation.borrow(), verified);
+    }
+
+    fn patch(service: &ServiceCore, paths: Vec<PathBuf>) -> IpcResponse {
+        let mut job = service.prepare_update("files", IndexAction::Patch).unwrap();
+        job.paths = paths;
+        service.finish_update("files", job.run(&FolderScanCancellation::new()))
+    }
+
+    #[test]
+    fn patch_publishes_a_file_edit_without_scanning_or_rewriting_the_cache() {
+        let (dir, cache, service) = setup();
+        let docs = dir.path().join("docs");
+        let status = service.folder_roots.borrow().clone();
+        let cached = cache.read("files", 1_000_000).unwrap();
+        let before = service.generation.borrow().unwrap();
+        std::fs::rename(docs.join("file.txt"), docs.join("moved.txt")).unwrap();
+        let response = patch(
+            &service,
+            vec![docs.join("file.txt"), docs.join("moved.txt")],
+        );
+        assert!(matches!(
+            response,
+            IpcResponse::FolderRootReconciled {
+                indexed_entries: 1,
+                ..
+            }
+        ));
+        let published = service.generation.borrow().unwrap();
+        assert!(published.get() > before.get());
+        {
+            let engine = service.query_engine.borrow();
+            let mut rows = engine.as_ref().unwrap().documents();
+            assert!(rows.next().unwrap().path().ends_with("/moved.txt"));
+            assert!(rows.next().is_none());
+        }
+        assert!(service.pending_scans.borrow().is_empty());
+        assert_eq!(*service.folder_roots.borrow(), status);
+        assert_eq!(cache.read("files", 1_000_000).unwrap(), cached);
+
+        patch(&service, vec![docs.join("moved.txt")]);
+        assert_eq!(service.generation.borrow().unwrap(), published);
+    }
+
+    #[test]
+    fn doubtful_or_outdated_patch_queues_a_full_scan() {
+        let (dir, _cache, service) = setup();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir(docs.join("new")).unwrap();
+        patch(&service, vec![docs.join("new")]);
+        assert_eq!(
+            service.pending_scans.borrow_mut().pop_front().as_deref(),
+            Some("files")
+        );
+
+        let mut job = service.prepare_update("files", IndexAction::Patch).unwrap();
+        std::fs::write(docs.join("late.txt"), "x").unwrap();
+        job.paths = vec![docs.join("late.txt")];
+        let result = job.run(&FolderScanCancellation::new());
+        service.run_update("files", IndexAction::Rebuild);
+        service.finish_update("files", result);
+        assert_eq!(service.pending_scans.borrow().front().unwrap(), "files");
+    }
+
+    #[test]
+    fn path_queue_deduplicates_and_overflows_into_a_scan() {
+        let (_dir, _cache, service) = setup();
+        let path = |i: usize| PathBuf::from(format!("C:/x/{i}"));
+        service.queue_folder_paths("files", vec![path(1), path(1), path(2)]);
+        assert_eq!(service.pending_paths.borrow()["files"].len(), 2);
+        service.queue_folder_paths("files", (0..=MAX_PENDING_PATHS).map(path).collect());
+        assert!(service.pending_paths.borrow().is_empty());
+        assert_eq!(service.pending_scans.borrow().len(), 1);
+        service.queue_folder_paths("files", vec![path(3)]);
+        assert!(service.pending_paths.borrow().is_empty());
     }
 }

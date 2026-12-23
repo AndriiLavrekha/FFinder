@@ -140,25 +140,16 @@ fn offline_and_online_transitions_force_a_full_reconcile() {
 }
 
 #[test]
-fn a_rename_is_ambiguous_and_forces_a_full_reconcile() {
-    // The Windows notification stream maps both the old and new name actions
-    // onto Renamed, so a rename pair cannot be resolved from the batch alone.
+fn both_names_of_a_rename_are_targeted() {
+    let renamed = |path| event("docs-root", FolderRootWatchEventKind::Renamed, path);
     let outcomes = coalesce_folder_watch_events(
-        vec![event(
-            "docs-root",
-            FolderRootWatchEventKind::Renamed,
-            "D:/docs/renamed.txt",
-        )],
+        vec![renamed("D:/docs/old.txt"), renamed("D:/docs/new.txt")],
         &roots(),
     );
-
-    assert_eq!(
-        outcomes,
-        vec![RootWatchOutcome::FullReconcile {
-            root_id: "docs-root".to_owned(),
-            reason: FullReconcileReason::RenameAmbiguity,
-        }]
-    );
+    let [RootWatchOutcome::Targeted { changes, .. }] = &outcomes[..] else {
+        panic!("expected one targeted outcome, got {outcomes:?}");
+    };
+    assert_eq!(changes.len(), 2);
 }
 
 #[test]

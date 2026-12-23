@@ -159,19 +159,24 @@ impl RunKey {
         let path = wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         let mut raw = std::ptr::null_mut();
         // SAFETY: HKEY_CURRENT_USER is a predefined key; the subkey path is
-        // NUL-terminated UTF-16; the opened key is closed by Drop.
+        // NUL-terminated UTF-16; the opened key is closed by Drop. New Windows
+        // accounts can lack the key, so it is created when missing.
         let status = unsafe {
-            registry_sys::RegOpenKeyExW(
+            registry_sys::RegCreateKeyExW(
                 registry_sys::HKEY_CURRENT_USER,
                 path.as_ptr(),
                 0,
+                std::ptr::null(),
+                0,
                 registry_sys::KEY_QUERY_VALUE | registry_sys::KEY_SET_VALUE,
+                std::ptr::null(),
                 &mut raw,
+                std::ptr::null_mut(),
             )
         };
         if status != registry_sys::ERROR_SUCCESS {
             return Err(StartupRegistryError {
-                operation: "RegOpenKeyExW",
+                operation: "RegCreateKeyExW",
                 code: status,
             });
         }
@@ -207,12 +212,16 @@ mod registry_sys {
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
-        pub fn RegOpenKeyExW(
+        pub fn RegCreateKeyExW(
             hKey: *mut c_void,
             lpSubKey: *const u16,
-            ulOptions: u32,
+            Reserved: u32,
+            lpClass: *const u16,
+            dwOptions: u32,
             samDesired: u32,
+            lpSecurityAttributes: *const c_void,
             phkResult: *mut *mut c_void,
+            lpdwDisposition: *mut u32,
         ) -> u32;
         pub fn RegSetValueExW(
             hKey: *mut c_void,

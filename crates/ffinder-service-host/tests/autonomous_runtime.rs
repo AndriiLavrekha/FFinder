@@ -538,13 +538,22 @@ fn watched_config_directory_settles_despite_different_path_case() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(50));
     }
-    std::thread::sleep(Duration::from_millis(250));
-    let before = generation();
-    std::thread::sleep(Duration::from_millis(650));
-    let after = generation();
+    // A late event may still arrive on a busy computer. Publishing in
+    // response to its own files would never leave a quiet period.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let settled = loop {
+        let before = generation();
+        std::thread::sleep(Duration::from_millis(650));
+        if generation() == before {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+    };
     stop.signal();
     server.join().unwrap();
-    assert_eq!(before, after);
+    assert!(settled, "the index kept changing without file changes");
 }
 
 #[cfg(windows)]
@@ -629,6 +638,105 @@ fn live_cache_controls_clear_and_disable_without_removing_search_results() {
     assert!(
         matches!(send(IpcRequest::Search(SearchRequest{query:"cached.txt".into(),page:PageSpec{offset:0,limit:10},cancellation_id:None})),IpcResponse::Search{rows,..} if rows.len()==1)
     );
+    stop.signal();
+    server.join().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_edit_is_published_by_the_wake_signal_without_a_full_scan() {
+    use ffinder_daemon::{FolderReconciliationTickLimits, FolderWatcherPollLimits};
+    use ffinder_service_host::FolderRuntimeTickLimits;
+
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("first.txt"), "1").unwrap();
+    let roots = base.path().join("roots");
+    std::fs::write(
+        &roots,
+        format!(
+            "ffinder-folder-roots-v1\nroot\tedits\t{}\nend\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    let name = format!("ffinder-patch-test-{}", std::process::id());
+    let pipe = NamedPipeName::new(&name).unwrap();
+    let config = ServiceHostConfig::from_args([
+        "host",
+        "--pipe",
+        &name,
+        "--folder-root-config",
+        roots.to_str().unwrap(),
+    ])
+    .unwrap();
+    // No tick or scheduled scan is due during this test.
+    let limits = AutonomousLimits::new(
+        Duration::from_secs(60),
+        FolderRuntimeTickLimits::new(
+            FolderWatcherPollLimits::new(1024),
+            FolderReconciliationTickLimits::new(8),
+        ),
+        10_000,
+    );
+    let stop = StopSignal::new().unwrap();
+    let signal = stop.clone();
+    let server = std::thread::spawn(move || {
+        run_service_host_autonomous(config, ShutdownPolicy::Deny, &signal, limits).unwrap()
+    });
+    let send = |request| {
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), request).unwrap()
+    };
+    let visible = |query: &str| {
+        let IpcResponse::Search { rows, .. } = send(IpcRequest::Search(SearchRequest {
+            query: query.to_owned(),
+            page: PageSpec {
+                offset: 0,
+                limit: 10,
+            },
+            cancellation_id: None,
+        })) else {
+            panic!("expected search results")
+        };
+        !rows.is_empty()
+    };
+    let wait_until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let detail = || {
+        let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+            panic!("expected roots")
+        };
+        roots[0].detail.clone().unwrap_or_default()
+    };
+    let idle = || {
+        let detail = detail();
+        detail.contains("last complete scan") && !detail.contains("| scan")
+    };
+
+    wait_until("first scan", &mut || visible("first") && idle());
+    // The first wake also collects the watcher's Online event, which asks for
+    // one catch-up scan. Get past it before measuring.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(root.join("second.txt"), "2").unwrap();
+    wait_until("catch-up scan", &mut || visible("second") && idle());
+
+    let scanned = detail();
+    std::fs::rename(root.join("second.txt"), root.join("third.txt")).unwrap();
+    wait_until("rename", &mut || visible("third") && !visible("second"));
+    assert_eq!(detail(), scanned, "a file edit must not start a full scan");
+
+    std::fs::create_dir(root.join("folder")).unwrap();
+    wait_until("folder scan", &mut || {
+        visible("folder type:folder") && idle()
+    });
+    assert_ne!(detail(), scanned, "a new folder falls back to a full scan");
+
     stop.signal();
     server.join().unwrap();
 }

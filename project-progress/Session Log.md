@@ -313,3 +313,38 @@ Both branches started at 39d39c4 on origin. Verified the prior main tip f579bc1 
 ## 2026-12-22 Main branch selection
 
 The user approved Preview 20 for main after both histories were backed up. Retain the previous main tip f579bc1 and the Preview 20 tree 2073615 in the ancestry. The only changes to the chosen tree are these progress notes. No release tag or deployment requested.
+
+
+## 2026-12-22 Preview 20 installer
+
+Built the unsigned per-user Preview 20 MSI for local evaluation at target/phase20-installer/FFinder-0.0.0-private-preview.20-windows-x64.msi from the verified Preview 20 binary. All 22 payload files, MSI database, SHA-256 and read-only 18 to 20 preflight passed. No installation or publication.
+
+
+## 2026-12-22 Phase 21
+
+Preview 21 at 533b349 on the audit worktree. [Live file browsing](../docs/50_live_file_list.md). Empty search lists files by full path with 100-row virtual paging and a provisional first-scan view. 546 passed, 11 ignored. Real process paging, exclusion, change and restart checks passed. Cold scan returned growing counts. Automated wheel tests passed at two widths. All 22 MSI files verified. Preview 20 to 21 read-only preflight passed. Get feedback on Preview 21 and confirm real desktop scrolling when Windows is unlocked. Upgrade both GUI and host together. Do not stop or change the user installation without approval.
+
+
+## 2026-12-23 Audit quick wins
+
+Checked the audit's first-priority items against the code, then implemented them test-first. A finished search now signals an auto-reset event instead of waiting for the 5 ms poll. Scans and snapshot retirement still poll. Query evaluation stops one match past the page, normalizes predicates once, and uses trigrams for path:. The CLI accepts -term and --, but still rejects unknown long options so typos do not become search text. Nine crates without unsafe code now forbid it. 554 passed, 11 ignored. Warm search p95 16.259 ms before, 0.251 ms after. Committed on the audit branch.
+
+
+## 2026-12-23 Incremental watcher design
+
+The user approved an overlay design with full scans for folder changes. The 2 s watcher tick adds to the 1.5 s scan, so the plan includes a wake signal. Spec and six-task plan are in docs/superpowers. The plan's code has not been compiled.
+
+
+## 2026-12-23 Incremental file edits
+
+Implemented the approved overlay plan in five code commits. A 300-round random edit test matches a fresh scan each round. The live host test passed ten repeats. The first benchmark run missed the 500 ms target because its rename falls inside the startup catch-up scan, so renames after startup are now measured separately and meet it. The earlier early-exit commit had made the cancel test unreliable: its query now filled a page and finished before the cancel arrived. The test query was corrected and passed 20 debug and 10 release repeats.
+
+
+## 2026-12-23 Preview 22 build
+
+Built the unsigned per-user Preview 22 MSI and ZIP in target/phase22-installer from 6a8389c. Checksums, MSI database, payload comparison and the read-only 21 to 22 preflight were checked. Not installed or published. The user also asked for opt-in updates from GitHub releases. The design is awaiting a decision.
+
+
+## 2026-12-23 Update notice
+
+The user chose a project-owned signing key and approved the notice. Recorded ADR 0007, added opt-in daily checks through the Windows curl.exe, and stamped release versions into the executable. A local server test confirms no request before consent and one per day. Built Preview 23 without installing it. The signing key was not created.

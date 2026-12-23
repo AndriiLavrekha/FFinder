@@ -15,22 +15,27 @@ param(
 
     [switch]$Official,
     [switch]$NoMsi,
-    [switch]$TestMsi
+    [switch]$TestMsi,
+    [switch]$ReleaseMsi
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'publisher-signature.ps1')
-if ($Official -and (-not $ExpectedSignerThumbprint -or -not $SkipBuild -or $TestMsi)) {
+if ($Official -and (-not $ExpectedSignerThumbprint -or -not $SkipBuild -or $TestMsi -or $ReleaseMsi)) {
     throw "Official packaging requires a pre-signed executable, SkipBuild and ExpectedSignerThumbprint. Test MSIs are excluded."
 }
+if ($ReleaseMsi -and ($TestMsi -or $NoMsi)) {
+    throw "ReleaseMsi cannot be combined with TestMsi or NoMsi."
+}
+$buildMsi = $TestMsi -or $ReleaseMsi
 if ($TestMsi -and (-not $SkipBuild -or $NoMsi)) {
     throw "TestMsi requires SkipBuild and cannot be combined with NoMsi."
 }
 
 # Reserve the low byte of MSI's third field for release order. Never
 # silently collapse an unknown prerelease into a final version.
-if ($TestMsi) {
-    if (-not $PSBoundParameters.ContainsKey('OutputDir')) {
+if ($buildMsi) {
+    if ($TestMsi -and -not $PSBoundParameters.ContainsKey('OutputDir')) {
         $OutputDir = "artifacts/msi-fixture"
     }
     if ($Version -cnotmatch '\A(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})(?:-(private-preview\.([1-9]\d{0,2})|test))?\z') {
@@ -103,13 +108,24 @@ if (-not $SkipBuild) {
     $env:RUSTC = (& rustup which rustc).Trim()
     $env:RUSTDOC = (& rustup which rustdoc).Trim()
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target/stable-msvc"
-    & rustup run stable cargo build --locked --release -p ffinder-app
+    # The update notice compares this version with the latest release.
+    $previousVersion = $env:FFINDER_VERSION
+    $env:FFINDER_VERSION = $Version
+    try {
+        & rustup run stable cargo build --locked --release -p ffinder-app
+    } finally {
+        $env:FFINDER_VERSION = $previousVersion
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
 }
 
 $executable = Join-Path $TargetDir "ffinder.exe"
+$builtVersion = (Get-Item -LiteralPath $executable).VersionInfo.ProductVersion
+if ($builtVersion -and $builtVersion -ne $Version) {
+    throw "The executable was built as version $builtVersion, not $Version. Set FFINDER_VERSION when building."
+}
 $signature = Get-AuthenticodeSignature -LiteralPath $executable
 $signing = "unsigned"
 if ($ExpectedSignerThumbprint) {
@@ -130,7 +146,7 @@ $sumsPath = Join-Path $OutputDir "SHA256SUMS.txt"
 
 # A ZIP-only run must never silently leave a test installer beside its output.
 $msiPath = Join-Path $OutputDir "$packageName.msi"
-if (-not $TestMsi -and (Test-Path -LiteralPath $msiPath)) {
+if (-not $buildMsi -and (Test-Path -LiteralPath $msiPath)) {
     throw "A test MSI already exists for this version. Use a separate ZIP output directory."
 }
 
@@ -189,14 +205,14 @@ foreach ($docFile in @(
 
 Copy-RequiredFile -Source (Join-Path $repoRoot "docs/release-notes-template.md") -Destination (Join-Path $packageRoot "RELEASE-NOTES-TEMPLATE.md")
 
-# ---- Experimental MSI database fixture only ----
+# ---- Per-user MSI, for releases or as a local database fixture ----
 # Built from the fully staged package root before the ZIP is compressed and
 # before the metadata file is written into the package.
 $msiBuilt = $false
-if ($TestMsi -and -not $NoMsi) {
+if ($buildMsi) {
     $wix = Get-Command wix -ErrorAction SilentlyContinue
     if ($null -eq $wix) {
-        throw "WiX 5 is required for the local MSI fixture."
+        throw "WiX 5 is required to build the MSI."
     }
 
     if (Test-Path -LiteralPath $msiPath) {
@@ -237,7 +253,7 @@ if ($ExpectedSignerThumbprint) {
     $metadata += "signer-thumbprint=$($ExpectedSignerThumbprint.ToUpperInvariant())"
 }
 if ($msiBuilt) {
-    $metadata += "msi-purpose=local-test-only", "msi-product-version=$numericVersion", "msi-signing=unsigned"
+    $metadata += "msi-purpose=$(if ($ReleaseMsi) { 'release' } else { 'local-test-only' })", "msi-product-version=$numericVersion", "msi-signing=unsigned"
 }
 Set-Content -LiteralPath (Join-Path $packageRoot "RELEASE-METADATA.txt") -Value ($metadata -join "`n") -NoNewline
 Set-Content -LiteralPath $metadataPath -Value ($metadata -join "`n") -NoNewline

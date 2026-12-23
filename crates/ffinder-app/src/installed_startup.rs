@@ -84,6 +84,25 @@ fn installed_copy(executable: &Path, local: &Path, marker: Option<&str>) -> Resu
     Ok(registered)
 }
 
+pub(super) fn is_installed(executable: &Path) -> Result<bool, String> {
+    let marker = registry_string("Software\\FFinder\\Installer", "Application")?;
+    let local =
+        dirs::data_local_dir().ok_or("Cannot verify the per-user installation directory")?;
+    installed_copy(executable, &local, marker.as_deref())
+}
+
+/// The program Windows Installer registered at its fixed location.
+pub(super) fn installed_executable() -> Result<std::path::PathBuf, String> {
+    let executable = dirs::data_local_dir()
+        .ok_or("Cannot verify the per-user installation directory")?
+        .join(r"Programs\FFinder\bin\ffinder.exe");
+    if is_installed(&executable)? {
+        Ok(executable)
+    } else {
+        Err("FFinder is not installed for this user.".into())
+    }
+}
+
 pub(super) fn configure(executable: &Path, desired: Option<bool>) -> Result<Option<bool>, String> {
     let installed = registry_string("Software\\FFinder\\Installer", "Application")?;
     let local =

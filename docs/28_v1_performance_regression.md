@@ -86,8 +86,8 @@ This scaffold does not replace full release verification. Deferred or external c
 Focused verification:
 
 ```powershell
-rtk powershell -NoProfile -Command '$env:RUSTC = ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe''; $env:RUSTDOC = ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustdoc.exe''; $env:CARGO_TARGET_DIR = ''target/stable-msvc''; & ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'' test -p ffinder-query-engine'
-rtk powershell -NoProfile -Command '$env:RUSTC = ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe''; $env:RUSTDOC = ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustdoc.exe''; $env:CARGO_TARGET_DIR = ''target/stable-msvc''; & ''C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'' test -p ffinder-v1-regression'
+rtk powershell -NoProfile -Command '$env:RUSTC = ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe''; $env:RUSTDOC = ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustdoc.exe''; $env:CARGO_TARGET_DIR = ''target/stable-msvc''; & ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'' test -p ffinder-query-engine'
+rtk powershell -NoProfile -Command '$env:RUSTC = ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe''; $env:RUSTDOC = ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustdoc.exe''; $env:CARGO_TARGET_DIR = ''target/stable-msvc''; & ''C:\Users\you\.rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\cargo.exe'' test -p ffinder-v1-regression'
 ```
 
 Full release verification still uses:

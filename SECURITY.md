@@ -19,6 +19,7 @@ Do not disclose security issues publicly until the project has had a reasonable 
 - FFinder does not recheck file permissions on each result. A file name or path can remain visible until the next scan. Keep sensitive locations excluded and review the cache location in Settings.
 - Cached names and paths inherit directory permissions. Use **Disable and clear** to stop persistence and request deletion. Check cleanup errors before assuming deletion succeeded.
 - Support bundles can include folder paths and the account SID. Review them before sharing. There is no remote search API, content indexing or telemetry in this preview.
+- Update checks are off until you turn them on. A check asks GitHub for the latest version, and sends no file names, searches or identifiers. GitHub can see your IP address. Installing updates needs a separate choice, and FFinder installs only files signed with the project's update key.
 
 ## Security Design References
 

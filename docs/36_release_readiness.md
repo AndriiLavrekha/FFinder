@@ -16,6 +16,10 @@ See [measurements and the overnight command](34_v1_baseline_results.md) and the 
 
 The optimized ZIP passed a local checksum, extraction, service startup, CLI add, search and shutdown check with an isolated LOCALAPPDATA directory. The background process exited with code 0. This same-account check does not exercise a second Windows user or the tray UI.
 
+## Phase 21 file browsing
+
+See [live file list](50_live_file_list.md) for path ordering, first-scan previews, scrolling and automated qualification.
+
 ## Phase 20 publisher readiness
 
 See the [review handoff](49_publisher_readiness.md). Human approval and trusted publisher signing are pending. A private ZIP and a successful automated signature check are insufficient to authorize public distribution.

@@ -73,13 +73,13 @@ impl QueryEngine {
             .iter()
             .filter(|part| part.folder_id() == Some(id));
         let part = parts.next()?;
-        if parts.next().is_some() {
+        if parts.next().is_some() || !part.hidden.is_empty() {
             return None;
         }
         let mut bytes = Vec::from(*MAGIC);
         put_text(&mut bytes, config)?;
-        put_u32(&mut bytes, part.documents.len())?;
-        for document in &part.documents {
+        put_u32(&mut bytes, part.rows.documents.len())?;
+        for document in &part.rows.documents {
             if bytes.len() > MAX_FOLDER_SNAPSHOT_BYTES {
                 return None;
             }
@@ -93,7 +93,7 @@ impl QueryEngine {
             bytes.extend_from_slice(&document.size_bytes.to_le_bytes());
             bytes.extend_from_slice(&document.modified_yyyymmdd.to_le_bytes());
         }
-        for index in [&part.trigram_index, &part.extension_index] {
+        for index in [&part.rows.trigram_index, &part.rows.extension_index] {
             put_u32(&mut bytes, index.len())?;
             for (key, values) in index {
                 put_text(&mut bytes, key)?;
@@ -196,9 +196,13 @@ impl QueryEngine {
         partitions.push(Arc::new(Partition {
             estimated_bytes,
             provisional: true,
-            documents,
-            trigram_index,
-            extension_index,
+            files: Partition::file_order(&documents),
+            hidden: Vec::new(),
+            rows: Arc::new(PartitionRows {
+                documents,
+                trigram_index,
+                extension_index,
+            }),
         }));
         Some(Self {
             generation,

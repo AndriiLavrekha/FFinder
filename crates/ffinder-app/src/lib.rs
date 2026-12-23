@@ -9,6 +9,8 @@ pub mod tray;
 pub mod tray_app;
 #[cfg(windows)]
 pub mod tray_shell;
+#[cfg(windows)]
+mod updater;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {
@@ -38,6 +40,11 @@ pub fn parse_role(args: &[String]) -> AppRole {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCommand {
     Cache(ffinder_service_host::CacheAction),
+    /// Install a downloaded update after the tray exits. Started by the tray.
+    ApplyUpdate {
+        version: semver::Version,
+        show: bool,
+    },
     /// Send the authorized IPC `Shutdown` request to the service pipe.
     Shutdown {
         pipe: String,
@@ -128,6 +135,18 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
             Some(other) => Err(AdminUsageError(format!("unknown service command: {other}"))),
             None => Err(AdminUsageError("missing service command".to_string())),
         },
+        Some("apply-update") => match &args[1..] {
+            [version, rest @ ..] if rest.is_empty() || rest == ["--show"] => {
+                Ok(AdminCommand::ApplyUpdate {
+                    version: semver::Version::parse(version)
+                        .map_err(|error| AdminUsageError(format!("invalid version: {error}")))?,
+                    show: !rest.is_empty(),
+                })
+            }
+            _ => Err(AdminUsageError(
+                "expected apply-update <version> [--show]".into(),
+            )),
+        },
         Some("cache") if args.len() == 2 => {
             use ffinder_service_host::CacheAction;
             Ok(AdminCommand::Cache(match args[1].as_str() {
@@ -159,6 +178,13 @@ pub fn parse_admin_command(args: &[String]) -> Result<AdminCommand, AdminUsageEr
 /// unavailable, 6 permission denied).
 pub fn run_admin_command(command: AdminCommand) -> i32 {
     match command {
+        #[cfg(windows)]
+        AdminCommand::ApplyUpdate { version, show } => updater::apply(&version, show),
+        #[cfg(not(windows))]
+        AdminCommand::ApplyUpdate { .. } => {
+            eprintln!("ffinder admin: updates are only available on Windows");
+            1
+        }
         AdminCommand::Cache(action) => {
             let path = match ffinder_service_host::default_folder_root_config_path() {
                 Ok(path) => path,

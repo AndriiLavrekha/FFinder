@@ -2,9 +2,11 @@
 //! and mutable service state stay on the serving thread.
 use super::*;
 use indexing::{IndexAction, Publication};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
 pub(super) const MAX_PENDING_CLIENTS: usize = 4;
+// Scans and retiring snapshots have no completion event, so they are polled.
 pub(super) const COMPLETION_POLL_MS: u32 = 5;
 
 pub(super) struct Reply {
@@ -37,6 +39,12 @@ impl Reply {
                 *next_offset = Some(self.search_offset.saturating_add(rows.len()));
                 continue;
             }
+            if let IpcPayload::Response(IpcResponse::FilePage { rows, .. }) = &mut envelope.payload
+                && rows.len() > 1
+            {
+                rows.truncate(rows.len() / 2);
+                continue;
+            }
             envelope.payload = IpcPayload::Response(IpcResponse::Error {
                 code: IpcErrorCode::RequestTooLarge,
                 message: "response exceeds the IPC frame size".into(),
@@ -45,8 +53,23 @@ impl Reply {
     }
 }
 
+/// Marks a search finished and wakes the serving thread, also on panic. The
+/// flag is needed because the event fires before the thread itself has exited.
+struct SearchDone {
+    finished: Arc<AtomicBool>,
+    event: Arc<OwnedEventHandle>,
+}
+
+impl Drop for SearchDone {
+    fn drop(&mut self) {
+        self.finished.store(true, Ordering::Release);
+        self.event.signal();
+    }
+}
+
 struct Search {
     id: Option<String>,
+    finished: Arc<AtomicBool>,
     token: Arc<CancellationToken>,
     worker: JoinHandle<IpcResponse>,
     reply: Reply,
@@ -54,6 +77,8 @@ struct Search {
 }
 
 struct Scan {
+    patch: bool,
+    preview: Option<indexing::LivePreview>,
     id: String,
     started: Instant,
     stop: Arc<FolderScanCancellation>,
@@ -62,6 +87,7 @@ struct Scan {
 }
 
 pub(super) struct Work {
+    pub search_done: Arc<OwnedEventHandle>,
     searches: Vec<Search>,
     scan: Option<Scan>,
     retiring: Option<JoinHandle<()>>,
@@ -78,8 +104,9 @@ fn busy() -> IpcResponse {
 }
 
 impl Work {
-    pub fn new(service: &ServiceCore) -> Self {
-        Self {
+    pub fn new(service: &ServiceCore) -> Result<Self, PipeTransportError> {
+        Ok(Self {
+            search_done: Arc::new(OwnedEventHandle::new_auto_reset()?),
             history: health::History::load(service),
             restore: if service
                 .folder_root_config
@@ -94,10 +121,15 @@ impl Work {
             scan: None,
             retiring: None,
             waiting: BTreeMap::new(),
-        }
+        })
     }
     pub fn running(&self) -> bool {
         self.scan.is_some() || self.retiring.is_some() || !self.searches.is_empty()
+    }
+
+    /// A patch finishes in moments and is not reported as a scan.
+    fn scanning(&self) -> bool {
+        self.scan.as_ref().is_some_and(|scan| !scan.patch)
     }
 
     pub fn dispatch(
@@ -130,7 +162,11 @@ impl Work {
                 let mut roots = service.folder_roots.borrow().clone();
                 for root in &mut roots {
                     let detail = root.detail.get_or_insert_with(String::new);
-                    if self.scan.as_ref().is_some_and(|s| s.id == root.id) {
+                    if self
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| !s.patch && s.id == root.id)
+                    {
                         detail.push_str(" | scanning");
                     }
                     if service.pending_scans.borrow().contains(&root.id) {
@@ -175,17 +211,28 @@ impl Work {
                         message: "search ID is already active".into(),
                     });
                 }
-                let job = match service.prepare_search(request) {
+                let mut job = match service.prepare_search(request) {
                     Ok(job) => job,
                     Err(response) => return reply.send(response),
                 };
+                job.scanning = self.scanning() || !service.pending_scans.borrow().is_empty();
+                job.preview = self.scan.as_ref().and_then(|s| s.preview.clone());
                 let token = Arc::new(CancellationToken::new());
                 let cancel = Arc::clone(&token);
-                let Ok(worker) = thread::Builder::new().spawn(move || job.run(&cancel)) else {
+                let finished = Arc::new(AtomicBool::new(false));
+                let done = SearchDone {
+                    finished: Arc::clone(&finished),
+                    event: Arc::clone(&self.search_done),
+                };
+                let Ok(worker) = thread::Builder::new().spawn(move || {
+                    let _done = done;
+                    job.run(&cancel)
+                }) else {
                     return reply.send(busy());
                 };
                 self.searches.push(Search {
                     id,
+                    finished,
                     token,
                     worker,
                     reply,
@@ -261,7 +308,11 @@ impl Work {
     }
 
     pub fn poll(&mut self, service: &ServiceCore) {
-        while let Some(index) = self.searches.iter().position(|s| s.worker.is_finished()) {
+        while let Some(index) = self
+            .searches
+            .iter()
+            .position(|s| s.finished.load(Ordering::Acquire))
+        {
             let search = self.searches.swap_remove(index);
             let result = search.worker.join().unwrap_or_else(|_| cancelled_search());
             let _ = search.reply.send(if search.cancelled {
@@ -326,18 +377,33 @@ impl Work {
             return;
         }
         self.retiring = None;
-        let Some(id) = service.pending_scans.borrow_mut().pop_front() else {
+        // Scans go first: they cover their folder's paths and cannot be
+        // starved by a steady stream of edits.
+        let (id, paths) = if let Some(id) = service.pending_scans.borrow_mut().pop_front() {
+            service.pending_paths.borrow_mut().remove(&id);
+            (id, None)
+        } else if let Some((id, paths)) = service.pending_paths.borrow_mut().pop_first() {
+            (id, Some(paths))
+        } else {
             return;
         };
-        let restoring = self.restore.remove(&id);
-        let (action, reply) = match self.waiting.remove(&id) {
-            None if restoring => (IndexAction::Restore, None),
-            Some((action, reply)) => (action, Some(reply)),
-            None => (IndexAction::Reconcile, None),
+        let patch = paths.is_some();
+        let (action, reply) = if patch {
+            (IndexAction::Patch, None)
+        } else {
+            let restoring = self.restore.remove(&id);
+            match self.waiting.remove(&id) {
+                None if restoring => (IndexAction::Restore, None),
+                Some((action, reply)) => (action, Some(reply)),
+                None => (IndexAction::Reconcile, None),
+            }
         };
         let stop = Arc::new(FolderScanCancellation::new());
         let cancel = Arc::clone(&stop);
-        let result = service.prepare_update(&id, action).and_then(|job| {
+        let mut preview = None;
+        let result = service.prepare_update(&id, action).and_then(|mut job| {
+            job.paths = paths.unwrap_or_default();
+            preview = job.preview.clone();
             thread::Builder::new()
                 .spawn(move || job.run(&cancel))
                 .map_err(|_| busy())
@@ -345,6 +411,8 @@ impl Work {
         match result {
             Ok(worker) => {
                 self.scan = Some(Scan {
+                    patch,
+                    preview,
                     started: Instant::now(),
                     id,
                     stop,
@@ -389,7 +457,7 @@ mod tests {
                 path: "C:/sample".into(),
             },
         );
-        let mut work = Work::new(&service);
+        let mut work = Work::new(&service).unwrap();
         let name =
             NamedPipeName::new(format!("ffinder-worker-test-{}", std::process::id())).unwrap();
         let reply = Reply {
@@ -418,5 +486,47 @@ mod tests {
             thread::yield_now();
         }
         assert!(service.folder_root_paths().is_empty());
+    }
+
+    #[test]
+    fn one_poll_after_the_search_event_collects_the_finished_search() {
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        let mut work = Work::new(&service).unwrap();
+        for round in 0..200 {
+            let name = NamedPipeName::new(format!(
+                "ffinder-search-event-{}-{round}",
+                std::process::id()
+            ))
+            .unwrap();
+            let reply = Reply {
+                pipe: PipeHandle::create_server(&name).unwrap(),
+                version: CURRENT_PROTOCOL_VERSION,
+                search_offset: 0,
+                id: RequestId::new(1),
+            };
+            let client = CapturedClientIdentity {
+                sid: "test".into(),
+                is_admin: false,
+            };
+            let request = IpcRequest::Search(SearchRequest {
+                query: "report".into(),
+                page: PageSpec {
+                    offset: 0,
+                    limit: 1,
+                },
+                cancellation_id: None,
+            });
+            work.dispatch(&service, client, request, reply).unwrap();
+            assert!(work.running());
+            // SAFETY: the event is owned by `work` for the whole wait.
+            let wait = unsafe { pipe_sys::WaitForSingleObject(work.search_done.raw, 5_000) };
+            assert_eq!(wait, pipe_sys::WAIT_OBJECT_0);
+            work.poll(&service);
+            assert!(!work.running());
+        }
     }
 }

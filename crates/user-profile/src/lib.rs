@@ -1,5 +1,7 @@
 //! Local user-profile data boundaries for FFinder.
 
+#![forbid(unsafe_code)]
+
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};

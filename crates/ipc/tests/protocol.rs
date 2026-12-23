@@ -8,6 +8,33 @@ use ffinder_ipc::{
 use ffinder_query_engine::{SearchResultRow, SearchResultSource};
 
 #[test]
+fn file_page_preserves_preview_progress_and_rejects_impossible_counts() {
+    let encode = |total, scanning| {
+        IpcEnvelope::response(
+            RequestId::new(8),
+            IpcResponse::FilePage {
+                generation: SnapshotGeneration::new(19),
+                rows: vec![
+                    SearchResultRow::new(ItemId::new(1), "C:/test.txt").with_metadata(
+                        ffinder_core_model::ItemKind::File,
+                        12,
+                        20261222,
+                    ),
+                ],
+                total,
+                scanning,
+                preview: true,
+            },
+        )
+    };
+    let page = encode(147, true);
+    assert_eq!(IpcEnvelope::decode(&page.encode()).unwrap(), page);
+    for invalid in [encode(0, true), encode(1, false), encode(usize::MAX, true)] {
+        assert!(IpcEnvelope::decode(&invalid.encode()).is_err());
+    }
+}
+
+#[test]
 fn envelope_roundtrips_version_request_id_identity_and_status_request() {
     let envelope = IpcEnvelope::request(
         RequestId::new(42),

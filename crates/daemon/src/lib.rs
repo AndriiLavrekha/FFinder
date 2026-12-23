@@ -24,7 +24,7 @@ use ffinder_core_model::{
 use ffinder_index_store::{SnapshotStore, SnapshotStoreError};
 use ffinder_ipc::{
     ClientIdentity, FolderRootWatchEventKind, IpcRequest, IpcResponse, ServiceCore, ServiceHealth,
-    ServiceState, VolumeFreshness, VolumeStatus,
+    ServiceState, VolumeFreshness, VolumeStatus, WakeSignal,
 };
 use ffinder_query_engine::SearchDocument;
 use ffinder_winfs_usn::{
@@ -480,7 +480,7 @@ impl FolderWatcherRuntime for WindowsFolderWatcherRuntime {
 /// Default per-poll notification buffer for thread-hosted watchers.
 pub const THREADED_WATCHER_BUFFER_BYTES: usize = 64 * 1024;
 const THREADED_WATCHER_OFFLINE_RETRY: Duration = Duration::from_millis(500);
-const THREADED_WATCHER_DEFAULT_DRAIN: usize = 64;
+const THREADED_WATCHER_DEFAULT_DRAIN: usize = 1024;
 
 /// Thread-hosted nonblocking watcher runtime.
 ///
@@ -526,7 +526,7 @@ impl ThreadedFolderWatcherRuntime {
             registration: None,
         };
         for (config, watcher) in opened {
-            let registered = runtime.spawn_worker(config, Some(watcher))?;
+            let registered = runtime.spawn_worker(config, Some(watcher), None)?;
             registered
                 .recv()
                 .map_err(|_| WindowsFolderWatcherError::WorkerUnavailable)?;
@@ -536,7 +536,12 @@ impl ThreadedFolderWatcherRuntime {
 
     /// The serving thread must not wait for a slow filesystem open. An
     /// Online event after registration closes the startup scan race.
-    pub fn start_background(id: String, path: PathBuf) -> Result<Self, WindowsFolderWatcherError> {
+    /// `wake` is signaled whenever events are ready to drain.
+    pub fn start_background(
+        id: String,
+        path: PathBuf,
+        wake: Option<WakeSignal>,
+    ) -> Result<Self, WindowsFolderWatcherError> {
         let config =
             WindowsFolderWatcherConfig::new(id, path, true, THREADED_WATCHER_BUFFER_BYTES)?;
         let mut runtime = Self {
@@ -545,7 +550,7 @@ impl ThreadedFolderWatcherRuntime {
             workers: Vec::new(),
             registration: None,
         };
-        let registered = runtime.spawn_worker(config.clone(), None)?;
+        let registered = runtime.spawn_worker(config.clone(), None, wake)?;
         runtime.registration = Some((config, registered));
         Ok(runtime)
     }
@@ -554,6 +559,7 @@ impl ThreadedFolderWatcherRuntime {
         &mut self,
         config: WindowsFolderWatcherConfig,
         opened: Option<WindowsFolderWatcherRuntime>,
+        wake: Option<WakeSignal>,
     ) -> Result<mpsc::Receiver<()>, WindowsFolderWatcherError> {
         let pending = Arc::clone(&self.pending);
         let stop = Arc::clone(&self.stop);
@@ -587,12 +593,15 @@ impl ThreadedFolderWatcherRuntime {
                                     config.root_path().clone(),
                                 )],
                             );
+                            if let Some(wake) = &wake {
+                                wake.signal();
+                            }
                             reported = true;
                         }
                         thread::park_timeout(THREADED_WATCHER_OFFLINE_RETRY);
                     }
                 };
-                run_threaded_watcher_loop(config, watcher, &pending, &stop, ready);
+                run_threaded_watcher_loop(config, watcher, &pending, &stop, ready, wake);
             })
             .map_err(|_| WindowsFolderWatcherError::WorkerUnavailable)?;
         self.workers.push(worker);
@@ -736,6 +745,7 @@ fn run_threaded_watcher_loop(
     pending: &Mutex<VecDeque<FolderWatcherEvent>>,
     stop: &AtomicBool,
     ready: mpsc::SyncSender<()>,
+    wake: Option<WakeSignal>,
 ) {
     let mut ready = Some(ready);
     while !stop.load(Ordering::SeqCst) {
@@ -761,6 +771,9 @@ fn run_threaded_watcher_loop(
             .iter()
             .any(|e| e.kind() == FolderRootWatchEventKind::Offline);
         enqueue_watcher_events(&mut pending.lock().unwrap(), &config, events);
+        if let Some(wake) = &wake {
+            wake.signal();
+        }
         if offline {
             // Root unavailable: retry with backoff, reopening the directory
             // handle, and exit promptly once stop is requested.
@@ -780,6 +793,9 @@ fn run_threaded_watcher_loop(
                             config.root_path().clone(),
                         )],
                     );
+                    if let Some(wake) = &wake {
+                        wake.signal();
+                    }
                     break;
                 }
             }
@@ -941,9 +957,6 @@ pub enum FullReconcileReason {
     Offline,
     /// The root came back; its contents may have moved on without us.
     Online,
-    /// Windows reports the old and new name of a rename as the same action
-    /// kind, so a rename cannot be resolved from the event stream alone.
-    RenameAmbiguity,
     /// A reported path did not lie under the configured root, so the batch
     /// cannot be trusted to describe this root.
     PathOutsideRoot,
@@ -961,7 +974,6 @@ impl FullReconcileReason {
             Self::Overflow => "watcher overflow; reconciliation required",
             Self::Offline => "watcher reported folder root unavailable",
             Self::Online => "watcher reported root online; reconciliation required",
-            Self::RenameAmbiguity => "rename observed; reconciliation required",
             Self::PathOutsideRoot => {
                 "watch event path outside configured root; reconciliation required"
             }
@@ -1019,7 +1031,7 @@ impl RootWatchOutcome {
 /// Duplicate events for the same path collapse to a single change, so a burst
 /// of writes to one file no longer costs one service round-trip per event.
 /// Anything that makes the batch untrustworthy — an overflow, an offline or
-/// online transition, an ambiguous rename, or a path that does not lie under
+/// online transition, or a path that does not lie under
 /// the configured root — escalates that one root to a full reconcile without
 /// affecting any other root.
 #[must_use]
@@ -1090,11 +1102,41 @@ const fn escalating_reason(kind: FolderRootWatchEventKind) -> Option<FullReconci
         FolderRootWatchEventKind::Overflow => Some(FullReconcileReason::Overflow),
         FolderRootWatchEventKind::Offline => Some(FullReconcileReason::Offline),
         FolderRootWatchEventKind::Online => Some(FullReconcileReason::Online),
-        FolderRootWatchEventKind::Renamed => Some(FullReconcileReason::RenameAmbiguity),
         FolderRootWatchEventKind::Created
         | FolderRootWatchEventKind::Modified
-        | FolderRootWatchEventKind::Removed => None,
+        | FolderRootWatchEventKind::Removed
+        | FolderRootWatchEventKind::Renamed => None,
     }
+}
+
+/// Drains one poll and reduces it to one outcome per root.
+pub fn poll_root_outcomes<R>(
+    runtime: &mut R,
+    service: &ServiceCore,
+    limits: FolderWatcherPollLimits,
+) -> Result<(usize, Vec<RootWatchOutcome>), FolderWatcherPollError>
+where
+    R: FolderWatcherRuntime,
+{
+    if limits.max_events_per_poll() == 0 {
+        return Err(FolderWatcherPollError::InvalidLimit {
+            name: "max_events_per_poll",
+            value: limits.max_events_per_poll(),
+        });
+    }
+    let mut events = runtime.poll_once();
+    let events_polled = events.len();
+    events.retain(|event| !service.is_health_file(event.path()));
+
+    // Beyond the limit the batch is truncated, so we know changes were lost.
+    // Recover by re-scanning each affected root rather than reporting an
+    // error and leaving those roots claiming to be fresh.
+    let outcomes = if events_polled > limits.max_events_per_poll() {
+        missed_event_outcomes(&events)
+    } else {
+        coalesce_folder_watch_events(events, &service.folder_root_paths())
+    };
+    Ok((events_polled, outcomes))
 }
 
 pub fn dispatch_folder_watcher_poll_once<R>(
@@ -1106,32 +1148,11 @@ pub fn dispatch_folder_watcher_poll_once<R>(
 where
     R: FolderWatcherRuntime,
 {
-    if limits.max_events_per_poll() == 0 {
-        return Err(FolderWatcherPollError::InvalidLimit {
-            name: "max_events_per_poll",
-            value: limits.max_events_per_poll(),
-        });
-    }
-
-    let mut events = runtime.poll_once();
-    let events_polled = events.len();
-    events.retain(|event| !service.is_health_file(event.path()));
-    let root_paths = service.folder_root_paths();
-
-    // Beyond the limit the batch is truncated, so we know changes were lost.
-    // Recover by re-scanning each affected root rather than reporting an
-    // error and leaving those roots claiming to be fresh.
-    let outcomes = if events_polled > limits.max_events_per_poll() {
-        missed_event_outcomes(&events)
-    } else {
-        coalesce_folder_watch_events(events, &root_paths)
-    };
-
+    let (events_polled, outcomes) = poll_root_outcomes(runtime, service, limits)?;
     let responses = outcomes
         .into_iter()
         .flat_map(|outcome| dispatch_root_outcome(service, &identity, outcome))
         .collect();
-
     Ok(FolderWatcherPollReport {
         events_polled,
         responses,
@@ -1156,7 +1177,8 @@ fn missed_event_outcomes(events: &[FolderWatcherEvent]) -> Vec<RootWatchOutcome>
         .collect()
 }
 
-fn dispatch_root_outcome(
+/// Applies one outcome through the service request path.
+pub fn dispatch_root_outcome(
     service: &ServiceCore,
     identity: &ClientIdentity,
     outcome: RootWatchOutcome,
@@ -1197,7 +1219,6 @@ const fn full_reconcile_event_kind(reason: FullReconcileReason) -> FolderRootWat
         FullReconcileReason::Offline => FolderRootWatchEventKind::Offline,
         FullReconcileReason::Online => FolderRootWatchEventKind::Online,
         FullReconcileReason::Overflow
-        | FullReconcileReason::RenameAmbiguity
         | FullReconcileReason::PathOutsideRoot
         | FullReconcileReason::UnknownRoot
         | FullReconcileReason::MissedEvents => FolderRootWatchEventKind::Overflow,

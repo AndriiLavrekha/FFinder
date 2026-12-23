@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, Local};
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffinder_core_model::{ItemId, ItemKind};
-use ffinder_query_engine::{SearchDocument, SearchResultSource};
+use ffinder_query_engine::{FileTimes, SearchDocument, SearchResultSource};
+use std::time::SystemTime;
 
 mod recheck;
 pub use recheck::{ChangedPaths, recheck_paths};
@@ -530,14 +531,23 @@ fn document(
     metadata: &fs::Metadata,
     source: &Arc<SearchResultSource>,
 ) -> Option<SearchDocument> {
-    let date = DateTime::<Utc>::from(metadata.modified().ok()?);
+    let modified = metadata.modified().ok()?;
+    let date = DateTime::<Local>::from(modified);
+    let seconds = |time: SystemTime| {
+        let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        u32::try_from(since.as_secs()).ok()
+    };
+    let times = FileTimes {
+        modified: seconds(modified).unwrap_or(0),
+        created: metadata.created().ok().and_then(seconds).unwrap_or(0),
+    };
     let yyyymmdd = date.year() as u32 * 10000 + date.month() * 100 + date.day();
     let size_bytes = if metadata.is_file() {
         metadata.len()
     } else {
         0
     };
-    Some(SearchDocument::new_with_source(
+    let document = SearchDocument::new_with_source(
         item_id,
         slash_path(path),
         name,
@@ -545,7 +555,8 @@ fn document(
         size_bytes,
         yyyymmdd,
         Arc::clone(source),
-    ))
+    );
+    Some(document.with_times(times))
 }
 
 fn is_cache_directory(dir: &Path, cache: Option<&Path>) -> bool {

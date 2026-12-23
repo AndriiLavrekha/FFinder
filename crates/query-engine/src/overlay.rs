@@ -102,6 +102,7 @@ impl QueryEngine {
                 && old.kind == new.kind
                 && old.size_bytes == new.size_bytes
                 && old.modified_yyyymmdd == new.modified_yyyymmdd
+                && old.times == new.times
             {
                 continue;
             }

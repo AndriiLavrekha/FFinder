@@ -19,7 +19,7 @@ The portable package (no installer) contains:
 ### Launch and tray controls
 
 1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
-2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size in bytes, UTC modification date and type. Folders show a dash for size.
+2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size, the modification and creation time in your time zone, and type. Folders show a dash for size.
 3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
 4. Right-click the icon for **Diagnostics**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
 
@@ -86,7 +86,7 @@ the tray puts the caret back in the search box.
 
 ## Index cache
 
-FFinder saves filenames, paths, file sizes, UTC modification dates, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Index cache**.
+FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Index cache**.
 
 - **Clear cache** removes saved indexes. If caching remains on, a later complete scan can save them again.
 - **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.

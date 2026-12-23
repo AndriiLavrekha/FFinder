@@ -34,7 +34,7 @@ The result table shows:
 
 - name, derived from the returned path;
 - path, returned by IPC search rows;
-- indexed size in decimal units (1 KB is 1000 bytes), modification date in UTC and item kind, with a dash for folder size and `unknown` for legacy rows missing metadata,
+- indexed size in decimal units (1 KB is 1000 bytes), modification and creation time in the local time zone and item kind, with a dash for folder size and `unknown` for legacy rows missing metadata,
 - source, which identifies volume or folder-root origin when the service provides it;
 - actions to open the file, open its containing folder, or copy the path.
 

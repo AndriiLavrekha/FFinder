@@ -8,6 +8,7 @@ pub enum SortField {
     Path,
     Size,
     Modified,
+    Created,
     Kind,
     Source,
 }
@@ -25,13 +26,17 @@ impl SearchDocument {
     pub fn result_row(&self) -> SearchResultRow {
         SearchResultRow::new_with_source(self.item_id(), self.path(), self.source().clone())
             .with_metadata(self.kind, self.size_bytes, self.modified_yyyymmdd)
+            .with_times(self.times)
     }
 
     fn number(&self, field: SortField) -> u64 {
         match field {
             // Only files show a size. Everything else sorts below an empty file.
             SortField::Size if self.kind == ItemKind::File => self.size_bytes.saturating_add(1),
-            SortField::Modified => self.modified_yyyymmdd.into(),
+            SortField::Modified => {
+                u64::from(self.modified_yyyymmdd) << 32 | u64::from(self.times.modified)
+            }
+            SortField::Created => self.times.created.into(),
             SortField::Kind => match self.kind {
                 ItemKind::File => 0,
                 ItemKind::Directory => 1,
@@ -267,6 +272,7 @@ mod tests {
             SortField::Path,
             SortField::Size,
             SortField::Modified,
+            SortField::Created,
             SortField::Kind,
             SortField::Source,
         ] {

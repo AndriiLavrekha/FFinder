@@ -5,7 +5,7 @@ use super::*;
 use ffinder_core_model::SegmentPayloadChecksum;
 use std::path::{Component, Path};
 
-const MAGIC: &[u8; 8] = b"FFIDX001";
+const MAGIC: &[u8; 8] = b"FFIDX002";
 pub const MAX_FOLDER_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
 fn put_u32(output: &mut Vec<u8>, n: usize) -> Option<()> {
@@ -92,6 +92,8 @@ impl QueryEngine {
             });
             bytes.extend_from_slice(&document.size_bytes.to_le_bytes());
             bytes.extend_from_slice(&document.modified_yyyymmdd.to_le_bytes());
+            bytes.extend_from_slice(&document.times.modified.to_le_bytes());
+            bytes.extend_from_slice(&document.times.created.to_le_bytes());
         }
         for index in [&part.rows.trigram_index, &part.rows.extension_index] {
             put_u32(&mut bytes, index.len())?;
@@ -139,7 +141,7 @@ impl QueryEngine {
             return None;
         }
         let count = data.u32()? as usize;
-        if count == 0 || count > max_entries || count > data.0.len() / 25 {
+        if count == 0 || count > max_entries || count > data.0.len() / 33 {
             return None;
         }
         let mut budget = self.available_budget(id);
@@ -175,7 +177,11 @@ impl QueryEngine {
                 data.u64()?,
                 data.u32()?,
                 Arc::clone(&source),
-            );
+            )
+            .with_times(FileTimes {
+                modified: data.u32()?,
+                created: data.u32()?,
+            });
             budget = budget.checked_sub(document.index_cost())?;
             documents.push(document);
         }

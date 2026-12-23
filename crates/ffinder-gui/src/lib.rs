@@ -107,6 +107,7 @@ pub struct GuiSearchResult {
     pub path: String,
     pub size_text: String,
     pub modified_text: String,
+    pub created_text: String,
     pub kind_text: String,
     pub source_text: String,
 }
@@ -118,6 +119,7 @@ impl GuiSearchResult {
             GuiResultColumn::Path => &self.path,
             GuiResultColumn::Size => &self.size_text,
             GuiResultColumn::Modified => &self.modified_text,
+            GuiResultColumn::Created => &self.created_text,
             GuiResultColumn::Kind => &self.kind_text,
             GuiResultColumn::Source => &self.source_text,
         }
@@ -1141,7 +1143,11 @@ impl FFinderGuiState {
             Some((current, SortDirection::Descending)) if current == column => {
                 SortDirection::Ascending
             }
-            _ if matches!(column, GuiSortColumn::Size | GuiSortColumn::Modified) => {
+            _ if matches!(
+                column,
+                GuiSortColumn::Size | GuiSortColumn::Modified | GuiSortColumn::Created
+            ) =>
+            {
                 SortDirection::Descending
             }
             _ => SortDirection::Ascending,
@@ -1465,6 +1471,7 @@ fn gui_sort_from_preference(preference: GuiSortPreference) -> (GuiSortColumn, So
             GuiSortColumnPreference::Path => GuiSortColumn::Path,
             GuiSortColumnPreference::Size => GuiSortColumn::Size,
             GuiSortColumnPreference::Modified => GuiSortColumn::Modified,
+            GuiSortColumnPreference::Created => GuiSortColumn::Created,
             GuiSortColumnPreference::Kind => GuiSortColumn::Kind,
             GuiSortColumnPreference::Source => GuiSortColumn::Source,
         },
@@ -1484,6 +1491,7 @@ fn gui_sort_to_preference(
             GuiSortColumn::Path => GuiSortColumnPreference::Path,
             GuiSortColumn::Size => GuiSortColumnPreference::Size,
             GuiSortColumn::Modified => GuiSortColumnPreference::Modified,
+            GuiSortColumn::Created => GuiSortColumnPreference::Created,
             GuiSortColumn::Kind => GuiSortColumnPreference::Kind,
             GuiSortColumn::Source => GuiSortColumnPreference::Source,
         },
@@ -1500,6 +1508,7 @@ fn sort_column(column: GuiResultColumn) -> GuiSortColumn {
         GuiResultColumn::Path => GuiSortColumn::Path,
         GuiResultColumn::Size => GuiSortColumn::Size,
         GuiResultColumn::Modified => GuiSortColumn::Modified,
+        GuiResultColumn::Created => GuiSortColumn::Created,
         GuiResultColumn::Kind => GuiSortColumn::Kind,
         GuiResultColumn::Source => GuiSortColumn::Source,
     }
@@ -1529,6 +1538,7 @@ fn gui_result_column_label(column: GuiResultColumn) -> &'static str {
         GuiResultColumn::Path => "Path",
         GuiResultColumn::Size => "Size",
         GuiResultColumn::Modified => "Modified",
+        GuiResultColumn::Created => "Created",
         GuiResultColumn::Kind => "Kind",
         GuiResultColumn::Source => "Source",
     }
@@ -1704,27 +1714,24 @@ fn search_issue_from_service_error(error: GuiServiceError) -> GuiSearchIssue {
 
 fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchResult {
     use ffinder_core_model::ItemKind;
-    let (size_text, modified_text, kind_text) = if let Some(metadata) = row.metadata() {
+    let (size_text, modified_text, created_text, kind_text) = if let Some(metadata) = row.metadata()
+    {
         let size = if metadata.kind == ItemKind::File {
             size_text(metadata.size_bytes)
         } else {
             "—".to_owned()
         };
-        let date = metadata.modified_yyyymmdd;
-        let modified = format!(
-            "{:04}-{:02}-{:02}",
-            date / 10000,
-            date / 100 % 100,
-            date % 100
-        );
+        let modified = time_text(metadata.times.modified);
+        let created = time_text(metadata.times.created);
         let kind = match metadata.kind {
             ItemKind::File => "File",
             ItemKind::Directory => "Folder",
             ItemKind::Other => "Other",
         };
-        (size, modified, kind.to_owned())
+        (size, modified, created, kind.to_owned())
     } else {
         (
+            "unknown".to_owned(),
             "unknown".to_owned(),
             "unknown".to_owned(),
             "unknown".to_owned(),
@@ -1735,8 +1742,20 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
         path: row.path().to_owned(),
         size_text,
         modified_text,
+        created_text,
         kind_text,
         source_text: source_text(row.source()),
+    }
+}
+
+/// Local date and time, or a dash if the time is not known.
+fn time_text(seconds: u32) -> String {
+    match chrono::DateTime::from_timestamp(seconds.into(), 0) {
+        Some(time) if seconds > 0 => time
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        _ => "—".to_owned(),
     }
 }
 
@@ -2832,7 +2851,14 @@ impl FFinderGuiApp {
                         if !metadata.is_empty() {
                             let summary = metadata
                                 .iter()
-                                .map(|kind| result.value(*kind))
+                                .map(|kind| match kind {
+                                    // Two bare dates would look the same here.
+                                    GuiResultColumn::Modified | GuiResultColumn::Created => {
+                                        let label = gui_result_column_label(*kind);
+                                        format!("{label} {}", result.value(*kind))
+                                    }
+                                    _ => result.value(*kind).to_owned(),
+                                })
                                 .collect::<Vec<_>>()
                                 .join("   ·   ");
                             ui.add(egui::Label::new(summary).truncate().selectable(false));
@@ -3452,6 +3478,10 @@ mod indexed_columns {
 
     #[test]
     fn search_displays_indexed_metadata_after_an_ipc_round_trip() {
+        let times = ffinder_query_engine::FileTimes {
+            modified: 1_709_215_500,
+            created: 0,
+        };
         let engine = QueryEngine::build(
             SnapshotGeneration::new(1),
             vec![
@@ -3462,7 +3492,8 @@ mod indexed_columns {
                     ItemKind::File,
                     42,
                     20240229,
-                ),
+                )
+                .with_times(times),
                 SearchDocument::new(
                     ItemId::new(2),
                     "C:/work/items",
@@ -3495,7 +3526,9 @@ mod indexed_columns {
         };
         let file = row_to_gui_result(&rows[0]);
         assert_eq!(file.size_text, "42 B");
-        assert_eq!(file.modified_text, "2024-02-29");
+        assert_eq!(file.modified_text, time_text(times.modified));
+        assert_eq!(file.modified_text.len(), "2024-02-29 14:05".len());
+        assert_eq!(file.created_text, "—");
         assert_eq!(file.kind_text, "File");
         let folder = row_to_gui_result(&rows[1]);
         assert_eq!(folder.kind_text, "Folder");
@@ -3865,7 +3898,8 @@ mod responsiveness {
                 name: "atlas.txt".into(),
                 path: "C:/test/atlas.txt".into(),
                 size_text: "9 B".into(),
-                modified_text: "2026-12-22".into(),
+                modified_text: "2026-12-22 14:05".into(),
+                created_text: "2026-12-21 09:30".into(),
                 kind_text: "File".into(),
                 source_text: "fixture".into(),
             }];
@@ -3909,7 +3943,7 @@ mod responsiveness {
             for label in [
                 "atlas.txt",
                 "C:/test/atlas.txt",
-                "9 B   ·   2026-12-22   ·   File   ·   fixture",
+                "9 B   ·   Modified 2026-12-22 14:05   ·   Created 2026-12-21 09:30   ·   File   ·   fixture",
             ] {
                 let node = tree
                     .nodes

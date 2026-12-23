@@ -152,13 +152,18 @@ impl Drop for TestDir {
 }
 
 #[test]
-fn scan_uses_real_utc_dates_and_reports_depth_truncation_without_skipping_siblings() {
+fn scan_uses_real_local_dates_and_reports_depth_truncation_without_skipping_siblings() {
     use ffinder_query_engine::{
         CancellationToken, PageRequest, QueryEngine, evaluate_query, parse_query,
     };
     let fixture = TestDir::new("dated_files");
     fixture.write_file("deep/skipped.txt", "x");
-    for (name, seconds) in [("before.txt", 1709164799), ("leap.txt", 1709164800)] {
+    let midnight = chrono::NaiveDate::from_ymd_opt(2024, 2, 29)
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .and_then(|time| time.and_local_timezone(chrono::Local).earliest())
+        .unwrap()
+        .timestamp() as u64;
+    for (name, seconds) in [("before.txt", midnight - 1), ("leap.txt", midnight)] {
         fixture.write_file(name, "data");
         let file = fs::OpenOptions::new()
             .write(true)
@@ -195,6 +200,12 @@ fn scan_uses_real_utc_dates_and_reports_depth_truncation_without_skipping_siblin
         .unwrap();
         assert_eq!(page.rows().len(), 1);
         assert!(page.rows()[0].path().ends_with(expected));
+        let times = page.rows()[0].metadata().unwrap().times;
+        let last_second = u64::from(expected == "before.txt");
+        assert_eq!(u64::from(times.modified), midnight - last_second);
+        if cfg!(windows) {
+            assert!(u64::from(times.created) > midnight);
+        }
     }
     assert!(report.limit_reached);
 }

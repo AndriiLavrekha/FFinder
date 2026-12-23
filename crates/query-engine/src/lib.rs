@@ -595,6 +595,13 @@ fn prefixed_negation_token(token: &LexToken) -> Option<LexToken> {
     })
 }
 
+/// Seconds since 1970 in UTC. Zero means that the time is not known.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FileTimes {
+    pub modified: u32,
+    pub created: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchDocument {
     item_id: ItemId,
@@ -604,7 +611,9 @@ pub struct SearchDocument {
     alias: Option<Box<str>>,
     kind: ItemKind,
     size_bytes: u64,
+    // The local day, for `modified:` filters.
     modified_yyyymmdd: u32,
+    times: FileTimes,
     source: Arc<SearchResultSource>,
 }
 
@@ -651,8 +660,15 @@ impl SearchDocument {
             kind,
             size_bytes,
             modified_yyyymmdd,
+            times: FileTimes::default(),
             source: source.into(),
         }
+    }
+
+    #[must_use]
+    pub fn with_times(mut self, times: FileTimes) -> Self {
+        self.times = times;
+        self
     }
 
     #[must_use]
@@ -996,6 +1012,7 @@ pub struct ResultMetadata {
     pub kind: ItemKind,
     pub size_bytes: u64,
     pub modified_yyyymmdd: u32,
+    pub times: FileTimes,
 }
 
 impl SearchResultRow {
@@ -1010,7 +1027,17 @@ impl SearchResultRow {
             kind,
             size_bytes,
             modified_yyyymmdd,
+            times: FileTimes::default(),
         });
+        self
+    }
+
+    /// Has no effect on a row without metadata.
+    #[must_use]
+    pub fn with_times(mut self, times: FileTimes) -> Self {
+        if let Some(metadata) = &mut self.metadata {
+            metadata.times = times;
+        }
         self
     }
     #[must_use]
@@ -1590,9 +1617,16 @@ mod folder_partitions {
     }
     #[test]
     fn folder_snapshot_roundtrips_queries_and_rejects_mismatched_metadata() {
+        let times = FileTimes {
+            modified: 7,
+            created: 5,
+        };
         let engine = QueryEngine::build(
             SnapshotGeneration::new(1),
-            vec![file("a", "report.txt"), file("b", "other.txt")],
+            vec![
+                file("a", "report.txt").with_times(times),
+                file("b", "other.txt"),
+            ],
         );
         let data = engine.encode_folder("a", "config a").unwrap();
         let empty = QueryEngine::build(SnapshotGeneration::new(2), Vec::new());
@@ -1611,6 +1645,7 @@ mod folder_partitions {
             paths(&restored, 0, 10),
             (vec!["C:/a/report.txt".into()], None)
         );
+        assert_eq!(restored.documents().next().unwrap().times, times);
         let query = parse_query("report size:7 modified:2026-12-22").unwrap();
         assert_eq!(
             evaluate_query(

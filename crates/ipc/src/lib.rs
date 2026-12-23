@@ -24,8 +24,8 @@ use ffinder_folder_index::{
     FolderScanOptions, recheck_paths, scan_folder_root_observed,
 };
 use ffinder_query_engine::{
-    CancellationToken, FolderPatch, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
-    SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
+    CancellationToken, FileTimes, FolderPatch, PageRequest, QueryEngine, SearchDocument,
+    SearchResultRow, SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
 };
 
 mod health;
@@ -35,7 +35,7 @@ pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 5;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 6;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -1554,6 +1554,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
                         });
                         write_u64(output, metadata.size_bytes);
                         write_u64(output, u64::from(metadata.modified_yyyymmdd));
+                        if version >= 6 {
+                            write_u64(output, u64::from(metadata.times.modified));
+                            write_u64(output, u64::from(metadata.times.created));
+                        }
                     } else {
                         output.push(0);
                     }
@@ -1720,9 +1724,17 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                     };
                     if let Some(kind) = kind {
                         let size = cursor.read_u64()?;
-                        let date = u32::try_from(cursor.read_u64()?)
-                            .map_err(|_| malformed("invalid result date"))?;
-                        row = row.with_metadata(kind, size, date);
+                        let mut date = || {
+                            u32::try_from(cursor.read_u64()?)
+                                .map_err(|_| malformed("invalid result date"))
+                        };
+                        row = row.with_metadata(kind, size, date()?);
+                        if version >= 6 {
+                            row = row.with_times(FileTimes {
+                                modified: date()?,
+                                created: date()?,
+                            });
+                        }
                     }
                 }
                 rows.push(row);
@@ -1795,13 +1807,14 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
     }
 }
 
-const SORT_FIELDS: [SortField; 6] = [
+const SORT_FIELDS: [SortField; 7] = [
     SortField::Name,
     SortField::Path,
     SortField::Size,
     SortField::Modified,
     SortField::Kind,
     SortField::Source,
+    SortField::Created,
 ];
 
 /// Zero means no order. Each field then takes an ascending and a descending
@@ -1815,6 +1828,7 @@ fn encode_sort(sort: Option<SortOrder>) -> u8 {
             SortField::Modified => 3,
             SortField::Kind => 4,
             SortField::Source => 5,
+            SortField::Created => 6,
         };
         1 + field * 2 + u8::from(sort.descending)
     })

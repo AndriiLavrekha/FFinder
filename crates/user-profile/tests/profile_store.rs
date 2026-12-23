@@ -88,6 +88,28 @@ fn gui_preferences_roundtrip_in_version_two_profile() {
 }
 
 #[test]
+fn older_columns_gain_the_creation_date() {
+    let text = concat!(
+        "FFINDER-USER-PROFILE\t2\n",
+        "history_enabled\tfalse\n",
+        "history_limit\t0\n",
+        "gui_column\tname\ttrue\t230\n",
+        "gui_column\tmodified\tfalse\t110\n",
+        "gui_column\tkind\ttrue\t80\n",
+    );
+    let profile = UserProfile::from_project_text(text).unwrap();
+    let expected = [
+        GuiResultColumnPreference::new(GuiResultColumn::Name, true, 230),
+        GuiResultColumnPreference::new(GuiResultColumn::Modified, false, 130),
+        GuiResultColumnPreference::new(GuiResultColumn::Created, false, 130),
+        GuiResultColumnPreference::new(GuiResultColumn::Kind, true, 80),
+    ];
+    assert_eq!(profile.gui_preferences().result_columns(), expected);
+    let again = UserProfile::from_project_text(&profile.to_project_text()).unwrap();
+    assert_eq!(again.gui_preferences(), profile.gui_preferences());
+}
+
+#[test]
 fn version_two_rejects_invalid_gui_preference_values() {
     let invalid_panel = concat!(
         "FFINDER-USER-PROFILE\t2\n",

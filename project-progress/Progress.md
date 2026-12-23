@@ -31,7 +31,7 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Committed on `release/0.4.0`, not pushed or released: folder changes update the index without a full scan. The same work fixes endless full scans of a system drive, which release 0.4.2 has. See [the design, section 9](../docs/superpowers/specs/2026-12-23-incremental-watcher-design.md).
+Committed on `release/0.4.0`, not pushed or released: folder changes update the index without a full scan. The same work fixes endless full scans of a system drive, which release 0.4.2 has. Results also show the modification and creation time (IPC version 6). See [the design, section 9](../docs/superpowers/specs/2026-12-23-incremental-watcher-design.md).
 
 ## Current State
 
@@ -47,7 +47,7 @@ Push `HEAD:main` to `public` and publish release 0.4.3 once the user agrees. The
 
 ## Remaining Work
 
-The aggregate 768 MiB index budget is too small for three large drives, so coverage is partial. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+The aggregate 768 MiB index budget is too small for three large drives with 11.6 million entries, so coverage is partial. Replace the scheduled full scan with the change journal: tests showed that it can be read without administrator rights, without names, and that folder paths can be found by file ID. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

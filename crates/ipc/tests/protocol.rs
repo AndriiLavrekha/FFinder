@@ -15,11 +15,12 @@ fn file_page_preserves_preview_progress_and_rejects_impossible_counts() {
             IpcResponse::FilePage {
                 generation: SnapshotGeneration::new(19),
                 rows: vec![
-                    SearchResultRow::new(ItemId::new(1), "C:/test.txt").with_metadata(
-                        ffinder_core_model::ItemKind::File,
-                        12,
-                        20261222,
-                    ),
+                    SearchResultRow::new(ItemId::new(1), "C:/test.txt")
+                        .with_metadata(ffinder_core_model::ItemKind::File, 12, 20261222)
+                        .with_times(ffinder_query_engine::FileTimes {
+                            modified: 1_797_948_000,
+                            created: u32::MAX,
+                        }),
                 ],
                 total,
                 scanning,
@@ -396,7 +397,7 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 
 #[test]
 fn shutdown_request_and_responses_round_trip_under_current_protocol() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 5);
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 6);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(
@@ -465,6 +466,7 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
         SortField::Path,
         SortField::Size,
         SortField::Modified,
+        SortField::Created,
         SortField::Kind,
         SortField::Source,
     ] {
@@ -475,7 +477,7 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
     }
     // The order is the last byte. Version 4 ends before it.
     let mut bytes = plain.encode();
-    *bytes.last_mut().unwrap() = 13;
+    *bytes.last_mut().unwrap() = 15;
     assert!(IpcEnvelope::decode(&bytes).is_err());
     bytes.pop();
     let version = bytes

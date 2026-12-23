@@ -380,3 +380,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Real drives showed endless full scans of the system drive. Causes: denied files, short names and a full index budget. All three are fixed.
 - With all fixes, 529 of 530 small updates were applied in four minutes. After the first scans, processor use was about a quarter of one core and memory about 945 MB.
 - 598 tests and the packaging check passed. Not run: a longer endurance run with the final code.
+
+## 2026-12-23 - File times and scan cost
+
+- Added the time to the modification date and a new creation time column. `modified:` filters now use local days.
+- One full pass over three drives: 9.9 million files, 1.7 million folders, 8 million file system calls, 1.5 GB of folder listings, at least 568 MB read from disk.
+- Reading folders with eight threads instead of one took 1.0 s instead of 6.0 s for 477,000 files, at about the same total work.
+- The change journal of the system drive, 309,000 records over three hours, was read in 0.1 s without administrator rights. Finding its 5,020 folders took 0.4 s.

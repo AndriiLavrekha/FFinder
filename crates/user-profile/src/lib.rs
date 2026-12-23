@@ -128,6 +128,7 @@ pub enum GuiSortColumnPreference {
     Path,
     Size,
     Modified,
+    Created,
     Kind,
     Source,
 }
@@ -167,6 +168,7 @@ pub enum GuiResultColumn {
     Path,
     Size,
     Modified,
+    Created,
     Kind,
     Source,
 }
@@ -213,6 +215,9 @@ pub struct GuiPreferences {
     metadata_warning_accepted: bool,
 }
 
+/// Fits a day with its time.
+const DATE_WIDTH: u32 = 130;
+
 impl Default for GuiPreferences {
     fn default() -> Self {
         Self {
@@ -223,7 +228,8 @@ impl Default for GuiPreferences {
                 GuiResultColumnPreference::new(GuiResultColumn::Name, true, 180),
                 GuiResultColumnPreference::new(GuiResultColumn::Path, true, 320),
                 GuiResultColumnPreference::new(GuiResultColumn::Size, true, 80),
-                GuiResultColumnPreference::new(GuiResultColumn::Modified, true, 110),
+                GuiResultColumnPreference::new(GuiResultColumn::Modified, true, DATE_WIDTH),
+                GuiResultColumnPreference::new(GuiResultColumn::Created, true, DATE_WIDTH),
                 GuiResultColumnPreference::new(GuiResultColumn::Kind, true, 80),
                 GuiResultColumnPreference::new(GuiResultColumn::Source, true, 120),
             ],
@@ -531,6 +537,22 @@ impl UserProfile {
         if is_v2 && !saw_gui_columns {
             profile.gui_preferences.result_columns = GuiPreferences::default().result_columns;
         }
+        // Profiles from before 0.4.3 have no creation date, and their
+        // modification date had no time.
+        let columns = &mut profile.gui_preferences.result_columns;
+        let position = |wanted| columns.iter().position(|column| column.column == wanted);
+        if let (Some(modified), None) = (
+            position(GuiResultColumn::Modified),
+            position(GuiResultColumn::Created),
+        ) {
+            let column = &mut columns[modified];
+            column.width = column.width.max(DATE_WIDTH);
+            let created = GuiResultColumnPreference {
+                column: GuiResultColumn::Created,
+                ..*column
+            };
+            columns.insert(modified + 1, created);
+        }
         profile.trim_history();
         Ok(profile)
     }
@@ -750,6 +772,7 @@ fn gui_sort_column_to_text(value: GuiSortColumnPreference) -> &'static str {
         GuiSortColumnPreference::Path => "path",
         GuiSortColumnPreference::Size => "size",
         GuiSortColumnPreference::Modified => "modified",
+        GuiSortColumnPreference::Created => "created",
         GuiSortColumnPreference::Kind => "kind",
         GuiSortColumnPreference::Source => "source",
     }
@@ -761,6 +784,7 @@ fn parse_gui_sort_column(value: &str) -> Result<GuiSortColumnPreference, Profile
         "path" => Ok(GuiSortColumnPreference::Path),
         "size" => Ok(GuiSortColumnPreference::Size),
         "modified" => Ok(GuiSortColumnPreference::Modified),
+        "created" => Ok(GuiSortColumnPreference::Created),
         "kind" => Ok(GuiSortColumnPreference::Kind),
         "source" => Ok(GuiSortColumnPreference::Source),
         _ => Err(ProfileFormatError::InvalidField),
@@ -788,6 +812,7 @@ fn gui_result_column_to_text(value: GuiResultColumn) -> &'static str {
         GuiResultColumn::Path => "path",
         GuiResultColumn::Size => "size",
         GuiResultColumn::Modified => "modified",
+        GuiResultColumn::Created => "created",
         GuiResultColumn::Kind => "kind",
         GuiResultColumn::Source => "source",
     }
@@ -799,6 +824,7 @@ fn parse_gui_result_column(value: &str) -> Result<GuiResultColumn, ProfileFormat
         "path" => Ok(GuiResultColumn::Path),
         "size" => Ok(GuiResultColumn::Size),
         "modified" => Ok(GuiResultColumn::Modified),
+        "created" => Ok(GuiResultColumn::Created),
         "kind" => Ok(GuiResultColumn::Kind),
         "source" => Ok(GuiResultColumn::Source),
         _ => Err(ProfileFormatError::InvalidField),

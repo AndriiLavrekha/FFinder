@@ -24,7 +24,7 @@ A full scan stores the journal position from before it started. A later check re
 
 A full scan still runs:
 
-- for the first index after a start,
+- for the first index, and after a start if there is no usable saved index ([ADR 0011](0011-saved-index-with-journal-position.md)),
 - if the drive has no journal, the journal was replaced, or it no longer reaches back far enough,
 - if more than 50,000 folders or 500,000 rows are affected,
 - once a day.
@@ -34,7 +34,6 @@ A drive without a journal gets a routine full scan every 30 minutes instead of e
 ## Consequences
 
 - Routine checks cost as much as the changes, not as much as the drive.
-- The position is kept in memory only, so each start still scans once.
 - Another user's journal records are visible as IDs. FFinder drops every ID whose folder it cannot open with the user's own rights, and logs none.
 - If a file has several names in different folders, a change can show under only one of them until the daily scan.
 

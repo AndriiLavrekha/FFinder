@@ -56,6 +56,7 @@ The target is not a clone. The target is an independent, open-source, Windows-na
 | `adr/0007-update-notice-and-release-signing.md` | Accepted opt-in update notice and release signing key decision. |
 | `adr/0009-change-journal-without-administrator-rights.md` | Accepted use of the change journal in place of repeated full scans. |
 | `adr/0010-compact-in-memory-index.md` | Accepted compact index without a three-letter index. |
+| `adr/0011-saved-index-with-journal-position.md` | Accepted restart from the saved index and the change journal. |
 
 ## Core design assumption
 

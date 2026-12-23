@@ -56,6 +56,11 @@ fn ordinary(path: &Path, dir: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Root identifiers never contain a line break.
+fn update_id(id: &str) -> String {
+    format!("{id}\nupdate")
+}
+
 fn invalidation(snapshot: &Path) -> PathBuf {
     snapshot.with_extension("ffidx.invalid")
 }
@@ -318,7 +323,23 @@ impl FolderCache {
             _lease: lease,
         })
     }
+    /// Changes since the saved folder. They have a file of their own, which
+    /// clearing and cleanup treat like any other snapshot.
+    pub fn stage_update(&self, id: &str, data: &[u8]) -> io::Result<StagedFolder> {
+        self.stage(&update_id(id), data)
+    }
+    pub fn read_update(&self, id: &str, limit: usize) -> io::Result<Vec<u8>> {
+        self.read(&update_id(id), limit)
+    }
+    pub fn discard_update(&self, id: &str) -> io::Result<()> {
+        self.discard_file(&update_id(id))
+    }
     pub fn discard(&self, id: &str) -> io::Result<()> {
+        let update = self.discard_update(id);
+        self.discard_file(id).and(update)
+    }
+
+    fn discard_file(&self, id: &str) -> io::Result<()> {
         // Validate ownership without sweeping unrelated roots. A sharing
         // violation elsewhere must never block this invalidation.
         if self.policy()?.is_none() {
@@ -342,6 +363,27 @@ impl FolderCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_update_is_removed_with_its_folder_and_by_clearing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = FolderCache::beside(&dir.path().join("settings"));
+        cache.enable().unwrap();
+        let save = || {
+            cache.stage("docs", b"main").unwrap().publish().unwrap();
+            let update = cache.stage_update("docs", b"update").unwrap();
+            update.publish().unwrap();
+        };
+        let files = || fs::read_dir(cache.directory()).unwrap().count();
+        save();
+        assert_eq!(cache.read("docs", 10).unwrap(), b"main");
+        assert_eq!(cache.read_update("docs", 10).unwrap(), b"update");
+        cache.discard("docs").unwrap();
+        assert_eq!(files(), 0);
+        save();
+        cache.clear(false).unwrap();
+        assert_eq!(files(), 0);
+    }
+
     #[test]
     fn short_write_with_a_full_disk_preserves_the_committed_snapshot() {
         let dir = tempfile::tempdir().unwrap();

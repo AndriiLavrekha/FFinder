@@ -642,6 +642,24 @@ struct ServiceFolderRootConfig {
 }
 
 impl ServiceFolderRootConfig {
+    fn publish(
+        &mut self,
+        id: &str,
+        saved: indexing::Saved,
+        engine: &QueryEngine,
+    ) -> io::Result<()> {
+        saved.file.publish()?;
+        if let Some(key) = saved.main {
+            engine.mark_saved(id, key);
+            // It names the previous snapshot, so a restore ignores it anyway.
+            if let Some(cache) = &self.cache {
+                let _ = cache.discard_update(id);
+            }
+        }
+        self.persisted.insert(id.to_owned());
+        Ok(())
+    }
+
     fn commit(
         &mut self,
         candidate: FolderRootConfigStore,

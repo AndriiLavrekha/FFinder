@@ -7,14 +7,14 @@ mod folder_snapshot;
 mod overlay;
 mod rows;
 pub use browse::{SortField, SortOrder};
-pub use folder_snapshot::MAX_FOLDER_SNAPSHOT_BYTES;
+pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 pub use rows::{FolderRows, entry_order};
 use rows::{Rows, TextMatch};
 
 use std::collections::HashMap;
 use std::ops::Not;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
@@ -714,6 +714,8 @@ struct Partition {
     hidden: Vec<u32>,
     /// `files` in the last requested order, kept so scrolling never sorts.
     sorted: Mutex<Option<(SortField, Arc<[u32]>)>>,
+    /// Key of the snapshot that holds `rows`, or 0. Updates share it.
+    saved_as: Arc<AtomicU64>,
     rows: Arc<Rows>,
 }
 
@@ -870,6 +872,7 @@ impl Partition {
             files: Self::file_order(&rows),
             hidden: Vec::new(),
             sorted: Mutex::default(),
+            saved_as: Arc::default(),
             rows: Arc::new(rows),
         }
     }
@@ -1497,17 +1500,21 @@ mod folder_partitions {
                 file("b", "other.txt"),
             ],
         );
-        let data = engine.encode_folder("a", "config a").unwrap();
+        let data = engine
+            .encode_folder("a", "config a", &SavedState::default())
+            .unwrap();
         let empty = QueryEngine::build(SnapshotGeneration::new(2), Vec::new());
         let load = |bytes: &[u8], config: &str| {
-            empty.restore_folder(
-                SnapshotGeneration::new(3),
-                "a",
-                std::path::Path::new("C:/a"),
-                config,
-                bytes,
-                1_000_000,
-            )
+            empty
+                .restore_folder(
+                    SnapshotGeneration::new(3),
+                    "a",
+                    std::path::Path::new("C:/a"),
+                    config,
+                    bytes,
+                    1_000_000,
+                )
+                .map(|(engine, _)| engine)
         };
         let restored = load(&data, "config a").unwrap();
         assert_eq!(

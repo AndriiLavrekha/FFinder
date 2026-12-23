@@ -270,14 +270,17 @@ fn killed_service_recovers_committed_roots_and_converges_after_offline_changes()
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].id, "a");
     host.shutdown();
-    assert_eq!(
-        fs::read_dir(&cache)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "ffidx"))
-            .count(),
-        1
-    );
+    // The index of the remaining folder and its later changes.
+    let snapshots: Vec<_> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ffidx"))
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    assert!((1..=2).contains(&snapshots.len()));
+    let holds = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).any(|part| part == name);
+    assert!(snapshots.iter().all(|bytes| holds(bytes, b"alpha")));
+    assert!(!snapshots.iter().any(|bytes| holds(bytes, b"beta")));
 }
 
 #[test]

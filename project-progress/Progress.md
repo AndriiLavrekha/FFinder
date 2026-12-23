@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Complete index of three large drives
+last_milestone: Restart without a full scan
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -33,21 +33,23 @@ The repository is public with rewritten history. The earlier repository is a pri
 
 Release 0.4.4 is public, from `release/0.4.0`: the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
+Not released yet: a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)).
+
 ## Current State
 
 Release 0.4.4 is public and signed. Folder changes update the index without a full scan, and results show the modification and creation time.
 
 ## Last Session
 
-Three real drives with 11.2 million entries now fit completely: 580 MB of the 768 MiB budget, about 640 MB of process memory. The first scan of all three took 2 minutes 20 seconds, while another copy of FFinder used the same disks. No scan or update failed. All tests and the packaging check passed.
+Restart on three real drives with 11 million entries: everything is searchable after 6 seconds, and the two large drives are checked after 8 seconds. Before, a start took 2 minutes 18 seconds. The third drive has no journal and is still scanned at each start. The saved files take 565 MB. All tests, lint and the packaging check passed.
 
 ## Next Action
 
-Save the journal position and allow a saved index for drives with unreadable folders, so that a start needs no full scan. Never push branches of the private archive to the public repository.
+Release this as 0.4.5 when the user agrees and signs it. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
-System drives always have unreadable folders, so their coverage shows as partial and their index is not saved. Each start still needs one full scan, because the journal position is not saved. A rare 2.4 second stall while dragging a column has no known cause. Also open: million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+System drives always have unreadable folders, so their coverage shows as partial. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

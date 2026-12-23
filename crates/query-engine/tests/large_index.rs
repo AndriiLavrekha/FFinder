@@ -104,7 +104,9 @@ fn large_folder_index() {
     assert_eq!(last.item_ids(), [ItemId::new(count as u64)]);
     assert_eq!(last.next_offset(), None);
     println!("deep_page_ms={}", now.elapsed().as_millis());
-    let snapshot = engine.encode_folder("archive", "archive").unwrap();
+    let snapshot = engine
+        .encode_folder("archive", "archive", &Default::default())
+        .unwrap();
     drop(engine);
     let start = Instant::now();
     let restored = QueryEngine::build(SnapshotGeneration::new(1), vec![])
@@ -116,7 +118,8 @@ fn large_folder_index() {
             &snapshot,
             count,
         )
-        .unwrap();
+        .unwrap()
+        .0;
     println!(
         "snapshot_bytes={} restore_ms={}",
         snapshot.len(),
@@ -157,7 +160,10 @@ fn long_path_restart() {
     let mut blobs = Vec::new();
     for id in ["first", "second"] {
         let engine = QueryEngine::build(SnapshotGeneration::new(1), rows(id, "before"));
-        blobs.push((id, engine.encode_folder(id, id).unwrap()));
+        blobs.push((
+            id,
+            engine.encode_folder(id, id, &Default::default()).unwrap(),
+        ));
     }
     let bytes: usize = blobs.iter().map(|(_, data)| data.len()).sum();
     let mut engine = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
@@ -172,7 +178,8 @@ fn long_path_restart() {
                 &blob,
                 1_000_000,
             )
-            .unwrap();
+            .unwrap()
+            .0;
     }
     println!(
         "snapshot_bytes={bytes} restore_ms={}",

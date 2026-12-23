@@ -89,7 +89,41 @@ pub enum FolderPatch {
     NeedsScan,
 }
 
+fn merge(
+    base: &Partition,
+    visible: impl Fn(&u32) -> bool,
+    documents: &[SearchDocument],
+) -> FolderRows {
+    let mut merged = FolderRows::from_rows(Rows::clone(&base.rows));
+    merged.retain(|row| visible(&row));
+    for document in documents {
+        merged.push(document);
+    }
+    merged
+}
+
 impl QueryEngine {
+    /// Moves the changes since the last full scan into the main rows.
+    #[must_use]
+    pub fn merge_folder(&self, generation: SnapshotGeneration, id: &str) -> Self {
+        let mut parts = self
+            .partitions
+            .iter()
+            .filter(|part| part.folder_id() == Some(id));
+        let (Some(base), overlay) = (parts.next(), parts.next()) else {
+            return self.clone();
+        };
+        if overlay.is_none() && base.hidden.is_empty() {
+            return self.clone();
+        }
+        let rows: Vec<_> = overlay
+            .into_iter()
+            .flat_map(|part| part.visible().map(|row| part.rows.document(row)))
+            .collect();
+        let merged = merge(base, |row| !base.is_hidden(*row), &rows);
+        self.rebuild_folder(generation, id, merged)
+    }
+
     #[must_use]
     pub fn patch_folder(
         &self,
@@ -281,11 +315,7 @@ impl QueryEngine {
         }
         let visible = |row: &u32| !is_hidden[*row as usize];
         if hidden.len() + rows.len() > MAX_OVERLAY_ROWS {
-            let mut merged = FolderRows::from_rows(Rows::clone(&base.rows));
-            merged.retain(|row| visible(&row));
-            for document in &rows {
-                merged.push(document);
-            }
+            let merged = merge(base, visible, &rows);
             return FolderPatch::Updated(self.rebuild_folder(generation, id, merged));
         }
         let sorted = base.sorted.lock().unwrap_or_else(|e| e.into_inner());
@@ -298,6 +328,7 @@ impl QueryEngine {
             files: base.files.iter().copied().filter(visible).collect(),
             hidden,
             sorted: Mutex::new(sorted),
+            saved_as: Arc::clone(&base.saved_as),
             rows: Arc::clone(&base.rows),
         };
         let mut partitions = self.partitions.clone();
@@ -566,7 +597,67 @@ mod tests {
         let merged = removed.replace_folder(SnapshotGeneration::new(3), "r", rows);
         assert_eq!(merged.generation(), SnapshotGeneration::new(3));
         assert_eq!(search(&merged, "b.txt"), ["C:/r/b.txt"]);
-        assert!(removed.encode_folder("r", "config").is_none());
-        assert!(merged.encode_folder("r", "config").is_some());
+        assert!(
+            removed
+                .encode_folder("r", "config", &SavedState::default())
+                .is_none()
+        );
+        assert!(
+            merged
+                .encode_folder("r", "config", &SavedState::default())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_saved_update_restores_the_changed_folder() {
+        let state = |usn, partial| SavedState {
+            journal: Some((7, usn)),
+            scanned_at: 5,
+            partial,
+        };
+        let base = engine();
+        assert!(base.encode_update("r", "c", &state(1, false)).is_none());
+        let main = base.encode_folder("r", "c", &state(1, false)).unwrap();
+        base.mark_saved("r", snapshot_key(&main).unwrap());
+        let next = updated(
+            &base,
+            vec![
+                check("b.txt", None),
+                check("aa.txt", Some(file("aa.txt", 2))),
+            ],
+        );
+        let update = next.encode_update("r", "c", &state(2, true)).unwrap();
+
+        let empty = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
+        let root = std::path::Path::new("C:/r");
+        let restore = |bytes: &[u8]| {
+            empty.restore_folder(SnapshotGeneration::new(3), "r", root, "c", bytes, 100)
+        };
+        let (restored, saved) = restore(&main).unwrap();
+        assert_eq!(saved, state(1, false));
+        assert_eq!(browse(&restored), browse(&base));
+        let apply =
+            |engine: &QueryEngine, bytes: &[u8]| engine.restore_update("r", root, "c", bytes, 100);
+        let (current, saved) = apply(&restored, &update).unwrap();
+        assert_eq!(saved, state(2, true));
+        assert_eq!(browse(&current), browse(&next));
+        assert!(current.documents().eq(next.documents()));
+        // It accepts further changes and can be saved again.
+        let last = updated(&current, vec![check("aa.txt", None)]);
+        assert_eq!(browse(&last), ["C:/r/a.txt", "C:/r/c.txt"]);
+        assert!(last.is_saved("r"));
+        let merged = next.merge_folder(SnapshotGeneration::new(4), "r");
+        assert_eq!(browse(&merged), browse(&next));
+        assert!(!merged.is_saved("r"));
+
+        // Neither file is accepted in place of the other, or damaged.
+        assert!(restore(&update).is_none());
+        assert!(apply(&restored, &main).is_none());
+        for len in 0..update.len() {
+            assert!(apply(&restored, &update[..len]).is_none());
+        }
+        let other = merged.encode_folder("r", "c", &state(3, false)).unwrap();
+        assert!(apply(&restore(&other).unwrap().0, &update).is_none());
     }
 }

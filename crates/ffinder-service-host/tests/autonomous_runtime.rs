@@ -759,7 +759,10 @@ fn file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan() 
         };
         rows.len()
     };
-    std::fs::rename(&made, root.join("moved-in")).unwrap();
+    // Another program may still be listing the new folder.
+    wait_until("move allowed", &mut || {
+        std::fs::rename(&made, root.join("moved-in")).is_ok()
+    });
     wait_until("folder moved in", &mut || count("ext:js") == 1);
     // Windows refuses this for a moment while the folder is being listed.
     wait_until("rename allowed", &mut || {

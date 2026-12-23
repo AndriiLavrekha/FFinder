@@ -1,6 +1,42 @@
 //! Only the service thread publishes a generation. Workers own the scan and
 //! build a complete replacement from an immutable snapshot.
 use super::*;
+use ffinder_index_store::folder_cache::StagedFolder;
+use ffinder_query_engine::{SavedState, snapshot_key};
+
+const RECONCILED: &str = "reconciliation completed; stale until watcher baseline is active";
+const PARTIAL: &str =
+    "partial coverage: some entries were inaccessible or a scan limit was reached";
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// The time since the scan. A clock that was set back counts as a long time.
+pub(super) fn scan_age(state: &SavedState) -> Duration {
+    unix_seconds()
+        .checked_sub(state.scanned_at)
+        .map_or(Duration::MAX, Duration::from_secs)
+}
+
+/// The status of a restored folder once the journal has been read.
+pub(super) fn checked_status(mut status: FolderRootStatus, state: &SavedState) -> FolderRootStatus {
+    status.detail = Some(if state.partial { PARTIAL } else { RECONCILED }.into());
+    status
+}
+
+fn saved_position(position: JournalPosition) -> (u64, i64) {
+    (position.journal_id, position.usn)
+}
+
+/// A file that waits for publication.
+pub(super) struct Saved {
+    pub file: StagedFolder,
+    /// The key of a complete snapshot, `None` for an update.
+    pub main: Option<u64>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum IndexAction {
@@ -71,7 +107,9 @@ pub(super) type LivePreview = Arc<std::sync::Mutex<Preview>>;
 pub(super) struct IndexJob {
     pub paths: ChangedPaths,
     /// Read the changes since this position instead of using `paths`.
-    pub since: Option<JournalPosition>,
+    pub since: Option<SavedState>,
+    /// Save the result of a journal check.
+    pub save: bool,
     pub preview: Option<LivePreview>,
     config: FolderRootConfig,
     cache: Option<ffinder_index_store::folder_cache::FolderCache>,
@@ -82,10 +120,10 @@ pub(super) struct IndexJob {
 }
 
 pub(super) struct Publication {
-    staged: Option<io::Result<ffinder_index_store::folder_cache::StagedFolder>>,
+    staged: Option<io::Result<Saved>>,
     pub(super) complete: bool,
-    /// Everything up to here is included.
-    pub(super) position: Option<JournalPosition>,
+    /// Everything up to its journal position is included.
+    pub(super) state: SavedState,
     root: Option<FolderRootStatus>,
     generation: SnapshotGeneration,
     engine: QueryEngine,
@@ -111,19 +149,34 @@ impl IndexJob {
             .as_ref()?
             .read(id, ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES)
             .ok()?;
-        let engine = self.previous.as_ref()?.restore_folder(
+        let max_entries = FolderScanOptions::default().max_entries;
+        let (mut engine, mut state) = self.previous.as_ref()?.restore_folder(
             self.generation,
             id,
             self.config.root_path(),
             &self.cache_identity(),
             &data,
-            FolderScanOptions::default().max_entries,
+            max_entries,
         )?;
+        drop(data);
+        // Without a usable update, the journal is read from further back.
+        let limit = ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES;
+        if let Ok(update) = self.cache.as_ref()?.read_update(id, limit)
+            && let Some(updated) = engine.restore_update(
+                id,
+                self.config.root_path(),
+                &self.cache_identity(),
+                &update,
+                max_entries,
+            )
+        {
+            (engine, state) = updated;
+        }
         let count = engine.folder_row_count(id)?;
         Some(Publication {
             staged: None,
             complete: false,
-            position: None,
+            state,
             root: Some(FolderRootStatus::stale(
                 id,
                 self.config.root_path().to_string_lossy(),
@@ -142,10 +195,11 @@ impl IndexJob {
         let options = FolderScanOptions::default();
         let previous = self.previous.as_ref()?;
         let cache = self.cache.as_ref().map(|cache| cache.directory());
-        let mut position = None;
-        let checks = if let Some(since) = self.since {
+        let mut state = self.since.unwrap_or_default();
+        let checks = if let Some((journal_id, usn)) = state.journal {
+            let since = JournalPosition { journal_id, usn };
             let changes = changes_since(self.config.root_path(), since)?;
-            position = Some(changes.position);
+            state.journal = Some(saved_position(changes.position));
             let (parents, moved) = (&changes.parents, &changes.moved);
             recheck_folders(&self.config, &options, stop, cache, parents, moved)?
         } else {
@@ -156,16 +210,54 @@ impl IndexJob {
             FolderPatch::Updated(engine) if engine.within_update_budget() => engine,
             _ => return None,
         };
+        let (engine, staged) = if self.save {
+            self.save(engine, &state)
+        } else {
+            (engine, None)
+        };
         Some(Publication {
-            staged: None,
+            staged,
             complete: false,
-            position,
+            state,
             root: None,
             generation: self.generation,
             indexed_entries: engine.folder_row_count(id).unwrap_or(0),
             engine,
             action: IndexAction::Patch,
         })
+    }
+
+    /// Writes only the changes if the main rows are already saved.
+    fn save(
+        &self,
+        mut engine: QueryEngine,
+        state: &SavedState,
+    ) -> (QueryEngine, Option<io::Result<Saved>>) {
+        let Some(cache) = &self.cache else {
+            return (engine, None);
+        };
+        let id = self.config.id().as_str();
+        let config = self.cache_identity();
+        let too_large = || io::Error::from(io::ErrorKind::FileTooLarge);
+        let staged = if self.persisted && engine.is_saved(id) {
+            engine
+                .encode_update(id, &config, state)
+                .ok_or_else(too_large)
+                .and_then(|bytes| cache.stage_update(id, &bytes))
+                .map(|file| Saved { file, main: None })
+        } else {
+            engine = engine.merge_folder(self.generation, id);
+            engine
+                .encode_folder(id, &config, state)
+                .ok_or_else(too_large)
+                .and_then(|bytes| {
+                    Ok(Saved {
+                        main: snapshot_key(&bytes),
+                        file: cache.stage(id, &bytes)?,
+                    })
+                })
+        };
+        (engine, Some(staged))
     }
 
     pub(super) fn run(self, stop: &FolderScanCancellation) -> Result<Publication, IpcResponse> {
@@ -186,10 +278,14 @@ impl IndexJob {
         let mut publication_root = None;
         let mut indexed_entries = 0;
         let mut complete = false;
-        let mut position = None;
+        let mut offline = false;
+        let mut state = SavedState {
+            scanned_at: unix_seconds(),
+            ..Default::default()
+        };
         if self.action != IndexAction::Remove {
             // Changes during the scan come after this position.
-            position = journal_position(self.config.root_path());
+            state.journal = journal_position(self.config.root_path()).map(saved_position);
             let remaining = self
                 .previous
                 .as_ref()
@@ -217,15 +313,15 @@ impl IndexJob {
             let detail = if self.action == IndexAction::Rebuild {
                 "recursive scan completed; stale until reconciliation"
             } else {
-                "reconciliation completed; stale until watcher baseline is active"
+                RECONCILED
             };
             publication_root = Some(folder_root_status_from_scan_report(
-                &report,
-                detail,
-                "partial coverage: some entries were inaccessible or a scan limit was reached",
+                &report, detail, PARTIAL,
             ));
             indexed_entries = report.documents.len();
-            complete = !report.limit_reached && report.state != ScannedFolderRootState::Offline;
+            offline = report.state == ScannedFolderRootState::Offline;
+            state.partial = report.limit_reached;
+            complete = !report.limit_reached && !offline;
             documents = report.documents;
         }
         let id = self.config.id().as_str();
@@ -247,23 +343,21 @@ impl IndexJob {
                 message: "Index memory budget exceeded. Reduce the configured folders.".into(),
             });
         }
-        let staged = if complete
+        // An unchanged folder still gets its new journal position.
+        let (engine, staged) = if !offline
             && indexed_entries > 0
-            && (!self.persisted || engine.generation() == self.generation)
+            && (!self.persisted
+                || state.journal.is_some()
+                || engine.generation() == self.generation)
         {
-            self.cache.as_ref().map(|cache| {
-                let bytes = engine
-                    .encode_folder(id, &self.cache_identity())
-                    .ok_or(io::ErrorKind::FileTooLarge)?;
-                cache.stage(id, &bytes)
-            })
+            self.save(engine, &state)
         } else {
-            None
+            (engine, None)
         };
         Ok(Publication {
             staged,
             complete,
-            position,
+            state,
             root: publication_root,
             generation: self.generation,
             indexed_entries,
@@ -360,6 +454,7 @@ impl ServiceCore {
         Ok(IndexJob {
             paths: ChangedPaths::new(),
             since: None,
+            save: false,
             preview: (matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
                 && self
                     .query_engine
@@ -397,7 +492,7 @@ impl ServiceCore {
     ) -> IpcResponse {
         let Publication {
             staged,
-            complete,
+            state,
             root,
             generation,
             engine,
@@ -437,6 +532,10 @@ impl ServiceCore {
         let changed = engine.generation() == generation;
         let generation = engine.generation();
         if action == IndexAction::Patch {
+            // After a failure, the older files are still a valid start.
+            if let (Some(Ok(saved)), Some(config)) = (staged, &self.folder_root_config) {
+                let _ = config.borrow_mut().publish(id, saved, &engine);
+            }
             self.generation.replace(Some(generation));
             self.query_engine.replace(Some(Arc::new(engine)));
             let root = self
@@ -459,23 +558,27 @@ impl ServiceCore {
         }
         let response = if let Some(mut root) = root {
             if action == IndexAction::Restore {
-                self.queue_folder_scan(id.to_owned());
+                if let Some(config) = &self.folder_root_config {
+                    config.borrow_mut().persisted.insert(id.to_owned());
+                }
+                if state.journal.is_some() {
+                    self.queue_folder_check(id.to_owned(), None);
+                } else {
+                    self.queue_folder_scan(id.to_owned());
+                }
             } else if let Some(config) = &self.folder_root_config
-                && (changed
-                    || (complete && indexed_entries > 0 && !config.borrow().persisted.contains(id)))
+                && (changed || staged.is_some())
             {
                 let mut config = config.borrow_mut();
                 if config.cache_error && action == IndexAction::Rebuild {
                     root.detail.get_or_insert_default().push_str(" | snapshot unavailable: cache recovery failed. Check cache permissions and retry cleanup.");
                 }
                 if let Some(cache) = config.cache.clone() {
-                    let needs_snapshot = complete && indexed_entries > 0;
-                    let saved = staged.map(|result| result.and_then(|file| file.publish()));
-                    if matches!(saved, Some(Ok(()))) {
-                        config.persisted.insert(id.to_owned());
-                    } else {
+                    let saved = staged
+                        .map(|result| result.and_then(|file| config.publish(id, file, &engine)));
+                    if !matches!(saved, Some(Ok(()))) {
                         config.persisted.remove(id);
-                        if needs_snapshot {
+                        if saved.is_some() {
                             let detail = match saved {
                                 Some(Err(error)) if error.kind() == io::ErrorKind::StorageFull => {
                                     " | snapshot unavailable: disk full. Free space and rebuild this folder."
@@ -653,7 +756,13 @@ mod snapshot_tests {
                 .to_owned()
         };
         assert!(first().ends_with("before.txt"));
-        assert_eq!(restarted.pending_scans.borrow().front().unwrap(), "files");
+        assert!(
+            restarted
+                .pending_scans
+                .borrow()
+                .contains(&"files".to_owned())
+                || restarted.pending_checks.borrow().contains_key("files")
+        );
         restarted.run_update("files", IndexAction::Reconcile);
         assert!(first().ends_with("after.txt"));
         cache
@@ -875,12 +984,7 @@ mod recovery_tests {
             .prepare_update("files", IndexAction::Restore)
             .unwrap();
         service.finish_update("files", job.run(&FolderScanCancellation::new()));
-        let current = service.query_engine.borrow().clone().unwrap();
         service.run_update("files", IndexAction::Reconcile);
-        assert_ne!(
-            service.query_engine.borrow().as_ref().unwrap().generation(),
-            current.generation()
-        );
         let verified = *service.generation.borrow();
         service.run_update("files", IndexAction::Reconcile);
         assert_eq!(*service.generation.borrow(), verified);

@@ -405,3 +405,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Reading folders on four threads cut the first scan of all three drives from 240 s to 140 s, with another copy of FFinder running.
 - Not run: long endurance run, spinning disks, the daily scan.
 - Published 0.4.4. The update from an installed 0.4.3 and the window with the full index are not checked yet.
+
+## 2026-12-23 - Restart without a full scan
+
+- The saved index holds the journal position and is kept for partly readable drives too. Changes go to a second small file about every 30 minutes (ADR 0011).
+- Real drives: first start 138 s, restarts after a hard stop 6 s until everything is searchable, 7 to 8 s until the two large drives are checked. Memory peaks at 1.2 GB while loading and settles at about 560 MB.
+- One host test failed once with "Access is denied" while moving a folder from outside the watched root. It passed 12 of 12 repeats. That step now retries like the one after it.
+- 606 tests passed, 12 ignored, plus two large index benchmarks and packaging. Not run: a start right after a reboot, an expired journal on a real drive, the daily scan, endurance.

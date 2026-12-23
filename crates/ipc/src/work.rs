@@ -1,7 +1,8 @@
 //! Bounded long-running requests for the interruptible server. Pipe handles
 //! and mutable service state stay on the serving thread.
 use super::*;
-use indexing::{IndexAction, Publication};
+use ffinder_query_engine::SavedState;
+use indexing::{IndexAction, Publication, checked_status, scan_age};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
@@ -78,10 +79,23 @@ struct Search {
 
 /// The last successful full scan of a folder.
 struct FullScan {
-    at: Instant,
-    position: Option<JournalPosition>,
+    state: SavedState,
     status: Option<FolderRootStatus>,
+    saved: Instant,
+    /// Loaded from disk and not checked since.
+    restored: bool,
 }
+
+impl FullScan {
+    fn journal_can_tell(&self) -> bool {
+        self.state.journal.is_some()
+            && (self.restored || scan_age(&self.state) < FULL_SCAN_INTERVAL)
+    }
+}
+
+/// How often the changes and the journal position are saved. After a restart
+/// the journal must still reach back to that position.
+const SAVE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 /// The journal does not cover everything, for example a second name of the
 /// same file, so a full scan still runs once a day.
@@ -351,7 +365,7 @@ impl Work {
         service: &ServiceCore,
         id: &str,
         kind: ScanKind,
-        position: Option<JournalPosition>,
+        state: SavedState,
         response: &IpcResponse,
     ) {
         let done = matches!(
@@ -360,7 +374,8 @@ impl Work {
         );
         if kind == ScanKind::Journal {
             if let Some(last) = self.full_scans.get_mut(id).filter(|_| done) {
-                last.position = position;
+                last.state = state;
+                last.restored = false;
                 // An overflow or a return from offline is dealt with now.
                 if let Some(status) = last.status.clone() {
                     service.replace_folder_root_status(status);
@@ -368,15 +383,21 @@ impl Work {
             }
         } else if kind != ScanKind::Paths {
             self.full_scans.remove(id);
-            if done && kind == ScanKind::Full {
+            let restored = kind == ScanKind::Restore;
+            if done && (!restored || state.journal.is_some()) {
                 let roots = service.folder_roots.borrow();
                 let status = roots.iter().find(|root| root.id == id).cloned();
                 drop(roots);
-                let at = Instant::now();
+                let status = if restored {
+                    status.map(|status| checked_status(status, &state))
+                } else {
+                    status
+                };
                 let last = FullScan {
-                    at,
-                    position,
+                    state,
                     status,
+                    saved: Instant::now(),
+                    restored,
                 };
                 self.full_scans.insert(id.to_owned(), last);
             }
@@ -411,15 +432,14 @@ impl Work {
             // Keep the old snapshot alive through the swap. Releasing its
             // posting lists here can otherwise stall every connected client.
             let previous = service.query_engine.borrow().clone();
-            let position = result
+            let state = result
                 .as_ref()
-                .ok()
-                .and_then(|publication| publication.position);
+                .map_or_else(|_| SavedState::default(), |publication| publication.state);
             let failed = result.is_err();
             let refused = scan.kind == ScanKind::Paths && result.is_err();
             let requested = service.pending_scans.borrow().contains(&scan.id);
             let response = service.finish_update(&scan.id, result);
-            self.note_checked(service, &scan.id, scan.kind, position, &response);
+            self.note_checked(service, &scan.id, scan.kind, state, &response);
             if matches!(scan.kind, ScanKind::Full | ScanKind::Restore) {
                 let mut pause = scan.started.elapsed() * SCAN_PAUSE_FACTOR;
                 if failed {
@@ -483,27 +503,49 @@ impl Work {
             }
             wait
         });
-        // Scans go first: they cover their folder's paths and cannot be
-        // starved by a steady stream of edits.
-        let queued = service.pending_scans.borrow_mut().pop_front();
+        // Saved folders are loaded first. Then come the short journal checks,
+        // so that a restored folder does not wait for the scan of another.
+        // Scans go before paths: they cover them and cannot be starved by a
+        // steady stream of edits.
+        let mut scans = service.pending_scans.borrow_mut();
+        let mut checks = service.pending_checks.borrow_mut();
+        let restoring = scans.front().is_some_and(|id| self.restore.contains(id));
+        let journal = checks
+            .keys()
+            .filter(|id| !restoring && !scans.contains(id))
+            .find(|id| {
+                self.full_scans
+                    .get(*id)
+                    .is_some_and(FullScan::journal_can_tell)
+            })
+            .cloned();
         let mut since = None;
-        let queued = queued.or_else(|| {
-            let mut checks = service.pending_checks.borrow_mut();
-            while let Some((id, full_scan_age)) = checks.pop_first() {
-                let Some(last) = self.full_scans.get(&id) else {
-                    return Some(id);
-                };
-                let age = last.at.elapsed();
-                if age < FULL_SCAN_INTERVAL {
-                    since = last.position;
-                    if since.is_none() && full_scan_age.is_some_and(|enough| age < enough) {
-                        continue;
+        let mut save = false;
+        let queued = if let Some(id) = journal {
+            checks.remove(&id);
+            if let Some(last) = self.full_scans.get_mut(&id) {
+                since = Some(last.state);
+                save = last.restored || last.saved.elapsed() >= SAVE_INTERVAL;
+                if save {
+                    last.saved = Instant::now();
+                }
+            }
+            Some(id)
+        } else {
+            scans.pop_front().or_else(|| {
+                while let Some((id, full_scan_age)) = checks.pop_first() {
+                    let recent = self.full_scans.get(&id).is_some_and(|last| {
+                        let age = scan_age(&last.state);
+                        age < FULL_SCAN_INTERVAL && full_scan_age.is_some_and(|enough| age < enough)
+                    });
+                    if !recent {
+                        return Some(id);
                     }
                 }
-                return Some(id);
-            }
-            None
-        });
+                None
+            })
+        };
+        drop((scans, checks));
         let (id, paths) = if let Some(id) = queued {
             if since.is_some() {
                 (id, Some(ChangedPaths::new()))
@@ -534,6 +576,7 @@ impl Work {
         let result = service.prepare_update(&id, action).and_then(|mut job| {
             job.paths = paths.unwrap_or_default();
             job.since = since;
+            job.save = save;
             preview = job.preview.clone();
             thread::Builder::new()
                 .spawn(move || job.run(&cancel))
@@ -745,5 +788,112 @@ mod tests {
             work.poll(&service);
             assert!(!work.running());
         }
+    }
+
+    #[test]
+    fn a_restart_reads_the_journal_instead_of_scanning_a_partly_readable_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        // The scanner stops at 64 levels, so this folder is never complete.
+        std::fs::create_dir_all(root.join("a/".repeat(70))).unwrap();
+        std::fs::write(root.join("old.txt"), "old").unwrap();
+        if journal_position(&root).is_none() {
+            eprintln!("skipped: this volume has no change journal");
+            return;
+        }
+        let config = base.path().join("settings");
+        ffinder_index_store::folder_cache::FolderCache::beside(&config)
+            .enable()
+            .unwrap();
+        let open = || {
+            let service = ServiceCore::with_folder_root_config_file(
+                ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+                ServiceLimits::default(),
+                config.clone(),
+            )
+            .unwrap();
+            service.queue_folder_scan("files".into());
+            let work = Work::new(&service).unwrap();
+            (service, work)
+        };
+        // Finishes the running scan and starts the next one, if any.
+        let step = |service: &ServiceCore, work: &mut Work| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                work.poll(service);
+                if let Some(scan) = &work.scan {
+                    while !scan.worker.is_finished() {
+                        assert!(Instant::now() < deadline);
+                        thread::yield_now();
+                    }
+                    return Some(scan.kind);
+                }
+                work.retiring.as_ref()?;
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+        };
+        let names = |service: &ServiceCore| {
+            let engine = service.query_engine.borrow();
+            let mut names: Vec<_> = engine
+                .iter()
+                .flat_map(|engine| engine.documents())
+                .filter_map(|row| Some(row.path().rsplit_once('/')?.1.to_owned()))
+                .filter(|name| name.ends_with(".txt"))
+                .collect();
+            names.sort();
+            names
+        };
+        let detail = |service: &ServiceCore| {
+            let roots = service.folder_roots.borrow();
+            roots[0].detail.clone().unwrap()
+        };
+
+        let (service, _) = open();
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: root.to_string_lossy().into_owned(),
+            },
+        );
+        drop(service);
+        let (service, mut work) = open();
+        assert_eq!(step(&service, &mut work), Some(ScanKind::Restore));
+        assert_eq!(step(&service, &mut work), Some(ScanKind::Full));
+        step(&service, &mut work);
+        assert_eq!(names(&service), ["old.txt"]);
+        assert!(detail(&service).contains("partial coverage"));
+        let scanned_at = work.full_scans["files"].state.scanned_at;
+        drop((service, work));
+
+        // The second restart starts from the update that the first one saved.
+        let mut expected = vec!["old.txt".to_owned()];
+        for name in ["new1.txt", "new2.txt"] {
+            std::fs::write(root.join(name), "new").unwrap();
+            let (service, mut work) = open();
+            assert_eq!(step(&service, &mut work), Some(ScanKind::Restore));
+            assert_eq!(step(&service, &mut work), Some(ScanKind::Journal));
+            assert!(detail(&service).contains("cached"));
+            assert_eq!(names(&service), expected);
+            expected.push(name.into());
+            expected.sort();
+            while step(&service, &mut work).is_some() {}
+            assert_eq!(names(&service), expected);
+            assert!(detail(&service).contains("partial coverage"));
+            assert!(service.pending_scans.borrow().is_empty());
+            let last = &work.full_scans["files"];
+            assert_eq!(last.state.scanned_at, scanned_at);
+            assert!(!last.restored);
+        }
+
+        // A position that the journal does not know leads to a full scan.
+        let (service, mut work) = open();
+        assert_eq!(step(&service, &mut work), Some(ScanKind::Restore));
+        while step(&service, &mut work).is_some() {}
+        work.full_scans.get_mut("files").unwrap().state.journal = Some((1, 1));
+        service.queue_folder_check("files".into(), None);
+        assert_eq!(step(&service, &mut work), Some(ScanKind::Journal));
+        assert_eq!(step(&service, &mut work), Some(ScanKind::Full));
     }
 }

@@ -16,7 +16,7 @@ Each entry kept its full path twice and a list entry for nearly every sequence o
 - The three-letter index is removed. A search checks every distinct name and every folder once. After that, each entry needs two lookups.
 - Entries are kept in path order. Unsorted results now come in that order for each root.
 - The scanner adds entries directly to this structure and never holds all full paths.
-- Saved indexes use format `FFIDX003`. Older files are ignored and replaced after the next complete scan.
+- Saved indexes use format `FFIDX003`, later replaced by the format of [ADR 0011](0011-saved-index-with-journal-position.md). Older files are ignored and replaced after the next complete scan.
 - The limit per root rises from 2 million to 20 million entries. The memory budget stays at 768 MiB and remains the limit in practice.
 
 ## Consequences

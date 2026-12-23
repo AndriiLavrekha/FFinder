@@ -32,9 +32,10 @@ const EXAMPLES: [(&str, &str); 8] = [
     ("path:projects", "Inside folders with this name"),
 ];
 
-const SHORTCUTS: [(&str, &str); 5] = [
+const SHORTCUTS: [(&str, &str); 6] = [
+    ("Enter", "Search box: go to the best match"),
     ("Up, Down", "Choose a result"),
-    ("Enter", "Open it"),
+    ("Enter", "Open the chosen result"),
     ("Ctrl+Enter", "Show it in its folder"),
     ("Ctrl+C", "Copy its path"),
     ("Esc", "Back to the search box, then clear it"),
@@ -282,10 +283,25 @@ impl FFinderGuiApp {
         {
             response.surrender_focus();
         }
-        // Enter skips the delay after typing.
+        if std::mem::take(&mut self.select_query) && !self.state.search_text.is_empty() {
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let end = egui::text::CCursor::new(self.state.search_text.chars().count());
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), id);
+        }
         if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-            self.keep_previous_rows();
-            self.submit_search(0);
+            if self.state.has_query()
+                && self.pending_search.is_none()
+                && self.state.result_generation.is_some()
+            {
+                self.select_first_result();
+            } else {
+                // Skip the delay after typing.
+                self.keep_previous_rows();
+                self.submit_search(0);
+                self.select_first = true;
+            }
         }
         // Enter can submit the query and surrender focus in the same frame.
         response.has_focus() || response.lost_focus()
@@ -293,6 +309,7 @@ impl FFinderGuiApp {
 
     /// The text in the box changed. Search again when typing pauses.
     fn query_edited(&mut self, now: f64) {
+        self.select_first = false;
         self.cancel_active_search();
         self.keep_previous_rows();
         self.state.clear_results();
@@ -352,6 +369,13 @@ impl FFinderGuiApp {
                     .num_columns(2)
                     .spacing([16.0, 2.0])
                     .show(ui, |ui| {
+                        if self.shortcut_support == shortcut::Support::Working
+                            && let Some(shortcut) = self.state.shortcut
+                        {
+                            ui.label(shortcut.to_string());
+                            ui.label(RichText::new("Open or hide FFinder from any program").weak());
+                            ui.end_row();
+                        }
                         for (keys, meaning) in SHORTCUTS {
                             ui.label(keys);
                             ui.label(RichText::new(meaning).weak());
@@ -365,29 +389,42 @@ impl FFinderGuiApp {
     fn render_type_filters(&mut self, ui: &mut egui::Ui) {
         let active = active_filter(&self.state.search_text);
         let colors = theme::palette(ui);
+        let columns: Vec<_> = self
+            .state
+            .result_columns
+            .iter()
+            .copied()
+            .filter(GuiResultColumnPreference::is_visible)
+            .collect();
         ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            let padding = if ui.available_width() < 640.0 {
-                8.0
-            } else {
-                12.0
-            };
-            ui.spacing_mut().button_padding = egui::vec2(padding, 4.0);
+        let size = egui::vec2(ui.available_width(), 0.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().interact_size.y = 28.0;
-            for (label, term) in TYPE_FILTERS {
-                let selected = term == active;
-                let text = if selected {
-                    RichText::new(label).color(colors.selected_text)
+            self.render_sort_menu(ui, &columns);
+            let layout = Layout::left_to_right(Align::Min).with_main_wrap(true);
+            ui.with_layout(layout, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                let padding = if ui.available_width() < 640.0 {
+                    8.0
                 } else {
-                    RichText::new(label).color(colors.muted)
+                    12.0
                 };
-                let button = egui::Button::selectable(selected, text).corner_radius(14);
-                if ui.add(button).clicked() && !selected {
-                    let query = with_filter(&self.state.search_text, term);
-                    self.replace_query(ui.ctx(), query);
+                ui.spacing_mut().button_padding = egui::vec2(padding, 4.0);
+                ui.spacing_mut().interact_size.y = 28.0;
+                for (label, term) in TYPE_FILTERS {
+                    let selected = term == active;
+                    let text = if selected {
+                        RichText::new(label).color(colors.selected_text)
+                    } else {
+                        RichText::new(label).color(colors.muted)
+                    };
+                    let button = egui::Button::selectable(selected, text).corner_radius(14);
+                    if ui.add(button).clicked() && !selected {
+                        let query = with_filter(&self.state.search_text, term);
+                        self.replace_query(ui.ctx(), query);
+                    }
                 }
-            }
+            });
         });
     }
 
@@ -760,7 +797,6 @@ impl FFinderGuiApp {
         } else {
             0.0
         };
-        self.render_sort_menu(ui, columns);
         let terms = highlight_terms(&self.state.search_text);
         let mut table = TableBuilder::new(ui)
             .id_salt(("compact_results", self.state.files.is_some()))
@@ -829,10 +865,21 @@ impl FFinderGuiApp {
             Some((column, SortDirection::Descending)) => {
                 format!("Sort: {} {SORT_DOWN}", gui_result_column_label(column))
             }
+            None if self.state.has_query() && self.state.sort().is_none() => {
+                "Sort: Best match".to_owned()
+            }
             None => "Sort".to_owned(),
         };
         let label = RichText::new(label).weak();
         ui.menu_button(label, |ui| {
+            if self.state.has_query() {
+                let best = self.state.sort().is_none();
+                let button = egui::Button::selectable(best, "Best match");
+                if ui.add(button).clicked() && !best {
+                    self.state.replace_sort(None);
+                    self.sort_changed();
+                }
+            }
             for column in columns {
                 self.render_sort_button(ui, column.column());
             }
@@ -868,10 +915,14 @@ impl FFinderGuiApp {
         button.context_menu(|ui| self.render_column_choices(ui));
         if button.clicked() {
             self.state.toggle_sort(sort_column(column));
-            self.cancel_active_search();
-            self.state.search_issue = None;
-            self.resort = true;
+            self.sort_changed();
         }
+    }
+
+    fn sort_changed(&mut self) {
+        self.cancel_active_search();
+        self.state.search_issue = None;
+        self.resort = true;
     }
 
     pub(super) fn render_column_choices(&mut self, ui: &mut egui::Ui) {

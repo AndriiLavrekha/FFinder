@@ -211,6 +211,8 @@ pub struct GuiPreferences {
     panel: GuiPanelPreference,
     window_geometry: Option<WindowGeometry>,
     sort: Option<GuiSortPreference>,
+    search_sort: Option<GuiSortPreference>,
+    shortcut: Option<String>,
     result_columns: Vec<GuiResultColumnPreference>,
     metadata_warning_accepted: bool,
 }
@@ -237,6 +239,8 @@ impl Default for GuiPreferences {
             panel: GuiPanelPreference::Search,
             window_geometry: None,
             sort: None,
+            search_sort: None,
+            shortcut: None,
             result_columns: columns([320, 360, 90, 140, 140, 80, 120], false),
             metadata_warning_accepted: false,
         }
@@ -256,9 +260,35 @@ impl GuiPreferences {
             panel,
             window_geometry,
             sort,
+            search_sort: None,
+            shortcut: None,
             result_columns,
             metadata_warning_accepted,
         }
+    }
+
+    /// The order of search results. Without one, the best match is first.
+    #[must_use]
+    pub const fn with_search_sort(mut self, sort: Option<GuiSortPreference>) -> Self {
+        self.search_sort = sort;
+        self
+    }
+
+    /// The keys that open the window, in the text form of the GUI.
+    #[must_use]
+    pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn search_sort(&self) -> Option<GuiSortPreference> {
+        self.search_sort
+    }
+
+    #[must_use]
+    pub fn shortcut(&self) -> Option<&str> {
+        self.shortcut.as_deref()
     }
 
     #[must_use]
@@ -430,11 +460,24 @@ impl UserProfile {
             output.push_str(&geometry.height.to_string());
             output.push('\n');
         }
-        if let Some(sort) = self.gui_preferences.sort {
-            output.push_str("gui_sort\t");
+        let preferences = &self.gui_preferences;
+        for (name, sort) in [
+            ("gui_sort", preferences.sort),
+            ("gui_search_sort", preferences.search_sort),
+        ] {
+            let Some(sort) = sort else {
+                continue;
+            };
+            output.push_str(name);
+            output.push('\t');
             output.push_str(gui_sort_column_to_text(sort.column));
             output.push('\t');
             output.push_str(sort_direction_to_text(sort.direction));
+            output.push('\n');
+        }
+        if let Some(shortcut) = &preferences.shortcut {
+            output.push_str("gui_shortcut\t");
+            output.push_str(&escape_field(shortcut));
             output.push('\n');
         }
         for column in &self.gui_preferences.result_columns {
@@ -498,11 +541,19 @@ impl UserProfile {
                     profile.gui_preferences.window_geometry =
                         Some(parse_window_geometry(x, y, width, height)?);
                 }
-                ["gui_sort", column, direction] if is_v2 => {
-                    profile.gui_preferences.sort = Some(GuiSortPreference::new(
+                [name @ ("gui_sort" | "gui_search_sort"), column, direction] if is_v2 => {
+                    let sort = Some(GuiSortPreference::new(
                         parse_gui_sort_column(column)?,
                         parse_sort_direction(direction)?,
                     ));
+                    if *name == "gui_sort" {
+                        profile.gui_preferences.sort = sort;
+                    } else {
+                        profile.gui_preferences.search_sort = sort;
+                    }
+                }
+                ["gui_shortcut", shortcut] if is_v2 => {
+                    profile.gui_preferences.shortcut = Some(unescape_field(shortcut)?);
                 }
                 ["gui_column", column, visible, width] if is_v2 => {
                     if !saw_gui_columns {

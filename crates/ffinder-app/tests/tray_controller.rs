@@ -16,6 +16,15 @@ fn menu_reflects_service_state() {
 }
 
 #[test]
+fn the_shortcut_opens_the_window() {
+    let mut controller = TrayController::new();
+    let actions = controller.handle_event(TrayEvent::ShortcutPressed);
+    assert_eq!(actions, vec![TrayAction::ShowHud]);
+    let registered = TrayEvent::ShortcutRegistered(true);
+    assert!(controller.handle_event(registered).is_empty());
+}
+
+#[test]
 fn hud_close_hides_but_never_exits() {
     let mut controller = TrayController::new();
     let actions = controller.handle_event(TrayEvent::HudCloseRequested);

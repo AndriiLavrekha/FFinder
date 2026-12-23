@@ -11,6 +11,8 @@ pub enum SortField {
     Created,
     Kind,
     Source,
+    /// Best match first. Without a query this is the path order.
+    Relevance,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +57,7 @@ impl QueryEngine {
         let rows = |part: u32| &*self.partitions[part as usize].rows;
         let (a_rows, b_rows) = (rows(a.0), rows(b.0));
         let order = match sort.field {
-            SortField::Path => Ordering::Equal,
+            SortField::Path | SortField::Relevance => Ordering::Equal,
             SortField::Name => {
                 let name = |rows: &Rows, row| rows.display_name(row);
                 let a = a_rows.names.folded(name(a_rows, a.1));
@@ -92,7 +94,10 @@ impl Partition {
     /// Ascending file order, or `None` when path order already matches. A
     /// partition has a single source, so sorting by source changes nothing.
     fn sorted_files(&self, field: SortField) -> Option<Arc<[u32]>> {
-        if matches!(field, SortField::Path | SortField::Source) {
+        if matches!(
+            field,
+            SortField::Path | SortField::Source | SortField::Relevance
+        ) {
             return None;
         }
         // Concurrent requests wait for one sort instead of repeating it.

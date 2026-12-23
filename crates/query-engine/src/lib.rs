@@ -5,10 +5,12 @@
 mod browse;
 mod folder_snapshot;
 mod overlay;
+mod rank;
 mod rows;
 pub use browse::{SortField, SortOrder};
 pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
+use rank::{Best, Ranking};
 pub use rows::{FolderRows, entry_order};
 use rows::{Rows, TextMatch};
 
@@ -1168,6 +1170,9 @@ pub fn evaluate_query_with_metrics(
     let mut path = String::new();
     let end = page.offset.saturating_add(page.limit);
     let predicates: Vec<_> = query.predicates().iter().map(normalize_predicate).collect();
+    let by_match = page.sort.filter(|sort| sort.field == SortField::Relevance);
+    let ranking = by_match.map(|_| Ranking::new(&predicates));
+    let mut best = by_match.map(|sort| Best::new(end, sort.descending));
     'partitions: for (part, partition) in engine.partitions.iter().enumerate() {
         let rows = &*partition.rows;
         // Checks of distinct names come first. They need no text per row.
@@ -1180,6 +1185,7 @@ pub fn evaluate_query_with_metrics(
                 check => others.push(check),
             }
         }
+        let mut scores = ranking.as_ref().map(|ranking| ranking.scores(rows));
         for row in 0..rows.len() as u32 {
             cancellation.check()?;
             if !names
@@ -1197,7 +1203,9 @@ pub fn evaluate_query_with_metrics(
                 continue;
             }
             // With an order the first row can be anywhere, so every match counts.
-            if page.sort.is_some() || (page.offset..end).contains(&matched) {
+            if let (Some(best), Some(scores)) = (&mut best, &mut scores) {
+                best.add(scores.of(row), (part as u32, row));
+            } else if page.sort.is_some() || (page.offset..end).contains(&matched) {
                 found.push((part as u32, row));
             }
             matched += 1;
@@ -1207,7 +1215,9 @@ pub fn evaluate_query_with_metrics(
             }
         }
     }
-    if let Some(sort) = page.sort {
+    if let Some(best) = best {
+        found = best.finish(page.offset);
+    } else if let Some(sort) = page.sort {
         cancellation.check()?;
         // The position separates otherwise equal rows, so pages never repeat
         // or skip one.

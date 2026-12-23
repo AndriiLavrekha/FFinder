@@ -67,7 +67,7 @@ fn version_one_profile_migrates_to_default_gui_preferences() {
 #[test]
 fn gui_preferences_roundtrip_in_version_two_profile() {
     let mut profile = UserProfile::new(UserProfileSettings::history_disabled());
-    profile.set_gui_preferences(GuiPreferences::new(
+    let preferences = GuiPreferences::new(
         GuiPanelPreference::Settings,
         Some(WindowGeometry::new(-200, 120, 900, 600)),
         Some(GuiSortPreference::new(
@@ -79,7 +79,16 @@ fn gui_preferences_roundtrip_in_version_two_profile() {
             GuiResultColumnPreference::new(GuiResultColumn::Path, false, 320),
         ],
         true,
-    ));
+    );
+    let search_sort = GuiSortPreference::new(
+        GuiSortColumnPreference::Size,
+        SortDirectionPreference::Ascending,
+    );
+    profile.set_gui_preferences(
+        preferences
+            .with_search_sort(Some(search_sort))
+            .with_shortcut("Ctrl+Alt+F"),
+    );
 
     let decoded = UserProfile::from_project_text(&profile.to_project_text())
         .expect("v2 GUI preferences should decode");

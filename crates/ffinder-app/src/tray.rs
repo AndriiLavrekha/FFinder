@@ -53,6 +53,10 @@ pub enum TrayEvent {
     IconClicked,
     IconUnavailable,
     IconRestored,
+    /// The keys that open the window were pressed in any program.
+    ShortcutPressed,
+    /// Whether Windows accepted the keys.
+    ShortcutRegistered(bool),
     MenuSelected(TrayMenuItem),
     HudCloseRequested,
     ChildServiceExited,
@@ -179,8 +183,10 @@ impl TrayController {
     /// Handles one event and returns the actions the shell must execute.
     pub fn handle_event(&mut self, event: TrayEvent) -> Vec<TrayAction> {
         match event {
-            TrayEvent::IconClicked | TrayEvent::IconUnavailable => vec![TrayAction::ShowHud],
-            TrayEvent::IconRestored => Vec::new(),
+            TrayEvent::IconClicked | TrayEvent::IconUnavailable | TrayEvent::ShortcutPressed => {
+                vec![TrayAction::ShowHud]
+            }
+            TrayEvent::IconRestored | TrayEvent::ShortcutRegistered(_) => Vec::new(),
             TrayEvent::HudCloseRequested => vec![TrayAction::HideHud],
             TrayEvent::MenuSelected(item) => self.handle_menu_selection(item),
             TrayEvent::ShutdownFinished(accepted) => {

@@ -36,7 +36,7 @@ This document must be reviewed before publishing any release artifact.
 
 - Clean-machine startup, two-account isolation, upgrade and rollback still need release evidence.
 - The background server accepts four outstanding client jobs and reserves a control connection. Frame transfers remain serial with a 350 ms budget per frame. A stream of slow clients can delay requests. Folder removal builds its replacement generation in the background. The prior generation remains searchable until the change commits.
-- The tray offers no global hotkey. Open the executable again to restore the HUD if the icon is hidden. After prolonged Explorer downtime, the fallback window may ask you to restart the tray.
+- The keyboard shortcut works only while the tray runs, and not if another program holds the same keys. Open the executable again to restore the HUD if the icon is hidden. After prolonged Explorer downtime, the fallback window may ask you to restart the tray.
 - Checkpoint notification matching handles relative settings paths and ordinary Windows case differences. Short names, junction aliases and unusual case mappings can still produce unnecessary rescans. Avoid indexing the configuration directory through an alias.
 - Diagnostic bundle export writes a manifest, service-state JSON snapshot, and optional explicit `--include-log` files only. Logs are not discovered automatically; search results and profile data are not captured.
 - `diagnostics repair-plan` is read-only action planning only. It does not execute rebuilds, scans, or index repair.

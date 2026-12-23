@@ -46,6 +46,7 @@ fn location_row(ui: &mut egui::Ui, path: &str, add_buttons: impl FnOnce(&mut egu
 impl FFinderGuiApp {
     /// Settings or index status, with the way back to the search.
     pub(super) fn render_page(&mut self, ctx: &egui::Context, panel: GuiPanel) {
+        self.record_shortcut(ctx);
         let fill = egui::Frame::new().fill(ctx.style().visuals.panel_fill);
         egui::TopBottomPanel::top("page_header")
             .frame(fill.inner_margin(egui::Margin::symmetric(16, 10)))
@@ -97,6 +98,7 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn open_panel(&mut self, panel: GuiPanel) {
+        self.recording_shortcut = false;
         self.state.set_panel(panel);
         if panel == GuiPanel::Search {
             self.state.on_hud_shown();
@@ -145,6 +147,9 @@ impl FFinderGuiApp {
         theme::card(ui, "Drives and folders", |ui| {
             self.render_locations(ui, ready)
         });
+        if self.shortcut_support != shortcut::Support::None {
+            theme::card(ui, "Keyboard shortcut", |ui| self.render_shortcut(ui));
+        }
         theme::card(ui, "Result columns", |ui| {
             theme::muted(
                 ui,

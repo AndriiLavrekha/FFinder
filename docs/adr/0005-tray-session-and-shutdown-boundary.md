@@ -88,3 +88,16 @@ Use a hidden, unowned top-level tool window to receive the TaskbarCreated broadc
 ## Phase 7 Explorer recovery
 
 Only the tray thread schedules the retry timer on its own hidden tool window. An Explorer taskbar creation message attempts to restore the shared module icon immediately and retries at most three times. Kill the timer on completion or exhaustion. If recovery fails, surface the HUD so the user has a working window. The opt-in native regression test removes only its own notification icon, sends taskbar and left-click notifications only to its own window, and checks delivery. It does not restart Explorer or change taskbar settings.
+
+## 2026-12-23 amendment for the keyboard shortcut
+
+A global shortcut opens the search window from any program. The tray thread registers it for its own hidden window with [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey), because Windows ties a registration to the thread that owns the window.
+
+- FFinder sees only this one key combination. A keyboard hook was rejected, because it would see everything the user types.
+- The GUI posts the modifier bits and the key code as integers to the tray window. No pointers cross threads.
+- A combination needs two of Ctrl, Alt and Shift, so that FFinder cannot take keys such as Ctrl+C from every program.
+- Windows refuses a combination that another program holds. The tray thread reports that, and Settings shows it.
+- The search window can be hidden, and Windows does not redraw hidden windows. The tray thread therefore posts the same `WM_PAINT` as the hidden-window timer, so that the window opens without waiting for that timer.
+- The registration ends with the tray window.
+
+On keyboard layouts with AltGr, Windows treats AltGr as Ctrl+Alt. The default Ctrl+Alt+F then also reacts to AltGr+F. The user can change it or turn it off.

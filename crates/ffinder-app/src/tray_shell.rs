@@ -10,7 +10,7 @@
 //! DispatchMessageW, PostMessageW, PostQuitMessage, DestroyWindow,
 //! SetWindowLongPtrW/GetWindowLongPtrW, LoadImageW, Shell_NotifyIconW,
 //! CreatePopupMenu, AppendMenuW, TrackPopupMenu, DestroyMenu,
-//! SetForegroundWindow, GetCursorPos. The taskbar icon is removed with
+//! SetForegroundWindow, GetCursorPos, RegisterHotKey, UnregisterHotKey. The taskbar icon is removed with
 //! NIM_DELETE before the window is destroyed. Verify the shell on Windows
 //! alongside the controller tests.
 
@@ -111,6 +111,22 @@ impl TrayShell {
         }
     }
 
+    /// Replaces the keys that open the window. The tray thread reports
+    /// `ShortcutRegistered`, because Windows ties them to that thread.
+    pub fn set_shortcut(&self, keys: Option<(u32, u32)>) {
+        let (modifiers, key) = keys.unwrap_or_default();
+        // SAFETY: posting integers to a window owned by the still-running
+        // tray thread.
+        unsafe {
+            let _ = tray_sys::PostMessageW(
+                self.hwnd as tray_sys::Hwnd,
+                SHORTCUT_MESSAGE,
+                modifiers as usize,
+                key as isize,
+            );
+        }
+    }
+
     /// Removes the tray icon and joins the tray thread.
     pub fn shutdown(mut self) {
         // SAFETY: posting WM_CLOSE to a window owned by the still-running
@@ -190,6 +206,8 @@ fn tray_thread_main(mut state: Box<TrayShellState>, hwnd_tx: &Sender<Result<usiz
 
 const TRAY_CALLBACK_MESSAGE: u32 = tray_sys::WM_APP + 1;
 const TRAY_ICON_ID: u32 = 1;
+const SHORTCUT_MESSAGE: u32 = tray_sys::WM_APP + 2;
+const SHORTCUT_ID: i32 = 1;
 
 /// # Safety
 /// Standard window procedure contract: called by the system on the tray
@@ -232,7 +250,27 @@ unsafe extern "system" fn tray_window_proc(
                 }
                 0
             }
+            SHORTCUT_MESSAGE => {
+                // Fails harmlessly when nothing is registered.
+                tray_sys::UnregisterHotKey(hwnd, SHORTCUT_ID);
+                if lparam != 0
+                    && let Some(state) = shell_state(hwnd)
+                {
+                    let modifiers = wparam as u32 | tray_sys::MOD_NOREPEAT;
+                    let registered =
+                        tray_sys::RegisterHotKey(hwnd, SHORTCUT_ID, modifiers, lparam as u32);
+                    deliver(state, TrayEvent::ShortcutRegistered(registered != 0));
+                }
+                0
+            }
+            tray_sys::WM_HOTKEY => {
+                if let Some(state) = shell_state(hwnd) {
+                    deliver(state, TrayEvent::ShortcutPressed);
+                }
+                0
+            }
             tray_sys::WM_CLOSE => {
+                tray_sys::UnregisterHotKey(hwnd, SHORTCUT_ID);
                 remove_tray_icon(hwnd);
                 let _ = tray_sys::DestroyWindow(hwnd);
                 0
@@ -433,7 +471,7 @@ fn wide_null(value: &str) -> Vec<u16> {
 pub(crate) fn install_hidden_wake(
     window: raw_window_handle::WindowHandle<'_>,
     interval: std::time::Duration,
-) -> Result<(), std::io::Error> {
+) -> Result<HiddenWindow, std::io::Error> {
     let raw_window_handle::RawWindowHandle::Win32(handle) = window.as_raw() else {
         return Err(std::io::Error::other("expected a Windows HUD"));
     };
@@ -450,7 +488,20 @@ pub(crate) fn install_hidden_wake(
     if timer == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(())
+    Ok(HiddenWindow(handle.hwnd.get() as usize))
+}
+
+/// The search window, which exists until the process ends.
+#[derive(Clone, Copy)]
+pub(crate) struct HiddenWindow(usize);
+
+impl HiddenWindow {
+    /// Lets a hidden window react now instead of at its next timer.
+    pub(crate) fn wake(self) {
+        // SAFETY: the callback only checks and posts to the window. Windows
+        // rejects both calls for a window that no longer exists.
+        unsafe { hidden_wake(self.0 as tray_sys::Hwnd, 0, 0, 0) }
+    }
 }
 
 unsafe extern "system" fn hidden_wake(hwnd: tray_sys::Hwnd, _msg: u32, _id: usize, _time: u32) {
@@ -476,6 +527,8 @@ mod tray_sys {
     pub const WM_PAINT: u32 = 0x000F;
     pub const WM_APP: u32 = 0x8000;
     pub const WM_CLOSE: u32 = 0x0010;
+    pub const WM_HOTKEY: u32 = 0x0312;
+    pub const MOD_NOREPEAT: u32 = 0x4000;
     pub const WM_DESTROY: u32 = 0x0002;
     pub const WM_NCCREATE: u32 = 0x0081;
     pub const WM_LBUTTONUP: u32 = 0x0202;
@@ -613,6 +666,8 @@ mod tray_sys {
         ) -> usize;
         pub fn IsWindowVisible(hwnd: Hwnd) -> i32;
         pub fn PostMessageW(hWnd: Hwnd, msg: u32, wParam: usize, lParam: isize) -> i32;
+        pub fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, key: u32) -> i32;
+        pub fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
         pub fn PostQuitMessage(nExitCode: i32);
         pub fn DestroyWindow(hWnd: Hwnd) -> i32;
         pub fn SetWindowLongPtrW(hWnd: Hwnd, nIndex: i32, dwNewLong: isize) -> isize;
@@ -681,10 +736,31 @@ mod tests {
             let clicked = rx.recv_timeout(std::time::Duration::from_secs(2));
             (posted, restored, click, clicked)
         };
+        // Unusual keys, so the test never collides with a real shortcut.
+        let keys = Some((7, 0x87));
+        shell.set_shortcut(keys);
+        let registered = rx.recv_timeout(std::time::Duration::from_secs(2));
+        // SAFETY: an integer message to the window of this test.
+        unsafe { tray_sys::PostMessageW(hwnd, tray_sys::WM_HOTKEY, SHORTCUT_ID as usize, 0) };
+        let pressed = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        let other =
+            TrayShell::spawn(other_tx, Arc::new(Mutex::new(Vec::new())), Box::new(|| {})).unwrap();
+        other.set_shortcut(keys);
+        let taken = other_rx.recv_timeout(std::time::Duration::from_secs(2));
+        shell.set_shortcut(None);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        other.set_shortcut(keys);
+        let free_again = other_rx.recv_timeout(std::time::Duration::from_secs(2));
+        other.shutdown();
         shell.shutdown();
         assert_ne!(result.0, 0);
         assert_eq!(result.1, Ok(TrayEvent::IconRestored));
         assert_ne!(result.2, 0);
         assert_eq!(result.3, Ok(TrayEvent::IconClicked));
+        assert_eq!(registered, Ok(TrayEvent::ShortcutRegistered(true)));
+        assert_eq!(pressed, Ok(TrayEvent::ShortcutPressed));
+        assert_eq!(taken, Ok(TrayEvent::ShortcutRegistered(false)));
+        assert_eq!(free_again, Ok(TrayEvent::ShortcutRegistered(true)));
     }
 }

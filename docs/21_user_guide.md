@@ -76,7 +76,9 @@ When no folders are configured, select **Choose drives and folders** to open set
 
 The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
 
-**Enter** runs the current text immediately. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. The list grows as you scroll, up to the first 1,000 matches. Add a word to narrow longer lists.
+The best match comes first: names that are exactly your words, then names that start with them, then names with your words at the start of a word, then the rest. Files whose folder matches but not their name come last. Similar names in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own files. Of equally good matches, the newest is first. Select a column heading to sort by it instead, and **Sort → Best match** to go back. Searches and the file list each remember their order. The CLI keeps path order.
+
+**Enter** goes to the best match, and a second **Enter** opens it. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. The list grows as you scroll, up to the first 1,000 matches. Add a word to narrow longer lists.
 
 Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
 
@@ -89,6 +91,8 @@ Regex matching is available for filename/path metadata through an explicit `rege
 Regex patterns are capped at 128 bytes, parsed before evaluation, and remain cancellable through timeout or Ctrl+C. Regex mode does not search file contents.
 
 ### Keyboard Shortcuts
+
+Press **Ctrl+Alt+F** in any program to open FFinder, and again to hide it. Type right away to replace the last search. Change the keys or turn the shortcut off in **Settings → Keyboard shortcut**, which also says if another program already uses them. The shortcut works while the FFinder tray icon is running. On keyboards with AltGr, AltGr+F counts as Ctrl+Alt+F.
 
 Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
 

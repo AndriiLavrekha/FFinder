@@ -97,6 +97,6 @@ auto-starts through the SCM and the tray auto-starts through the Run key.
 ## Deferred limitations
 
 MSI installer, code signing, ACL-aware result filtering, multi-client
-concurrent pipe serving (one request per connection), global hotkey, and
+concurrent pipe serving (one request per connection), and
 the ReFS/removable/network manual checks remain deferred; see
 `docs/26_known_limitations.md`.

@@ -37,7 +37,7 @@ pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 6;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 7;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -1827,7 +1827,7 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
     }
 }
 
-const SORT_FIELDS: [SortField; 7] = [
+const SORT_FIELDS: [SortField; 8] = [
     SortField::Name,
     SortField::Path,
     SortField::Size,
@@ -1835,6 +1835,7 @@ const SORT_FIELDS: [SortField; 7] = [
     SortField::Kind,
     SortField::Source,
     SortField::Created,
+    SortField::Relevance,
 ];
 
 /// Zero means no order. Each field then takes an ascending and a descending
@@ -1849,6 +1850,7 @@ fn encode_sort(sort: Option<SortOrder>) -> u8 {
             SortField::Kind => 4,
             SortField::Source => 5,
             SortField::Created => 6,
+            SortField::Relevance => 7,
         };
         1 + field * 2 + u8::from(sort.descending)
     })

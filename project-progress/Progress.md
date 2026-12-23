@@ -8,7 +8,7 @@ gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
 session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
-handoff: clean
+handoff: interrupted
 project: FFinder
 progress_schema_version: 1
 status: active
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Window redesign
+last_milestone: Best matches first and keyboard shortcut
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -39,15 +39,15 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.4.6 is public and signed. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.4.6 is public and signed. The next version, planned as 0.5.0, is committed locally: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 
-Redesigned search, settings and index status: light and dark colors, Windows fonts and icons, type filters, highlighted matches, double-click and right-click actions, endless scrolling and a two-line layout for narrow windows. Queries accept `type:picture` and similar, `ext:pdf,docx` and `size:>100MB`. All 614 tests, clippy and the packaging check pass. Checked in screenshots with made-up files in both color modes and at several sizes. The packaged program also ran against its real service with one small folder. Not yet used by hand or with a screen reader.
+Searches start with the best match and remember their own order, separate from the file list. Enter goes to the best match. Ctrl+Alt+F opens or hides the window from any program and can be changed or turned off in Settings. A one-letter search with two million matches takes 166 ms in a release build. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The native tray test covers registration, key delivery and keys held by another window. Checked in screenshots with made-up files.
 
 ## Next Action
 
-Ask the user how the update from 0.4.4 to 0.4.6 and the redesigned window work. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask the user whether to push and release 0.5.0, which needs their signature. Then have them try Ctrl+Alt+F from other programs, because only registration and delivery were tested, not the real window coming to the front. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 

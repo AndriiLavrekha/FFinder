@@ -436,3 +436,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 
 - The first signed build was not published, because the GitHub check failed on a new Rust 1.100 warning. Fixed, rebuilt and signed again.
 - 0.4.6 is public and the latest release. Downloaded files match their checksums and the signature is valid.
+
+## 2026-12-23 Best matches first and keyboard shortcut
+
+- New order `Relevance` in the query engine and IPC protocol 7. The CLI keeps path order.
+- Shortcut through `RegisterHotKey` on the tray thread, see the amendment in ADR 0005. It needs two of Ctrl, Alt and Shift, so that keys such as Ctrl+C stay free.
+- Best match over two million names: 166 ms for one letter, 284 ms for two words, 33 ms for a filter only.
+- Not tested: the shortcut in the running app, because the user's FFinder was in use. Not pushed or released.

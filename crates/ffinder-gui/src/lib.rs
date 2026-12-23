@@ -9,6 +9,7 @@ mod reindex;
 mod search_view;
 mod settings_view;
 mod setup;
+mod shortcut;
 mod theme;
 mod updates;
 
@@ -321,6 +322,10 @@ pub struct FFinderGuiState {
     retry_backoff: std::time::Duration,
     selected_result: Option<usize>,
     search_focus_requested: bool,
+    /// Opens the window from any program. `None` when turned off.
+    shortcut: Option<shortcut::Shortcut>,
+    /// The order of search results. Without one, the best match is first.
+    search_sort: Option<(GuiSortColumn, SortDirection)>,
 }
 
 impl Default for FFinderGuiState {
@@ -363,6 +368,8 @@ impl FFinderGuiState {
             retry_backoff: RETRY_BACKOFF_INITIAL,
             selected_result: None,
             search_focus_requested: true,
+            shortcut: Some(shortcut::Shortcut::default()),
+            search_sort: None,
         }
     }
 
@@ -938,10 +945,16 @@ impl FFinderGuiState {
                 },
             },
             cancellation_id: Some(id),
-            sort: self.sort.map(|(field, direction)| SortOrder {
-                field,
-                descending: direction == SortDirection::Descending,
-            }),
+            sort: self
+                .sort()
+                .or_else(|| {
+                    self.has_query()
+                        .then_some((GuiSortColumn::Relevance, SortDirection::Ascending))
+                })
+                .map(|(field, direction)| SortOrder {
+                    field,
+                    descending: direction == SortDirection::Descending,
+                }),
         }
     }
 
@@ -1136,8 +1149,22 @@ impl FFinderGuiState {
         self.persist_gui_preferences();
     }
 
+    fn has_query(&self) -> bool {
+        !self.search_text.trim().is_empty()
+    }
+
+    /// Changes the order of what is on screen. The list of all files and
+    /// search results each keep their own.
     pub fn set_sort(&mut self, column: GuiSortColumn, direction: SortDirection) {
-        self.sort = Some((column, direction));
+        self.replace_sort(Some((column, direction)));
+    }
+
+    fn replace_sort(&mut self, sort: Option<(GuiSortColumn, SortDirection)>) {
+        if self.has_query() {
+            self.search_sort = sort;
+        } else {
+            self.sort = sort;
+        }
         // Rows on screen stay until the service returns the new order. They
         // must not be merged with it.
         self.result_generation = None;
@@ -1147,7 +1174,7 @@ impl FFinderGuiState {
 
     /// The order on screen. The full file list uses paths by default.
     fn shown_sort(&self) -> Option<(GuiSortColumn, SortDirection)> {
-        self.sort.or_else(|| {
+        self.sort().or_else(|| {
             self.files
                 .is_some()
                 .then_some((GuiSortColumn::Path, SortDirection::Ascending))
@@ -1186,9 +1213,14 @@ impl FFinderGuiState {
         self.panel
     }
 
+    /// The order the user chose for what is on screen.
     #[must_use]
-    pub const fn sort(&self) -> Option<(GuiSortColumn, SortDirection)> {
-        self.sort
+    pub fn sort(&self) -> Option<(GuiSortColumn, SortDirection)> {
+        if self.has_query() {
+            self.search_sort
+        } else {
+            self.sort
+        }
     }
 
     #[must_use]
@@ -1392,6 +1424,8 @@ impl FFinderGuiState {
         self.panel = gui_panel_from_preference(preferences.panel());
         self.window_geometry = preferences.window_geometry();
         self.sort = preferences.sort().map(gui_sort_from_preference);
+        self.search_sort = preferences.search_sort().map(gui_sort_from_preference);
+        self.shortcut = shortcut::from_preference(preferences.shortcut());
         self.result_columns = preferences.result_columns().to_vec();
         self.metadata_warning_accepted = preferences.is_metadata_warning_accepted();
     }
@@ -1411,10 +1445,12 @@ impl FFinderGuiState {
         GuiPreferences::new(
             gui_panel_to_preference(self.panel),
             self.window_geometry,
-            self.sort.map(gui_sort_to_preference),
+            self.sort.and_then(gui_sort_to_preference),
             self.result_columns.clone(),
             self.metadata_warning_accepted,
         )
+        .with_search_sort(self.search_sort.and_then(gui_sort_to_preference))
+        .with_shortcut(shortcut::to_preference(self.shortcut))
     }
 
     fn next_cancellation_id(&mut self) -> String {
@@ -1505,8 +1541,8 @@ fn gui_sort_from_preference(preference: GuiSortPreference) -> (GuiSortColumn, So
 
 fn gui_sort_to_preference(
     (column, direction): (GuiSortColumn, SortDirection),
-) -> GuiSortPreference {
-    GuiSortPreference::new(
+) -> Option<GuiSortPreference> {
+    Some(GuiSortPreference::new(
         match column {
             GuiSortColumn::Name => GuiSortColumnPreference::Name,
             GuiSortColumn::Path => GuiSortColumnPreference::Path,
@@ -1515,12 +1551,14 @@ fn gui_sort_to_preference(
             GuiSortColumn::Created => GuiSortColumnPreference::Created,
             GuiSortColumn::Kind => GuiSortColumnPreference::Kind,
             GuiSortColumn::Source => GuiSortColumnPreference::Source,
+            // This is the order without a choice.
+            GuiSortColumn::Relevance => return None,
         },
         match direction {
             SortDirection::Ascending => SortDirectionPreference::Ascending,
             SortDirection::Descending => SortDirectionPreference::Descending,
         },
-    )
+    ))
 }
 
 fn sort_column(column: GuiResultColumn) -> GuiSortColumn {
@@ -1975,6 +2013,12 @@ pub struct FFinderGuiApp {
     resort: bool,
     /// Rows of the last query, shown until the next ones arrive.
     previous_rows: Vec<GuiSearchResult>,
+    /// Enter was pressed before the results arrived.
+    select_first: bool,
+    /// The window was opened again. Typing replaces the old query.
+    select_query: bool,
+    shortcut_support: shortcut::Support,
+    recording_shortcut: bool,
     observed_generation: Option<SnapshotGeneration>,
     last_file_request: f64,
     hud_hidden: bool,
@@ -2027,6 +2071,10 @@ impl FFinderGuiApp {
             pending_search: None,
             resort: false,
             previous_rows: Vec::new(),
+            select_first: false,
+            select_query: false,
+            shortcut_support: shortcut::Support::None,
+            recording_shortcut: false,
             observed_generation: None,
             last_file_request: 0.0,
             hud_hidden: false,
@@ -2071,6 +2119,8 @@ impl FFinderGuiApp {
     /// The tray made the HUD visible again.
     pub const fn on_hud_shown(&mut self) {
         self.hud_hidden = false;
+        self.select_query = true;
+        self.recording_shortcut = false;
         // A quiet tray launch may have received the initial root list while hidden.
         if self.setup.is_some() && matches!(self.state.panel, GuiPanel::Settings) {
             return;
@@ -2087,7 +2137,13 @@ impl FFinderGuiApp {
     /// The tray hid the HUD; state is retained for the next reopen.
     pub const fn on_hud_hidden(&mut self) {
         self.hud_hidden = true;
+        self.recording_shortcut = false;
         self.state.on_hud_hidden();
+    }
+
+    #[must_use]
+    pub const fn is_hud_hidden(&self) -> bool {
+        self.hud_hidden
     }
 
     pub fn refresh_status(&mut self) {
@@ -2347,6 +2403,9 @@ impl FFinderGuiApp {
                     self.scroll_to_selection = true;
                 }
                 self.state.apply_search_response(result);
+                if std::mem::take(&mut self.select_first) {
+                    self.select_first_result();
+                }
             } else {
                 self.state.apply_next_page(result);
             }
@@ -2471,6 +2530,18 @@ impl FFinderGuiApp {
                 )));
         }
     }
+    /// Enter moves from the search box to the best match. A second Enter
+    /// opens it, so that nothing opens by accident.
+    fn select_first_result(&mut self) {
+        if self.state.has_query()
+            && self.state.selected_result().is_none()
+            && !self.state.search_results.is_empty()
+        {
+            self.state.select_result(0);
+            self.scroll_to_selection = true;
+        }
+    }
+
     /// Keyboard-first result actions. Arrow keys always move the highlight;
     /// the activating keys are ignored while the search box has focus so
     /// Enter there still runs the search.
@@ -3263,6 +3334,85 @@ mod responsiveness {
         app.state.result_generation = Some(SnapshotGeneration::new(1));
         input_frame(&mut app, &ctx, 0.03, "");
         assert!(app.previous_rows.is_empty());
+    }
+
+    fn key_frame(
+        app: &mut FFinderGuiApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let input = egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_frame(ctx));
+    }
+
+    #[test]
+    fn enter_goes_to_the_best_match_and_a_new_visit_replaces_the_query() {
+        let (mut app, _calls, _release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        app.state.set_search_text("report");
+        app.state.search_results = rows(3);
+        app.state.result_generation = Some(SnapshotGeneration::new(1));
+        let ctx = egui::Context::default();
+        input_frame(&mut app, &ctx, 0.0, "");
+        key_frame(&mut app, &ctx, egui::Key::Enter, egui::Modifiers::NONE);
+        // Selected, not opened, and the search did not start again.
+        assert_eq!(app.state.selected_result(), Some(0));
+        assert!(app.state.last_action_issue.is_none());
+        assert_eq!(app.state.search_results().len(), 3);
+
+        app.on_hud_hidden();
+        app.on_hud_shown();
+        input_frame(&mut app, &ctx, 1.0, "");
+        input_frame(&mut app, &ctx, 1.1, "x");
+        assert_eq!(app.state.search_text, "x");
+    }
+
+    #[test]
+    fn a_new_shortcut_is_recorded_saved_and_reported_when_taken() {
+        let (mut app, _calls, _release) = app(false);
+        app.last_refresh_attempt = Some(std::time::Instant::now());
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        app.state.set_profile_path(path.to_string_lossy());
+        app.enable_shortcut();
+        app.state.panel = GuiPanel::Settings;
+        assert_eq!(app.wanted_shortcut(), Some((3, 0x46)));
+
+        app.recording_shortcut = true;
+        // The old keys must reach the window while it listens.
+        assert_eq!(app.wanted_shortcut(), None);
+        let ctx = egui::Context::default();
+        key_frame(&mut app, &ctx, egui::Key::C, egui::Modifiers::CTRL);
+        assert!(app.recording_shortcut);
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        key_frame(&mut app, &ctx, egui::Key::J, modifiers);
+        assert!(!app.recording_shortcut);
+        assert_eq!(app.wanted_shortcut(), Some((6, 0x4a)));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("Ctrl+Shift+J")
+        );
+
+        app.shortcut_registered(false);
+        ctx.enable_accesskit();
+        let output = ctx.run(egui::RawInput::default(), |ctx| app.render_frame(ctx));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.value()
+                .is_some_and(|text| text.starts_with("Another program already uses"))
+        }));
     }
 
     #[test]

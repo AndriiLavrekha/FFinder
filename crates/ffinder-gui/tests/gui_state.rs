@@ -549,7 +549,10 @@ fn search_maps_path_rows_to_table_ready_results() {
                     limit: 50,
                 },
                 cancellation_id: Some(format!("gui-search-{}-1", std::process::id())),
-                sort: None,
+                sort: Some(ffinder_query_engine::SortOrder {
+                    field: GuiSortColumn::Relevance,
+                    descending: false,
+                }),
             }),
         ]
     );
@@ -777,6 +780,30 @@ fn user_driven_gui_preferences_save_to_the_configured_profile() {
             .iter()
             .any(|column| column.column() == GuiResultColumn::Source && !column.is_visible())
     );
+    let _ = std::fs::remove_file(profile_path);
+}
+
+#[test]
+fn the_file_list_and_searches_remember_their_own_order() {
+    let profile_path = temp_gui_path("separate_orders.profile");
+    let _ = std::fs::remove_file(&profile_path);
+    let mut state = FFinderGuiState::new();
+    state.set_profile_path(profile_path.to_string_lossy());
+    let size = Some((GuiSortColumn::Size, SortDirection::Descending));
+    let name = Some((GuiSortColumn::Name, SortDirection::Ascending));
+
+    state.set_sort(GuiSortColumn::Size, SortDirection::Descending);
+    state.set_search_text("report");
+    // A sorted file list must not hide the best matches.
+    assert_eq!(state.sort(), None);
+    state.set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+
+    let mut state = FFinderGuiState::new();
+    state.set_profile_path(profile_path.to_string_lossy());
+    state.load_profile();
+    assert_eq!(state.sort(), size);
+    state.set_search_text("report");
+    assert_eq!(state.sort(), name);
     let _ = std::fs::remove_file(profile_path);
 }
 

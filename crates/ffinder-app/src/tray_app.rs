@@ -47,16 +47,18 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
 
     let (event_tx, event_rx) = mpsc::channel();
     let menu: TrayMenuSnapshot = Arc::new(Mutex::new(Vec::new()));
-    let egui_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let egui_ctx: Arc<Mutex<Option<(egui::Context, crate::tray_shell::HiddenWindow)>>> =
+        Arc::new(Mutex::new(None));
     let wake_ctx = Arc::clone(&egui_ctx);
     let shell = match TrayShell::spawn(
         event_tx.clone(),
         Arc::clone(&menu),
         Box::new(move || {
             if let Ok(slot) = wake_ctx.lock()
-                && let Some(ctx) = slot.as_ref()
+                && let Some((ctx, window)) = slot.as_ref()
             {
                 ctx.request_repaint();
+                window.wake();
             }
         }),
     ) {
@@ -93,7 +95,9 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         exiting: false,
         missing_icon: false,
         hide_first_frame: !show_on_launch,
+        shortcut: None,
     };
+    app.gui.enable_shortcut();
     if let Some(updater) = crate::updater::Updater::for_installed_copy() {
         app.gui.enable_updates(Arc::new(updater));
     }
@@ -115,10 +119,11 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         ffinder_gui::window_options(viewport),
         Box::new(move |cc| {
             use raw_window_handle::HasWindowHandle;
-            crate::tray_shell::install_hidden_wake(cc.window_handle()?, FRAME_WAKE_INTERVAL)?;
+            let window =
+                crate::tray_shell::install_hidden_wake(cc.window_handle()?, FRAME_WAKE_INTERVAL)?;
             ffinder_gui::install_theme(&cc.egui_ctx);
             if let Ok(mut slot) = creation_ctx.lock() {
-                *slot = Some(cc.egui_ctx.clone());
+                *slot = Some((cc.egui_ctx.clone(), window));
             }
             Ok(Box::new(app))
         }),
@@ -148,6 +153,8 @@ struct TrayHudApp {
     exiting: bool,
     missing_icon: bool,
     hide_first_frame: bool,
+    /// The keys last sent to the tray thread.
+    shortcut: Option<(u32, u32)>,
 }
 
 impl eframe::App for TrayHudApp {
@@ -175,6 +182,17 @@ impl eframe::App for TrayHudApp {
             }
             if event == TrayEvent::IconRestored {
                 self.missing_icon = false;
+            }
+            if let TrayEvent::ShortcutRegistered(registered) = event {
+                self.gui.shortcut_registered(registered);
+            }
+            // The same keys hide the window that is in use.
+            if event == TrayEvent::ShortcutPressed
+                && !self.gui.is_hud_hidden()
+                && ctx.input(|input| input.viewport().focused == Some(true))
+            {
+                self.dispatch(TrayEvent::HudCloseRequested, ctx);
+                continue;
             }
             self.dispatch(event, ctx);
         }
@@ -234,6 +252,13 @@ impl eframe::App for TrayHudApp {
             });
         }
         self.publish_menu();
+        let wanted = self.gui.wanted_shortcut();
+        if self.shortcut != wanted
+            && let Some(shell) = &self.shell
+        {
+            shell.set_shortcut(wanted);
+            self.shortcut = wanted;
+        }
         eframe::App::update(&mut self.gui, ctx, frame);
         if let Some(version) = self
             .gui
@@ -294,6 +319,9 @@ impl TrayHudApp {
         match action {
             TrayAction::ShowHud => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                if ctx.input(|input| input.viewport().minimized) == Some(true) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 // Put the caret back in the search box so a reopened HUD is
                 // immediately typeable; results and selection are retained.

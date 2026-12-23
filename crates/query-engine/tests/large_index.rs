@@ -115,6 +115,23 @@ fn large_folder_index() {
     .unwrap();
     assert!(none.rows().is_empty());
     println!("category_ms={}", now.elapsed().as_millis());
+    // Every row matches, and every name differs.
+    for text in ["r", "report 1", "type:file"] {
+        let best = SortOrder {
+            field: SortField::Relevance,
+            descending: false,
+        };
+        let now = Instant::now();
+        let found = evaluate_query(
+            &engine,
+            &parse_query(text).unwrap(),
+            PageRequest::new(0, 50).sorted(Some(best)),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(found.rows().len(), 50);
+        println!("best_match={text:?} ms={}", now.elapsed().as_millis());
+    }
     let snapshot = engine
         .encode_folder("archive", "archive", &Default::default())
         .unwrap();

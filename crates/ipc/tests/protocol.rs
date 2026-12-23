@@ -397,7 +397,7 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 
 #[test]
 fn shutdown_request_and_responses_round_trip_under_current_protocol() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 6);
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 7);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(
@@ -469,6 +469,7 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
         SortField::Created,
         SortField::Kind,
         SortField::Source,
+        SortField::Relevance,
     ] {
         for descending in [false, true] {
             let sorted = envelope(Some(SortOrder { field, descending }));
@@ -477,7 +478,7 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
     }
     // The order is the last byte. Version 4 ends before it.
     let mut bytes = plain.encode();
-    *bytes.last_mut().unwrap() = 15;
+    *bytes.last_mut().unwrap() = 17;
     assert!(IpcEnvelope::decode(&bytes).is_err());
     bytes.pop();
     let version = bytes

@@ -358,3 +358,8 @@ Published the project in a new public repository after rewriting history to remo
 ## 2026-12-23 Release 0.4.0 and sorting
 
 Published 0.4.0 with the signing key of the publisher. Added sorting by every column in the service, so it covers the whole index, and decimal size units. The protocol is now version 5 and still reads older messages.
+
+
+## 2026-12-23 Release 0.4.1 and the first real update
+
+Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signature, installed it and restarted. Folder settings were unchanged. Automatic installation is not tested with a public release yet.

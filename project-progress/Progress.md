@@ -1,6 +1,6 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-23T10:24:10Z
+checkpoint_at: 2026-12-23T10:52:33Z
 worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
 base_commit: 533b349c47863d1418aa23331a57f403670ed77f
@@ -8,7 +8,7 @@ gate_deploy: blocked
 gate_review: in-progress
 gate_tests: done
 session_id: 779736fa-9454-45b7-b41b-0b12430df1a6
-handoff: interrupted
+handoff: clean
 project: FFinder
 progress_schema_version: 1
 status: in_progress
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Release 0.4.0 published
+last_milestone: First update installed from a public release
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -33,15 +33,15 @@ The repository is public with rewritten history. The earlier repository is a pri
 
 ## Current State
 
-Release 0.4.0 is public, signed and installed on the development computer. Version 0.4.1 adds sorting by every column and readable sizes. It is built but not signed or published.
+Release 0.4.1 is public and signed. It adds sorting by every column, readable sizes and an exit that also stops the service. The installed 0.4.0 updated itself to 0.4.1 from GitHub.
 
 ## Last Session
 
-Sorting was checked in the real window with about 957,000 files. Two million synthetic files took at most 0.51 seconds for the first sort. All crate tests, fmt and clippy passed.
+The publisher started the update from the notice. Windows Installer took about two seconds, reported success, and FFinder restarted with its folders and settings.
 
 ## Next Action
 
-The publisher signs 0.4.1. Then publish it and test the update from the installed 0.4.0. Never push branches of the private archive to the public repository.
+Test automatic installation with the next release. Decide whether to add a Windows notification for new versions. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
@@ -53,11 +53,11 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-Desktop locked during visual inspection. No live upgrade performed. Human security review, trusted signing and previous release gates remain pending.
+Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Not deployed.
+Published as GitHub release v0.4.1.
 
 ## Completion Criteria
 

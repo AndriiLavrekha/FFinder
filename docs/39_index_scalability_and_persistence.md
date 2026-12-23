@@ -56,6 +56,6 @@ powershell.exe -NoProfile -File .\scripts\test-folder-endurance.ps1 -Seconds 75
 
 Formatting, strict Clippy and 518 default tests passed. Eleven tests were ignored by default. Separate tests exercised the large indexes and the short live workloads. The extracted ZIP passed duplicate-host protection, snapshot creation, UTC filtering, partial-scan invalidation, folder removal and clean shutdown. Preview 9 → 10 → 9 retained the same settings and saved filter. The opt-out survived deletion of the cache directory and service restart.
 
-Reconciliation still walks the affected folder. Per-file incremental updates, one million real files, power-loss fault injection, a full endurance run, independent human review, signing and clean-machine testing remain open. No VM or overnight run was started.
+File edits now update single rows. Folder changes still walk the whole root. One million real files, power-loss fault injection, a full endurance run, independent human review, signing and clean-machine testing remain open. No VM or overnight run was started.
 
 ZIP SHA-256 for `FFinder-0.0.0-private-preview.10-windows-x64.zip` is `c51a56e9d9efc7eeca8980b4e321327d29f5ba7fb6446bf12ade3cb065932820`.

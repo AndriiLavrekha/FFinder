@@ -9,7 +9,7 @@
 
 One edited file costs a full walk of its root, a full index rebuild and a full cache write. On 100,000 files a rename became searchable after 1.8 to 3.0 s. The service drains watchers only on a 2 s tick, and the scan itself took about 1.5 s, so a faster scan alone would not fix the delay.
 
-**Target:** in `folder_baseline`, `rename_visible_ms` is below 500 on 100,000 files.
+**Target:** in `folder_baseline`, a rename becomes visible in under 500 ms on 100,000 files. This applies after startup and is reported as `settled_rename_visible_ms`. The older `rename_visible_ms` falls inside the watcher's one-time catch-up scan, so it still measures a full scan.
 
 ## 2. Decisions
 

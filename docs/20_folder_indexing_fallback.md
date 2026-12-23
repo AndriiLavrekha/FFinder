@@ -69,7 +69,7 @@ Root management commands go through the service IPC boundary and do not edit the
 
 The autonomous host starts directory watchers in the background. It queues startup scans immediately and schedules a catch-up scan once the first Windows read is armed. Unavailable roots retry on their own workers. Retiring a root signals its old worker to release its handles without waiting on the request loop. A blocked OS open can outlive host shutdown in a process that stays running.
 
-Each two-second tick admits up to four roots in oldest-due order. Periodic checks are 150 ticks apart. Above 64 buffered notifications for one root, an overflow marker requests a rescan. A single worker scans and builds a replacement generation. Changes during that scan can queue one follow-up per root. Searches continue against the published generation. Removing a root invalidates older builds and cancels outstanding searches.
+Watcher events wake the service, which waits 200 ms to group a burst. File changes are rechecked on disk and published as a small update over the root's last full scan. Doubtful changes request a full scan. See [Known limitations](26_known_limitations.md) for the list. Each two-second tick admits up to four roots for a full scan in oldest-due order. Periodic checks are five minutes apart. Above 1,024 buffered notifications for one root, an overflow marker requests a rescan. A single worker scans and builds a replacement generation. Changes during that scan can queue one follow-up per root. Searches continue against the published generation. Removing a root invalidates older builds and cancels outstanding searches.
 
 ## Coverage and recovery
 

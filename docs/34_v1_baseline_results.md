@@ -123,3 +123,16 @@ cycle=12 elapsed_s=72 convergence_ms=5792 rows=216 client_searches=732
 cycle=13 elapsed_s=78 convergence_ms=6125 rows=216 client_searches=798
 cycles=13 worst_ms=6237 stop_ms=357 searches=798
 ```
+
+## Event-driven search and incremental file edits
+
+Measured on 2026-12-23 with the same 100,000-file harness. The before column is one run. The after column gives the range of two runs, or of ten renames for edits after startup.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Warm search p95 | 16.259 ms | 0.323 to 0.328 ms |
+| Search p95 during a full scan | 15.968 ms | 0.358 to 0.389 ms |
+| Rename visible, during the startup catch-up scan | 2,995 ms | 2,024 to 2,830 ms |
+| Rename visible, after startup | not measured separately | 182 to 226 ms |
+
+None of the renames after startup caused a full scan. A rename right after startup still waits for the watcher's one-time catch-up scan.

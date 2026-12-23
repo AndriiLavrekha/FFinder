@@ -1,6 +1,6 @@
 ---
 gate_implementation: in-progress
-checkpoint_at: 2026-12-23T06:25:08Z
+checkpoint_at: 2026-12-23T07:46:13Z
 worktree_dirty: false
 base_branch: AndriiLavrekha/audit-project-release-readiness
 base_commit: 533b349c47863d1418aa23331a57f403670ed77f
@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-23
-last_milestone: Search latency and query quick wins after Preview 21
+last_milestone: Incremental file edits and event-driven search
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -29,7 +29,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-Preview 21 at 533b349 plus committed quick wins from the project audit: event-driven search replies, early page exit, indexed path: filter, CLI -term and --, and forbid(unsafe_code) on nine crates. [Live file browsing](../docs/50_live_file_list.md) is unchanged.
+Preview 21 at 533b349 plus committed search quick wins and incremental file edits on the audit branch. Single-file edits are published without a full scan. Folder changes and other doubtful cases still scan the root. See the [design](../docs/superpowers/specs/2026-12-23-incremental-watcher-design.md) and [results](../docs/34_v1_baseline_results.md).
 
 ## Current State
 
@@ -37,15 +37,15 @@ Preview 21 private unsigned MSI in target/phase21-installer. Local feature commi
 
 ## Last Session
 
-554 passed, 11 ignored. fmt and clippy clean. On the 100,000-file baseline, warm IPC search p95 went from 16.259 ms to 0.251 ms, and p95 during a refresh from 15.968 ms to 0.332 ms. No installer built with these changes.
+569 passed, 11 ignored. fmt and clippy clean. On 100,000 files, renames after startup became visible in 182 to 226 ms without a full scan. A rename during the startup catch-up scan still took 2.0 to 2.8 s. Warm search p95 was about 0.33 ms. No installer kept from this work.
 
 ## Next Action
 
-Implement docs/superpowers/plans/2026-12-23-incremental-watcher.md, starting at Task 1. The design is approved. No code for it exists yet. Preview 21 feedback and the desktop scrolling check remain open. Upgrade both GUI and host together. Do not stop or change the user installation without approval.
+Try a new private build that includes these changes on a real desktop, with both GUI and host upgraded together. Preview 21 feedback and the desktop scrolling check remain open. Do not stop or change the user installation without approval.
 
 ## Remaining Work
 
-Per-file incremental updates inside changed roots, million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+Incremental folder changes, million-real-file evidence, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

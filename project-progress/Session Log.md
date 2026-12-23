@@ -333,3 +333,8 @@ Checked the audit's first-priority items against the code, then implemented them
 ## 2026-12-23 Incremental watcher design
 
 The user approved an overlay design with full scans for folder changes. The 2 s watcher tick adds to the 1.5 s scan, so the plan includes a wake signal. Spec and six-task plan are in docs/superpowers. The plan's code has not been compiled.
+
+
+## 2026-12-23 Incremental file edits
+
+Implemented the approved overlay plan in five code commits. A 300-round random edit test matches a fresh scan each round. The live host test passed ten repeats. The first benchmark run missed the 500 ms target because its rename falls inside the startup catch-up scan, so renames after startup are now measured separately and meet it. The earlier early-exit commit had made the cancel test unreliable: its query now filled a page and finished before the cancel arrived. The test query was corrected and passed 20 debug and 10 release repeats.

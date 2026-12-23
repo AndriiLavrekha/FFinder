@@ -33,7 +33,7 @@ The repository is public with rewritten history. The earlier repository is a pri
 
 ## Current State
 
-Release 0.4.1 is public and signed. Version 0.4.2 is ready to sign. It makes resizing smooth, announces updates with a Windows notification and keeps the window hidden when FFinder starts in the tray.
+Release 0.4.2 is public and signed. It makes resizing smooth, announces updates with a Windows notification and keeps the window hidden when FFinder starts in the tray.
 
 ## Last Session
 
@@ -41,7 +41,7 @@ Each size change in the real window fell from 184 ms to 16 to 20 ms. The notific
 
 ## Next Action
 
-Sign and publish 0.4.2, then test automatic installation with it. Watch for a rare stall while dragging a column: one of five runs had a 2.4 second stall of unknown cause. Never push branches of the private archive to the public repository.
+Test automatic installation from 0.4.1 to 0.4.2. Watch for a rare stall while dragging a column: one of five runs had a 2.4 second stall of unknown cause. Never push branches of the private archive to the public repository.
 
 ## Remaining Work
 
@@ -57,7 +57,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.4.1.
+Published as GitHub release v0.4.2.
 
 ## Completion Criteria
 

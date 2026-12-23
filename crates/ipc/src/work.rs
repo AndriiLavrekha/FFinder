@@ -77,6 +77,7 @@ struct Search {
 }
 
 struct Scan {
+    patch: bool,
     preview: Option<indexing::LivePreview>,
     id: String,
     started: Instant,
@@ -126,6 +127,11 @@ impl Work {
         self.scan.is_some() || self.retiring.is_some() || !self.searches.is_empty()
     }
 
+    /// A patch finishes in moments and is not reported as a scan.
+    fn scanning(&self) -> bool {
+        self.scan.as_ref().is_some_and(|scan| !scan.patch)
+    }
+
     pub fn dispatch(
         &mut self,
         service: &ServiceCore,
@@ -156,7 +162,11 @@ impl Work {
                 let mut roots = service.folder_roots.borrow().clone();
                 for root in &mut roots {
                     let detail = root.detail.get_or_insert_with(String::new);
-                    if self.scan.as_ref().is_some_and(|s| s.id == root.id) {
+                    if self
+                        .scan
+                        .as_ref()
+                        .is_some_and(|s| !s.patch && s.id == root.id)
+                    {
                         detail.push_str(" | scanning");
                     }
                     if service.pending_scans.borrow().contains(&root.id) {
@@ -205,7 +215,7 @@ impl Work {
                     Ok(job) => job,
                     Err(response) => return reply.send(response),
                 };
-                job.scanning = self.scan.is_some() || !service.pending_scans.borrow().is_empty();
+                job.scanning = self.scanning() || !service.pending_scans.borrow().is_empty();
                 job.preview = self.scan.as_ref().and_then(|s| s.preview.clone());
                 let token = Arc::new(CancellationToken::new());
                 let cancel = Arc::clone(&token);
@@ -367,19 +377,32 @@ impl Work {
             return;
         }
         self.retiring = None;
-        let Some(id) = service.pending_scans.borrow_mut().pop_front() else {
+        // Scans go first: they cover their folder's paths and cannot be
+        // starved by a steady stream of edits.
+        let (id, paths) = if let Some(id) = service.pending_scans.borrow_mut().pop_front() {
+            service.pending_paths.borrow_mut().remove(&id);
+            (id, None)
+        } else if let Some((id, paths)) = service.pending_paths.borrow_mut().pop_first() {
+            (id, Some(paths))
+        } else {
             return;
         };
-        let restoring = self.restore.remove(&id);
-        let (action, reply) = match self.waiting.remove(&id) {
-            None if restoring => (IndexAction::Restore, None),
-            Some((action, reply)) => (action, Some(reply)),
-            None => (IndexAction::Reconcile, None),
+        let patch = paths.is_some();
+        let (action, reply) = if patch {
+            (IndexAction::Patch, None)
+        } else {
+            let restoring = self.restore.remove(&id);
+            match self.waiting.remove(&id) {
+                None if restoring => (IndexAction::Restore, None),
+                Some((action, reply)) => (action, Some(reply)),
+                None => (IndexAction::Reconcile, None),
+            }
         };
         let stop = Arc::new(FolderScanCancellation::new());
         let cancel = Arc::clone(&stop);
         let mut preview = None;
-        let result = service.prepare_update(&id, action).and_then(|job| {
+        let result = service.prepare_update(&id, action).and_then(|mut job| {
+            job.paths = paths.unwrap_or_default();
             preview = job.preview.clone();
             thread::Builder::new()
                 .spawn(move || job.run(&cancel))
@@ -388,6 +411,7 @@ impl Work {
         match result {
             Ok(worker) => {
                 self.scan = Some(Scan {
+                    patch,
                     preview,
                     started: Instant::now(),
                     id,

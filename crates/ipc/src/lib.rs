@@ -21,10 +21,10 @@ use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_folder_index::{
     FolderConfigStoreError, FolderRootConfig, FolderRootConfigStore, FolderRootId,
     FolderRootState as ScannedFolderRootState, FolderRule, FolderScanCancellation,
-    FolderScanOptions, scan_folder_root_observed,
+    FolderScanOptions, recheck_paths, scan_folder_root_observed,
 };
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
+    CancellationToken, FolderPatch, PageRequest, QueryEngine, SearchDocument, SearchResultRow,
     SearchResultSource, evaluate_query, parse_query,
 };
 
@@ -619,6 +619,7 @@ pub struct ServiceCore {
     generation: RefCell<Option<SnapshotGeneration>>,
     query_engine: RefCell<Option<Arc<QueryEngine>>>,
     pending_scans: RefCell<VecDeque<String>>,
+    pending_paths: RefCell<BTreeMap<String, Vec<PathBuf>>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
@@ -743,6 +744,7 @@ impl ServiceCore {
             generation: RefCell::new(generation),
             query_engine: RefCell::new(query_engine),
             pending_scans: RefCell::new(VecDeque::new()),
+            pending_paths: RefCell::new(BTreeMap::new()),
             folder_root_config: None,
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),

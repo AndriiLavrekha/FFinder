@@ -480,3 +480,9 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Duplicates need no hash library. A quick value of both ends sorts out most files, then every byte is compared. Hard links and files that are only online are skipped.
 - The first draft of the disk space page offered the Recycle Bin for a whole drive. It no longer does.
 - Not tested: dragging with a mouse, pasting copied files, and a duplicate search over a real drive.
+
+## 2026-12-24 Release 0.6.0
+
+- Pushed `47cffc8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release, because the user's FFinder was in use.

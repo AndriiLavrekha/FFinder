@@ -322,7 +322,17 @@ impl QueryEngine {
         let sorted = sorted
             .as_ref()
             .map(|(field, order)| (*field, order.iter().copied().filter(visible).collect()));
+        let overlay_at = overlay.is_some().then_some(base_at + 1);
+        let mut folder_sizes = base
+            .folder_sizes
+            .counted(&base.rows, (0..base.rows.len() as u32).filter(visible));
+        let overlay = (!rows.is_empty()).then(|| {
+            let mut overlay = Partition::build(rows.into());
+            folder_sizes.join(&base.rows, &mut overlay.folder_sizes, &overlay.rows);
+            Arc::new(overlay)
+        });
         let patched = Partition {
+            folder_sizes,
             estimated_bytes: base.estimated_bytes,
             provisional: false,
             files: base.files.iter().copied().filter(visible).collect(),
@@ -333,11 +343,11 @@ impl QueryEngine {
         };
         let mut partitions = self.partitions.clone();
         partitions[base_at] = Arc::new(patched);
-        if overlay.is_some() {
-            partitions.remove(base_at + 1);
+        if let Some(at) = overlay_at {
+            partitions.remove(at);
         }
-        if !rows.is_empty() {
-            partitions.insert(base_at + 1, Arc::new(Partition::build(rows.into())));
+        if let Some(overlay) = overlay {
+            partitions.insert(base_at + 1, overlay);
         }
         FolderPatch::Updated(Self {
             generation,
@@ -350,11 +360,125 @@ impl QueryEngine {
 mod tests {
     use super::*;
 
+    /// Folder sizes after changes equal those of a new index with the same
+    /// rows, also after a restart from the saved files.
+    #[test]
+    fn folder_sizes_count_everything_inside_and_follow_changes() {
+        let folder = |name| doc(0, name, ItemKind::Directory, 0);
+        let mut documents = vec![
+            folder("Big"),
+            file("Big/a.bin", 700),
+            folder("Big/in"),
+            file("Big/in/b.bin", 30),
+            folder("Big/in/deep"),
+            file("Big/in/deep/c.bin", 5),
+            folder("empty"),
+            file("big.txt", 9),
+        ];
+        for (id, document) in (1..).zip(&mut documents) {
+            document.item_id = ItemId::new(id);
+        }
+        let sizes = |engine: &QueryEngine| -> Vec<_> {
+            let page = PageRequest::new(0, 50).sorted(Some(SortOrder {
+                field: SortField::Size,
+                descending: true,
+            }));
+            let query = parse_query("type:folder").unwrap();
+            evaluate_query(engine, &query, page, &CancellationToken::new())
+                .unwrap()
+                .rows()
+                .iter()
+                .map(|row| {
+                    let name = row.path().strip_prefix("C:/r/").unwrap().to_owned();
+                    (name, row.metadata().unwrap().size_bytes)
+                })
+                .collect()
+        };
+        let expect = |engine: &QueryEngine, expected: &[(&str, u64)]| {
+            let expected: Vec<_> = expected.iter().map(|(n, s)| (n.to_string(), *s)).collect();
+            assert_eq!(sizes(engine), expected);
+            let fresh = QueryEngine::build(engine.generation, engine.documents().collect());
+            assert_eq!(sizes(&fresh), expected);
+        };
+        let start = SnapshotGeneration::new(1);
+        let none = QueryEngine::build(start, Vec::new());
+        let engine = none.rebuild_folder(start, "r", documents);
+        let state = SavedState {
+            journal: Some((1, 1)),
+            ..Default::default()
+        };
+        let main = engine.encode_folder("r", "rules", &state).unwrap();
+        engine.mark_saved("r", snapshot_key(&main).unwrap());
+        expect(
+            &engine,
+            &[
+                ("Big", 735),
+                ("Big/in", 35),
+                ("Big/in/deep", 5),
+                ("empty", 0),
+            ],
+        );
+        assert_eq!(search(&engine, "size:>30 type:folder").len(), 2);
+        assert_eq!(search(&engine, "size:>30").len(), 3);
+
+        // A changed, a new and a deleted file, and a new folder.
+        let engine = updated(
+            &engine,
+            vec![
+                check("Big/in/b.bin", Some(file("Big/in/b.bin", 100))),
+                check("Big/in/deep/d.bin", Some(file("Big/in/deep/d.bin", 1000))),
+                check("Big/in/deep/c.bin", None),
+                PathCheck {
+                    contents: true,
+                    ..check("Big/new", Some(folder("Big/new")))
+                },
+                check("Big/new/e.bin", Some(file("Big/new/e.bin", 2))),
+            ],
+        );
+        let after = [
+            ("Big", 1802),
+            ("Big/in", 1100),
+            ("Big/in/deep", 1000),
+            ("Big/new", 2),
+            ("empty", 0),
+        ];
+        expect(&engine, &after);
+        let root = std::path::Path::new("C:/r");
+        let update = engine.encode_update("r", "rules", &state).unwrap();
+        let restored = none.restore_folder(start, "r", root, "rules", &main, 100);
+        let (restored, _) = restored.unwrap();
+        assert_eq!(sizes(&restored)[0].1, 735);
+        let restored = restored.restore_update("r", root, "rules", &update, 100);
+        expect(&restored.unwrap().0, &after);
+        expect(
+            &engine.merge_folder(SnapshotGeneration::new(3), "r"),
+            &after,
+        );
+        // The first file of an empty folder, and a folder that has a new date
+        // while its contents stay the same.
+        let mut dated = folder("Big/in");
+        dated.times.modified = 5;
+        let engine = updated(
+            &engine,
+            vec![
+                check("empty/first.bin", Some(file("empty/first.bin", 3))),
+                check("Big/in", Some(dated)),
+            ],
+        );
+        let mut later = after;
+        later[3] = ("empty", 3);
+        later[4] = ("Big/new", 2);
+        expect(&engine, &later);
+        // Only deletions, so there may be no newer rows at all.
+        let engine = updated(&engine, vec![check("Big/a.bin", None)]);
+        assert_eq!(sizes(&engine)[0], ("Big".to_owned(), 1102));
+    }
+
     fn doc(id: u64, name: &str, kind: ItemKind, size: u64) -> SearchDocument {
         SearchDocument::new_with_source(
             ItemId::new(id),
             format!("C:/r/{name}"),
-            name,
+            name.rsplit('/').next().unwrap(),
             kind,
             size,
             20261223,

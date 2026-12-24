@@ -34,7 +34,7 @@ The result table shows:
 
 - name with an icon for its type; words of the query are highlighted in names and folders;
 - folder that contains it (the full path if the name column is hidden);
-- indexed size in decimal units (1 KB is 1000 bytes), modification and creation time in the local time zone, with a dash for folder size and `unknown` for legacy rows missing metadata;
+- indexed size in decimal units (1 KB is 1000 bytes), modification and creation time in the local time zone, with the total of all indexed files inside for a folder, and `unknown` for legacy rows missing metadata;
 - type with its extension, such as `Document (PDF)`, `Picture (JPG)`, `File (BIN)` or `Folder`. It is hidden until chosen. Sorting by it keeps equal types together.
 
 Double-click a row to open it. Right-click it to open it, show it in its folder, or copy its path or name. Right-click a column heading to choose columns. The dragged width of a column is saved, except for the folder column, which fills the window.

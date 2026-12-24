@@ -1770,10 +1770,10 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
     use ffinder_core_model::ItemKind;
     let (size_text, modified_text, created_text, kind_text) = if let Some(metadata) = row.metadata()
     {
-        let size = if metadata.kind == ItemKind::File {
-            size_text(metadata.size_bytes)
-        } else {
+        let size = if metadata.kind == ItemKind::Other {
             "—".to_owned()
+        } else {
+            size_text(metadata.size_bytes)
         };
         let modified = time_text(metadata.times.modified);
         let created = time_text(metadata.times.created);
@@ -2768,7 +2768,7 @@ mod indexed_columns {
             vec![
                 SearchDocument::new(
                     ItemId::new(1),
-                    "C:/work/item.txt",
+                    "C:/work/items/item.txt",
                     "item.txt",
                     ItemKind::File,
                     42,
@@ -2805,15 +2805,15 @@ mod indexed_columns {
         else {
             panic!("expected search")
         };
-        let file = row_to_gui_result(&rows[0]);
+        let file = row_to_gui_result(&rows[1]);
         assert_eq!(file.size_text, "42 B");
         assert_eq!(file.modified_text, time_text(times.modified));
         assert_eq!(file.modified_text.len(), "2024-02-29 14:05".len());
         assert_eq!(file.created_text, "—");
         assert_eq!(file.kind_text, "Document (TXT)");
-        let folder = row_to_gui_result(&rows[1]);
+        let folder = row_to_gui_result(&rows[0]);
         assert_eq!(folder.kind_text, "Folder");
-        assert_eq!(folder.size_text, "—");
+        assert_eq!(folder.size_text, "42 B");
     }
 
     #[test]

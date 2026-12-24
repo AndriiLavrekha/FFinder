@@ -305,8 +305,20 @@ impl QueryEngine {
             hidden.peek() != Some(row)
         });
         let files = files.collect();
+        let mut is_hidden = vec![false; main.rows.len()];
+        for row in &update.hidden {
+            is_hidden[*row as usize] = true;
+        }
+        let visible = (0..main.rows.len() as u32).filter(|row| !is_hidden[*row as usize]);
+        let mut folder_sizes = main.folder_sizes.counted(&main.rows, visible);
+        let overlay = (!update.rows.is_empty()).then(|| {
+            let mut overlay = Partition::build(update.rows);
+            folder_sizes.join(&main.rows, &mut overlay.folder_sizes, &overlay.rows);
+            Arc::new(overlay)
+        });
         let mut partitions = self.partitions.clone();
         partitions[at] = Arc::new(Partition {
+            folder_sizes,
             estimated_bytes: main.estimated_bytes,
             provisional: update.state.journal.is_none(),
             files,
@@ -315,8 +327,8 @@ impl QueryEngine {
             saved_as: Arc::clone(&main.saved_as),
             rows: Arc::clone(&main.rows),
         });
-        if !update.rows.is_empty() {
-            partitions.insert(at + 1, Arc::new(Partition::build(update.rows)));
+        if let Some(overlay) = overlay {
+            partitions.insert(at + 1, overlay);
         }
         let engine = Self {
             generation: self.generation,

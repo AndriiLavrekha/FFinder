@@ -4,6 +4,7 @@
 
 mod browse;
 mod file_type;
+mod folder_sizes;
 mod folder_snapshot;
 mod overlay;
 mod rank;
@@ -761,6 +762,7 @@ struct Partition {
     sorted: Mutex<Option<(SortField, Arc<[u32]>)>>,
     /// Key of the snapshot that holds `rows`, or 0. Updates share it.
     saved_as: Arc<AtomicU64>,
+    folder_sizes: folder_sizes::FolderSizes,
     rows: Arc<Rows>,
 }
 
@@ -918,6 +920,7 @@ impl Partition {
             hidden: Vec::new(),
             sorted: Mutex::default(),
             saved_as: Arc::default(),
+            folder_sizes: folder_sizes::FolderSizes::new(&rows),
             rows: Arc::new(rows),
         }
     }
@@ -1192,7 +1195,7 @@ pub fn evaluate_query_with_metrics(
             cancellation.check()?;
             if !names
                 .iter()
-                .all(|check| check.matches(rows, row, &mut path))
+                .all(|check| check.matches(partition, row, &mut path))
                 || partition.is_hidden(row)
             {
                 continue;
@@ -1200,7 +1203,7 @@ pub fn evaluate_query_with_metrics(
             metrics.evaluated_documents += 1;
             if !others
                 .iter()
-                .all(|check| check.matches(rows, row, &mut path))
+                .all(|check| check.matches(partition, row, &mut path))
             {
                 continue;
             }
@@ -1233,9 +1236,9 @@ pub fn evaluate_query_with_metrics(
         let mut keyed: Vec<_> = found
             .into_iter()
             .map(|(part, row)| {
-                let rows = &engine.partitions[part as usize].rows;
+                let partition = &engine.partitions[part as usize];
                 let key = if numeric {
-                    rows.number(row, sort.field)
+                    partition.number(row, sort.field)
                 } else {
                     0
                 };
@@ -1258,7 +1261,7 @@ pub fn evaluate_query_with_metrics(
     }
     let rows = found
         .iter()
-        .map(|(part, row)| engine.partitions[*part as usize].rows.result_row(*row))
+        .map(|(part, row)| engine.partitions[*part as usize].result_row(*row))
         .collect();
     let next_offset = (end < matched).then_some(end);
     Ok((
@@ -1338,7 +1341,8 @@ impl RowCheck {
     }
 
     /// `path` is a buffer that is reused between rows.
-    fn matches(&self, rows: &Rows, row: u32, path: &mut String) -> bool {
+    fn matches(&self, part: &Partition, row: u32, path: &mut String) -> bool {
+        let rows = &*part.rows;
         let at = row as usize;
         match self {
             Self::Text(text) => text.matches(rows, row),
@@ -1351,9 +1355,9 @@ impl RowCheck {
                 }
             }
             Self::Type(kind) => rows.kinds[at] == *kind,
-            Self::Size(size) => size.matches(rows.sizes[at]),
+            Self::Size(size) => size.matches(part.size(row)),
             Self::Modified(days) => days.matches(rows.days[at]),
-            Self::Not(inner) => !inner.matches(rows, row, path),
+            Self::Not(inner) => !inner.matches(part, row, path),
         }
     }
 }

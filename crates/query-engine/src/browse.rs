@@ -32,17 +32,19 @@ impl SearchDocument {
     }
 }
 
-impl Rows {
+impl Partition {
     pub(super) fn number(&self, row: u32, field: SortField) -> u64 {
-        let at = row as usize;
+        let (rows, at) = (&*self.rows, row as usize);
         match field {
-            // Only files show a size. Everything else sorts below an empty file.
-            SortField::Size if self.kinds[at] == ItemKind::File => self.sizes[at].saturating_add(1),
-            SortField::Modified => u64::from(self.days[at]) << 32 | u64::from(self.modified[at]),
-            SortField::Created => self.created[at].into(),
+            // Other items show no size and sort below an empty file.
+            SortField::Size if rows.kinds[at] != ItemKind::Other => {
+                self.size(row).saturating_add(1)
+            }
+            SortField::Modified => u64::from(rows.days[at]) << 32 | u64::from(rows.modified[at]),
+            SortField::Created => rows.created[at].into(),
             SortField::Kind => {
-                let name = self.names.folded(self.display_name(row));
-                file_type::type_rank(name, self.kinds[at])
+                let name = rows.names.folded(rows.display_name(row));
+                file_type::type_rank(name, rows.kinds[at])
             }
             _ => 0,
         }
@@ -63,7 +65,10 @@ impl QueryEngine {
                 a.cmp(b_rows.names.folded(name(b_rows, b.1)))
             }
             SortField::Source => a_rows.source.label().cmp(b_rows.source.label()),
-            field => a_rows.number(a.1, field).cmp(&b_rows.number(b.1, field)),
+            field => {
+                let number = |(part, row)| self.partitions[part as usize].number(row, field);
+                number(a).cmp(&number(b))
+            }
         }
         .then_with(|| {
             if a.0 == b.0 {
@@ -111,7 +116,7 @@ impl Partition {
             let ranks = rows.names.ranks();
             order.sort_by_key(|row| ranks[rows.display_name(*row) as usize]);
         } else {
-            order.sort_by_cached_key(|row| rows.number(*row, field));
+            order.sort_by_cached_key(|row| self.number(*row, field));
         }
         let order: Arc<[u32]> = order.into();
         *cached = Some((field, Arc::clone(&order)));
@@ -188,7 +193,7 @@ impl QueryEngine {
                 break;
             };
             if skip == 0 {
-                rows.push(self.partitions[first.root].rows.result_row(first.row.1));
+                rows.push(self.partitions[first.root].result_row(first.row.1));
             } else {
                 skip -= 1;
             }

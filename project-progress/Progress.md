@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-24
-last_milestone: Best matches first and keyboard shortcut
+last_milestone: Low background processor use and folder sizes
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -39,19 +39,21 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.5.0 is public and signed. New in it: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. Committed after it, not released: the Type column shows real types such as `Document (PDF)`, and the Location column is gone. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.5.0 is public and signed. New in it: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. Committed after it, not released: the Type column shows real types such as `Document (PDF)`, the Location column is gone, the background process uses far less processor time, and folders show their total size (`crates/query-engine/src/folder_sizes.rs`). The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 
-Searches start with the best match and remember their own order, separate from the file list. Enter goes to the best match. Ctrl+Alt+F opens or hides the window from any program and can be changed or turned off in Settings. A one-letter search with two million matches takes 166 ms in a release build. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The native tray test covers registration, key delivery and keys held by another window. Checked in screenshots with made-up files.
+Fixed the high background processor use, in `crates/ipc/src/work.rs`. Each small change on a busy drive looked through all rows of that drive, back to back, and one path that could not be rechecked started a full scan of the drive. Rechecks now use at most a tenth of the time, and such a path asks the change journal first. On a copy of the user's C: index with the same live changes, 55 seconds took 3.7 instead of 9 to 177 CPU seconds. Folder sizes include everything inside and follow changes. One real folder matched the disk to the byte.
+
+Earlier: Searches start with the best match and remember their own order, separate from the file list. Enter goes to the best match. Ctrl+Alt+F opens or hides the window from any program and can be changed or turned off in Settings. A one-letter search with two million matches takes 166 ms in a release build. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The native tray test covers registration, key delivery and keys held by another window. Checked in screenshots with made-up files.
 
 ## Next Action
 
-Ask the user how the update to 0.5.0 works and whether Ctrl+Alt+F brings the window to the front over other programs. Only registration and delivery were tested, and the packaged program was not run live. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask whether to release the unreleased commits as 0.5.1; the user signs. Ask the user how the update to 0.5.0 works and whether Ctrl+Alt+F brings the window to the front over other programs. Only registration and delivery were tested, and the packaged program was not run live. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 
-System drives always have unreadable folders, so their coverage shows as partial. The user's 0.4.6 background process used 7,784 CPU seconds in ten hours, about a fifth of one core, while this project was being built; the cause is not investigated. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+System drives always have unreadable folders, so their coverage shows as partial. A busy C: fills its 32 MB change journal in about half an hour, so a restart after that needs a full scan. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

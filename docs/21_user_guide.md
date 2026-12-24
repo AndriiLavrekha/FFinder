@@ -70,11 +70,13 @@ When no folders are configured, select **Choose drives and folders** to open set
 | `report -draft` | Names and folders without a word |
 | `ext:pdf,docx` | Some file types |
 | `type:folder` | Folders. Also `file`, `document`, `picture`, `video`, `audio`, `archive`, `app` and `code` |
-| `size:>100MB` | Larger files. Units are B, KB, MB, GB and TB; 1 KB is 1000 bytes |
+| `size:>100MB` | Larger files and folders. Units are B, KB, MB, GB and TB; 1 KB is 1000 bytes |
 | `modified:>=2026-01-01` | Files changed since a date |
 | `path:projects` | Files inside folders with this name |
 
 The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
+
+To see what fills a drive, choose **Folders** and select the **Size** heading. A folder shows the total size of all indexed files inside it. Excluded and unreadable files do not count, and a file with several names counts once for each name.
 
 The best match comes first: names that are exactly your words, then names that start with them, then names with your words at the start of a word, then the rest. Files whose folder matches but not their name come last. Similar names in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own files. Of equally good matches, the newest is first. Select a column heading to sort by it instead, and **Sort → Best match** to go back. Searches and the file list each remember their order. The CLI keeps path order.
 

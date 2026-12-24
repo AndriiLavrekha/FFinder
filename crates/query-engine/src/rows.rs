@@ -177,10 +177,11 @@ impl Rows {
         self.folders.len()
     }
 
-    /// Includes the path order and one sorted order of the partition.
+    /// Includes the path order, one sorted order and the folder sizes of the
+    /// partition.
     pub(super) fn bytes(&self) -> usize {
         self.names.bytes()
-            + 8 * self.folder_parents.len()
+            + (8 + 16) * self.folder_parents.len()
             + (29 + 8) * self.len()
             + 8 * self.ids.len()
             + 64 * self.aliases.len()

@@ -31,7 +31,7 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.6.2 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
+Release 0.6.3 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
 Since 0.4.5, a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`.
 
@@ -39,7 +39,7 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.6.2 is public and signed. New since 0.5.1:
+Release 0.6.3 is public and signed. New since 0.5.1:
 
 - Several results can be copied, dragged and recycled ([ADR 0012](../docs/adr/0012-file-actions-boundary.md)).
 - Space previews a file, and duplicates are compared byte by byte ([ADR 0013](../docs/adr/0013-reading-file-contents-on-request.md)). Code: `preview.rs` and `duplicates.rs` in `crates/ffinder-gui/src`.
@@ -54,7 +54,7 @@ New in 0.6.1: the disk space page can show a map (`space_map.rs`, filter `within
 
 New in 0.6.2: bright colors on the disk space page by type and size, and the page shows what it read in the last hour instead of reading again.
 
-Committed after 0.6.2, not pushed: the map has no grey areas, more file types and sizes in its labels.
+New in 0.6.3: the map has no grey areas, more file types and sizes in its labels.
 
 ## Last Session
 
@@ -64,7 +64,7 @@ Built the eight points that the user approved for 0.6.0. All tests, clippy with 
 
 ## Next Action
 
-Ask whether to push and publish 0.6.3 with the easier map; the user signs. Ask them to open a file with a comma in its path, because Explorer was not started in tests. Ask them to drag files out with a mouse and to paste copied files, because neither was tested. Ask whether Ctrl+Alt+F brings the window to the front over other programs. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask whether the disk space map in 0.6.3 is easy to read on the real drives. Ask them to open a file with a comma in its path, because Explorer was not started in tests. Ask them to drag files out with a mouse and to paste copied files, because neither was tested. Ask whether Ctrl+Alt+F brings the window to the front over other programs. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 

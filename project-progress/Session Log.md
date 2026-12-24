@@ -539,3 +539,9 @@ All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not 
 - Labels show sizes. A folder below 48 points is one block.
 - Checked in screenshots with the sizes of the real index and names replaced by numbers.
 - All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass.
+
+## 2026-12-24 Release 0.6.3
+
+- Pushed `b5471b0` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.3. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.

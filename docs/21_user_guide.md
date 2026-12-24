@@ -96,7 +96,13 @@ Regex patterns are capped at 128 bytes, parsed before evaluation, and remain can
 
 Press **Ctrl+Alt+F** in any program to open FFinder, and again to hide it. Type right away to replace the last search. Change the keys or turn the shortcut off in **Settings → Keyboard shortcut**, which also says if another program already uses them. The shortcut works while the FFinder tray icon is running. On keyboards with AltGr, AltGr+F counts as Ctrl+Alt+F.
 
-Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
+Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder, **Ctrl+C** copies the file and **Ctrl+Shift+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
+
+Hold **Ctrl** and click to choose several results, or **Shift** to choose a range. Then:
+
+- Drag them into a folder, an email or a chat. FFinder copies the files and never moves them.
+- Press **Ctrl+C** and paste them somewhere else. In a text field you get their paths.
+- Press **Delete** to move them to the Recycle Bin. FFinder asks first and never deletes files for good. Files that Windows cannot put in the Recycle Bin, for example on a network share, stay where they are.
 
 When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns. The **Type** column shows what a file is, such as `Document (PDF)`, and sorting by it keeps equal types together.
 

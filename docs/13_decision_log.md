@@ -206,6 +206,18 @@ Consequences:
 - Update checks are off by default and send no user data.
 - Installing updates is not implemented and needs a separate opt-in.
 
+### 2026-12-24: File actions, and reading file contents on request
+
+Decision: the window may copy, drag and recycle result files, see [ADR 0012](adr/0012-file-actions-boundary.md). It may also read the contents of files, but only for a preview or a duplicate check that the user starts.
+
+Rationale: users asked for both. Filename search stays the only thing that the index does.
+
+Consequences:
+
+- The service and the index still never read or store file contents.
+- Contents are read by the window with the rights of the signed-in user, stay in memory, and are never saved or sent.
+- Content indexing and content search stay out of scope.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

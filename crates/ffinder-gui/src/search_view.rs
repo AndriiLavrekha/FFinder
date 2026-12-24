@@ -32,12 +32,15 @@ const EXAMPLES: [(&str, &str); 8] = [
     ("path:projects", "Inside folders with this name"),
 ];
 
-const SHORTCUTS: [(&str, &str); 6] = [
+const SHORTCUTS: [(&str, &str); 9] = [
     ("Enter", "Search box: go to the best match"),
     ("Up, Down", "Choose a result"),
+    ("Shift or Ctrl", "Hold and click to choose several"),
     ("Enter", "Open the chosen result"),
     ("Ctrl+Enter", "Show it in its folder"),
-    ("Ctrl+C", "Copy its path"),
+    ("Ctrl+C", "Copy the chosen files, to paste them elsewhere"),
+    ("Ctrl+Shift+C", "Copy their paths as text"),
+    ("Delete", "Move them to the Recycle Bin, after a question"),
     ("Esc", "Back to the search box, then clear it"),
 ];
 
@@ -140,11 +143,14 @@ pub(super) fn count_text(count: usize) -> String {
 #[derive(Clone, Copy)]
 enum RowRequest {
     Action(GuiResultAction),
+    Copy,
     CopyName,
+    Recycle,
 }
 
-fn row_menu(ui: &mut egui::Ui, request: &mut Option<RowRequest>) {
-    ui.set_min_width(210.0);
+/// `files` tells whether actions on the files themselves are available.
+fn row_menu(ui: &mut egui::Ui, files: bool, request: &mut Option<RowRequest>) {
+    ui.set_min_width(240.0);
     for (glyph, label, shortcut, chosen) in [
         (
             icon::OPEN,
@@ -158,14 +164,24 @@ fn row_menu(ui: &mut egui::Ui, request: &mut Option<RowRequest>) {
             "Ctrl+Enter",
             RowRequest::Action(GuiResultAction::OpenContainingFolder),
         ),
+        (icon::COPY, "Copy", "Ctrl+C", RowRequest::Copy),
         (
             icon::COPY,
             "Copy path",
-            "Ctrl+C",
+            "Ctrl+Shift+C",
             RowRequest::Action(GuiResultAction::CopyPath),
         ),
         (icon::COPY, "Copy name", "", RowRequest::CopyName),
+        (
+            icon::RECYCLE,
+            "Move to Recycle Bin…",
+            "Delete",
+            RowRequest::Recycle,
+        ),
     ] {
+        if !files && matches!(chosen, RowRequest::Copy | RowRequest::Recycle) {
+            continue;
+        }
         let button = egui::Button::new((glyph, label)).shortcut_text(shortcut);
         if accessible(ui.add(button), label).clicked() {
             *request = Some(chosen);
@@ -581,7 +597,12 @@ impl FFinderGuiApp {
                     self.cancel_active_search();
                 }
             } else {
-                ui.label(self.result_summary());
+                let selected = self.state.selected_count();
+                if selected > 1 {
+                    ui.label(format!("{} selected", count_text(selected)));
+                } else {
+                    ui.label(self.result_summary());
+                }
             }
             if let Some((color, text)) = self.index_summary(ui) {
                 ui.add_space(12.0);
@@ -594,9 +615,14 @@ impl FFinderGuiApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let selected = self.state.selected_result().is_some();
+                let selected = self.state.selected_count() > 0;
                 for (glyph, label, action, shortcut) in [
-                    (icon::COPY, "Copy path", GuiResultAction::CopyPath, "Ctrl+C"),
+                    (
+                        icon::COPY,
+                        "Copy path",
+                        GuiResultAction::CopyPath,
+                        "Ctrl+Shift+C",
+                    ),
                     (
                         icon::FOLDER,
                         "Show in folder",
@@ -709,6 +735,11 @@ impl FFinderGuiApp {
                         .copy_text(self.state.search_results[index].name.clone());
                 }
             }
+            Some(RowRequest::Copy) => {
+                let ctx = ui.ctx().clone();
+                self.copy_files(&ctx);
+            }
+            Some(RowRequest::Recycle) => self.ask_to_recycle(),
             None => {}
         }
     }
@@ -765,13 +796,33 @@ impl FFinderGuiApp {
             // Rows of the last query, shown only until the new ones arrive.
             return;
         }
-        if response.clicked() || response.secondary_clicked() {
+        let modifiers = response.ctx.input(|input| input.modifiers);
+        if response.clicked() && modifiers.shift {
+            self.state.extend_selection(index);
+        } else if response.clicked() && modifiers.command {
+            self.state.toggle_result(index);
+        } else if response.clicked()
+            || (response.secondary_clicked() || response.drag_started())
+                && !self.state.is_selected(index)
+        {
             self.state.select_result(index);
+        }
+        if response.drag_started() {
+            self.drag_files();
         }
         if response.double_clicked() {
             *request = Some(RowRequest::Action(GuiResultAction::Open));
         }
-        response.context_menu(|ui| row_menu(ui, request));
+        let files = self.file_actions.is_some();
+        response.context_menu(|ui| row_menu(ui, files, request));
+    }
+
+    fn row_sense(&self) -> egui::Sense {
+        if self.file_actions.is_some() {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::click()
+        }
     }
 
     /// Two lines per file for narrow windows.
@@ -800,7 +851,7 @@ impl FFinderGuiApp {
         let terms = highlight_terms(&self.state.search_text);
         let mut table = TableBuilder::new(ui)
             .id_salt(("compact_results", self.state.files.is_some()))
-            .sense(egui::Sense::click())
+            .sense(self.row_sense())
             .column(Column::remainder().clip(true));
         if std::mem::take(&mut self.scroll_to_selection) {
             table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
@@ -814,7 +865,7 @@ impl FFinderGuiApp {
                     });
                     return;
                 };
-                row.set_selected(self.state.selected_result() == Some(index));
+                row.set_selected(self.state.is_selected(index));
                 let result = &self.state.search_results[index];
                 row.col(|ui| {
                     let colors = theme::palette(ui);
@@ -952,7 +1003,7 @@ impl FFinderGuiApp {
         let mut table = TableBuilder::new(ui)
             .id_salt(("result_table", self.state.files.is_some()))
             .resizable(true)
-            .sense(egui::Sense::click())
+            .sense(self.row_sense())
             .cell_layout(Layout::left_to_right(Align::Center));
         if std::mem::take(&mut self.scroll_to_selection) {
             table = table.scroll_to_row(self.state.table_selection().unwrap_or_default(), None);
@@ -989,7 +1040,7 @@ impl FFinderGuiApp {
                         });
                         return;
                     };
-                    row.set_selected(self.state.selected_result() == Some(index));
+                    row.set_selected(self.state.is_selected(index));
                     let result = &self.state.search_results[index];
                     for column in columns {
                         row.col(|ui| {

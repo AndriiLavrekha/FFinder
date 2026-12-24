@@ -1,6 +1,8 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
 #[cfg(windows)]
+mod file_actions;
+#[cfg(windows)]
 mod installed_startup;
 pub mod single_instance;
 pub mod startup_registry;
@@ -11,6 +13,15 @@ pub mod tray_app;
 pub mod tray_shell;
 #[cfg(windows)]
 mod updater;
+
+/// Shell actions for the window, where this system has them.
+#[must_use]
+pub fn file_actions() -> Option<std::sync::Arc<dyn ffinder_gui::FileActions>> {
+    #[cfg(windows)]
+    return Some(std::sync::Arc::new(file_actions::WindowsFileActions));
+    #[cfg(not(windows))]
+    None
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppRole {

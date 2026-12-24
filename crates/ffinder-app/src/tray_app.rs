@@ -98,6 +98,9 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         shortcut: None,
     };
     app.gui.enable_shortcut();
+    if let Some(actions) = crate::file_actions() {
+        app.gui.enable_file_actions(actions);
+    }
     if let Some(updater) = crate::updater::Updater::for_installed_copy() {
         app.gui.enable_updates(Arc::new(updater));
     }

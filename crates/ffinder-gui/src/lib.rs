@@ -4,6 +4,7 @@
 
 use std::{fs, io::Write, path::Path, process::Command};
 
+mod actions;
 mod files;
 mod reindex;
 mod search_view;
@@ -13,6 +14,7 @@ mod shortcut;
 mod theme;
 mod updates;
 
+pub use actions::FileActions;
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -319,6 +321,7 @@ pub struct FFinderGuiState {
     connection_state: ConnectionState,
     retry_backoff: std::time::Duration,
     selected_result: Option<usize>,
+    marked: actions::Marked,
     search_focus_requested: bool,
     /// Opens the window from any program. `None` when turned off.
     shortcut: Option<shortcut::Shortcut>,
@@ -365,6 +368,7 @@ impl FFinderGuiState {
             connection_state: ConnectionState::Connecting,
             retry_backoff: RETRY_BACKOFF_INITIAL,
             selected_result: None,
+            marked: actions::Marked::default(),
             search_focus_requested: true,
             shortcut: Some(shortcut::Shortcut::default()),
             search_sort: None,
@@ -381,6 +385,7 @@ impl FFinderGuiState {
     /// Moves the highlight down one row, clamping at the last result rather
     /// than wrapping.
     pub fn select_next_result(&mut self) {
+        self.marked.clear();
         if self.search_results.is_empty() {
             self.selected_result = None;
             return;
@@ -399,6 +404,7 @@ impl FFinderGuiState {
 
     /// Moves the highlight up one row, clamping at the first result.
     pub fn select_previous_result(&mut self) {
+        self.marked.clear();
         if self.search_results.is_empty() {
             self.selected_result = None;
             return;
@@ -417,6 +423,7 @@ impl FFinderGuiState {
     /// Highlights a specific row, ignoring out-of-range indices.
     pub fn select_result(&mut self, index: usize) {
         if index < self.search_results.len() {
+            self.marked.clear();
             self.selected_result = Some(index);
         }
     }
@@ -432,29 +439,6 @@ impl FFinderGuiState {
     #[must_use]
     pub fn last_action_issue(&self) -> Option<&str> {
         self.last_action_issue.as_deref()
-    }
-
-    /// Runs `action` against the highlighted result. Does nothing when there
-    /// is no selection; a shell failure becomes actionable feedback.
-    pub fn activate_selected_result<S: GuiShell + ?Sized>(
-        &mut self,
-        shell: &mut S,
-        action: GuiResultAction,
-    ) {
-        if self.is_searching {
-            return;
-        }
-        let Some(path) = self.selected_result_path().map(ToOwned::to_owned) else {
-            return;
-        };
-        let outcome = match action {
-            GuiResultAction::Open => shell.open_file(&path),
-            GuiResultAction::OpenContainingFolder => shell.open_containing_folder(&path),
-            GuiResultAction::CopyPath => shell.copy_text(&path),
-        };
-        self.last_action_issue = outcome
-            .err()
-            .map(|error| format!("could not {} {path}: {error}", action.verb()));
     }
 
     /// The HUD became visible again: put the caret back in the search box so
@@ -1024,6 +1008,7 @@ impl FFinderGuiState {
                 self.selected_result = None;
                 self.result_generation = Some(generation);
                 self.search_results = rows.iter().map(row_to_gui_result).collect();
+                self.marked.retain(&self.search_results);
                 self.next_offset = next_offset;
                 self.search_issue = None;
                 // Only an automatic refresh retains the old rows. Follow
@@ -1072,6 +1057,7 @@ impl FFinderGuiState {
         self.files = None;
         self.search_results.clear();
         self.selected_result = None;
+        self.marked.clear();
         self.next_offset = None;
         self.search_limit = DEFAULT_PAGE_LIMIT;
         self.result_generation = None;
@@ -2026,6 +2012,8 @@ pub struct FFinderGuiApp {
     result_layout: ResultLayout,
     scroll_to_selection: bool,
     updates: updates::Updates,
+    file_actions: Option<Arc<dyn FileActions>>,
+    recycle: Option<actions::Recycle>,
 }
 
 impl FFinderGuiApp {
@@ -2081,6 +2069,8 @@ impl FFinderGuiApp {
             result_layout: ResultLayout::default(),
             scroll_to_selection: false,
             updates: updates::Updates::disabled(),
+            file_actions: None,
+            recycle: None,
         }
     }
 
@@ -2402,6 +2392,7 @@ impl FFinderGuiApp {
             GuiPanel::Search => self.render_search_screen(ctx),
             panel => self.render_page(ctx, panel),
         }
+        self.drive_recycle(ctx);
         if self.resort && self.search_stage.is_none() {
             self.resort = false;
             self.pending_search = None;
@@ -2529,24 +2520,33 @@ impl FFinderGuiApp {
     /// the activating keys are ignored while the search box has focus so
     /// Enter there still runs the search.
     fn handle_result_keyboard(&mut self, ui: &egui::Ui, search_box_focused: bool) {
-        let (down, up, enter, ctrl_enter, ctrl_c) = ui.input(|input| {
+        if self.recycle.is_some() {
+            return;
+        }
+        let (down, up, enter, delete, copy, modifiers) = ui.input(|input| {
             (
                 input.key_pressed(egui::Key::ArrowDown),
                 input.key_pressed(egui::Key::ArrowUp),
                 input.key_pressed(egui::Key::Enter),
-                input.key_pressed(egui::Key::Enter) && input.modifiers.command,
+                input.key_pressed(egui::Key::Delete),
                 (input.key_pressed(egui::Key::C) && input.modifiers.command)
                     || input.events.contains(&egui::Event::Copy),
+                input.modifiers,
             )
         });
         if down || up {
             self.scroll_to_selection = true;
-        }
-        if down {
-            self.state.select_next_result();
-        }
-        if up {
-            self.state.select_previous_result();
+            let last = self.state.search_results.len().saturating_sub(1);
+            match self.state.selected_result {
+                Some(row) if modifiers.shift && down => {
+                    self.state.extend_selection((row + 1).min(last));
+                }
+                Some(row) if modifiers.shift => {
+                    self.state.extend_selection(row.saturating_sub(1));
+                }
+                _ if down => self.state.select_next_result(),
+                _ => self.state.select_previous_result(),
+            }
         }
         if search_box_focused
             || self.state.is_searching
@@ -2556,16 +2556,23 @@ impl FFinderGuiApp {
         }
         let ctx = ui.ctx().clone();
         let mut shell = PlatformGuiShell { ctx: &ctx };
-        if ctrl_enter {
-            self.state
-                .activate_selected_result(&mut shell, GuiResultAction::OpenContainingFolder);
-        } else if enter {
-            self.state
-                .activate_selected_result(&mut shell, GuiResultAction::Open);
+        if enter {
+            let action = if modifiers.command {
+                GuiResultAction::OpenContainingFolder
+            } else {
+                GuiResultAction::Open
+            };
+            self.state.activate_selected_result(&mut shell, action);
         }
-        if ctrl_c {
+        if copy && modifiers.shift {
             self.state
                 .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
+        } else if copy {
+            self.copy_files(&ctx);
+        }
+        // Shift with Delete means "for good" in Windows. FFinder never does.
+        if delete && !modifiers.shift {
+            self.ask_to_recycle();
         }
     }
 }
@@ -2670,11 +2677,12 @@ pub fn app_icon() -> egui::IconData {
 }
 
 /// Runs the plain-window GUI app (previous `ffinder-gui.exe` behavior).
-pub fn run_gui_app() -> eframe::Result {
-    let app = match RealGuiIpcClient::default_local_service() {
+pub fn run_gui_app(actions: Option<Arc<dyn FileActions>>) -> eframe::Result {
+    let mut app = match RealGuiIpcClient::default_local_service() {
         Ok(client) => FFinderGuiApp::new(client),
         Err(error) => FFinderGuiApp::new(StartupErrorClient { error }),
     };
+    app.file_actions = actions;
     let viewport = app.viewport();
     eframe::run_native(
         "FFinder",

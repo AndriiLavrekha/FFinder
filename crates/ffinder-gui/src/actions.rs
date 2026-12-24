@@ -1,0 +1,406 @@
+//! Selecting several results and acting on their files.
+use super::*;
+use std::collections::BTreeSet;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// Opening many files at once can bury the desktop in windows.
+const MAX_OPEN: usize = 20;
+/// Names shown before the rest is only counted.
+const NAMED_FILES: usize = 6;
+
+/// File actions that need the Windows shell. Paths use backslashes.
+pub trait FileActions: Send + Sync {
+    /// Puts the files and their paths on the clipboard.
+    fn copy(&self, paths: &[String]) -> Result<(), String>;
+    /// Drags the files until the mouse button is released. Returns at once.
+    fn drag(&self, paths: &[String]) -> Result<(), String>;
+    /// Moves the files to the Recycle Bin and never deletes them for good.
+    /// Blocks, and can show Windows messages.
+    fn recycle(&self, paths: &[String]) -> Result<(), String>;
+}
+
+/// Results chosen in addition to the highlighted one. Empty while only one
+/// row is chosen. Kept by path, because rows move when the index changes.
+#[derive(Default)]
+pub(super) struct Marked {
+    paths: BTreeSet<String>,
+    /// Where a range starts.
+    anchor: Option<String>,
+}
+
+impl Marked {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Forgets files that are no longer listed.
+    pub fn retain(&mut self, rows: &[GuiSearchResult]) {
+        if !self.paths.is_empty() {
+            let shown: std::collections::HashSet<_> = rows.iter().map(|row| &row.path).collect();
+            self.paths.retain(|path| shown.contains(path));
+        }
+    }
+}
+
+impl FFinderGuiState {
+    #[must_use]
+    pub fn is_selected(&self, index: usize) -> bool {
+        if self.marked.paths.is_empty() {
+            return self.selected_result == Some(index);
+        }
+        self.search_results
+            .get(index)
+            .is_some_and(|row| self.marked.paths.contains(&row.path))
+    }
+
+    #[must_use]
+    pub fn selected_paths(&self) -> Vec<String> {
+        if self.marked.paths.is_empty() {
+            return self
+                .selected_result_path()
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+        }
+        self.marked.paths.iter().cloned().collect()
+    }
+
+    #[must_use]
+    pub fn selected_count(&self) -> usize {
+        match self.marked.paths.len() {
+            0 => usize::from(self.selected_result.is_some()),
+            count => count,
+        }
+    }
+
+    /// Adds or removes one row, as Ctrl with a click does.
+    pub fn toggle_result(&mut self, index: usize) {
+        let Some(path) = self.search_results.get(index).map(|row| row.path.clone()) else {
+            return;
+        };
+        let mut paths: BTreeSet<_> = self.selected_paths().into_iter().collect();
+        if !paths.remove(&path) {
+            paths.insert(path.clone());
+        }
+        self.selected_result = (!paths.is_empty()).then_some(index);
+        self.marked.paths = paths;
+        self.marked.anchor = Some(path);
+    }
+
+    /// Selects every row from the start of the range, as Shift with a click
+    /// does. A start that is no longer loaded is replaced by this row.
+    pub fn extend_selection(&mut self, index: usize) {
+        if index >= self.search_results.len() {
+            return;
+        }
+        let anchor = self.marked.anchor.take();
+        let start = anchor
+            .and_then(|path| self.search_results.iter().position(|row| row.path == path))
+            .or(self.selected_result)
+            .unwrap_or(index);
+        self.marked.anchor = Some(self.search_results[start].path.clone());
+        self.marked.paths = self.search_results[start.min(index)..=start.max(index)]
+            .iter()
+            .map(|row| row.path.clone())
+            .collect();
+        self.selected_result = Some(index);
+    }
+
+    /// Runs `action` against the selected results. Does nothing when there
+    /// is no selection; a shell failure becomes actionable feedback.
+    pub fn activate_selected_result<S: GuiShell + ?Sized>(
+        &mut self,
+        shell: &mut S,
+        action: GuiResultAction,
+    ) {
+        if self.is_searching {
+            return;
+        }
+        let paths = self.selected_paths();
+        let Some(path) = self
+            .selected_result_path()
+            .or(paths.first().map(String::as_str))
+        else {
+            return;
+        };
+        let outcome = match action {
+            GuiResultAction::Open if paths.len() > MAX_OPEN => {
+                self.last_action_issue =
+                    Some(format!("Choose at most {MAX_OPEN} files to open at once."));
+                return;
+            }
+            GuiResultAction::Open => paths.iter().try_for_each(|path| shell.open_file(path)),
+            GuiResultAction::OpenContainingFolder => shell.open_containing_folder(path),
+            GuiResultAction::CopyPath => shell.copy_text(&paths.join("\n")),
+        };
+        self.last_action_issue = outcome
+            .err()
+            .map(|error| format!("could not {} {path}: {error}", action.verb()));
+    }
+}
+
+/// Moving files to the Recycle Bin, from the question to the result.
+pub(super) enum Recycle {
+    Asking(Vec<String>),
+    Working(Receiver<Result<(), String>>),
+}
+
+impl FFinderGuiApp {
+    /// Allows actions that change or share files.
+    pub fn enable_file_actions(&mut self, actions: Arc<dyn FileActions>) {
+        self.file_actions = Some(actions);
+    }
+
+    /// Files that an action may use now, and the way to run it.
+    fn action_files(&self) -> Option<(Arc<dyn FileActions>, Vec<String>)> {
+        let actions = self.file_actions.clone()?;
+        let paths = self.state.selected_paths();
+        if paths.is_empty() || self.state.is_searching {
+            return None;
+        }
+        let paths = paths.iter().map(|path| windows_path(path)).collect();
+        Some((actions, paths))
+    }
+
+    pub(super) fn copy_files(&mut self, ctx: &egui::Context) {
+        if self.file_actions.is_none() {
+            let mut shell = PlatformGuiShell { ctx };
+            self.state
+                .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
+        } else if let Some((actions, paths)) = self.action_files() {
+            self.state.last_action_issue = actions.copy(&paths).err();
+        }
+    }
+
+    pub(super) fn drag_files(&mut self) {
+        if let Some((actions, paths)) = self.action_files() {
+            self.state.last_action_issue = actions.drag(&paths).err();
+        }
+    }
+
+    pub(super) fn ask_to_recycle(&mut self) {
+        if self.recycle.is_none()
+            && let Some((_, paths)) = self.action_files()
+        {
+            self.recycle = Some(Recycle::Asking(paths));
+        }
+    }
+
+    /// The question before files move to the Recycle Bin, and its outcome.
+    pub(super) fn drive_recycle(&mut self, ctx: &egui::Context) {
+        match &self.recycle {
+            None => {}
+            Some(Recycle::Asking(paths)) => match recycle_question(ctx, paths) {
+                Some(true) => self.start_recycling(ctx),
+                Some(false) => self.recycle = None,
+                None => {}
+            },
+            Some(Recycle::Working(result)) => {
+                let outcome = match result.try_recv() {
+                    Err(TryRecvError::Empty) => return,
+                    Err(TryRecvError::Disconnected) => {
+                        Err("Moving to the Recycle Bin stopped unexpectedly.".to_owned())
+                    }
+                    Ok(outcome) => outcome,
+                };
+                self.recycle = None;
+                self.state.marked.clear();
+                self.state.last_action_issue = outcome.err();
+            }
+        }
+    }
+
+    fn start_recycling(&mut self, ctx: &egui::Context) {
+        let Some(Recycle::Asking(paths)) = self.recycle.take() else {
+            return;
+        };
+        let Some(actions) = self.file_actions.clone() else {
+            return;
+        };
+        let (sender, receiver) = channel();
+        let ctx = ctx.clone();
+        // Large folders take a while, and Windows can ask a question.
+        std::thread::spawn(move || {
+            let _ = sender.send(actions.recycle(&paths));
+            ctx.request_repaint();
+        });
+        self.recycle = Some(Recycle::Working(receiver));
+    }
+}
+
+/// Returns the answer once there is one.
+fn recycle_question(ctx: &egui::Context, paths: &[String]) -> Option<bool> {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("recycle"));
+    let frame = egui::Frame::popup(&ctx.style()).inner_margin(20);
+    let modal = modal.frame(frame).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.heading(match paths.len() {
+            1 => "Move this item to the Recycle Bin?".to_owned(),
+            count => format!("Move {count} items to the Recycle Bin?"),
+        });
+        for path in paths.iter().take(NAMED_FILES) {
+            ui.add(egui::Label::new(path).truncate());
+        }
+        if paths.len() > NAMED_FILES {
+            theme::muted(ui, format!("and {} more", paths.len() - NAMED_FILES));
+        }
+        theme::muted(ui, "Folders move with everything inside them. You can restore all of it from the Recycle Bin.");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add(theme::primary_button(ui, "Move to Recycle Bin"))
+                .clicked()
+            {
+                answer = Some(true);
+            }
+            let cancel = ui.button("Cancel");
+            // Enter must not confirm by accident.
+            if ui.memory(|memory| memory.focused().is_none()) {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if modal.should_close() {
+        answer = answer.or(Some(false));
+    }
+    answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn state(names: &[&str]) -> FFinderGuiState {
+        let mut state = FFinderGuiState::new();
+        state.search_results = names.iter().map(|name| row(name)).collect();
+        state
+    }
+
+    fn row(name: &str) -> GuiSearchResult {
+        row_to_gui_result(&ffinder_query_engine::SearchResultRow::new(
+            ffinder_core_model::ItemId::new(1),
+            format!("C:/t/{name}"),
+        ))
+    }
+
+    fn selected(state: &FFinderGuiState) -> Vec<usize> {
+        (0..state.search_results.len())
+            .filter(|index| state.is_selected(*index))
+            .collect()
+    }
+
+    #[test]
+    fn clicks_with_ctrl_and_shift_select_like_explorer() {
+        let mut state = state(&["a", "b", "c", "d", "e"]);
+        state.select_result(1);
+        assert_eq!(selected(&state), [1]);
+        state.toggle_result(3);
+        assert_eq!(selected(&state), [1, 3]);
+        // A range starts at the last row that was chosen on its own.
+        state.extend_selection(4);
+        assert_eq!(selected(&state), [3, 4]);
+        state.extend_selection(1);
+        assert_eq!(selected(&state), [1, 2, 3]);
+        state.toggle_result(2);
+        assert_eq!(state.selected_paths(), ["C:/t/b", "C:/t/d"]);
+        state.select_next_result();
+        assert_eq!(selected(&state), [3]);
+        state.toggle_result(3);
+        assert_eq!(state.selected_count(), 0);
+        assert!(state.selected_paths().is_empty());
+        state.extend_selection(9);
+        assert_eq!(state.selected_count(), 0);
+    }
+
+    #[test]
+    fn a_selection_follows_files_and_forgets_missing_ones() {
+        let mut state = state(&["a", "b", "c"]);
+        state.select_result(0);
+        state.extend_selection(2);
+        let rows = vec![row("c"), row("new"), row("a")];
+        state.marked.retain(&rows);
+        state.search_results = rows;
+        assert_eq!(selected(&state), [0, 2]);
+        state.clear_results();
+        assert_eq!(state.selected_count(), 0);
+    }
+
+    #[derive(Default)]
+    struct Fake(Mutex<Vec<String>>);
+
+    impl FileActions for Fake {
+        fn copy(&self, paths: &[String]) -> Result<(), String> {
+            self.0.lock().unwrap().push(format!("copy {paths:?}"));
+            Ok(())
+        }
+        fn drag(&self, paths: &[String]) -> Result<(), String> {
+            self.0.lock().unwrap().push(format!("drag {paths:?}"));
+            Ok(())
+        }
+        fn recycle(&self, paths: &[String]) -> Result<(), String> {
+            self.0.lock().unwrap().push(format!("recycle {paths:?}"));
+            Err("in use".into())
+        }
+    }
+
+    #[test]
+    fn files_are_recycled_only_after_the_answer() {
+        #[derive(Clone)]
+        struct Offline;
+        impl GuiIpcClient for Offline {
+            fn send(&mut self, _: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+                Err(GuiServiceError::service_unavailable("offline"))
+            }
+        }
+        let mut app = FFinderGuiApp::with_state(Offline, state(&["a", "b"]));
+        let fake = Arc::new(Fake::default());
+        let ctx = egui::Context::default();
+        app.state.select_result(0);
+        app.ask_to_recycle();
+        assert!(app.recycle.is_none(), "not available without the shell");
+        app.enable_file_actions(fake.clone());
+        app.state.extend_selection(1);
+        app.ask_to_recycle();
+
+        let press = |app: &mut FFinderGuiApp, key| {
+            let events = [true, false].map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            for events in [vec![], events.to_vec(), vec![]] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.drive_recycle(ctx));
+            }
+        };
+        // Enter reaches the button that keeps the files.
+        press(&mut app, egui::Key::Enter);
+        assert!(app.recycle.is_none());
+        app.ask_to_recycle();
+        press(&mut app, egui::Key::Escape);
+        assert!(app.recycle.is_none());
+        assert!(fake.0.lock().unwrap().is_empty());
+
+        app.ask_to_recycle();
+        app.start_recycling(&ctx);
+        while app.recycle.is_some() {
+            app.drive_recycle(&ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.state.last_action_issue(), Some("in use"));
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            [r#"recycle ["C:\\t\\a", "C:\\t\\b"]"#]
+        );
+    }
+}

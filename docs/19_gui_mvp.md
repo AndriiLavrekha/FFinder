@@ -82,7 +82,10 @@ Results can be driven entirely from the keyboard:
 | `Down` / `Up` | Move the highlight; clamps at the ends rather than wrapping |
 | `Enter` | Open the highlighted result |
 | `Ctrl+Enter` | Open the containing folder |
-| `Ctrl+C` | Copy the highlighted path |
+| `Shift+Up` / `Shift+Down` | Select a range |
+| `Ctrl+C` | Copy the selected files and their paths |
+| `Ctrl+Shift+C` | Copy the selected paths as text |
+| `Delete` | Ask, then move the selected files to the Recycle Bin |
 | `Esc` | Return to the search box; in the search box, clear it; in Settings, return to search |
 
 The first Down selects the first result. Enter in the search field selects the first result, which a second Enter opens. If the results are not there yet, Enter runs the query immediately and selects the first one when they arrive. File shortcuts are suppressed while typing or waiting for a search. Editing the query or removing a folder clears results and disarms the previous selection.

@@ -16,7 +16,7 @@ fn main() {
             std::process::exit(1);
         }
         AppRole::Gui => {
-            if let Err(error) = ffinder_gui::run_gui_app() {
+            if let Err(error) = ffinder_gui::run_gui_app(ffinder_app::file_actions()) {
                 eprintln!("ffinder gui startup error: {error}");
                 std::process::exit(1);
             }

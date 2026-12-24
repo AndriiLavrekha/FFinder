@@ -448,3 +448,9 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 
 - Original drawing: a lens whose result rows form an F, with the best match in yellow. `assets/ffinder.svg` is the source from 32 pixels up, `assets/ffinder-small.svg` below.
 - `ffinder.ico` and `ffinder.png` were rendered from both. `assets/social-preview.png` must be uploaded by hand in the GitHub repository settings.
+
+## 2026-12-24 Release 0.5.0
+
+- Pushed `fc918e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.5.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release, because the user's FFinder was in use.

@@ -2014,6 +2014,8 @@ pub struct FFinderGuiApp {
     details: BackgroundClient,
     details_pending: bool,
     space: space::Space,
+    /// Other places that the disk space page has read, the last one at the end.
+    kept_spaces: Vec<space::Space>,
     duplicates: Option<duplicates::Duplicates>,
     preview: Option<preview::Preview>,
     preview_load: Option<preview::Load>,
@@ -2084,6 +2086,7 @@ impl FFinderGuiApp {
             details: BackgroundClient::new(client),
             details_pending: false,
             space: space::Space::default(),
+            kept_spaces: Vec::new(),
             duplicates: None,
             preview: None,
             preview_load: None,
@@ -3264,6 +3267,51 @@ mod responsiveness {
             assert!(app.setup.is_none());
             assert!(pending.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn the_disk_space_page_does_not_read_a_place_again_at_once() {
+        let (mut app, _calls, _release) = app(false);
+        let root = |id: &str, path: &str| {
+            let mut root = FolderRootStatus::stale(id, path, "ready");
+            root.freshness = FolderRootFreshness::Fresh;
+            root
+        };
+        app.state.folder_roots = vec![root("c", "C:/")];
+        let (jobs, asked) = mpsc::sync_channel(3);
+        app.details.requests = jobs;
+        let (answers, replies) = mpsc::channel();
+        app.details.replies = replies;
+        let ctx = egui::Context::default();
+        let reads = |app: &mut FFinderGuiApp, folder: Option<&str>| {
+            app.open_space(folder.map(str::to_owned));
+            let mut count = 0;
+            while let Ok(job) = asked.try_recv() {
+                count += 1;
+                let answer = IpcResponse::Search {
+                    generation: SnapshotGeneration::new(1),
+                    rows: vec![],
+                    next_offset: None,
+                    corrected: None,
+                };
+                answers.send((job.request, Ok(answer))).unwrap();
+                app.drive_space(&ctx);
+            }
+            count
+        };
+        assert_eq!(reads(&mut app, None), 1);
+        app.state.panel = GuiPanel::Search;
+        assert_eq!(reads(&mut app, None), 0);
+        assert_eq!(app.state.panel, GuiPanel::Space);
+        assert_eq!(reads(&mut app, Some("C:/a")), 1);
+        assert_eq!(reads(&mut app, None), 0);
+        assert_eq!(reads(&mut app, Some("C:/a")), 0);
+        // Another location belongs on the page.
+        app.state.folder_roots.push(root("d", "D:/"));
+        assert_eq!(reads(&mut app, None), 2);
+        // Recycled files change every size.
+        app.reload_space_soon();
+        assert_eq!(reads(&mut app, Some("C:/a")), 1);
     }
 
     fn input_frame(app: &mut FFinderGuiApp, ctx: &egui::Context, time: f64, text: &str) {

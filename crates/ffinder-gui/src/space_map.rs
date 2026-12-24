@@ -3,13 +3,16 @@
 //! published "squarified treemap" method (Bruls, Huizing and van Wijk, 2000).
 use super::theme;
 use super::*;
-use egui::{Align2, Color32, FontId, Rect, pos2, vec2};
+use egui::{Align2, FontId, Rect, pos2, vec2};
 use std::collections::{HashMap, VecDeque};
 
 /// Anything below this part of the whole would be only a few pixels large.
 const SMALLEST_SHARE: u64 = 20_000;
 /// Enough to fill a screen. More would only take time.
 const MAX_ITEMS: usize = 4_000;
+/// Anything above this part of the largest one gets the full color. Otherwise
+/// one huge file would leave everything else pale.
+const FULL_COLOR: u64 = 8;
 const HEADER: f32 = 18.0;
 
 pub(super) struct Item {
@@ -23,6 +26,8 @@ struct Node {
     name: String,
     bytes: u64,
     is_folder: bool,
+    /// The position in `KINDS`. Folders have the one that fills most of them.
+    kind: usize,
     /// The largest first.
     children: Vec<usize>,
 }
@@ -47,6 +52,9 @@ pub(super) struct SpaceMap {
     offset: usize,
     received: usize,
     smallest: u64,
+    largest_file: u64,
+    /// The last layout. It only changes with the nodes and the area.
+    layout: Option<(Rect, Vec<Tile>)>,
     /// The rectangle whose menu is open.
     pub menu: Option<Target>,
     pub selected: Option<Target>,
@@ -72,16 +80,25 @@ impl SpaceMap {
             items: top,
             ..Self::default()
         };
-        map.nodes = build(&map.items, map.top);
+        map.rebuild();
         map
     }
 
     /// Shows an earlier map of the same place until the first answer.
     pub fn after(mut self, earlier: Self) -> Self {
         self.nodes = earlier.nodes;
+        self.largest_file = earlier.largest_file;
+        self.layout = earlier.layout;
         self.selected = earlier.selected;
         self.menu = earlier.menu;
         self
+    }
+
+    fn rebuild(&mut self) {
+        self.nodes = build(&self.items, self.top);
+        let files = self.nodes.iter().filter(|node| !node.is_folder);
+        self.largest_file = files.map(|node| node.bytes).max().unwrap_or(0);
+        self.layout = None;
     }
 
     pub fn is_reading(&self) -> bool {
@@ -107,7 +124,7 @@ impl SpaceMap {
                 self.received = 0;
             }
         }
-        self.nodes = build(&self.items, self.top);
+        self.rebuild();
     }
 
     pub fn stop(&mut self) {
@@ -124,6 +141,7 @@ fn build(items: &[Item], top: usize) -> Vec<Node> {
             name: String::new(),
             bytes: 0,
             is_folder: true,
+            kind: OTHER,
             children: Vec::new(),
         });
     }
@@ -142,6 +160,7 @@ fn build(items: &[Item], top: usize) -> Vec<Node> {
                 },
                 bytes: item.bytes,
                 is_folder: item.is_folder,
+                kind: kind_of(&item.path),
                 children: Vec::new(),
             });
             nodes.len() - 1
@@ -170,7 +189,31 @@ fn build(items: &[Item], top: usize) -> Vec<Node> {
         children.sort_by_key(|child| std::cmp::Reverse(nodes[*child].bytes));
         nodes[index].children = children;
     }
+    main_kind(&mut nodes, 0);
     nodes
+}
+
+fn kind_of(path: &str) -> usize {
+    let category = theme::category(&display_name_from_path(path));
+    let mut kinds = KINDS.iter();
+    kinds.position(|kind| kind.0 == category).unwrap_or(OTHER)
+}
+
+/// Finds the kind that fills most of each folder. Returns the bytes per kind.
+fn main_kind(nodes: &mut [Node], node: usize) -> [u64; KINDS.len()] {
+    let mut sums = [0; KINDS.len()];
+    if !nodes[node].is_folder {
+        sums[nodes[node].kind] = nodes[node].bytes;
+        return sums;
+    }
+    for child in nodes[node].children.clone() {
+        for (sum, bytes) in sums.iter_mut().zip(main_kind(nodes, child)) {
+            *sum = u64::saturating_add(*sum, bytes);
+        }
+    }
+    let largest = (0..KINDS.len()).filter(|kind| sums[*kind] > 0);
+    nodes[node].kind = largest.max_by_key(|kind| sums[*kind]).unwrap_or(OTHER);
+    sums
 }
 
 /// Splits `area` into one rectangle per value, close to squares. The values
@@ -283,21 +326,7 @@ const KINDS: [(&str, &str); 8] = [
     ("code", "Code"),
     ("", "Other files"),
 ];
-
-fn kind_color(colors: &theme::Palette, category: &str) -> Color32 {
-    let color = match category {
-        "document" => colors.accent,
-        "picture" => colors.good,
-        "video" => colors.video,
-        "audio" => colors.audio,
-        "archive" => colors.archive,
-        "app" => colors.error,
-        "code" => colors.folder,
-        _ => colors.muted,
-    };
-    // Soft enough for text on top.
-    colors.surface.lerp_to_gamma(color, 0.4)
-}
+const OTHER: usize = KINDS.len() - 1;
 
 pub(super) enum Action {
     /// Go into this folder.
@@ -327,15 +356,15 @@ impl SpaceMap {
     /// Fills the available space, and leaves the menu to the caller.
     pub fn render(&mut self, ui: &mut egui::Ui) -> (egui::Response, Option<Action>) {
         let colors = theme::palette(ui);
+        let vivid = theme::vivid(ui);
         ui.horizontal_wrapped(|ui| {
-            for (category, label) in KINDS {
+            for ((_, label), color) in KINDS.into_iter().zip(vivid.kinds) {
                 // The square is part of the label, so that both wrap together.
                 let text = format!("{}{label}  ", "\u{a0}".repeat(6));
                 let text = egui::RichText::new(text).small();
                 let area = ui.add(egui::Label::new(text).extend()).rect;
                 let square =
                     Rect::from_center_size(area.left_center() + vec2(6.0, 0.0), vec2(12.0, 12.0));
-                let color = kind_color(colors, category);
                 ui.painter().rect_filled(square, 3.0, color);
             }
         });
@@ -347,18 +376,27 @@ impl SpaceMap {
             response,
             "Map of the used space. Choose Bars for a list with names and sizes.",
         );
-        let tiles = tiles(&self.nodes, area);
+        let layout = self.layout.take().filter(|layout| layout.0 == area);
+        let tiles = layout.map_or_else(|| tiles(&self.nodes, area), |layout| layout.1);
+        let whole = self.nodes.first().map_or(0, |root| root.bytes).max(1);
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 4.0, colors.surface);
         for tile in &tiles {
             let node = &self.nodes[tile.node];
-            let (fill, corner) = match node.is_folder {
-                true => (colors.control, 3.0),
-                false => (kind_color(colors, theme::category(&node.name)), 1.0),
+            let (largest, corner) = match node.is_folder {
+                true => (whole, 3.0),
+                false => (self.largest_file, 1.0),
             };
+            let color = vivid.kinds[node.kind];
+            let fill = theme::by_size(colors.surface, color, node.bytes, largest / FULL_COLOR);
             painter.rect_filled(tile.area, corner, fill);
             if tile.open {
-                let line = egui::Stroke::new(1.0_f32, colors.line);
+                let mut inside = tile.area.shrink(1.0);
+                if tile.header {
+                    inside.min.y = tile.area.min.y + HEADER;
+                }
+                painter.rect_filled(inside, 0.0, colors.control);
+                let line = egui::Stroke::new(1.0_f32, fill);
                 painter.rect_stroke(tile.area, corner, line, egui::StrokeKind::Inside);
             }
             let labelled = tile.header
@@ -367,7 +405,7 @@ impl SpaceMap {
                 let inside = painter.with_clip_rect(tile.area.shrink2(vec2(3.0, 0.0)));
                 let font = FontId::proportional(12.0);
                 let at = tile.area.min + vec2(5.0, 2.0);
-                inside.text(at, Align2::LEFT_TOP, &node.name, font, colors.text);
+                inside.text(at, Align2::LEFT_TOP, &node.name, font, theme::text_on(fill));
             }
         }
         let pointed = response.hover_pos().and_then(|at| {
@@ -407,7 +445,6 @@ impl SpaceMap {
                 self.selected.clone_from(&target);
             }
         }
-        let whole = self.nodes.first().map_or(0, |root| root.bytes).max(1);
         let text = match target.as_ref().or(self.selected.as_ref()) {
             Some(target) => format!(
                 "{}  ·  {:.1}%  ·  {}",
@@ -418,6 +455,7 @@ impl SpaceMap {
             None => "Point at a rectangle to see its name. Select a folder name to look inside, or double-click a file to open it.".to_owned(),
         };
         ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+        self.layout = Some((area, tiles));
         (response, action)
     }
 }
@@ -520,6 +558,30 @@ mod tests {
         assert_eq!(map.nodes[0].children, [2, 1]);
         assert_eq!(map.nodes[1].children, [3]);
         assert_eq!(map.nodes[2].children, [4]);
+    }
+
+    #[test]
+    fn a_folder_has_the_color_of_what_fills_it() {
+        let mut map = SpaceMap::new(vec![item("C:/", 100)]);
+        let answer = vec![
+            item("C:/a", 90),
+            item("C:/a/film.mp4", 50),
+            item("C:/a/one.zip", 20),
+            item("C:/a/two.zip", 20),
+            item("C:/empty", 10),
+        ];
+        map.receive(answer, None);
+        let kinds = map.nodes.iter().map(|node| KINDS[node.kind].1);
+        let expected = [
+            "Videos",
+            "Videos",
+            "Videos",
+            "Archives",
+            "Archives",
+            "Other files",
+        ];
+        assert_eq!(kinds.collect::<Vec<_>>(), expected);
+        assert_eq!(map.largest_file, 50);
     }
 
     #[test]

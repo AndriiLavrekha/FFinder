@@ -72,6 +72,67 @@ const LIGHT: Palette = Palette {
     archive: Color32::from_rgb(186, 88, 16),
 };
 
+/// Bright colors for the disk space page, in the order of its legend.
+/// The largest things get them in full.
+pub(super) struct Vivid {
+    pub kinds: [Color32; 8],
+    pub large: Color32,
+}
+
+const VIVID_DARK: Vivid = Vivid {
+    kinds: [
+        Color32::from_rgb(51, 140, 237),
+        Color32::from_rgb(10, 172, 35),
+        Color32::from_rgb(152, 135, 239),
+        Color32::from_rgb(226, 77, 139),
+        Color32::from_rgb(231, 102, 36),
+        Color32::from_rgb(235, 72, 72),
+        Color32::from_rgb(225, 160, 5),
+        Color32::from_rgb(130, 140, 158),
+    ],
+    large: Color32::from_rgb(255, 72, 66),
+};
+
+const VIVID_LIGHT: Vivid = Vivid {
+    kinds: [
+        Color32::from_rgb(37, 125, 224),
+        Color32::from_rgb(0, 158, 40),
+        Color32::from_rgb(106, 76, 226),
+        Color32::from_rgb(232, 84, 148),
+        Color32::from_rgb(244, 114, 48),
+        Color32::from_rgb(236, 50, 50),
+        Color32::from_rgb(242, 166, 0),
+        Color32::from_rgb(128, 137, 152),
+    ],
+    large: Color32::from_rgb(230, 32, 38),
+};
+
+pub(super) fn vivid(ui: &egui::Ui) -> &'static Vivid {
+    if ui.visuals().dark_mode {
+        &VIVID_DARK
+    } else {
+        &VIVID_LIGHT
+    }
+}
+
+/// Black or white, whichever is easier to read on `fill`.
+pub(super) fn text_on(fill: Color32) -> Color32 {
+    let color = egui::Rgba::from(fill);
+    let light = 0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b();
+    // Both have the same contrast at this point.
+    if light > 0.179 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// From soft to full color, by the size compared to the largest one.
+pub(super) fn by_size(surface: Color32, color: Color32, bytes: u64, largest: u64) -> Color32 {
+    let share = (bytes as f64 / largest.max(1) as f64).min(1.0).sqrt() as f32;
+    surface.lerp_to_gamma(color, 0.4 + 0.6 * share)
+}
+
 pub(super) fn palette(ui: &egui::Ui) -> &'static Palette {
     if ui.visuals().dark_mode {
         &DARK

@@ -516,3 +516,12 @@ All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not 
 - Pushed `d5608dc` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
 - The user signed 0.6.1. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
 - The packaged program was not run live before the release.
+
+## 2026-12-24 Bright colors and a kept map
+
+- The user found the map not colorful enough, and noticed that it was read again at every visit.
+- Large files and folders now have full colors, small ones softer. A folder has the color of the type that fills most of it. Bars are red and sit below the text.
+- The page keeps the last 9 places in memory for an hour, or a minute if a location was still being scanned. It shows the time of the reading. Refresh, recycling and changed locations read again. A closed FFinder forgets them.
+- The layout of the map is only computed when its contents or the window size change.
+- The type colors cannot all be told apart by color-blind users. Names on large rectangles, the line below the map and the bars help.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The load on a real drive was not measured.

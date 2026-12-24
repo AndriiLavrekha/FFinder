@@ -8,7 +8,10 @@ use egui::{Align, Layout, RichText};
 use ffinder_core_model::ItemKind;
 
 const ROW_HEIGHT: f32 = 40.0;
+const BAR_HEIGHT: f32 = 7.0;
 const PAGE_WIDTH: f32 = 960.0;
+/// Places to show again without reading them.
+const MAX_KEPT: usize = 8;
 /// The index needs a moment to notice recycled files.
 const RELOAD_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -36,6 +39,10 @@ pub(super) struct Space {
     /// The file in the list that was clicked last.
     clicked: Option<String>,
     pub reload_at: Option<std::time::Instant>,
+    /// When everything was listed.
+    read_at: Option<chrono::DateTime<chrono::Local>>,
+    /// A location was still being scanned then.
+    unfinished: bool,
 }
 
 /// The query for everything directly inside a folder.
@@ -71,6 +78,14 @@ pub(super) fn is_inside(folder: &str, location: &str) -> bool {
 }
 
 impl Space {
+    /// Whether this can be shown again without reading it.
+    fn is_recent(&self, now: chrono::DateTime<chrono::Local>) -> bool {
+        let minutes = if self.unfinished { 1 } else { 60 };
+        let recent = |read_at| now - read_at < chrono::TimeDelta::minutes(minutes);
+        // What was interrupted goes on from there.
+        self.issue.is_none() && self.read_at.map_or(!self.waiting.is_empty(), recent)
+    }
+
     /// Takes a part of the map. Returns the answer if it is for something else.
     fn receive_map(
         &mut self,
@@ -178,13 +193,54 @@ impl Space {
                 })
                 .collect();
         }
+        if self.waiting.is_empty() && self.issue.is_none() {
+            self.read_at = Some(chrono::Local::now());
+        }
     }
 }
 
 impl FFinderGuiApp {
-    /// Opens the page for a folder, or for all locations.
+    /// Opens the page for a folder, or for all locations. What was read
+    /// recently is shown as it was, because reading takes work.
     pub(super) fn open_space(&mut self, folder: Option<String>) {
         self.state.panel = GuiPanel::Space;
+        if self.space.folder != folder {
+            let kept = self.kept_spaces.iter();
+            let found = kept.rev().position(|space| space.folder == folder);
+            let next = found.map(|at| {
+                let at = self.kept_spaces.len() - 1 - at;
+                self.kept_spaces.remove(at)
+            });
+            let Some(next) = next else {
+                self.keep_space();
+                self.read_space(folder);
+                return;
+            };
+            self.keep_space();
+            self.space = next;
+        }
+        let mut shown: Vec<_> = self.space.entries.iter().map(|it| &it.path).collect();
+        let mut locations: Vec<_> = self.state.folder_roots.iter().map(|it| &it.path).collect();
+        shown.sort();
+        locations.sort();
+        let current = self.space.folder.is_some() || shown == locations;
+        if !current || !self.space.is_recent(chrono::Local::now()) {
+            self.read_space(folder);
+        }
+    }
+
+    fn keep_space(&mut self) {
+        let space = std::mem::take(&mut self.space);
+        if space.is_recent(chrono::Local::now()) {
+            self.kept_spaces.push(space);
+        }
+        if self.kept_spaces.len() > MAX_KEPT {
+            self.kept_spaces.remove(0);
+        }
+    }
+
+    /// Reads a folder, or all locations, from the index.
+    fn read_space(&mut self, folder: Option<String>) {
         let same = self.space.folder == folder;
         let locations = || self.state.folder_roots.iter().map(|root| root.path.clone());
         let waiting = match &folder {
@@ -201,6 +257,11 @@ impl FFinderGuiApp {
         self.space = Space {
             more: same && folder.is_some() && self.space.more,
             folder,
+            unfinished: self
+                .state
+                .folder_roots
+                .iter()
+                .any(|root| root.freshness == FolderRootFreshness::Stale),
             earlier_map: map.is_some(),
             map,
             entries,
@@ -286,7 +347,7 @@ impl FFinderGuiApp {
         if let Some(due) = self.space.reload_at {
             let remaining = due.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
-                self.open_space(self.space.folder.clone());
+                self.read_space(self.space.folder.clone());
             } else {
                 ctx.request_repaint_after(remaining);
             }
@@ -294,6 +355,7 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn reload_space_soon(&mut self) {
+        self.kept_spaces.clear();
         self.space.reload_at = Some(std::time::Instant::now() + RELOAD_DELAY);
     }
 
@@ -312,6 +374,7 @@ impl FFinderGuiApp {
 
     fn render_space_header(&mut self, ui: &mut egui::Ui) {
         let mut open = None;
+        let mut read = false;
         ui.horizontal(|ui| {
             let back = theme::show_icon_button(ui, icon::BACK, "Back to search");
             let escape = self.recycle.is_none()
@@ -323,7 +386,7 @@ impl FFinderGuiApp {
             ui.label(theme::strong("Disk space").size(16.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::show_icon_button(ui, icon::REFRESH, "Read again").clicked() {
-                    open = Some(self.space.folder.clone());
+                    read = true;
                 }
                 let find = ui.button("Find duplicates");
                 if find.on_hover_text("Reads large files in this place that have the same size, and compares them.").clicked() {
@@ -368,7 +431,10 @@ impl FFinderGuiApp {
                 }
             }
         });
-        if let Some(folder) = open {
+        if read {
+            self.kept_spaces.clear();
+            self.read_space(self.space.folder.clone());
+        } else if let Some(folder) = open {
             self.open_space(folder);
         }
     }
@@ -407,6 +473,8 @@ impl FFinderGuiApp {
         let reading_map = self.space.earlier_map || map.is_none_or(SpaceMap::is_reading);
         if self.state.space_map && reading_map {
             summary += "  ·  Reading…";
+        } else if let Some(read_at) = self.space.read_at {
+            summary += &format!("  ·  Read at {}", read_at.format("%H:%M"));
         }
         ui.add_space(8.0);
         let mut show_map = self.state.space_map;
@@ -428,13 +496,16 @@ impl FFinderGuiApp {
         let mut open = None;
         let mut request = None;
         let clicked = &mut self.space.clicked;
+        let largest = entries.iter().filter_map(|entry| entry.bytes).max();
+        let largest = largest.unwrap_or(0);
         let files = self.file_actions.is_some();
         egui::ScrollArea::vertical()
             .id_salt(("space", &self.space.folder))
             .auto_shrink([false, false])
             .show_rows(ui, ROW_HEIGHT, entries.len(), |ui, rows| {
                 for entry in &entries[rows] {
-                    let response = render_entry(ui, entry, total, self.space.folder.is_none());
+                    let response =
+                        render_entry(ui, entry, (total, largest), self.space.folder.is_none());
                     let folder = entry.kind == ItemKind::Directory;
                     match click_action(&response, &entry.path, folder, clicked.as_deref()) {
                         Some(Action::Enter(path)) => open = Some(path),
@@ -504,7 +575,12 @@ impl FFinderGuiApp {
 }
 
 /// `location` shows the whole path.
-fn render_entry(ui: &mut egui::Ui, entry: &Entry, total: u64, location: bool) -> egui::Response {
+fn render_entry(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    (total, largest): (u64, u64),
+    location: bool,
+) -> egui::Response {
     let colors = theme::palette(ui);
     let width = ui.available_width().min(PAGE_WIDTH);
     let size = egui::vec2(width, ROW_HEIGHT - ui.spacing().item_spacing.y);
@@ -533,36 +609,48 @@ fn render_entry(ui: &mut egui::Ui, entry: &Entry, total: u64, location: bool) ->
     }
     let painter = ui.painter();
     painter.rect_filled(area, 6.0, colors.surface);
-    let bar = egui::Rect::from_min_size(area.min, egui::vec2(width * share, area.height()));
-    painter.rect_filled(bar, 6.0, colors.selection);
+    // Below the text, which stays readable next to a bright color.
+    let mut bar = area;
+    bar.min.y = bar.max.y - BAR_HEIGHT;
+    bar.set_width(width * share);
+    let color = theme::by_size(
+        colors.surface,
+        theme::vivid(ui).large,
+        entry.bytes.unwrap_or(0),
+        largest,
+    );
+    painter.rect_filled(bar, 3.0, color);
     if response.hovered() || response.has_focus() {
         let stroke = egui::Stroke::new(1.0_f32, colors.accent);
         painter.rect_stroke(area, 6.0, stroke, egui::StrokeKind::Inside);
     }
     let builder = egui::UiBuilder::new()
-        .max_rect(area.shrink2(egui::vec2(8.0, 0.0)))
+        .max_rect(egui::Rect::from_min_max(
+            area.min + egui::vec2(8.0, 0.0),
+            area.max - egui::vec2(8.0, BAR_HEIGHT),
+        ))
         .layout(Layout::left_to_right(Align::Center));
-    ui.scope_builder(builder, |ui| {
-        let plain = |text: RichText| egui::Label::new(text).selectable(false);
-        let (glyph, color) = if location && without_end(&entry.path).ends_with(':') {
-            (icon::DRIVE, colors.accent)
-        } else {
-            theme::file_icon(ui, &name, folder)
-        };
-        theme::paint_icon(ui, glyph, 16.0, color);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Fixed widths keep the numbers in columns.
-            for (text, width) in [(percent, 44.0), (numbers, 80.0)] {
-                let size = egui::vec2(width, area.height());
-                let layout = Layout::right_to_left(Align::Center);
-                ui.allocate_ui_with_layout(size, layout, |ui| {
-                    ui.set_min_size(size);
-                    ui.add(plain(RichText::new(text).color(colors.text)));
-                });
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(plain(RichText::new(&name).color(colors.text)).truncate());
+    // The row keeps its own height, whatever the text needs.
+    let ui = &mut ui.new_child(builder);
+    let plain = |text: RichText| egui::Label::new(text).selectable(false);
+    let (glyph, color) = if location && without_end(&entry.path).ends_with(':') {
+        (icon::DRIVE, colors.accent)
+    } else {
+        theme::file_icon(ui, &name, folder)
+    };
+    theme::paint_icon(ui, glyph, 16.0, color);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // Fixed widths keep the numbers in columns.
+        for (text, width) in [(percent, 44.0), (numbers, 80.0)] {
+            let size = egui::vec2(width, area.height() - BAR_HEIGHT);
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_min_size(size);
+                ui.add(plain(RichText::new(text).color(colors.text)));
             });
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(plain(RichText::new(&name).color(colors.text)).truncate());
         });
     });
     if folder {
@@ -703,6 +791,42 @@ mod tests {
             .map(|entry| (entry.path.as_str(), entry.bytes))
             .collect();
         assert_eq!(shown, [("D:/", Some(7)), ("C:/", Some(5))]);
+    }
+
+    #[test]
+    fn what_was_read_is_shown_again_for_a_while() {
+        let now = chrono::Local::now();
+        let ago = |minutes| Some(now - chrono::TimeDelta::minutes(minutes));
+        let space = |read_at, unfinished| Space {
+            read_at,
+            unfinished,
+            ..Default::default()
+        };
+        assert!(!space(None, false).is_recent(now));
+        assert!(space(ago(59), false).is_recent(now));
+        assert!(!space(ago(61), false).is_recent(now));
+        assert!(!space(ago(2), true).is_recent(now));
+        let mut failed = space(ago(1), false);
+        failed.issue = Some("The map is not complete.".into());
+        assert!(!failed.is_recent(now));
+    }
+
+    #[test]
+    fn every_row_has_the_height_that_scrolling_expects() {
+        let entry = Entry {
+            path: "C:/a".into(),
+            kind: ItemKind::Directory,
+            bytes: Some(5),
+        };
+        let mut tops = Vec::new();
+        let _ = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                tops = [0, 1]
+                    .map(|_| render_entry(ui, &entry, (5, 5), false).rect.top())
+                    .into();
+            });
+        });
+        assert_eq!(tops[1] - tops[0], ROW_HEIGHT);
     }
 
     #[test]

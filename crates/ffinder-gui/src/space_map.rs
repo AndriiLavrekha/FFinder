@@ -6,10 +6,14 @@ use super::*;
 use egui::{Align2, FontId, Rect, pos2, vec2};
 use std::collections::{HashMap, VecDeque};
 
-/// Anything below this part of the whole would be only a few pixels large.
-const SMALLEST_SHARE: u64 = 20_000;
-/// Enough to fill a screen. More would only take time.
-const MAX_ITEMS: usize = 4_000;
+/// Smaller parts of the whole are not listed. They are part of the rectangle
+/// for smaller files. Few folders are enough to show where the files are.
+const FOLDER_SHARE: u64 = 5_000;
+const FILE_SHARE: u64 = 100_000;
+/// The largest ones of each location. More would add little and take time.
+const MAX_ITEMS: usize = 1_000;
+/// A smaller folder is one block. What is inside would only be specks.
+const SMALLEST_OPEN: f32 = 48.0;
 /// Anything above this part of the largest one gets the full color. Otherwise
 /// one huge file would leave everything else pale.
 const FULL_COLOR: u64 = 8;
@@ -47,11 +51,12 @@ pub(super) struct SpaceMap {
     /// The first `top` ones are the locations, or the one folder.
     items: Vec<Item>,
     top: usize,
-    /// Folders to read with everything inside. The first one is being read.
-    waiting: VecDeque<String>,
+    /// Places to read with everything inside, first for the folders and then
+    /// for the files. The first one is being read.
+    waiting: VecDeque<(String, bool)>,
     offset: usize,
     received: usize,
-    smallest: u64,
+    total: u64,
     largest_file: u64,
     /// The last layout. It only changes with the nodes and the area.
     layout: Option<(Rect, Vec<Tile>)>,
@@ -74,8 +79,11 @@ impl SpaceMap {
         let total = top.iter().map(|item| item.bytes);
         let total = total.fold(0, u64::saturating_add);
         let mut map = Self {
-            waiting: top.iter().map(|item| item.path.clone()).collect(),
-            smallest: (total / SMALLEST_SHARE).max(1),
+            waiting: top
+                .iter()
+                .flat_map(|item| [false, true].map(|files| (item.path.clone(), files)))
+                .collect(),
+            total,
             top: top.len(),
             items: top,
             ..Self::default()
@@ -107,8 +115,13 @@ impl SpaceMap {
 
     /// The next request, as its query and offset.
     pub fn request(&self) -> Option<(String, usize)> {
-        let folder = self.waiting.front()?;
-        let query = format!("within:\"{folder}\" size:>={}", self.smallest);
+        let (folder, files) = self.waiting.front()?;
+        let (kind, share) = match files {
+            true => ("file", FILE_SHARE),
+            false => ("folder", FOLDER_SHARE),
+        };
+        let smallest = (self.total / share).max(1);
+        let query = format!("within:\"{folder}\" type:{kind} size:>={smallest}");
         Some((query, self.offset))
     }
 
@@ -193,8 +206,32 @@ fn build(items: &[Item], top: usize) -> Vec<Node> {
     nodes
 }
 
+/// More types than the filters of the search know. Without these, most of a
+/// system drive would be other files.
+const MORE_TYPES: [(&str, &str); 3] = [
+    (
+        "app",
+        "dll,sys,so,dylib,ocx,drv,node,msp,msu,pkg,jar,apk,deb,rpm,whl,asar,pak,ucas",
+    ),
+    (
+        "archive",
+        "vhdx,vhd,vdi,vmdk,qcow2,img,wim,esd,dmg,bak,lz4,br",
+    ),
+    (
+        "code",
+        "pdb,lib,a,o,obj,rlib,rmeta,pch,ipch,gch,ilk,debug,sym,pack,idx,wasm,class,map",
+    ),
+];
+
 fn kind_of(path: &str) -> usize {
-    let category = theme::category(&display_name_from_path(path));
+    let name = display_name_from_path(path);
+    let mut category = theme::category(&name);
+    if category.is_empty() {
+        let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
+        let known = |list: &str| list.split(',').any(|it| it.eq_ignore_ascii_case(extension));
+        let more = MORE_TYPES.iter().find(|(_, list)| known(list));
+        category = more.map_or("", |(category, _)| category);
+    }
     let mut kinds = KINDS.iter();
     kinds.position(|kind| kind.0 == category).unwrap_or(OTHER)
 }
@@ -272,6 +309,8 @@ struct Tile {
     /// A folder that is large enough to show what is inside.
     open: bool,
     header: bool,
+    /// Everything in the folder `node` that is too small to be listed.
+    rest: bool,
 }
 
 /// Folders come before what is inside them.
@@ -289,21 +328,45 @@ fn place(nodes: &[Node], node: usize, area: Rect, found: &mut Vec<Tile>) {
         .iter()
         .map(|child| nodes[*child].bytes as f64)
         .collect();
-    let total = sizes.iter().sum::<f64>().max(nodes[node].bytes as f64);
-    for (child, area) in children.iter().zip(squarify(&sizes, total, area)) {
+    let listed = sizes.iter().sum::<f64>();
+    let rest = 1.0 - listed / (nodes[node].bytes as f64).max(listed).max(1.0);
+    let mut area = area;
+    if rest > 0.0 {
+        // Smaller files are always at the end, not between the large ones.
+        let mut part = area;
+        if area.width() >= area.height() {
+            part.min.x = area.max.x - area.width() * rest as f32;
+            area.max.x = part.min.x;
+        } else {
+            part.min.y = area.max.y - area.height() * rest as f32;
+            area.max.y = part.min.y;
+        }
+        let part = part.shrink(0.5);
+        if part.width() >= 1.0 && part.height() >= 1.0 {
+            found.push(Tile {
+                node,
+                area: part,
+                open: false,
+                header: false,
+                rest: true,
+            });
+        }
+    }
+    for (child, area) in children.iter().zip(squarify(&sizes, listed, area)) {
         // Neighbours stay apart by one point.
         let area = area.shrink(0.5);
         if !(area.width() >= 1.0 && area.height() >= 1.0) {
             continue;
         }
         let is_folder = nodes[*child].is_folder;
-        let header = is_folder && area.width() >= 40.0 && area.height() >= HEADER * 2.0;
-        let open = is_folder && area.width() >= 8.0 && area.height() >= 8.0;
+        let open = is_folder && area.width().min(area.height()) >= SMALLEST_OPEN;
+        let header = open && area.width() >= 40.0 && area.height() >= HEADER * 2.0;
         found.push(Tile {
             node: *child,
             area,
             open,
             header,
+            rest: false,
         });
         if open {
             let mut inside = area.shrink(2.0);
@@ -321,9 +384,9 @@ const KINDS: [(&str, &str); 8] = [
     ("picture", "Pictures"),
     ("video", "Videos"),
     ("audio", "Audio"),
-    ("archive", "Archives"),
-    ("app", "Apps"),
-    ("code", "Code"),
+    ("archive", "Archives and disk images"),
+    ("app", "Apps and system"),
+    ("code", "Code and builds"),
     ("", "Other files"),
 ];
 const OTHER: usize = KINDS.len() - 1;
@@ -388,7 +451,11 @@ impl SpaceMap {
                 false => (self.largest_file, 1.0),
             };
             let color = vivid.kinds[node.kind];
-            let fill = theme::by_size(colors.surface, color, node.bytes, largest / FULL_COLOR);
+            let fill = if tile.rest {
+                colors.surface.lerp_to_gamma(color, 0.35)
+            } else {
+                theme::by_size(colors.surface, color, node.bytes, largest / FULL_COLOR)
+            };
             painter.rect_filled(tile.area, corner, fill);
             if tile.open {
                 let mut inside = tile.area.shrink(1.0);
@@ -400,12 +467,25 @@ impl SpaceMap {
                 painter.rect_stroke(tile.area, corner, line, egui::StrokeKind::Inside);
             }
             let labelled = tile.header
-                || !node.is_folder && tile.area.width() >= 60.0 && tile.area.height() >= 16.0;
+                || !tile.open && tile.area.width() >= 60.0 && tile.area.height() >= 16.0;
             if labelled {
                 let inside = painter.with_clip_rect(tile.area.shrink2(vec2(3.0, 0.0)));
                 let font = FontId::proportional(12.0);
                 let at = tile.area.min + vec2(5.0, 2.0);
-                inside.text(at, Align2::LEFT_TOP, &node.name, font, theme::text_on(fill));
+                let color = theme::text_on(fill);
+                let size = size_text(node.bytes);
+                let name = if tile.rest {
+                    "Smaller files".to_owned()
+                } else if tile.header && !node.name.is_empty() {
+                    format!("{}  ·  {size}", node.name)
+                } else {
+                    node.name.clone()
+                };
+                inside.text(at, Align2::LEFT_TOP, name, font.clone(), color);
+                if !tile.header && !tile.rest && tile.area.height() >= 34.0 {
+                    let below = at + vec2(0.0, 15.0);
+                    inside.text(below, Align2::LEFT_TOP, size, font, color);
+                }
             }
         }
         let pointed = response.hover_pos().and_then(|at| {
@@ -427,7 +507,7 @@ impl SpaceMap {
         if let Some(selected) = &self.selected
             && let Some(tile) = tiles
                 .iter()
-                .find(|tile| self.nodes[tile.node].path == selected.path)
+                .find(|tile| !tile.rest && self.nodes[tile.node].path == selected.path)
         {
             let line = egui::Stroke::new(2.0_f32, colors.text);
             painter.rect_stroke(tile.area, 2.0, line, egui::StrokeKind::Inside);
@@ -445,14 +525,23 @@ impl SpaceMap {
                 self.selected.clone_from(&target);
             }
         }
-        let text = match target.as_ref().or(self.selected.as_ref()) {
-            Some(target) => format!(
-                "{}  ·  {:.1}%  ·  {}",
-                size_text(target.bytes),
-                target.bytes as f64 * 100.0 / whole as f64,
-                windows_path(&target.path)
-            ),
-            None => "Point at a rectangle to see its name. Select a folder name to look inside, or double-click a file to open it.".to_owned(),
+        let rest = pointed.filter(|tile| tile.rest).map(|tile| {
+            let node = &self.nodes[tile.node];
+            let listed = node.children.iter().map(|child| self.nodes[*child].bytes);
+            let listed = listed.fold(0, u64::saturating_add);
+            (node.bytes.saturating_sub(listed), &node.path)
+        });
+        let detail = |bytes: u64, path: &str| {
+            let share = bytes as f64 * 100.0 / whole as f64;
+            let (size, path) = (size_text(bytes), windows_path(path));
+            format!("{size}  ·  {share:.1}%  ·  {path}")
+        };
+        let text = if let Some((bytes, path)) = rest {
+            detail(bytes, path) + "  ·  smaller files and folders"
+        } else if let Some(target) = target.as_ref().or(self.selected.as_ref()) {
+            detail(target.bytes, &target.path)
+        } else {
+            "Point at a rectangle to see its name. Select a folder name to look inside, or double-click a file to open it.".to_owned()
         };
         ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
         self.layout = Some((area, tiles));
@@ -514,7 +603,10 @@ mod tests {
     fn answers_become_a_tree_whatever_their_order() {
         let mut map = SpaceMap::new(vec![item("C:/", 1_000_000)]);
         let (query, offset) = map.request().unwrap();
-        assert_eq!((query.as_str(), offset), ("within:\"C:/\" size:>=50", 0));
+        assert_eq!(
+            (query.as_str(), offset),
+            ("within:\"C:/\" type:folder size:>=200", 0)
+        );
         let answer = vec![
             item("C:/a/b/big.iso", 600_000),
             item("C:/a", 700_000),
@@ -525,6 +617,12 @@ mod tests {
         // A repeated row, and one whose folder is missing.
         let answer = vec![item("C:/a", 700_000), item("C:/x/y/z.bin", 100)];
         map.receive(answer, None);
+        let (query, offset) = map.request().unwrap();
+        assert_eq!(
+            (query.as_str(), offset),
+            ("within:\"C:/\" type:file size:>=10", 0)
+        );
+        map.receive(vec![], None);
         assert!(!map.is_reading());
         let names = |node: usize| {
             let children = map.nodes[node].children.iter();
@@ -549,6 +647,7 @@ mod tests {
         let top = vec![item("C:/", 300), item("D:/Photos", 700)];
         let mut map = SpaceMap::new(top);
         map.receive(vec![item("C:/a.bin", 300)], None);
+        map.receive(vec![], None);
         let (query, _) = map.request().unwrap();
         assert!(query.starts_with("within:\"D:/Photos\""));
         map.receive(vec![item("D:/Photos/b.jpg", 700)], None);
@@ -576,12 +675,30 @@ mod tests {
             "Videos",
             "Videos",
             "Videos",
-            "Archives",
-            "Archives",
+            "Archives and disk images",
+            "Archives and disk images",
             "Other files",
         ];
         assert_eq!(kinds.collect::<Vec<_>>(), expected);
         assert_eq!(map.largest_file, 50);
+    }
+
+    #[test]
+    fn smaller_files_fill_the_rest_of_their_folder() {
+        let mut map = SpaceMap::new(vec![item("C:/", 100)]);
+        map.receive(vec![item("C:/a.dll", 60), item("C:/b.vhdx", 15)], None);
+        let tiles = tiles(&map.nodes, AREA);
+        let rest: Vec<_> = tiles.iter().filter(|tile| tile.rest).collect();
+        assert_eq!((rest.len(), rest[0].node), (1, 0));
+        let share = rest[0].area.area() / AREA.area();
+        assert!((0.24..0.26).contains(&share), "{share}");
+        let others = tiles.iter().filter(|tile| !tile.rest);
+        for other in others {
+            let both = other.area.intersect(rest[0].area);
+            assert!(!both.is_positive());
+        }
+        assert_eq!(KINDS[map.nodes[1].kind].1, "Apps and system");
+        assert_eq!(KINDS[map.nodes[2].kind].1, "Archives and disk images");
     }
 
     #[test]

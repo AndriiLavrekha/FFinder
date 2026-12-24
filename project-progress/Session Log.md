@@ -531,3 +531,11 @@ All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not 
 - Pushed `d4452b8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
 - The user signed 0.6.2. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
 - The packaged program was not run live before the release.
+
+## 2026-12-24 A map without grey areas
+
+- The user found the map mostly grey. A read-only measurement of the running index showed why: listed files covered 23 to 52 % of each drive, the rest stayed empty, and most of the listed bytes were virtual disks, libraries and build files, which counted as other files.
+- The map now asks for folders and files separately, at most about 1,000 of each per location, with a lower limit for files. Space of smaller files is a soft block in the color of its folder. The map knows more file types than the `type:` filter of the search; the filter did not change.
+- Labels show sizes. A folder below 48 points is one block.
+- Checked in screenshots with the sizes of the real index and names replaced by numbers.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass.

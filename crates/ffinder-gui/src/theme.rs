@@ -88,7 +88,7 @@ const VIVID_DARK: Vivid = Vivid {
         Color32::from_rgb(231, 102, 36),
         Color32::from_rgb(235, 72, 72),
         Color32::from_rgb(225, 160, 5),
-        Color32::from_rgb(130, 140, 158),
+        Color32::from_rgb(0, 178, 152),
     ],
     large: Color32::from_rgb(255, 72, 66),
 };
@@ -102,7 +102,7 @@ const VIVID_LIGHT: Vivid = Vivid {
         Color32::from_rgb(244, 114, 48),
         Color32::from_rgb(236, 50, 50),
         Color32::from_rgb(242, 166, 0),
-        Color32::from_rgb(128, 137, 152),
+        Color32::from_rgb(0, 176, 150),
     ],
     large: Color32::from_rgb(230, 32, 38),
 };
@@ -130,7 +130,7 @@ pub(super) fn text_on(fill: Color32) -> Color32 {
 /// From soft to full color, by the size compared to the largest one.
 pub(super) fn by_size(surface: Color32, color: Color32, bytes: u64, largest: u64) -> Color32 {
     let share = (bytes as f64 / largest.max(1) as f64).min(1.0).sqrt() as f32;
-    surface.lerp_to_gamma(color, 0.4 + 0.6 * share)
+    surface.lerp_to_gamma(color, 0.55 + 0.45 * share)
 }
 
 pub(super) fn palette(ui: &egui::Ui) -> &'static Palette {

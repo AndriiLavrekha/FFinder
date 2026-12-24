@@ -758,15 +758,15 @@ mod tests {
             sort: None,
             preferred: Vec::new(),
         };
-        let late = ask("within:\"C:/a\" size:>=1");
+        let late = ask("within:\"C:/a\" type:folder size:>=1");
         assert!(space.receive_map(&late, reply(&[])).is_none());
         assert!(space.map.as_ref().unwrap().is_reading());
-        let current = ask("within:\"C:/b\" size:>=1");
-        assert!(
-            space
-                .receive_map(&current, reply(&[("C:/b/1", 5)]))
-                .is_none()
-        );
+        for kind in ["folder", "file"] {
+            let current = ask(&format!("within:\"C:/b\" type:{kind} size:>=1"));
+            assert!(space.map.as_ref().unwrap().is_reading());
+            let answer = reply(&[("C:/b/1", 5)]);
+            assert!(space.receive_map(&current, answer).is_none());
+        }
         assert!(!space.map.as_ref().unwrap().is_reading());
         assert!(space.receive_map(&ask("in:\"C:/b\""), reply(&[])).is_some());
     }

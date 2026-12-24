@@ -1059,6 +1059,7 @@ dependencies = [
  "ffinder-cli",
  "ffinder-gui",
  "ffinder-ipc",
+ "ffinder-query-engine",
  "ffinder-service-host",
  "minisign-verify",
  "raw-window-handle",

@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-24
-last_milestone: Low background processor use and folder sizes
+last_milestone: All eight features for 0.6.0
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -31,7 +31,7 @@ commit_progress: true
 
 The repository is public with rewritten history. The earlier repository is a private archive. FFinder can install signed updates. See [ADR 0007](../docs/adr/0007-update-notice-and-release-signing.md) and [publishing an update](../docs/15_release_distribution.md). The window draws with Direct3D 12, see [ADR 0008](../docs/adr/0008-direct3d-window-drawing.md).
 
-Release 0.5.0 is public, from `release/0.4.0`. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
+Release 0.5.1 is public, from `release/0.4.0`. The work for 0.6.0 is committed locally and not pushed. Since 0.4.4, the change journal replaces repeated full scans ([ADR 0009](../docs/adr/0009-change-journal-without-administrator-rights.md)), the index is compact enough for three large drives ([ADR 0010](../docs/adr/0010-compact-in-memory-index.md)), and full scans read folders on several threads.
 
 Since 0.4.5, a start loads the saved index and reads the change journal from the saved position instead of scanning ([ADR 0011](../docs/adr/0011-saved-index-with-journal-position.md)). The README has a one-line PowerShell install that runs `scripts/install.ps1` from public `main`.
 
@@ -39,21 +39,30 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.5.0 is public and signed. New in it: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. Committed after it, not released: the Type column shows real types such as `Document (PDF)`, the Location column is gone, the background process uses far less processor time, and folders show their total size (`crates/query-engine/src/folder_sizes.rs`). The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.5.1 is public and signed. Committed after it, not pushed:
+
+- Several results can be copied, dragged and recycled ([ADR 0012](../docs/adr/0012-file-actions-boundary.md)).
+- Space previews a file, and duplicates are compared byte by byte ([ADR 0013](../docs/adr/0013-reading-file-contents-on-request.md)). Code: `preview.rs` and `duplicates.rs` in `crates/ffinder-gui/src`.
+- The disk space page is `space.rs` in the same folder. It asks the service for `in:"folder"`.
+- Typo correction is in `crates/query-engine/src/typo.rs`. Everyday words are offered as filters in `search_view.rs`.
+- Opened files come first. They are kept in the profile, see `recent.rs`.
+- The journal position is also saved after 8 MB of changes (`crates/ipc/src/work.rs`).
+
+The IPC protocol is version 8.
 
 ## Last Session
 
-Fixed the high background processor use, in `crates/ipc/src/work.rs`. Each small change on a busy drive looked through all rows of that drive, back to back, and one path that could not be rechecked started a full scan of the drive. Rechecks now use at most a tenth of the time, and such a path asks the change journal first. On a copy of the user's C: index with the same live changes, 55 seconds took 3.7 instead of 9 to 177 CPU seconds. Folder sizes include everything inside and follow changes. One real folder matched the disk to the byte.
+Built the eight points that the user approved for 0.6.0. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. An end-to-end test sends the new requests to the real service process. The pages were checked in screenshots with made-up files. Windows made real PNG and JPEG previews in 0.1 to 0.2 seconds. On two million made-up files, a typo correction takes 0.6 seconds in all.
 
-Earlier: Searches start with the best match and remember their own order, separate from the file list. Enter goes to the best match. Ctrl+Alt+F opens or hides the window from any program and can be changed or turned off in Settings. A one-letter search with two million matches takes 166 ms in a release build. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The native tray test covers registration, key delivery and keys held by another window. Checked in screenshots with made-up files.
+`setup_commits_locations_and_exclusions_together_across_restart` failed once while three groups of tests ran at the same time, at the first request to a new process. It passed in every later run.
 
 ## Next Action
 
-Ask whether to release the unreleased commits as 0.5.1; the user signs. Ask the user how the update to 0.5.0 works and whether Ctrl+Alt+F brings the window to the front over other programs. Only registration and delivery were tested, and the packaged program was not run live. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask whether to push and publish 0.6.0; the user signs. Ask the user to drag files out with a mouse and to paste copied files, because neither was tested. Ask how the update works and whether Ctrl+Alt+F brings the window to the front over other programs. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 
-System drives always have unreadable folders, so their coverage shows as partial. A busy C: fills its 32 MB change journal in about half an hour, so a restart after that needs a full scan. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+System drives always have unreadable folders, so their coverage shows as partial. A busy C: fills its 32 MB change journal in about half an hour, so a start after a longer time without FFinder needs a full scan. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 
@@ -65,7 +74,7 @@ Human security review and a Windows code signing certificate remain pending.
 
 ## Deployment
 
-Published as GitHub release v0.5.0.
+Published as GitHub release v0.5.1.
 
 ## Completion Criteria
 

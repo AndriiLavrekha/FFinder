@@ -468,3 +468,15 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Measured side by side on copies of the real C: index for 55 seconds: 9 to 177 CPU seconds before, 3.7 after.
 - Folder sizes are added up from the folder tree and joined with recent changes. They drive the Size column, sorting and `size:`. The random edit test found a wrong size for folders known to only one of the two layers, which is fixed.
 - 627 tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The window was not checked in screenshots. Not pushed or released.
+
+## 2026-12-24 Release 0.5.1
+
+- The user signed 0.5.1, built from `86c56cd`. It is public. Downloaded files match their checksums and the signature is valid.
+
+## 2026-12-24 Eight features for 0.6.0
+
+- File actions, disk space page, duplicate search, preview, typo correction, everyday filters, opened files first, and an earlier save of the journal position.
+- Pictures come from the Windows thumbnail service in a separate process, without its cache. This avoids a picture decoder in FFinder.
+- Duplicates need no hash library. A quick value of both ends sorts out most files, then every byte is compared. Hard links and files that are only online are skipped.
+- The first draft of the disk space page offered the Recycle Bin for a whole drive. It no longer does.
+- Not tested: dragging with a mouse, pasting copied files, and a duplicate search over a real drive.

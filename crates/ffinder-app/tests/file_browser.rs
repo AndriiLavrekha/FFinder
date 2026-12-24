@@ -5,6 +5,7 @@ use common::{Host, executable};
 use ffinder_ipc::{
     FILE_PAGE_SIZE, IpcRequest, IpcResponse, NamedPipeName, PageSpec, SearchRequest,
 };
+use ffinder_query_engine::{SortField, SortOrder};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,50 @@ fn page(host: &Host, offset: usize) -> IpcResponse {
         sort: None,
         preferred: Vec::new(),
     }))
+}
+
+/// What the disk space page, the duplicate search and the search box send.
+fn sorted(host: &Host, query: &str, field: SortField, preferred: &[&str]) -> IpcResponse {
+    host.request(IpcRequest::Search(SearchRequest {
+        query: query.into(),
+        page: PageSpec {
+            offset: 0,
+            limit: 1000,
+        },
+        cancellation_id: None,
+        sort: Some(SortOrder {
+            field,
+            descending: field == SortField::Size,
+        }),
+        preferred: preferred.iter().map(|path| (*path).to_owned()).collect(),
+    }))
+}
+
+fn check_requests_of_the_window(host: &Host, folder: &str, files: usize, favorite: &str) {
+    let query = format!("in:\"{folder}\"");
+    let IpcResponse::Search { rows, .. } = sorted(host, &query, SortField::Size, &[]) else {
+        panic!("expected the contents of a folder")
+    };
+    let [nested] = &rows[..] else {
+        panic!("expected one folder, got {}", rows.len())
+    };
+    assert_eq!(nested.path(), format!("{folder}/nested"));
+    assert_eq!(nested.metadata().unwrap().size_bytes, 124 * 6);
+
+    let IpcResponse::FilePage { rows, total, .. } = sorted(host, "", SortField::Size, &[]) else {
+        panic!("expected the largest files")
+    };
+    assert_eq!(total, files);
+    assert!(!rows.is_empty());
+
+    let IpcResponse::Search {
+        rows, corrected, ..
+    } = sorted(host, "reprot", SortField::Relevance, &[favorite])
+    else {
+        panic!("expected corrected results")
+    };
+    assert_eq!(corrected.as_deref(), Some("report"));
+    assert_eq!(rows[0].path(), favorite);
 }
 
 fn wait_for_list(host: &Host, expected: &[String]) {
@@ -98,6 +143,8 @@ fn empty_search_browses_live_files_in_path_order_across_pages_and_restart() {
     expected.sort_by_key(|s| s.to_lowercase());
     wait_for_list(&host, &expected);
     assert!(matches!(page(&host,248),IpcResponse::FilePage{rows,total:248,..} if rows.is_empty()));
+    let zulu = base.join("Zulu").to_str().unwrap().replace('\\', "/");
+    check_requests_of_the_window(&host, &zulu, 248, &expected[200]);
     let inserted = base.join("alpha/000-new.txt");
     fs::write(&inserted, b"new").unwrap();
     expected.insert(0, inserted.to_str().unwrap().replace('\\', "/"));

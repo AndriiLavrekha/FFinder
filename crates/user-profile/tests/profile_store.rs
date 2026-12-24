@@ -224,3 +224,26 @@ fn default_profile_path_uses_local_app_data_project_directory() {
 fn relative_profile_base_never_writes_preferences_to_the_working_directory() {
     assert!(default_profile_path("untrusted-relative").is_err());
 }
+
+#[test]
+fn a_profile_without_visible_columns_shows_the_default_ones() {
+    let defaults = GuiPreferences::default();
+    let hidden = defaults
+        .result_columns()
+        .iter()
+        .map(|column| GuiResultColumnPreference::new(column.column(), false, column.width()))
+        .collect();
+    let mut profile = UserProfile::new(UserProfileSettings::history_disabled());
+    profile.set_gui_preferences(GuiPreferences::new(
+        GuiPanelPreference::Search,
+        None,
+        None,
+        hidden,
+        false,
+    ));
+    let loaded = UserProfile::from_project_text(&profile.to_project_text()).unwrap();
+    assert_eq!(
+        loaded.gui_preferences().result_columns(),
+        defaults.result_columns()
+    );
+}

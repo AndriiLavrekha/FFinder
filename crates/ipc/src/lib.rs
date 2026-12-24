@@ -760,6 +760,15 @@ fn cancellation_not_found() -> IpcResponse {
     }
 }
 
+const LOCATIONS_OVERLAP: &str =
+    "Locations overlap. Select a drive or its folders, and check existing locations.";
+
+/// Overlapping locations would list and count the same files twice.
+fn locations_overlap(one: &str, other: &str) -> bool {
+    let [one, other] = [one, other].map(|path| PathBuf::from(path.to_lowercase()));
+    one.starts_with(&other) || other.starts_with(&one)
+}
+
 impl ServiceCore {
     #[must_use]
     pub fn new(state: ServiceState) -> Self {
@@ -1094,14 +1103,9 @@ impl ServiceCore {
             {
                 return invalid("Use absolute paths without wildcards or .. components.");
             }
-            let key = PathBuf::from(path.to_lowercase());
-            if candidate.roots().iter().any(|root| {
-                let existing = PathBuf::from(root.root_path().to_string_lossy().to_lowercase());
-                key.starts_with(&existing) || existing.starts_with(&key)
-            }) {
-                return invalid(
-                    "Locations overlap. Select a drive or its folders, and check existing locations.",
-                );
+            let mut existing = candidate.roots().iter();
+            if existing.any(|root| locations_overlap(&root.root_path().to_string_lossy(), &path)) {
+                return invalid(LOCATIONS_OVERLAP);
             }
             let id = loop {
                 let id =
@@ -1144,6 +1148,18 @@ impl ServiceCore {
                 message: "Choose an absolute filesystem path, such as C:\\Projects.".into(),
             };
         }
+        let known = self.folder_roots.borrow();
+        if known.iter().all(|root| root.id != id)
+            && known
+                .iter()
+                .any(|root| locations_overlap(&root.path, &path))
+        {
+            return IpcResponse::Error {
+                code: IpcErrorCode::InvalidQuery,
+                message: LOCATIONS_OVERLAP.into(),
+            };
+        }
+        drop(known);
         if let Some(config) = &self.folder_root_config {
             return self.handle_persisted_folder_root_add(config, id, path);
         }

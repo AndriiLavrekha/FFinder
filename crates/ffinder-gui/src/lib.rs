@@ -1246,7 +1246,12 @@ impl FFinderGuiState {
         self.window_geometry
     }
 
+    /// The last visible column stays, because a table needs one.
     pub fn set_result_column_visible(&mut self, column: GuiResultColumn, visible: bool) {
+        let mut others = self.result_columns.iter();
+        if !visible && !others.any(|other| other.is_visible() && other.column() != column) {
+            return;
+        }
         if let Some(preference) = self
             .result_columns
             .iter_mut()
@@ -2686,6 +2691,16 @@ fn explorer_for_result(path: &str) -> Result<Command, String> {
     Ok(Command::new(windows_directory()?.join("explorer.exe")))
 }
 
+/// Explorer splits its command line at commas outside of quotes, and the
+/// standard library only adds quotes for spaces.
+#[cfg(windows)]
+fn quoted_for_explorer(path: &str) -> Result<String, String> {
+    if path.contains('"') {
+        return Err("The path contains a quotation mark.".into());
+    }
+    Ok(format!("\"{path}\""))
+}
+
 #[cfg(windows)]
 fn windows_directory() -> Result<std::path::PathBuf, String> {
     std::env::var_os("SystemRoot")
@@ -2697,8 +2712,9 @@ fn windows_directory() -> Result<std::path::PathBuf, String> {
 fn platform_open_file(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         explorer_for_result(path)?
-            .arg(path)
+            .raw_arg(quoted_for_explorer(path)?)
             .spawn()
             .map(|_| ())
             .map_err(|error| format!("open failed: {error}"))
@@ -2713,8 +2729,9 @@ fn platform_open_file(path: &str) -> Result<(), String> {
 fn platform_open_containing_folder(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         explorer_for_result(path)?
-            .arg(format!("/select,{path}"))
+            .raw_arg(format!("/select,{}", quoted_for_explorer(path)?))
             .spawn()
             .map(|_| ())
             .map_err(|error| format!("open folder failed: {error}"))
@@ -2910,6 +2927,26 @@ mod indexed_columns {
         layout.fit(&columns, false, 800.0);
         assert!(layout.changed);
         assert_eq!(layout.widths, [250.0, 470.0, 80.0]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_gets_paths_with_commas_in_one_piece() {
+        assert_eq!(
+            quoted_for_explorer("C:\\a,b.txt").unwrap(),
+            "\"C:\\a,b.txt\""
+        );
+        assert!(quoted_for_explorer("C:\\a\" /root,\"b").is_err());
+    }
+
+    #[test]
+    fn the_last_visible_column_stays() {
+        let mut state = FFinderGuiState::new();
+        for preference in state.result_columns.clone() {
+            state.set_result_column_visible(preference.column(), false);
+        }
+        let columns = state.result_columns.iter();
+        assert_eq!(columns.filter(|it| it.is_visible()).count(), 1);
     }
 
     #[test]

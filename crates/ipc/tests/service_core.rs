@@ -920,3 +920,26 @@ fn zero_page_size_cannot_produce_a_nonadvancing_offset() {
     );
     assert_eq!(response.error_code(), Some(IpcErrorCode::PageLimitExceeded));
 }
+
+#[test]
+fn added_locations_must_not_overlap() {
+    let path = temp_ipc_path("overlap.config");
+    let _ = std::fs::remove_file(&path);
+    let state = || ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]);
+    let saved =
+        ServiceCore::with_folder_root_config_file(state(), ServiceLimits::default(), path.clone());
+    for service in [ServiceCore::new(state()), saved.unwrap()] {
+        let add = |id: &str, path: &str| {
+            let (id, path) = (id.into(), path.into());
+            let request = IpcRequest::FolderRootAdd { id, path };
+            service.handle_request(ClientIdentity::service(), request)
+        };
+        assert_eq!(add("a", "D:/shared/docs").error_code(), None);
+        for path in ["d:\\Shared\\docs", "D:/shared", "D:/shared/docs/new"] {
+            let answer = add("b", path);
+            assert_eq!(answer.error_code(), Some(IpcErrorCode::InvalidQuery));
+        }
+        assert_eq!(add("b", "D:/shared/docs 2").error_code(), None);
+    }
+    std::fs::remove_file(path).unwrap();
+}

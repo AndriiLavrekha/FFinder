@@ -493,3 +493,20 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Found in a screenshot: every save of the settings went back to the search page, because the profile does not know the disk space page. Release 0.6.0 has this fault, for example after opening a file or resizing the window there.
 - Two tests failed now and then. Windows lists the new time of a folder up to a second late, which looked like a difference between scans. A pipe helper gave up after one second. Both tests are fixed; the program was right.
 - All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The map was not tried with a real drive.
+
+## 2026-12-24 Review of all code
+
+The user asked for a review of the whole program. Fixed, with a test for each unless noted:
+
+- Hiding every result column ended the window, and again at every start. The last column now stays, and such a profile is repaired.
+- `modified:` with ten bytes of other letters, such as three euro signs and an x, made the query parser panic inside the background program.
+- On the disk space page, a double-click on a folder could open a file inside it, because the second click hit the new list.
+- Explorer splits paths at commas, so files such as `a,b.txt` did not open. Only the quoting is tested, Explorer was not started.
+- `-"two words"` and `-path:"two words"` were split at the space. `type:`, `size:` and `modified:` now accept quotes.
+- `ffinder folders add` accepted overlapping locations, which listed files twice. Saved overlapping locations stay as they are.
+- Totals of folders and locations with more than about 400 items were shown as complete, and shares on the map could be too high.
+- The map went blank while the same place was read again (the visible effect was not tested in the window). The preview showed a broken letter at its size limit. The map counted locations from its own tree.
+
+Checked and not a fault: clients that keep their connection open do not end the background program. A test with 12 clients stays.
+
+All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not read: the Windows service runtime that this release does not use, `package-release.ps1`, `theme.rs`, and older scaffolding in `core-model`, `index-store` and `v2-advanced`.

@@ -1,7 +1,7 @@
 //! Shows what fills a drive: the largest contents of one folder as bars, or
 //! everything inside as a map.
 use super::search_view::{RowMenu, RowRequest, count_text, row_menu};
-use super::space_map::{Action, Item, SpaceMap};
+use super::space_map::{Action, Item, SpaceMap, click_action};
 use super::theme::{self, icon};
 use super::*;
 use egui::{Align, Layout, RichText};
@@ -31,6 +31,10 @@ pub(super) struct Space {
     issue: Option<String>,
     /// Read only when the map is chosen.
     map: Option<SpaceMap>,
+    /// Shown while the same place is read again.
+    earlier_map: bool,
+    /// The file in the list that was clicked last.
+    clicked: Option<String>,
     pub reload_at: Option<std::time::Instant>,
 }
 
@@ -103,7 +107,8 @@ impl Space {
 
     /// Starts the map once the sizes of its largest parts are known.
     fn prepare_map(&mut self) {
-        if self.map.is_some() || !self.waiting.is_empty() || self.entries.is_empty() {
+        let done = self.map.is_some() && !self.earlier_map;
+        if done || !self.waiting.is_empty() || self.entries.is_empty() {
             return;
         }
         let item = |path: &str, bytes| Item {
@@ -112,7 +117,7 @@ impl Space {
             is_folder: true,
         };
         let bytes = self.entries.iter().map(|entry| entry.bytes.unwrap_or(0));
-        self.map = Some(SpaceMap::new(match &self.folder {
+        let map = SpaceMap::new(match &self.folder {
             Some(folder) => vec![item(folder, bytes.fold(0, u64::saturating_add))],
             None => {
                 let entries = self.entries.iter().zip(bytes);
@@ -120,7 +125,12 @@ impl Space {
                     .map(|(entry, bytes)| item(&entry.path, bytes))
                     .collect()
             }
-        }));
+        });
+        self.earlier_map = false;
+        self.map = Some(match self.map.take() {
+            Some(earlier) => map.after(earlier),
+            None => map,
+        });
     }
 
     fn receive(&mut self, query: &str, response: ServiceReply) {
@@ -155,6 +165,7 @@ impl Space {
                     entry.bytes = Some(total);
                 }
             }
+            self.more |= more;
             self.entries.sort_by_key(|entry| !entry.bytes.unwrap_or(0));
         } else {
             self.more = more;
@@ -186,9 +197,12 @@ impl FFinderGuiApp {
         } else {
             Vec::new()
         };
+        let map = self.space.map.take().filter(|_| same);
         self.space = Space {
-            more: same && self.space.more,
+            more: same && folder.is_some() && self.space.more,
             folder,
+            earlier_map: map.is_some(),
+            map,
             entries,
             waiting,
             ..Default::default()
@@ -381,12 +395,16 @@ impl FFinderGuiApp {
         let total = sizes.fold(0, u64::saturating_add);
         let mut summary = size_text(total);
         if self.space.more {
-            let count = count_text(entries.len());
-            summary = format!("More than {summary}  ·  the {count} largest items");
+            summary = format!("More than {summary}");
+            if self.space.folder.is_some() {
+                let count = count_text(entries.len());
+                summary += &format!("  ·  the {count} largest items");
+            }
         } else if self.space.folder.is_some() && entries.len() > 1 {
             summary = format!("{summary}  ·  {} items", count_text(entries.len()));
         }
-        let reading_map = self.space.map.as_ref().is_none_or(SpaceMap::is_reading);
+        let map = self.space.map.as_ref();
+        let reading_map = self.space.earlier_map || map.is_none_or(SpaceMap::is_reading);
         if self.state.space_map && reading_map {
             summary += "  ·  Reading…";
         }
@@ -409,6 +427,7 @@ impl FFinderGuiApp {
         let entries = &self.space.entries;
         let mut open = None;
         let mut request = None;
+        let clicked = &mut self.space.clicked;
         let files = self.file_actions.is_some();
         egui::ScrollArea::vertical()
             .id_salt(("space", &self.space.folder))
@@ -417,12 +436,16 @@ impl FFinderGuiApp {
                 for entry in &entries[rows] {
                     let response = render_entry(ui, entry, total, self.space.folder.is_none());
                     let folder = entry.kind == ItemKind::Directory;
-                    if folder && response.clicked() {
-                        open = Some(entry.path.clone());
+                    match click_action(&response, &entry.path, folder, clicked.as_deref()) {
+                        Some(Action::Enter(path)) => open = Some(path),
+                        Some(Action::Open(path)) => {
+                            let action = RowRequest::Action(GuiResultAction::Open);
+                            request = Some((path, action));
+                        }
+                        None => {}
                     }
-                    if !folder && response.double_clicked() {
-                        let action = RowRequest::Action(GuiResultAction::Open);
-                        request = Some((entry.path.clone(), action));
+                    if response.clicked() {
+                        *clicked = Some(entry.path.clone());
                     }
                     response.context_menu(|ui| {
                         let mut chosen = None;
@@ -680,5 +703,19 @@ mod tests {
             .map(|entry| (entry.path.as_str(), entry.bytes))
             .collect();
         assert_eq!(shown, [("D:/", Some(7)), ("C:/", Some(5))]);
+    }
+
+    #[test]
+    fn unlisted_items_of_a_location_are_mentioned() {
+        let mut space = Space {
+            waiting: ["C:/".to_owned()].into(),
+            ..Default::default()
+        };
+        let mut answer = reply(&[("C:/1", 5)]);
+        if let Ok(IpcResponse::Search { next_offset, .. }) = &mut answer {
+            *next_offset = Some(1);
+        }
+        space.receive("in:\"C:/\"", answer);
+        assert!(space.more);
     }
 }

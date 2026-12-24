@@ -399,7 +399,19 @@ fn lex_query(input: &str) -> Result<Vec<LexToken>, QueryDiagnostic> {
             break;
         }
         let start = cursor;
-        if let Some(quote_start) = attached_field_quote_start(input, cursor) {
+        if bytes[cursor] == b'-'
+            && (bytes.get(cursor + 1) == Some(&b'"')
+                || attached_field_quote_start(input, cursor + 1).is_some())
+        {
+            // The quoted term after it can contain spaces.
+            cursor += 1;
+            tokens.push(LexToken {
+                value: "-".to_owned(),
+                quoted: false,
+                start,
+                end: cursor,
+            });
+        } else if let Some(quote_start) = attached_field_quote_start(input, cursor) {
             cursor = quote_start + 1;
             while cursor < input.len() && bytes[cursor] != b'"' {
                 cursor += 1;
@@ -468,6 +480,7 @@ fn attached_field_quote_start(input: &str, cursor: usize) -> Option<usize> {
 
 fn parse_primary(token: &LexToken) -> Result<QueryPredicate, QueryDiagnostic> {
     if let Some((field_name, raw_value)) = split_field(token) {
+        let raw_value = unquote_attached_field_value(raw_value);
         if raw_value.is_empty() {
             return Err(QueryDiagnostic::new(
                 QueryDiagnosticKind::EmptyFieldValue,
@@ -512,7 +525,7 @@ fn parse_regex_predicate(
     token: &LexToken,
     raw_value: &str,
 ) -> Result<QueryPredicate, QueryDiagnostic> {
-    BoundedRegexPredicate::parse(unquote_attached_field_value(raw_value).to_owned())
+    BoundedRegexPredicate::parse(raw_value.to_owned())
         .map(QueryPredicate::Regex)
         .ok_or_else(|| invalid_field_value(token))
 }
@@ -523,18 +536,10 @@ fn parse_field(
     raw_value: &str,
 ) -> Result<FieldPredicate, QueryDiagnostic> {
     match field_name {
-        "ext" => Ok(FieldPredicate::extension(
-            unquote_attached_field_value(raw_value).trim_start_matches('.'),
-        )),
-        "path" => Ok(FieldPredicate::path(unquote_attached_field_value(
-            raw_value,
-        ))),
-        "in" => Ok(FieldPredicate::In(
-            unquote_attached_field_value(raw_value).to_owned(),
-        )),
-        "within" => Ok(FieldPredicate::Within(
-            unquote_attached_field_value(raw_value).to_owned(),
-        )),
+        "ext" => Ok(FieldPredicate::extension(raw_value.trim_start_matches('.'))),
+        "path" => Ok(FieldPredicate::path(raw_value)),
+        "in" => Ok(FieldPredicate::In(raw_value.to_owned())),
+        "within" => Ok(FieldPredicate::Within(raw_value.to_owned())),
         "type" => match raw_value {
             "file" => Ok(FieldPredicate::item_type_file()),
             "folder" | "directory" => Ok(FieldPredicate::item_type_folder()),
@@ -649,15 +654,16 @@ fn parse_range_operator(raw: &str) -> (RangeOperator, &str) {
 }
 
 fn parse_yyyymmdd(raw: &str) -> Option<u32> {
-    if raw.len() != 10 {
+    let expected = |(at, byte): (usize, u8)| match at {
+        4 | 7 => byte == b'-',
+        _ => byte.is_ascii_digit(),
+    };
+    if raw.len() != 10 || !raw.bytes().enumerate().all(expected) {
         return None;
     }
     let year = raw[0..4].parse::<u32>().ok()?;
     let month = raw[5..7].parse::<u32>().ok()?;
     let day = raw[8..10].parse::<u32>().ok()?;
-    if raw.as_bytes()[4] != b'-' || raw.as_bytes()[7] != b'-' {
-        return None;
-    }
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }

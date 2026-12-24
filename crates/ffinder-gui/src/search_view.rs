@@ -1097,13 +1097,14 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn render_column_choices(&mut self, ui: &mut egui::Ui) {
-        for preference in self.state.result_columns.clone() {
+        let columns = self.state.result_columns.clone();
+        let only_one = columns.iter().filter(|it| it.is_visible()).count() == 1;
+        for preference in columns {
             let column = preference.column();
             let mut visible = preference.is_visible();
-            if ui
-                .checkbox(&mut visible, gui_result_column_label(column))
-                .changed()
-            {
+            let choice = egui::Checkbox::new(&mut visible, gui_result_column_label(column));
+            let last = only_one && preference.is_visible();
+            if ui.add_enabled(!last, choice).changed() {
                 self.state.set_result_column_visible(column, visible);
             }
         }

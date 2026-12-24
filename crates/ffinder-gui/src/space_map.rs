@@ -39,7 +39,9 @@ pub(super) struct Target {
 pub(super) struct SpaceMap {
     /// The first node holds the shown folder or all locations.
     nodes: Vec<Node>,
+    /// The first `top` ones are the locations, or the one folder.
     items: Vec<Item>,
+    top: usize,
     /// Folders to read with everything inside. The first one is being read.
     waiting: VecDeque<String>,
     offset: usize,
@@ -66,11 +68,20 @@ impl SpaceMap {
         let mut map = Self {
             waiting: top.iter().map(|item| item.path.clone()).collect(),
             smallest: (total / SMALLEST_SHARE).max(1),
+            top: top.len(),
             items: top,
             ..Self::default()
         };
-        map.nodes = build(&map.items, map.waiting.len());
+        map.nodes = build(&map.items, map.top);
         map
+    }
+
+    /// Shows an earlier map of the same place until the first answer.
+    pub fn after(mut self, earlier: Self) -> Self {
+        self.nodes = earlier.nodes;
+        self.selected = earlier.selected;
+        self.menu = earlier.menu;
+        self
     }
 
     pub fn is_reading(&self) -> bool {
@@ -86,13 +97,6 @@ impl SpaceMap {
 
     /// Takes the answer to [`Self::request`].
     pub fn receive(&mut self, items: Vec<Item>, next: Option<usize>) {
-        let locations = self.nodes.first().map_or(1, |root| {
-            if root.path.is_empty() {
-                root.children.len()
-            } else {
-                1
-            }
-        });
         self.received += items.len();
         self.items.extend(items);
         match next.filter(|next| *next > self.offset && self.received < MAX_ITEMS) {
@@ -103,7 +107,7 @@ impl SpaceMap {
                 self.received = 0;
             }
         }
-        self.nodes = build(&self.items, locations);
+        self.nodes = build(&self.items, self.top);
     }
 
     pub fn stop(&mut self) {
@@ -158,10 +162,9 @@ fn build(items: &[Item], top: usize) -> Vec<Node> {
         }
         nodes[above].children.push(index);
     }
-    if first == 1 {
-        let bytes = nodes[0].children.iter().map(|child| nodes[*child].bytes);
-        nodes[0].bytes = bytes.fold(0, u64::saturating_add);
-    }
+    // The size of a single folder is only known from its largest items.
+    let bytes = nodes[0].children.iter().map(|child| nodes[*child].bytes);
+    nodes[0].bytes = nodes[0].bytes.max(bytes.fold(0, u64::saturating_add));
     for index in 0..nodes.len() {
         let mut children = std::mem::take(&mut nodes[index].children);
         children.sort_by_key(|child| std::cmp::Reverse(nodes[*child].bytes));
@@ -303,6 +306,23 @@ pub(super) enum Action {
     Open(String),
 }
 
+/// What a click on something does. The first click of a double-click can put
+/// something else under the pointer, so the second one opens only a file that
+/// the first one `selected`, and never goes further into a folder.
+pub(super) fn click_action(
+    response: &egui::Response,
+    path: &str,
+    is_folder: bool,
+    selected: Option<&str>,
+) -> Option<Action> {
+    let second = response.double_clicked();
+    if is_folder {
+        (response.clicked() && !second).then(|| Action::Enter(path.to_owned()))
+    } else {
+        (second && selected == Some(path)).then(|| Action::Open(path.to_owned()))
+    }
+}
+
 impl SpaceMap {
     /// Fills the available space, and leaves the menu to the caller.
     pub fn render(&mut self, ui: &mut egui::Ui) -> (egui::Response, Option<Action>) {
@@ -378,17 +398,13 @@ impl SpaceMap {
         if response.secondary_clicked() {
             self.menu.clone_from(&target);
             self.selected.clone_from(&target);
-        } else if response.double_clicked() {
+        } else if response.clicked() {
+            let selected = self.selected.as_ref().map(|it| it.path.as_str());
             action = target
                 .as_ref()
-                .filter(|target| !target.is_folder)
-                .map(|target| Action::Open(target.path.clone()));
-        } else if response.clicked() {
-            match &target {
-                Some(target) if target.is_folder => {
-                    action = Some(Action::Enter(target.path.clone()));
-                }
-                _ => self.selected.clone_from(&target),
+                .and_then(|it| click_action(&response, &it.path, it.is_folder, selected));
+            if target.as_ref().is_none_or(|target| !target.is_folder) {
+                self.selected.clone_from(&target);
             }
         }
         let whole = self.nodes.first().map_or(0, |root| root.bytes).max(1);
@@ -504,5 +520,91 @@ mod tests {
         assert_eq!(map.nodes[0].children, [2, 1]);
         assert_eq!(map.nodes[1].children, [3]);
         assert_eq!(map.nodes[2].children, [4]);
+    }
+
+    #[test]
+    fn items_with_an_unknown_folder_do_not_count_as_locations() {
+        let top = vec![item("C:/", 300), item("D:/", 700)];
+        let mut map = SpaceMap::new(top);
+        map.receive(vec![item("E:/a.bin", 100)], Some(1));
+        map.receive(vec![item("C:/x", 200)], None);
+        let named = |path: &str| map.nodes.iter().position(|node| node.path == path);
+        let folder = named("C:/x").unwrap();
+        assert_eq!(map.nodes[folder].name, "x");
+        assert!(!map.nodes[0].children.contains(&folder));
+    }
+
+    #[test]
+    fn an_earlier_map_stays_until_the_first_answer() {
+        let mut earlier = SpaceMap::new(vec![item("C:/", 100)]);
+        earlier.receive(vec![item("C:/a.bin", 100)], None);
+        let mut map = SpaceMap::new(vec![item("C:/", 50)]).after(earlier);
+        assert!(map.is_reading());
+        assert_eq!(map.nodes[1].path, "C:/a.bin");
+        map.receive(vec![item("C:/b.bin", 50)], None);
+        assert_eq!(map.nodes.len(), 2);
+        assert_eq!(map.nodes[1].path, "C:/b.bin");
+    }
+
+    #[test]
+    fn the_whole_is_never_smaller_than_its_parts() {
+        let mut map = SpaceMap::new(vec![item("C:/", 100)]);
+        map.receive(vec![item("C:/a.bin", 90), item("C:/b.bin", 60)], None);
+        assert_eq!(map.nodes[0].bytes, 150);
+    }
+
+    /// Two fast clicks at the same place, with something new after the first.
+    fn double_click(first: &mut SpaceMap, second: &mut SpaceMap) -> Option<Action> {
+        let ctx = egui::Context::default();
+        let at = pos2(300.0, 300.0);
+        let frame = |map: &mut SpaceMap, time, pressed: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(AREA),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| action = map.render(ui).1);
+            });
+            action
+        };
+        frame(first, 0.0, None);
+        frame(first, 0.02, Some(true));
+        frame(first, 0.04, Some(false));
+        frame(second, 0.06, None);
+        frame(second, 0.08, Some(true));
+        frame(second, 0.10, Some(false))
+    }
+
+    #[test]
+    fn a_double_click_that_starts_on_a_folder_opens_nothing_inside_it() {
+        let map = |inside| {
+            let mut map = SpaceMap::new(vec![item("C:/", 100)]);
+            map.receive(vec![item(inside, 100)], None);
+            map
+        };
+        let action = double_click(&mut map("C:/a"), &mut map("C:/a/b.exe"));
+        assert!(action.is_none());
+        assert!(double_click(&mut map("C:/a"), &mut map("C:/a/b")).is_none());
+        let mut same = map("C:/b.txt");
+        same.selected = None;
+        let mut other = map("C:/b.txt");
+        other.selected = Some(Target {
+            path: "C:/b.txt".into(),
+            bytes: 100,
+            is_folder: false,
+        });
+        let action = double_click(&mut same, &mut other);
+        assert!(matches!(action, Some(Action::Open(path)) if path == "C:/b.txt"));
+        assert_eq!(same.selected.unwrap().path, "C:/b.txt");
     }
 }

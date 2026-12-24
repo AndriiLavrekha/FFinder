@@ -287,9 +287,8 @@ impl GuiPreferences {
         self
     }
 
-    /// The keys that open the window, in the text form of the GUI.
-    #[must_use]
     /// Shows disk space as a map instead of bars.
+    #[must_use]
     pub const fn with_space_map(mut self, space_map: bool) -> Self {
         self.space_map = space_map;
         self
@@ -300,6 +299,7 @@ impl GuiPreferences {
         self.space_map
     }
 
+    /// The keys that open the window, in the text form of the GUI.
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
@@ -661,9 +661,9 @@ impl UserProfile {
                     column.width = column.width.max(TYPE_WIDTH);
                 }
             }
-            if !columns.iter().any(|column| column.visible) {
-                *columns = GuiPreferences::default().result_columns;
-            }
+        }
+        if !columns.iter().any(|column| column.visible) {
+            *columns = GuiPreferences::default().result_columns;
         }
         profile.trim_history();
         Ok(profile)

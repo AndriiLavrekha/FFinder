@@ -117,3 +117,41 @@ fn parser_reports_deterministic_diagnostics() {
         )])
     );
 }
+
+#[test]
+fn parser_negates_quoted_terms_with_spaces() {
+    let parsed = parse_query(r#"-"annual budget" -path:"Program Files" report"#).unwrap();
+    assert_eq!(
+        parsed,
+        ParsedQuery::new(vec![
+            QueryPredicate::negated(QueryPredicate::phrase("annual budget")),
+            QueryPredicate::negated(QueryPredicate::field(FieldPredicate::path("Program Files"))),
+            QueryPredicate::literal("report"),
+        ])
+    );
+}
+
+#[test]
+fn parser_accepts_quotes_around_every_field_value() {
+    for (quoted, plain) in [
+        (r#"type:"folder""#, "type:folder"),
+        (r#"size:">=5MB""#, "size:>=5MB"),
+        (r#"modified:"2026-07-03""#, "modified:2026-07-03"),
+    ] {
+        assert_eq!(parse_query(quoted), parse_query(plain), "{quoted}");
+        assert!(parse_query(plain).is_ok());
+    }
+}
+
+#[test]
+fn parser_rejects_dates_that_are_not_digits() {
+    for date in [
+        "\u{20ac}\u{20ac}\u{20ac}x",
+        "+026-07-03",
+        "2026-+7-03",
+        "2026/07/03",
+    ] {
+        let error = parse_query(&format!("modified:{date}")).unwrap_err();
+        assert_eq!(error.kind(), QueryDiagnosticKind::InvalidFieldValue);
+    }
+}

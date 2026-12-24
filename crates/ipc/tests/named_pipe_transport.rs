@@ -921,3 +921,39 @@ fn wake_signal_runs_the_tick_before_its_interval() {
     stop.signal();
     server.join().unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn clients_that_keep_their_connection_do_not_stop_the_service() {
+    let pipe = unique_pipe_name();
+    let stop = StopSignal::new().unwrap();
+    let (server_pipe, server_stop) = (pipe.clone(), stop.clone());
+    let server = std::thread::spawn(move || {
+        let service = search_service(SnapshotGeneration::new(2));
+        NamedPipeDevServer::serve_until_stopped(&server_pipe, &service, &server_stop)
+    });
+    let request = ffinder_ipc::IpcEnvelope::request(
+        ffinder_ipc::RequestId::new(1),
+        ClientIdentity::service(),
+        IpcRequest::Status,
+    );
+    let frame = PipeFrame::encode(&request.encode()).unwrap();
+    // More than the connections that the service can have at once.
+    let clients: Vec<_> = (0..12)
+        .map(|_| {
+            use std::io::Read;
+            let mut client = connect_raw_client(&pipe);
+            client.write_all(&frame).unwrap();
+            client.read_exact(&mut [0; 4]).unwrap();
+            client
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!server.is_finished());
+    drop(clients);
+    let next =
+        NamedPipeTransport::send_request(&pipe, ClientIdentity::service(), IpcRequest::Status);
+    assert!(matches!(next, Ok(IpcResponse::Status(_))), "{next:?}");
+    stop.signal();
+    assert_eq!(server.join().unwrap().unwrap(), 13);
+}

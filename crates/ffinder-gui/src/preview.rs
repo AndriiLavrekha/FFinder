@@ -45,6 +45,14 @@ pub(super) fn is_online_only(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
+/// Without a last letter that the limit cut in half.
+fn without_cut_letter(bytes: &[u8]) -> &[u8] {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => &bytes[..error.valid_up_to()],
+        _ => bytes,
+    }
+}
+
 /// The start of a file as text, or `None` if it is something else.
 fn text(bytes: &[u8]) -> Option<String> {
     let units = |of: fn([u8; 2]) -> u16| {
@@ -85,8 +93,14 @@ fn load(path: &str, actions: Option<&dyn FileActions>) -> Loaded {
         let mut bytes = Vec::new();
         let file = std::fs::File::open(path)?;
         file.take(MAX_TEXT_BYTES).read_to_end(&mut bytes)?;
-        if let Some(mut text) = text(&bytes) {
-            if metadata.len() > MAX_TEXT_BYTES {
+        let cut = metadata.len() > MAX_TEXT_BYTES;
+        let start = if cut {
+            without_cut_letter(&bytes)
+        } else {
+            &bytes
+        };
+        if let Some(mut text) = text(start) {
+            if cut {
                 text.push_str("\n…");
             }
             return Ok(Loaded::Text(text));
@@ -278,6 +292,12 @@ mod tests {
             panic!("expected text")
         };
         assert_eq!(text.len() as u64, MAX_TEXT_BYTES + "\n…".len() as u64);
+        // The limit cuts the last letter in half.
+        std::fs::write(&file, format!("x{}", "й".repeat(100_000))).unwrap();
+        let Loaded::Text(text) = load(file.to_str().unwrap(), None) else {
+            panic!("expected text")
+        };
+        assert!(text.ends_with("й\n…"));
         for (path, reason) in [
             (directory.path().to_path_buf(), "Folders"),
             (directory.path().join("missing"), "Cannot read"),

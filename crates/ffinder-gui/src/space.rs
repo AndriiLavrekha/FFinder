@@ -1,5 +1,5 @@
 //! Shows what fills a drive: the largest contents of one folder as bars.
-use super::search_view::{RowRequest, count_text, row_menu};
+use super::search_view::{RowMenu, RowRequest, count_text, row_menu};
 use super::theme::{self, icon};
 use super::*;
 use egui::{Align, Layout, RichText};
@@ -54,7 +54,7 @@ fn trail(location: &str, folder: &str) -> Vec<(String, String)> {
     trail
 }
 
-fn is_inside(folder: &str, location: &str) -> bool {
+pub(super) fn is_inside(folder: &str, location: &str) -> bool {
     let (folder, location) = (folder.to_lowercase(), location.to_lowercase());
     let location = without_end(&location);
     without_end(&folder)
@@ -152,7 +152,9 @@ impl FFinderGuiApp {
         if self.details_pending {
             return;
         }
-        if let Some(folder) = self.space.waiting.front() {
+        if let Some(request) = self.duplicate_request() {
+            self.details_pending = self.details.submit(IpcRequest::Search(request));
+        } else if let Some(folder) = self.space.waiting.front() {
             self.details_pending = self.details.submit(IpcRequest::Search(SearchRequest {
                 query: contents_query(folder),
                 page: PageSpec {
@@ -172,7 +174,13 @@ impl FFinderGuiApp {
     pub(super) fn drive_space(&mut self, ctx: &egui::Context) {
         while let Ok((request, response)) = self.details.replies.try_recv() {
             self.details_pending = false;
-            if let IpcRequest::Search(request) = request {
+            let IpcRequest::Search(request) = request else {
+                continue;
+            };
+            // Only the duplicate search lists all files.
+            if request.query.is_empty() {
+                self.receive_duplicate_files(ctx, &request.page, response);
+            } else {
                 self.space.receive(&request.query, response);
             }
         }
@@ -224,6 +232,10 @@ impl FFinderGuiApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::show_icon_button(ui, icon::REFRESH, "Read again").clicked() {
                     open = Some(self.space.folder.clone());
+                }
+                let find = ui.button("Find duplicates");
+                if find.on_hover_text("Reads large files in this place that have the same size, and compares them.").clicked() {
+                    self.find_duplicates(self.space.folder.clone());
                 }
             });
         });
@@ -319,8 +331,12 @@ impl FFinderGuiApp {
                     response.context_menu(|ui| {
                         let mut chosen = None;
                         // Never offer to recycle a whole location.
-                        let files = files && self.space.folder.is_some();
-                        row_menu(ui, files, false, false, &mut chosen);
+                        let menu = RowMenu {
+                            files: files && self.space.folder.is_some(),
+                            folder,
+                            ..Default::default()
+                        };
+                        row_menu(ui, &menu, &mut chosen);
                         if let Some(chosen) = chosen {
                             request = Some((entry.path.clone(), chosen));
                         }

@@ -28,9 +28,11 @@ This document must be reviewed before publishing any release artifact.
 ## Search
 
 - Search covers filename/path metadata first.
-- Content indexing and property extraction are not part of the MVP.
+- Content indexing and property extraction are not part of the MVP. A preview and the duplicate search read files only when the user starts them.
+- The duplicate search covers files of at least 1 MB, compares at most the 100,000 largest ones, and leaves out folders of Windows and of programs. It does not find similar pictures.
+- A preview shows a picture only if Windows can make one in a separate process. Other programs can add file types.
 - Regex mode is available only for bounded filename/path metadata matching. It has parser/evaluator tests and deterministic operation-count gates, but no wall-clock latency or memory budget claims yet.
-- The GUI saves its preferences under the current user profile. This does not enable automatic search history.
+- The GUI saves its preferences under the current user profile. They include the last 200 files that were opened with FFinder, unless this is turned off. Searches are not recorded.
 
 ## Operations
 

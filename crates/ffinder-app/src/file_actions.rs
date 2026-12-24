@@ -1,16 +1,24 @@
 //! Actions on result files that need the Windows shell: copy as files, drag
-//! to other programs and move to the Recycle Bin.
+//! to other programs, move to the Recycle Bin and show a picture.
 //!
 //! Unsafe boundary: documented shell, clipboard and COM calls only, see
-//! `docs/adr/0012-file-actions-boundary.md`. No handle or pointer leaves
-//! this module.
+//! `docs/adr/0012-file-actions-boundary.md` and
+//! `docs/adr/0013-reading-file-contents-on-request.md`. No handle or pointer
+//! leaves this module.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use ffinder_gui::FileActions;
+use ffinder_gui::{FileActions, Picture};
 use windows_sys::Win32::Foundation::{E_ABORT, E_NOINTERFACE, GlobalFree, HWND, S_OK};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
+    HBITMAP, ReleaseDC,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+};
 use windows_sys::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -25,8 +33,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     BHID_DataObject, DROPFILES, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING,
-    FOFX_RECYCLEONDELETE, FileOperation, ILCreateFromPathW, ILFree,
-    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    FOFX_RECYCLEONDELETE, FileOperation, ILCreateFromPathW, ILFree, LocalThumbnailCache,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE, WTS_EXTRACTDONOTCACHE, WTS_FORCEEXTRACTION,
+    WTS_REQUIRESURROGATE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, PostMessageW, SetTimer, WM_LBUTTONUP,
@@ -38,6 +48,12 @@ const IID_IDATA_OBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_0000000
 const IID_IFILE_OPERATION: GUID = GUID::from_u128(0x947aab5f_0a5c_4c13_b4d6_4bf7836fc9f8);
 const IID_IFILE_OPERATION_PROGRESS_SINK: GUID =
     GUID::from_u128(0x04b0f1a7_9490_44bc_96e1_4296a31252e2);
+
+const IID_ISHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
+const IID_ITHUMBNAIL_CACHE: GUID = GUID::from_u128(0xf676c15d_596a_4ce2_8234_33996f445db1);
+
+/// More than this is not a thumbnail.
+const MAX_PICTURE_SIDE: i32 = 4096;
 
 pub struct WindowsFileActions;
 
@@ -85,6 +101,148 @@ impl FileActions for WindowsFileActions {
         });
         recycle(paths)
     }
+
+    fn picture(&self, path: &str, size: u32) -> Result<Picture, String> {
+        // SAFETY: balanced below. The caller runs this on its own thread.
+        let initialized = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+        check(initialized, "Cannot show pictures")?;
+        let _uninitialize = Defer(|| {
+            // SAFETY: balances the successful call above, after every COM
+            // object of this function is released.
+            unsafe { CoUninitialize() };
+        });
+        picture(path, size)
+    }
+
+    fn identity(&self, file: &std::fs::File) -> Option<(u64, [u8; 16])> {
+        use std::os::windows::io::AsRawHandle;
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: the handle is open while file is borrowed, and info is
+        // writable and has the size that belongs to FileIdInfo.
+        let known = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        (known != 0).then_some((info.VolumeSerialNumber, info.FileId.Identifier))
+    }
+}
+
+/// Asks Windows for a thumbnail. Another process decodes the file, and the
+/// result does not go to the thumbnail cache.
+fn picture(path: &str, size: u32) -> Result<Picture, String> {
+    let failed = "Windows has no preview for this file";
+    let text = wide(path);
+    let mut raw = null_mut();
+    // SAFETY: text is terminated, the GUID is valid and raw is writable.
+    let created = unsafe {
+        SHCreateItemFromParsingName(text.as_ptr(), null_mut(), &IID_ISHELL_ITEM, &mut raw)
+    };
+    check(created, failed)?;
+    let item = ComPointer(raw);
+    let mut raw = null_mut();
+    // SAFETY: both GUIDs are valid and raw is writable.
+    let created = unsafe {
+        CoCreateInstance(
+            &LocalThumbnailCache,
+            null_mut(),
+            CLSCTX_ALL,
+            &IID_ITHUMBNAIL_CACHE,
+            &mut raw,
+        )
+    };
+    check(created, failed)?;
+    let cache = ComPointer(raw);
+    let flags = WTS_FORCEEXTRACTION | WTS_EXTRACTDONOTCACHE | WTS_REQUIRESURROGATE;
+    let mut raw = null_mut();
+    // SAFETY: cache is a live IThumbnailCache with this table layout, item is
+    // a live IShellItem, and the last two results are optional.
+    let extracted = unsafe {
+        let table = &**cache.0.cast::<*const ThumbnailCacheTable>();
+        (table.get_thumbnail)(
+            cache.0,
+            item.0,
+            size,
+            flags as u32,
+            &mut raw,
+            null_mut(),
+            null_mut(),
+        )
+    };
+    check(extracted, failed)?;
+    if raw.is_null() {
+        return Err(failed.into());
+    }
+    let shared = ComPointer(raw);
+    let mut bitmap: HBITMAP = null_mut();
+    // SAFETY: shared is a live ISharedBitmap with this table layout. It keeps
+    // the bitmap, which is only read while shared lives.
+    let found = unsafe {
+        let table = &**shared.0.cast::<*const SharedBitmapTable>();
+        (table.get_shared_bitmap)(shared.0, &mut bitmap)
+    };
+    check(found, failed)?;
+    pixels(bitmap).ok_or_else(|| failed.to_owned())
+}
+
+/// Copies a bitmap, top row first.
+fn pixels(bitmap: HBITMAP) -> Option<Picture> {
+    let mut about = BITMAP::default();
+    // SAFETY: about is writable and has the given size.
+    let read = unsafe { GetObjectW(bitmap, size_of::<BITMAP>() as i32, (&raw mut about).cast()) };
+    let (width, height) = (about.bmWidth, about.bmHeight.checked_abs()?);
+    let sides = 1..=MAX_PICTURE_SIDE;
+    if read == 0 || !sides.contains(&width) || !sides.contains(&height) {
+        return None;
+    }
+    let mut format = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative means that the top row comes first.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    // SAFETY: rgba holds height rows of width pixels with four bytes each, as
+    // format says. The screen context is released right after its only use.
+    let rows = unsafe {
+        let screen = GetDC(null_mut());
+        let rows = GetDIBits(
+            screen,
+            bitmap,
+            0,
+            height as u32,
+            rgba.as_mut_ptr().cast(),
+            &mut format,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(null_mut(), screen);
+        rows
+    };
+    if rows != height {
+        return None;
+    }
+    // Bitmaps without transparency leave the fourth byte at zero.
+    let opaque = about.bmBitsPixel != 32 || rgba.chunks_exact(4).all(|pixel| pixel[3] == 0);
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        if opaque {
+            pixel[3] = u8::MAX;
+        }
+    }
+    Some(Picture {
+        size: [width as usize, height as usize],
+        rgba,
+    })
 }
 
 fn recycle(paths: &[String]) -> Result<(), String> {
@@ -320,6 +478,30 @@ struct ItemArrayTable {
     // The remaining methods are not used.
 }
 
+/// `IThumbnailCache` in the order of `thumbcache.h`.
+#[repr(C)]
+struct ThumbnailCacheTable {
+    unknown: UnknownTable,
+    get_thumbnail: unsafe extern "system" fn(
+        *mut c_void,
+        *mut c_void,
+        u32,
+        u32,
+        *mut *mut c_void,
+        *mut u32,
+        *mut c_void,
+    ) -> HRESULT,
+    // The remaining method is not used.
+}
+
+/// `ISharedBitmap` in the order of `thumbcache.h`.
+#[repr(C)]
+struct SharedBitmapTable {
+    unknown: UnknownTable,
+    get_shared_bitmap: unsafe extern "system" fn(*mut c_void, *mut HBITMAP) -> HRESULT,
+    // The remaining methods are not used.
+}
+
 /// `IFileOperation` in the order of `shobjidl_core.h`.
 #[repr(C)]
 struct FileOperationTable {
@@ -497,6 +679,59 @@ mod tests {
         let paths = [&kept, &missing].map(|path| path.to_str().unwrap().to_owned());
         assert!(WindowsFileActions.recycle(&paths).is_err());
         assert!(kept.exists());
+    }
+
+    /// A bitmap file with four pixels in one column: red, green, blue, white.
+    fn column() -> Vec<u8> {
+        let colors: [[u8; 4]; 4] = [[255; 4], [255, 0, 0, 0], [0, 255, 0, 0], [0, 0, 255, 0]];
+        let mut file = b"BM".to_vec();
+        for value in [70u32, 0, 54, 40, 1, 4] {
+            file.extend(value.to_le_bytes());
+        }
+        file.extend([1, 0, 24, 0]);
+        for value in [0u32, 16, 0, 0, 0, 0] {
+            file.extend(value.to_le_bytes());
+        }
+        // The bottom row comes first. Each has three bytes and one unused.
+        file.extend(colors.concat());
+        file
+    }
+
+    #[test]
+    fn windows_shows_a_picture_the_right_way_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("column.bmp");
+        std::fs::write(&file, column()).unwrap();
+        let picture = WindowsFileActions
+            .picture(file.to_str().unwrap(), 256)
+            .unwrap();
+        let [width, height] = picture.size;
+        assert_eq!(picture.rgba.len(), width * height * 4);
+        let first = &picture.rgba[..4];
+        let last = &picture.rgba[picture.rgba.len() - 4..];
+        assert!(first[0] > 200 && first[2] < 60, "{first:?}");
+        assert!(last.iter().all(|value| *value > 200), "{last:?}");
+
+        let text = directory.path().join("text.unknown-type");
+        std::fs::write(&text, "x").unwrap();
+        assert!(
+            WindowsFileActions
+                .picture(text.to_str().unwrap(), 256)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn two_names_of_one_file_have_the_same_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let [first, second, other] = ["a", "b", "c"].map(|name| directory.path().join(name));
+        std::fs::write(&first, "x").unwrap();
+        std::fs::write(&other, "x").unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        let identity = |path| WindowsFileActions.identity(&std::fs::File::open(path).unwrap());
+        assert!(identity(&first).is_some());
+        assert_eq!(identity(&first), identity(&second));
+        assert_ne!(identity(&first), identity(&other));
     }
 
     /// Puts one small file in the Recycle Bin of this user.

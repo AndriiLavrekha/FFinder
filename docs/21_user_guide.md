@@ -83,6 +83,8 @@ The buttons under the search box, such as **Pictures**, add the matching `type:`
 
 To see what fills a drive, select the pie chart button next to the search box. It lists your drives, then the largest folders and files as bars. Select a folder to look inside, or a name in the path above to go back. **Backspace** goes up one folder and **Escape** returns to the search. In the results, right-click a folder and select **Show what fills it**.
 
+**Find duplicates** on the same page looks for files of at least 1 MB with exactly the same contents in the folder that you see, or in all locations. FFinder compares files of the same size byte by byte, so large folders can take a while. Folders of Windows and of programs, such as `AppData`, are left out unless you start inside one. Select the copies that you do not need, or **Select all but the oldest copy**, and move them to the Recycle Bin. One copy always stays. Leaving the page stops the search.
+
 In a list of folders, the **Size** column shows the total size of all indexed files inside each one. Excluded and unreadable files do not count, and a file with several names counts once for each name.
 
 The best match comes first: names that are exactly your words, then names that start with them, then names with your words at the start of a word, then the rest. Files whose folder matches but not their name come last. Similar names in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own files. Of equally good matches, the newest is first. Select a column heading to sort by it instead, and **Sort → Best match** to go back. Searches and the file list each remember their order. The CLI keeps path order.
@@ -115,6 +117,8 @@ Hold **Ctrl** and click to choose several results, or **Shift** to choose a rang
 - Press **Ctrl+C** and paste them somewhere else. In a text field you get their paths.
 - Press **Delete** to move them to the Recycle Bin. FFinder asks first and never deletes files for good. Files that Windows cannot put in the Recycle Bin, for example on a network share, stay where they are.
 
+Press **Space** on a selected result to look into the file without opening it. You see the start of a text file, or a picture if Windows has one for this type, as for photos, videos and many PDF files. **Up** and **Down** go on to other results, and **Space** closes the preview. Files that are only online are not downloaded.
+
 When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns. The **Type** column shows what a file is, such as `Document (PDF)`, and sorting by it keeps equal types together.
 
 Hiding the search window keeps your results and highlight; reopening it from
@@ -122,7 +126,7 @@ the tray puts the caret back in the search box.
 
 ## Faster start
 
-FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never caches file contents. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
+FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never saves file contents. Only a preview or a duplicate search that you start reads them, and they stay in memory. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
 
 - **Clear saved files** removes saved indexes. If caching remains on, FFinder saves them again later, within about 30 minutes or after the next full scan.
 - **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.

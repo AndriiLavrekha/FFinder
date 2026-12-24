@@ -91,6 +91,7 @@ pub(super) mod icon {
     pub const OPEN: &str = "\u{E8E5}";
     pub const COPY: &str = "\u{E8C8}";
     pub const SPACE: &str = "\u{EB05}";
+    pub const PREVIEW: &str = "\u{E890}";
     pub const RECYCLE: &str = "\u{E74D}";
     pub const FOLDER: &str = "\u{E8B7}";
     pub const DRIVE: &str = "\u{EDA2}";

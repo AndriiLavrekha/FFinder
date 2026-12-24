@@ -198,20 +198,24 @@ pub(super) enum RowRequest {
     Copy,
     CopyName,
     Recycle,
+    Preview,
     /// Shows what fills this folder.
     Space,
 }
 
-/// `files` tells whether actions on the files themselves are available, and
-/// `folder` whether the row is a folder whose contents can be shown. The
-/// shortcuts work only for search results.
-pub(super) fn row_menu(
-    ui: &mut egui::Ui,
-    files: bool,
-    folder: bool,
-    shortcuts: bool,
-    request: &mut Option<RowRequest>,
-) {
+/// What the menu of a row can offer.
+#[derive(Default)]
+pub(super) struct RowMenu {
+    /// Actions on the files themselves are available.
+    pub files: bool,
+    pub folder: bool,
+    /// Several rows are selected.
+    pub several: bool,
+    /// The row is a search result. The shortcuts work only there.
+    pub result: bool,
+}
+
+pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<RowRequest>) {
     ui.set_min_width(240.0);
     for (glyph, label, shortcut, chosen) in [
         (
@@ -226,6 +230,7 @@ pub(super) fn row_menu(
             "Ctrl+Enter",
             RowRequest::Action(GuiResultAction::OpenContainingFolder),
         ),
+        (icon::PREVIEW, "Preview", "Space", RowRequest::Preview),
         (icon::COPY, "Copy", "Ctrl+C", RowRequest::Copy),
         (
             icon::COPY,
@@ -242,12 +247,16 @@ pub(super) fn row_menu(
             RowRequest::Recycle,
         ),
     ] {
-        if !files && matches!(chosen, RowRequest::Copy | RowRequest::Recycle)
-            || !folder && matches!(chosen, RowRequest::Space)
-        {
+        let offered = match chosen {
+            RowRequest::Copy | RowRequest::Recycle => menu.files,
+            RowRequest::Preview => !menu.folder && !menu.several,
+            RowRequest::Space => menu.folder && !menu.several && menu.result,
+            _ => true,
+        };
+        if !offered {
             continue;
         }
-        let shortcut = if shortcuts { shortcut } else { "" };
+        let shortcut = if menu.result { shortcut } else { "" };
         let button = egui::Button::new((glyph, label)).shortcut_text(shortcut);
         if accessible(ui.add(button), label).clicked() {
             *request = Some(chosen);
@@ -837,6 +846,11 @@ impl FFinderGuiApp {
                 self.copy_files(&ctx);
             }
             Some(RowRequest::Recycle) => self.ask_to_recycle(),
+            Some(RowRequest::Preview) => {
+                if let Some(path) = self.state.selected_result_path().map(str::to_owned) {
+                    self.open_preview(ui.ctx(), &path);
+                }
+            }
             Some(RowRequest::Space) => {
                 let path = self.state.selected_result_path().map(str::to_owned);
                 self.open_space(path);
@@ -914,10 +928,13 @@ impl FFinderGuiApp {
         if response.double_clicked() {
             *request = Some(RowRequest::Action(GuiResultAction::Open));
         }
-        let files = self.file_actions.is_some();
-        let folder = self.state.selected_count() == 1
-            && self.state.search_results[index].kind_text == "Folder";
-        response.context_menu(|ui| row_menu(ui, files, folder, true, request));
+        let menu = RowMenu {
+            files: self.file_actions.is_some(),
+            folder: self.state.search_results[index].kind_text == "Folder",
+            several: self.state.selected_count() > 1,
+            result: true,
+        };
+        response.context_menu(|ui| row_menu(ui, &menu, request));
     }
 
     fn row_sense(&self) -> egui::Sense {

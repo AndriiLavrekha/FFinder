@@ -208,7 +208,7 @@ Consequences:
 
 ### 2026-12-24: File actions, and reading file contents on request
 
-Decision: the window may copy, drag and recycle result files, see [ADR 0012](adr/0012-file-actions-boundary.md). It may also read the contents of files, but only for a preview or a duplicate check that the user starts.
+Decision: the window may copy, drag and recycle result files, see [ADR 0012](adr/0012-file-actions-boundary.md). It may also read the contents of files, but only for a preview or a duplicate check that the user starts, see [ADR 0013](adr/0013-reading-file-contents-on-request.md).
 
 Rationale: users asked for both. Filename search stays the only thing that the index does.
 

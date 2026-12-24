@@ -5,7 +5,9 @@
 use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
+mod duplicates;
 mod files;
+mod preview;
 mod recent;
 mod reindex;
 mod search_view;
@@ -16,7 +18,7 @@ mod space;
 mod theme;
 mod updates;
 
-pub use actions::FileActions;
+pub use actions::{FileActions, Picture};
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -1995,6 +1997,9 @@ pub struct FFinderGuiApp {
     details: BackgroundClient,
     details_pending: bool,
     space: space::Space,
+    duplicates: Option<duplicates::Duplicates>,
+    preview: Option<preview::Preview>,
+    preview_load: Option<preview::Load>,
     control_pending: bool,
     pending_cancels: usize,
     search_stage: Option<Arc<AtomicU8>>,
@@ -2062,6 +2067,9 @@ impl FFinderGuiApp {
             details: BackgroundClient::new(client),
             details_pending: false,
             space: space::Space::default(),
+            duplicates: None,
+            preview: None,
+            preview_load: None,
             control_pending: false,
             pending_cancels: 0,
             search_stage: None,
@@ -2414,11 +2422,14 @@ impl FFinderGuiApp {
         if self.control_pending || self.search_stage.is_some() || self.pending_cancels > 0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.close_preview_with_keys(ctx);
         match self.state.panel {
             GuiPanel::Search => self.render_search_screen(ctx),
+            GuiPanel::Space if self.duplicates.is_some() => self.render_duplicates(ctx),
             GuiPanel::Space => self.render_space(ctx),
             panel => self.render_page(ctx, panel),
         }
+        self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
         if self.resort && self.search_stage.is_none() {
@@ -2597,6 +2608,11 @@ impl FFinderGuiApp {
                 .activate_selected_result(&mut shell, GuiResultAction::CopyPath);
         } else if copy {
             self.copy_files(&ctx);
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Space))
+            && let Some(path) = self.state.selected_result_path().map(str::to_owned)
+        {
+            self.open_preview(&ctx, &path);
         }
         // Shift with Delete means "for good" in Windows. FFinder never does.
         if delete && !modifiers.shift {

@@ -18,6 +18,18 @@ pub trait FileActions: Send + Sync {
     /// Moves the files to the Recycle Bin and never deletes them for good.
     /// Blocks, and can show Windows messages.
     fn recycle(&self, paths: &[String]) -> Result<(), String>;
+    /// A picture of the file, at most about `size` pixels wide and high.
+    /// Blocks.
+    fn picture(&self, path: &str, size: u32) -> Result<Picture, String>;
+    /// Volume and number of an open file. All names of one file share it.
+    fn identity(&self, file: &std::fs::File) -> Option<(u64, [u8; 16])>;
+}
+
+pub struct Picture {
+    /// Width and height.
+    pub size: [usize; 2],
+    /// Four bytes per pixel, multiplied by the last one, top row first.
+    pub rgba: Vec<u8>,
 }
 
 /// Results chosen in addition to the highlighted one. Empty while only one
@@ -219,6 +231,10 @@ impl FFinderGuiApp {
                 }
                 Ok(())
             }
+            RowRequest::Preview => {
+                self.open_preview(ctx, path);
+                Ok(())
+            }
             RowRequest::Space => {
                 self.open_space(Some(path.to_owned()));
                 Ok(())
@@ -254,6 +270,7 @@ impl FFinderGuiApp {
                 self.recycle = None;
                 self.state.marked.clear();
                 self.state.last_action_issue = outcome.err();
+                self.refresh_duplicates();
                 self.reload_space_soon();
             }
         }
@@ -394,6 +411,12 @@ mod tests {
         fn recycle(&self, paths: &[String]) -> Result<(), String> {
             self.0.lock().unwrap().push(format!("recycle {paths:?}"));
             Err("in use".into())
+        }
+        fn picture(&self, _: &str, _: u32) -> Result<Picture, String> {
+            Err("none".into())
+        }
+        fn identity(&self, _: &std::fs::File) -> Option<(u64, [u8; 16])> {
+            None
         }
     }
 

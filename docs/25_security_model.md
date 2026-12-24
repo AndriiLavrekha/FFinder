@@ -40,6 +40,8 @@ The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. R
 
 The GUI uses an absolute local application-data directory for automatic profile storage. Relative default profile locations are rejected on Windows. CLI profile commands and custom GUI profile operations use the selected path. Keep profile files in a private location.
 
+Since 0.6.0, the profile also holds the paths of the last 200 files that the user opened with FFinder, so that they come first in later searches. The window sends them with a search to the service of the same account, which does not store them. **Settings → Opened files** turns this off and clears the list. The file is not encrypted.
+
 The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.
 
 ## Persistent search data

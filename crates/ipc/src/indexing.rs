@@ -49,7 +49,7 @@ pub(super) enum IndexAction {
 }
 
 /// Changed paths held per folder before the deepest ones are grouped.
-pub const MAX_PENDING_PATHS: usize = 1024;
+pub const MAX_PENDING_PATHS: usize = 8 * 1024;
 
 /// Replaces the deepest paths with the folders that contain them. Returns
 /// `false` when that would mean the whole root.

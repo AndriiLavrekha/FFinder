@@ -1,8 +1,8 @@
 //! An opt-in in-memory test. The filesystem baseline lives in the service host.
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
-    CancellationToken, PageRequest, QueryEngine, SearchDocument, SearchResultSource, SortField,
-    SortOrder, evaluate_query, parse_query,
+    CancellationToken, FolderPatch, PageRequest, PathCheck, QueryEngine, SearchDocument,
+    SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
 };
 use std::time::Instant;
 
@@ -167,6 +167,50 @@ fn large_folder_index() {
     )
     .unwrap();
     assert_eq!(page.item_ids(), [ItemId::new(count as u64)]);
+}
+
+/// Edits files the way a busy drive does, a few at a time.
+#[test]
+#[ignore = "patches a synthetic index of two million documents in release mode"]
+fn small_edits_in_a_large_index() {
+    let source = std::sync::Arc::new(SearchResultSource::folder_root("archive"));
+    let document = |i: usize, size| {
+        let name = format!("report-{i:07}.txt");
+        let path = format!("C:/work/archive/{:06}/{name}", i / 10);
+        let id = ItemId::new(i as u64 + 1);
+        SearchDocument::new_with_source(id, path, name, ItemKind::File, size, 1, source.clone())
+    };
+    let count = 2_000_000;
+    let documents = (0..count).map(|i| document(i, 1)).collect();
+    let mut engine = QueryEngine::build(SnapshotGeneration::new(1), documents);
+    let mut edited = 0;
+    for batch in [5, 5, 5, 1_000, 5, 10_000, 5, 15_000, 5, 5] {
+        let checks = (edited..edited + batch).map(|i| {
+            let document = document(i * 61, 2);
+            PathCheck {
+                path: document.path().to_owned(),
+                document: Some(document),
+                contents: false,
+                children: false,
+            }
+        });
+        let checks = checks.collect();
+        edited += batch;
+        let now = Instant::now();
+        let generation = SnapshotGeneration::new(edited as u64 + 1);
+        let FolderPatch::Updated(next) =
+            engine.patch_folder(generation, "archive", checks, 2 * count)
+        else {
+            panic!("the edits must fit");
+        };
+        println!(
+            "edited={batch} before={} patch_ms={}",
+            edited - batch,
+            now.elapsed().as_millis()
+        );
+        engine = next;
+    }
+    assert_eq!(engine.file_count(), count);
 }
 
 #[test]

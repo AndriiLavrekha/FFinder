@@ -133,13 +133,16 @@ pub(super) struct Work {
     /// The earliest time for a full scan that a single change asks for.
     scan_after: BTreeMap<String, Instant>,
     full_scans: BTreeMap<String, FullScan>,
-    /// Folders that wait for that time. Other changes still go through.
+    /// The earliest time for the next recheck of changed paths.
+    patch_after: BTreeMap<String, Instant>,
+    /// Folders that wait for a full scan. Other changes still go through.
     postponed: std::collections::BTreeSet<String>,
 }
 
-/// Such scans use at most a tenth of the time. A file that keeps asking for
-/// one would otherwise keep a large drive busy without end.
-const SCAN_PAUSE_FACTOR: u32 = 9;
+/// Such scans use at most a tenth of the time, and so do rechecks of changed
+/// paths. A file that keeps changing would otherwise keep a large drive busy
+/// without end, because every recheck looks through all rows of the folder.
+const PAUSE_FACTOR: u32 = 9;
 
 /// A scan can fail at once, for example when the index is full. The next
 /// single change must not start it again right away.
@@ -171,6 +174,7 @@ impl Work {
             retiring: None,
             waiting: BTreeMap::new(),
             scan_after: BTreeMap::new(),
+            patch_after: BTreeMap::new(),
             full_scans: BTreeMap::new(),
             postponed: Default::default(),
         })
@@ -436,23 +440,44 @@ impl Work {
                 .as_ref()
                 .map_or_else(|_| SavedState::default(), |publication| publication.state);
             let failed = result.is_err();
-            let refused = scan.kind == ScanKind::Paths && result.is_err();
+            // The first check after a restore. It has to catch up at once.
+            let catching_up = scan.kind == ScanKind::Journal
+                && self
+                    .full_scans
+                    .get(&scan.id)
+                    .is_some_and(|last| last.restored);
+            let refused =
+                failed && !catching_up && matches!(scan.kind, ScanKind::Paths | ScanKind::Journal);
             let requested = service.pending_scans.borrow().contains(&scan.id);
             let response = service.finish_update(&scan.id, result);
             self.note_checked(service, &scan.id, scan.kind, state, &response);
             if matches!(scan.kind, ScanKind::Full | ScanKind::Restore) {
-                let mut pause = scan.started.elapsed() * SCAN_PAUSE_FACTOR;
+                let mut pause = scan.started.elapsed() * PAUSE_FACTOR;
                 if failed {
                     pause = pause.max(FAILED_SCAN_PAUSE);
                 }
                 self.scan_after
                     .insert(scan.id.clone(), Instant::now() + pause);
-            } else if refused && !requested {
+            } else if !catching_up {
+                self.patch_after.insert(
+                    scan.id.clone(),
+                    Instant::now() + scan.started.elapsed() * PAUSE_FACTOR,
+                );
+            }
+            if refused && !requested {
                 service
                     .pending_scans
                     .borrow_mut()
                     .retain(|id| *id != scan.id);
-                self.postponed.insert(scan.id.clone());
+                let journal_can_tell = self
+                    .full_scans
+                    .get(&scan.id)
+                    .is_some_and(FullScan::journal_can_tell);
+                if scan.kind == ScanKind::Paths && journal_can_tell {
+                    service.queue_folder_check(scan.id.clone(), None);
+                } else {
+                    self.postponed.insert(scan.id.clone());
+                }
             }
             if let IpcResponse::FolderRootRemoved { id } = &response {
                 self.history.records.remove(id);
@@ -554,10 +579,16 @@ impl Work {
                 self.postponed.remove(&id);
                 (id, None)
             }
-        } else if let Some((id, paths)) = service.pending_paths.borrow_mut().pop_first() {
-            (id, Some(paths))
         } else {
-            return;
+            let mut pending = service.pending_paths.borrow_mut();
+            let next = pending
+                .keys()
+                .find(|id| self.patch_after.get(*id).is_none_or(|after| *after <= now))
+                .cloned();
+            let Some((id, paths)) = next.and_then(|id| pending.remove_entry(&id)) else {
+                return;
+            };
+            (id, Some(paths))
         };
         let patch = paths.is_some();
         let (action, reply) = if patch {
@@ -687,6 +718,11 @@ mod tests {
         let settle = |work: &mut Work| {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
+                work.patch_after.clear();
+                // As on a drive without a change journal.
+                for last in work.full_scans.values_mut() {
+                    last.state.journal = None;
+                }
                 work.poll(&service);
                 if !work.running() {
                     break;
@@ -744,6 +780,80 @@ mod tests {
         service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
         settle(&mut work);
         settle(&mut work);
+        assert!(work.postponed.contains("files"));
+    }
+
+    #[test]
+    fn changed_paths_wait_after_a_recheck_and_a_doubtful_one_asks_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        if journal_position(dir.path()).is_none() {
+            eprintln!("skipped: this volume has no change journal");
+            return;
+        }
+        std::fs::write(dir.path().join("0.txt"), "0").unwrap();
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: dir.path().to_string_lossy().into_owned(),
+            },
+        );
+        let mut work = Work::new(&service).unwrap();
+        // Finishes the running scan and starts the next one, if any.
+        let step = |work: &mut Work| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                work.poll(&service);
+                if let Some(scan) = &work.scan {
+                    while !scan.worker.is_finished() {
+                        assert!(Instant::now() < deadline);
+                        thread::yield_now();
+                    }
+                    return Some(scan.kind);
+                }
+                work.retiring.as_ref()?;
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+        };
+        let rows = || {
+            let engine = service.query_engine.borrow();
+            engine.as_ref().unwrap().documents().count()
+        };
+        service.queue_folder_scan("files".into());
+        assert_eq!(step(&mut work), Some(ScanKind::Full));
+        assert_eq!(step(&mut work), None);
+
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        service.queue_folder_paths("files", [(dir.path().join("SHORT~1"), true)]);
+        assert_eq!(step(&mut work), Some(ScanKind::Paths));
+        assert_eq!(step(&mut work), Some(ScanKind::Journal));
+        assert_eq!(step(&mut work), None);
+        assert_eq!(rows(), 2);
+        assert!(work.patch_after.contains_key("files"));
+
+        let later = Instant::now() + Duration::from_secs(60);
+        work.patch_after.insert("files".into(), later);
+        std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+        service.queue_folder_paths("files", [(dir.path().join("b.txt"), true)]);
+        assert_eq!(step(&mut work), None);
+        assert_eq!(rows(), 2);
+        work.patch_after.insert("files".into(), Instant::now());
+        assert_eq!(step(&mut work), Some(ScanKind::Paths));
+        assert_eq!(step(&mut work), None);
+        assert_eq!(rows(), 3);
+
+        // Without the journal, the next full scan waits its turn.
+        work.scan_after.insert("files".into(), later);
+        work.full_scans.get_mut("files").unwrap().state.journal = Some((1, 1));
+        service.queue_folder_check("files".into(), None);
+        assert_eq!(step(&mut work), Some(ScanKind::Journal));
+        assert_eq!(step(&mut work), None);
         assert!(work.postponed.contains("files"));
     }
 
@@ -893,6 +1003,7 @@ mod tests {
         while step(&service, &mut work).is_some() {}
         work.full_scans.get_mut("files").unwrap().state.journal = Some((1, 1));
         service.queue_folder_check("files".into(), None);
+        work.scan_after.clear();
         assert_eq!(step(&service, &mut work), Some(ScanKind::Journal));
         assert_eq!(step(&service, &mut work), Some(ScanKind::Full));
     }

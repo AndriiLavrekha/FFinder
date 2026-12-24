@@ -29,6 +29,8 @@ A full scan still runs:
 - if more than 50,000 folders or 500,000 rows are affected,
 - once a day.
 
+Since 0.5.1, a single changed path that cannot be rechecked safely also asks the journal first. Before, it caused a full scan. A scan that follows a failed check waits, so that such scans use at most a tenth of the time. A busy system drive can fill its journal in half an hour.
+
 A drive without a journal gets a routine full scan every 30 minutes instead of every five. The watcher still reports its changes, and lost changes still cause a scan at once.
 
 ## Consequences

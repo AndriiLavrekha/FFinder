@@ -39,7 +39,7 @@ Release 0.4.6 contains the redesigned window. GitHub checks with a newer Rust th
 
 ## Current State
 
-Release 0.5.0 is public and signed. New in it: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
+Release 0.5.0 is public and signed. New in it: best matches first (`crates/query-engine/src/rank.rs`) and a shortcut from any program (`crates/ffinder-gui/src/shortcut.rs`, `crates/ffinder-app/src/tray_shell.rs`). The IPC protocol is version 7. It also has a new logo. Committed after it, not released: the Type column shows real types such as `Document (PDF)`, and the Location column is gone. The redesigned window is in `theme.rs`, `search_view.rs` and `settings_view.rs` in `crates/ffinder-gui/src`.
 
 ## Last Session
 
@@ -51,7 +51,7 @@ Ask the user how the update to 0.5.0 works and whether Ctrl+Alt+F brings the win
 
 ## Remaining Work
 
-System drives always have unreadable folders, so their coverage shows as partial. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
+System drives always have unreadable folders, so their coverage shows as partial. The user's 0.4.6 background process used 7,784 CPU seconds in ten hours, about a fifth of one core, while this project was being built; the cause is not investigated. A drive without a journal gets two scans at each start, the second one from the watcher catch-up. A rare 2.4 second stall while dragging a column has no known cause. Also open: start time right after a reboot, the daily scan, prolonged endurance, human security review, two-account privacy, physical GUI checks and trusted signing.
 
 ## Done
 

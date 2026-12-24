@@ -137,8 +137,25 @@ fn untouched_old_columns_get_the_new_defaults_and_choices_stay() {
     let untouched = profile("true\t120");
     assert_eq!(untouched.gui_preferences(), &GuiPreferences::default());
     assert_eq!(visible(&untouched), 5);
-    assert_eq!(visible(&profile("true\t121")), 7);
-    assert_eq!(visible(&profile("false\t120")), 6);
+    // The location column is gone. The other choices stay.
+    for chosen in ["true\t121", "false\t120"] {
+        let profile = profile(chosen);
+        assert_eq!(visible(&profile), 6);
+        let kind = profile.gui_preferences().result_columns()[5];
+        assert_eq!(
+            kind,
+            GuiResultColumnPreference::new(GuiResultColumn::Kind, true, 140)
+        );
+    }
+}
+
+#[test]
+fn profiles_that_used_the_location_column_still_load() {
+    let text = "FFINDER-USER-PROFILE\t2\nhistory_enabled\tfalse\nhistory_limit\t0\n\
+                gui_sort\tsource\tascending\ngui_search_sort\tsource\tascending\n\
+                gui_column\tname\tfalse\t320\ngui_column\tsource\ttrue\t200\n";
+    let profile = UserProfile::from_project_text(text).unwrap();
+    assert_eq!(profile.gui_preferences(), &GuiPreferences::default());
 }
 
 #[test]

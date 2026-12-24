@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod browse;
+mod file_type;
 mod folder_snapshot;
 mod overlay;
 mod rank;
 mod rows;
 pub use browse::{SortField, SortOrder};
+pub use file_type::file_type;
 pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 use rank::{Best, Ranking};
@@ -1219,15 +1221,40 @@ pub fn evaluate_query_with_metrics(
         found = best.finish(page.offset);
     } else if let Some(sort) = page.sort {
         cancellation.check()?;
+        // Rows are compared many times, so numbers are read only once.
+        let numeric = matches!(
+            sort.field,
+            SortField::Size | SortField::Modified | SortField::Created | SortField::Kind
+        );
+        let rest = SortOrder {
+            field: if numeric { SortField::Path } else { sort.field },
+            ..sort
+        };
+        let mut keyed: Vec<_> = found
+            .into_iter()
+            .map(|(part, row)| {
+                let rows = &engine.partitions[part as usize].rows;
+                let key = if numeric {
+                    rows.number(row, sort.field)
+                } else {
+                    0
+                };
+                (if sort.descending { !key } else { key }, (part, row))
+            })
+            .collect();
         // The position separates otherwise equal rows, so pages never repeat
         // or skip one.
-        let order = |a: &(u32, u32), b: &(u32, u32)| engine.compare(*a, *b, sort).then(a.cmp(b));
-        if end < found.len() {
-            found.select_nth_unstable_by(end, order);
-            found.truncate(end);
+        let order = |a: &(u64, (u32, u32)), b: &(u64, (u32, u32))| {
+            a.0.cmp(&b.0)
+                .then_with(|| engine.compare(a.1, b.1, rest))
+                .then(a.1.cmp(&b.1))
+        };
+        if end < keyed.len() {
+            keyed.select_nth_unstable_by(end, order);
+            keyed.truncate(end);
         }
-        found.sort_unstable_by(order);
-        found.drain(..page.offset.min(found.len()));
+        keyed.sort_unstable_by(order);
+        found = keyed.into_iter().skip(page.offset).map(|r| r.1).collect();
     }
     let rows = found
         .iter()

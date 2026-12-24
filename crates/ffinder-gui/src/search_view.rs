@@ -1010,10 +1010,6 @@ impl FFinderGuiApp {
                                     };
                                     highlighted_label(ui, &text, &terms, colors.muted);
                                 }
-                                GuiResultColumn::Source => {
-                                    let text = self.state.location_path(&result.source_text);
-                                    ui.add(egui::Label::new(text).truncate().selectable(false));
-                                }
                                 kind => {
                                     let text = RichText::new(result.value(kind));
                                     ui.with_layout(cell_layout(kind), |ui| {

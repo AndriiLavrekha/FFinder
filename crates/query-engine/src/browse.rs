@@ -33,18 +33,17 @@ impl SearchDocument {
 }
 
 impl Rows {
-    fn number(&self, row: u32, field: SortField) -> u64 {
+    pub(super) fn number(&self, row: u32, field: SortField) -> u64 {
         let at = row as usize;
         match field {
             // Only files show a size. Everything else sorts below an empty file.
             SortField::Size if self.kinds[at] == ItemKind::File => self.sizes[at].saturating_add(1),
             SortField::Modified => u64::from(self.days[at]) << 32 | u64::from(self.modified[at]),
             SortField::Created => self.created[at].into(),
-            SortField::Kind => match self.kinds[at] {
-                ItemKind::File => 0,
-                ItemKind::Directory => 1,
-                ItemKind::Other => 2,
-            },
+            SortField::Kind => {
+                let name = self.names.folded(self.display_name(row));
+                file_type::type_rank(name, self.kinds[at])
+            }
             _ => 0,
         }
     }

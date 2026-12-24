@@ -8,7 +8,7 @@ use ffinder_ipc::{
     IpcRequest, IpcResponse, PageSpec, SearchRequest, ServiceHealth, StatusResponse,
     VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::{SearchResultRow, SearchResultSource};
+use ffinder_query_engine::SearchResultRow;
 use ffinder_user_profile::{
     Bookmark, GuiPanelPreference, GuiResultColumn, GuiSortColumnPreference, SavedFilter,
     SortDirectionPreference, UserProfile, UserProfileSettings, WindowGeometry,
@@ -566,28 +566,6 @@ fn search_maps_path_rows_to_table_ready_results() {
 }
 
 #[test]
-fn search_maps_folder_source_to_table_ready_result() {
-    let mut client = FakeGuiClient::new(vec![
-        negotiated_response(),
-        Ok(IpcResponse::Search {
-            generation: SnapshotGeneration::new(7),
-            rows: vec![SearchResultRow::new_with_source(
-                ItemId::new(1),
-                "D:/shared/report.txt",
-                SearchResultSource::folder_root("folder-root-1"),
-            )],
-            next_offset: None,
-        }),
-    ]);
-    let mut state = FFinderGuiState::new();
-    state.set_search_text("report");
-
-    state.run_search(&mut client);
-
-    assert_eq!(state.search_results()[0].source_text, "folder-root-1");
-}
-
-#[test]
 fn a_new_order_is_requested_from_the_service_and_keeps_the_selected_file() {
     let page = |paths: [&str; 2]| {
         Ok(IpcResponse::Search {
@@ -751,7 +729,7 @@ fn user_driven_gui_preferences_save_to_the_configured_profile() {
 
     state.set_panel(GuiPanel::Settings);
     state.set_sort(GuiSortColumn::Path, SortDirection::Descending);
-    state.set_result_column_visible(GuiResultColumn::Source, false);
+    state.set_result_column_visible(GuiResultColumn::Kind, true);
     state.set_window_geometry(Some(WindowGeometry::new(-20, 40, 880, 620)));
     state.accept_metadata_warning();
 
@@ -778,7 +756,7 @@ fn user_driven_gui_preferences_save_to_the_configured_profile() {
         preferences
             .result_columns()
             .iter()
-            .any(|column| column.column() == GuiResultColumn::Source && !column.is_visible())
+            .any(|column| column.column() == GuiResultColumn::Kind && column.is_visible())
     );
     let _ = std::fs::remove_file(profile_path);
 }

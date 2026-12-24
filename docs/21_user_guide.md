@@ -96,7 +96,7 @@ Press **Ctrl+Alt+F** in any program to open FFinder, and again to hide it. Type 
 
 Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder and **Ctrl+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
 
-When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns.
+When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns. The **Type** column shows what a file is, such as `Document (PDF)`, and sorting by it keeps equal types together.
 
 Hiding the search window keeps your results and highlight; reopening it from
 the tray puts the caret back in the search box.

@@ -55,7 +55,12 @@ fn large_folder_index() {
         assert!(rows.windows(2).all(|pair| pair[0].path() < pair[1].path()));
         assert_eq!(rows[0].item_id(), ItemId::new(offset as u64 + 1));
     }
-    for field in [SortField::Name, SortField::Size, SortField::Modified] {
+    for field in [
+        SortField::Name,
+        SortField::Size,
+        SortField::Modified,
+        SortField::Kind,
+    ] {
         let page = PageRequest::new(count / 2, 100).sorted(Some(SortOrder {
             field,
             descending: true,

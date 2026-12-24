@@ -454,3 +454,9 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Pushed `fc918e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
 - The user signed 0.5.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
 - The packaged program was not run live before the release, because the user's FFinder was in use.
+
+## 2026-12-24 Useful type column
+
+- Type shows the category and extension, and sorting follows that text. The Location column is removed. Old profiles still load, and a saved type column gets wider.
+- `SortField::Source` stays in the IPC protocol so that the numbers of the other orders do not change.
+- Sorting two million matches by type took 5.3 s at first, because every comparison worked out the type again. Values are now read once per row: 0.48 s.

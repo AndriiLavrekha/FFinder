@@ -130,7 +130,6 @@ pub enum GuiSortColumnPreference {
     Modified,
     Created,
     Kind,
-    Source,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,7 +169,6 @@ pub enum GuiResultColumn {
     Modified,
     Created,
     Kind,
-    Source,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,14 +218,17 @@ pub struct GuiPreferences {
 /// Fits a day with its time.
 const DATE_WIDTH: u32 = 130;
 
-/// All columns in their order. `details` shows the type and the location too.
-fn columns(widths: [u32; 7], details: bool) -> Vec<GuiResultColumnPreference> {
-    use GuiResultColumn::{Created, Kind, Modified, Name, Path, Size, Source};
-    [Name, Path, Size, Modified, Created, Kind, Source]
+/// Fits the name of a file type with its extension.
+const TYPE_WIDTH: u32 = 140;
+
+/// All columns in their order.
+fn columns(widths: [u32; 6], show_type: bool) -> Vec<GuiResultColumnPreference> {
+    use GuiResultColumn::{Created, Kind, Modified, Name, Path, Size};
+    [Name, Path, Size, Modified, Created, Kind]
         .into_iter()
         .zip(widths)
         .map(|(column, width)| {
-            let visible = details || !matches!(column, Kind | Source);
+            let visible = show_type || column != Kind;
             GuiResultColumnPreference::new(column, visible, width)
         })
         .collect()
@@ -241,7 +242,7 @@ impl Default for GuiPreferences {
             sort: None,
             search_sort: None,
             shortcut: None,
-            result_columns: columns([320, 360, 90, 140, 140, 80, 120], false),
+            result_columns: columns([320, 360, 90, 140, 140, TYPE_WIDTH], false),
             metadata_warning_accepted: false,
         }
     }
@@ -511,6 +512,7 @@ impl UserProfile {
 
         let mut profile = Self::new(UserProfileSettings::history_disabled());
         let mut saw_gui_columns = false;
+        let mut location = None;
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -540,6 +542,11 @@ impl UserProfile {
                 ["window_geometry", x, y, width, height] if is_v2 => {
                     profile.gui_preferences.window_geometry =
                         Some(parse_window_geometry(x, y, width, height)?);
+                }
+                // Up to 0.5.0 a column showed the indexed drive or folder.
+                ["gui_sort" | "gui_search_sort", "source", _] if is_v2 => {}
+                ["gui_column", "source", visible, width] if is_v2 => {
+                    location = Some((*visible, *width));
                 }
                 [name @ ("gui_sort" | "gui_search_sort"), column, direction] if is_v2 => {
                     let sort = Some(GuiSortPreference::new(
@@ -611,8 +618,20 @@ impl UserProfile {
         }
         // Up to 0.4.5 every profile stored these defaults. Nobody chose them,
         // and the new ones differ in width, so this never undoes a choice.
-        if *columns == self::columns([180, 320, 80, DATE_WIDTH, DATE_WIDTH, 80, 120], true) {
+        if location == Some(("true", "120"))
+            && *columns == self::columns([180, 320, 80, DATE_WIDTH, DATE_WIDTH, 80], true)
+        {
             *columns = GuiPreferences::default().result_columns;
+        } else if location.is_some() {
+            // The type was only "File" or "Folder" then.
+            for column in columns.iter_mut() {
+                if column.column == GuiResultColumn::Kind {
+                    column.width = column.width.max(TYPE_WIDTH);
+                }
+            }
+            if !columns.iter().any(|column| column.visible) {
+                *columns = GuiPreferences::default().result_columns;
+            }
         }
         profile.trim_history();
         Ok(profile)
@@ -835,7 +854,6 @@ fn gui_sort_column_to_text(value: GuiSortColumnPreference) -> &'static str {
         GuiSortColumnPreference::Modified => "modified",
         GuiSortColumnPreference::Created => "created",
         GuiSortColumnPreference::Kind => "kind",
-        GuiSortColumnPreference::Source => "source",
     }
 }
 
@@ -847,7 +865,6 @@ fn parse_gui_sort_column(value: &str) -> Result<GuiSortColumnPreference, Profile
         "modified" => Ok(GuiSortColumnPreference::Modified),
         "created" => Ok(GuiSortColumnPreference::Created),
         "kind" => Ok(GuiSortColumnPreference::Kind),
-        "source" => Ok(GuiSortColumnPreference::Source),
         _ => Err(ProfileFormatError::InvalidField),
     }
 }
@@ -875,7 +892,6 @@ fn gui_result_column_to_text(value: GuiResultColumn) -> &'static str {
         GuiResultColumn::Modified => "modified",
         GuiResultColumn::Created => "created",
         GuiResultColumn::Kind => "kind",
-        GuiResultColumn::Source => "source",
     }
 }
 
@@ -887,7 +903,6 @@ fn parse_gui_result_column(value: &str) -> Result<GuiResultColumn, ProfileFormat
         "modified" => Ok(GuiResultColumn::Modified),
         "created" => Ok(GuiResultColumn::Created),
         "kind" => Ok(GuiResultColumn::Kind),
-        "source" => Ok(GuiResultColumn::Source),
         _ => Err(ProfileFormatError::InvalidField),
     }
 }

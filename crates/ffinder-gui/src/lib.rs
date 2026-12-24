@@ -23,7 +23,7 @@ use ffinder_ipc::{
     PageSpec, PipeTransportError, PipeTransportErrorCode, SearchRequest, ServiceHealth,
     StatusResponse, VolumeFreshness, VolumeStatus,
 };
-use ffinder_query_engine::{SearchResultSource, SortOrder};
+use ffinder_query_engine::SortOrder;
 use ffinder_user_profile::{
     Bookmark, GuiPanelPreference, GuiPreferences, GuiResultColumn, GuiResultColumnPreference,
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
@@ -117,7 +117,6 @@ pub struct GuiSearchResult {
     pub modified_text: String,
     pub created_text: String,
     pub kind_text: String,
-    pub source_text: String,
 }
 
 impl GuiSearchResult {
@@ -129,7 +128,6 @@ impl GuiSearchResult {
             GuiResultColumn::Modified => &self.modified_text,
             GuiResultColumn::Created => &self.created_text,
             GuiResultColumn::Kind => &self.kind_text,
-            GuiResultColumn::Source => &self.source_text,
         }
     }
 }
@@ -1530,7 +1528,6 @@ fn gui_sort_from_preference(preference: GuiSortPreference) -> (GuiSortColumn, So
             GuiSortColumnPreference::Modified => GuiSortColumn::Modified,
             GuiSortColumnPreference::Created => GuiSortColumn::Created,
             GuiSortColumnPreference::Kind => GuiSortColumn::Kind,
-            GuiSortColumnPreference::Source => GuiSortColumn::Source,
         },
         match preference.direction() {
             SortDirectionPreference::Ascending => SortDirection::Ascending,
@@ -1550,9 +1547,9 @@ fn gui_sort_to_preference(
             GuiSortColumn::Modified => GuiSortColumnPreference::Modified,
             GuiSortColumn::Created => GuiSortColumnPreference::Created,
             GuiSortColumn::Kind => GuiSortColumnPreference::Kind,
-            GuiSortColumn::Source => GuiSortColumnPreference::Source,
-            // This is the order without a choice.
-            GuiSortColumn::Relevance => return None,
+            // The best match is the order without a choice. No column shows
+            // the source.
+            GuiSortColumn::Relevance | GuiSortColumn::Source => return None,
         },
         match direction {
             SortDirection::Ascending => SortDirectionPreference::Ascending,
@@ -1569,7 +1566,6 @@ fn sort_column(column: GuiResultColumn) -> GuiSortColumn {
         GuiResultColumn::Modified => GuiSortColumn::Modified,
         GuiResultColumn::Created => GuiSortColumn::Created,
         GuiResultColumn::Kind => GuiSortColumn::Kind,
-        GuiResultColumn::Source => GuiSortColumn::Source,
     }
 }
 
@@ -1599,7 +1595,6 @@ fn gui_result_column_label(column: GuiResultColumn) -> &'static str {
         GuiResultColumn::Modified => "Modified",
         GuiResultColumn::Created => "Created",
         GuiResultColumn::Kind => "Type",
-        GuiResultColumn::Source => "Location",
     }
 }
 
@@ -1782,12 +1777,9 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
         };
         let modified = time_text(metadata.times.modified);
         let created = time_text(metadata.times.created);
-        let kind = match metadata.kind {
-            ItemKind::File => "File",
-            ItemKind::Directory => "Folder",
-            ItemKind::Other => "Other",
-        };
-        (size, modified, created, kind.to_owned())
+        let name = display_name_from_path(row.path());
+        let kind = ffinder_query_engine::file_type(&name, metadata.kind);
+        (size, modified, created, kind)
     } else {
         (
             "unknown".to_owned(),
@@ -1803,7 +1795,6 @@ fn row_to_gui_result(row: &ffinder_query_engine::SearchResultRow) -> GuiSearchRe
         modified_text,
         created_text,
         kind_text,
-        source_text: source_text(row.source()),
     }
 }
 
@@ -1815,14 +1806,6 @@ fn time_text(seconds: u32) -> String {
             .format("%Y-%m-%d %H:%M")
             .to_string(),
         _ => "—".to_owned(),
-    }
-}
-
-fn source_text(source: &SearchResultSource) -> String {
-    match source {
-        SearchResultSource::Unknown => "unknown".to_owned(),
-        SearchResultSource::Volume { root } => root.clone(),
-        SearchResultSource::FolderRoot { id } => id.clone(),
     }
 }
 
@@ -2827,7 +2810,7 @@ mod indexed_columns {
         assert_eq!(file.modified_text, time_text(times.modified));
         assert_eq!(file.modified_text.len(), "2024-02-29 14:05".len());
         assert_eq!(file.created_text, "—");
-        assert_eq!(file.kind_text, "File");
+        assert_eq!(file.kind_text, "Document (TXT)");
         let folder = row_to_gui_result(&rows[1]);
         assert_eq!(folder.kind_text, "Folder");
         assert_eq!(folder.size_text, "—");
@@ -3205,7 +3188,6 @@ mod responsiveness {
                 modified_text: "2026-12-22 14:05".into(),
                 created_text: "2026-12-21 09:30".into(),
                 kind_text: "File".into(),
-                source_text: "fixture".into(),
             }];
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -3269,7 +3251,6 @@ mod responsiveness {
                 modified_text: String::new(),
                 created_text: String::new(),
                 kind_text: "File".into(),
-                source_text: "fixture".into(),
             })
             .collect()
     }

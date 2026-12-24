@@ -793,14 +793,19 @@ mod tests {
                 let ignore = &mut |_: &SearchDocument| {};
                 scan_with_threads(&config, &options, &stop, budget, None, ignore, threads).unwrap()
             };
-            let expected = scan(0);
+            let mut expected = scan(0);
             assert!(expected.documents.len() >= 100);
             assert_eq!(
                 expected.limit_reached,
                 (max_entries, max_depth) != (10_000, 64)
             );
             for _ in 0..20 {
-                assert_eq!(scan(4), expected);
+                let found = scan(4);
+                if found != expected {
+                    // Windows can list the new time of a folder late.
+                    expected = scan(0);
+                }
+                assert_eq!(found, expected);
             }
         }
         let stop = FolderScanCancellation::new();

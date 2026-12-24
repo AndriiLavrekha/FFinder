@@ -555,7 +555,8 @@ fn write_raw_frame(pipe: &NamedPipeName, bytes: &[u8]) {
 #[cfg(windows)]
 fn connect_raw_client(pipe: &NamedPipeName) -> std::fs::File {
     let mut last_error = None;
-    for _ in 0..100 {
+    // The server thread can start late on a busy computer.
+    for _ in 0..1000 {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)

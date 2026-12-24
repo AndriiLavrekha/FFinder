@@ -531,6 +531,7 @@ fn search_maps_path_rows_to_table_ready_results() {
                 SearchResultRow::new(ItemId::new(2), "C:/docs/readme.md"),
             ],
             next_offset: Some(50),
+            corrected: None,
         }),
     ]);
     let mut state = FFinderGuiState::new();
@@ -553,6 +554,7 @@ fn search_maps_path_rows_to_table_ready_results() {
                     field: GuiSortColumn::Relevance,
                     descending: false,
                 }),
+                preferred: Vec::new(),
             }),
         ]
     );
@@ -575,6 +577,7 @@ fn a_new_order_is_requested_from_the_service_and_keeps_the_selected_file() {
                 .map(|path| SearchResultRow::new(ItemId::new(1), *path))
                 .collect(),
             next_offset: Some(2),
+            corrected: None,
         })
     };
     let mut client = FakeGuiClient::new(vec![
@@ -1218,6 +1221,7 @@ fn searched_gui_state() -> FFinderGuiState {
                 SearchResultRow::new(ItemId::new(3), "C:/src/gamma.rs"),
             ],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     let mut state = FFinderGuiState::new();
@@ -1269,6 +1273,7 @@ fn a_new_search_clears_the_previous_selection() {
             generation: SnapshotGeneration::new(7),
             rows: vec![SearchResultRow::new(ItemId::new(9), "C:/other/thing.rs")],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     state.set_search_text("other");
@@ -1288,12 +1293,14 @@ fn paging_more_results_keeps_the_current_selection() {
                 SearchResultRow::new(ItemId::new(2), "C:/src/beta.rs"),
             ],
             next_offset: Some(2),
+            corrected: None,
         }),
         negotiated_response(),
         Ok(IpcResponse::Search {
             generation: SnapshotGeneration::new(7),
             rows: vec![SearchResultRow::new(ItemId::new(3), "C:/src/gamma.rs")],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     let mut state = FFinderGuiState::new();
@@ -1413,12 +1420,14 @@ fn pages_from_a_replaced_snapshot_never_mix_with_the_visible_page() {
             generation: SnapshotGeneration::new(1),
             rows: vec![SearchResultRow::new(ItemId::new(1), "C:/src/old.rs")],
             next_offset: Some(1),
+            corrected: None,
         }),
         negotiated_response(),
         Ok(IpcResponse::Search {
             generation: SnapshotGeneration::new(2),
             rows: vec![SearchResultRow::new(ItemId::new(2), "C:/src/new.rs")],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     let mut state = FFinderGuiState::new();
@@ -1472,6 +1481,7 @@ fn a_completed_empty_query_is_distinct_from_the_initial_screen() {
             generation: SnapshotGeneration::new(1),
             rows: vec![],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     state.set_search_text("missing");

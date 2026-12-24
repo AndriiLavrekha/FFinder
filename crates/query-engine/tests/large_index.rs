@@ -2,7 +2,7 @@
 use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
 use ffinder_query_engine::{
     CancellationToken, FolderPatch, PageRequest, PathCheck, QueryEngine, SearchDocument,
-    SearchResultSource, SortField, SortOrder, evaluate_query, parse_query,
+    SearchResultSource, SortField, SortOrder, evaluate_query, evaluate_search, parse_query,
 };
 use std::time::Instant;
 
@@ -54,6 +54,22 @@ fn large_folder_index() {
         assert_eq!(rows.len(), 100);
         assert!(rows.windows(2).all(|pair| pair[0].path() < pair[1].path()));
         assert_eq!(rows[0].item_id(), ItemId::new(offset as u64 + 1));
+    }
+    let best = PageRequest::new(0, 50).sorted(Some(SortOrder {
+        field: SortField::Relevance,
+        descending: false,
+    }));
+    for (query, corrected) in [("report", None), ("reprot", Some("report"))] {
+        let start = Instant::now();
+        let query = parse_query(query).unwrap();
+        let token = CancellationToken::new();
+        let found = evaluate_search(&engine, &query, best, &[], &token).unwrap();
+        println!(
+            "search corrected={corrected:?} ms={}",
+            start.elapsed().as_millis()
+        );
+        assert_eq!(found.0.rows().len(), 50);
+        assert_eq!(found.1.as_deref(), corrected);
     }
     for field in [
         SortField::Name,

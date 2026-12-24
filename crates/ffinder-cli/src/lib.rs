@@ -1194,6 +1194,7 @@ fn run_search<C: CliIpcClient>(
         page: PageSpec { offset, limit },
         cancellation_id,
         sort: None,
+        preferred: Vec::new(),
     };
 
     match client.send_search(request, timeout_ms, cancellation_signal) {
@@ -1201,6 +1202,7 @@ fn run_search<C: CliIpcClient>(
             generation,
             rows,
             next_offset,
+            ..
         }) => {
             if rows.is_empty() {
                 return no_results_outcome(output);

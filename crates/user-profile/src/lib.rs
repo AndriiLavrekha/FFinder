@@ -56,6 +56,15 @@ impl UserProfileSettings {
         }
     }
 
+    /// Turned off by the user. Keeps the limit for later.
+    #[must_use]
+    pub fn history_off(max_history_entries: usize) -> Self {
+        Self {
+            history_enabled: false,
+            max_history_entries,
+        }
+    }
+
     #[must_use]
     pub fn history_enabled(max_history_entries: usize) -> Self {
         Self {

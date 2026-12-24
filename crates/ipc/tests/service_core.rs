@@ -308,6 +308,7 @@ fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshnes
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
 
@@ -315,6 +316,7 @@ fn service_core_rebuilds_folder_root_into_search_index_without_claiming_freshnes
         generation,
         rows,
         next_offset,
+        ..
     } = response
     else {
         panic!("expected search response after folder rebuild");
@@ -408,6 +410,7 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     assert_eq!(
@@ -416,6 +419,7 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
             generation: SnapshotGeneration::new(31),
             rows: vec![],
             next_offset: None,
+            corrected: None,
         }
     );
 
@@ -448,12 +452,14 @@ fn service_core_marks_folder_root_stale_on_watch_event_and_recovers_with_reconci
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     let IpcResponse::Search {
         generation,
         rows,
         next_offset,
+        ..
     } = post_reconcile
     else {
         panic!("expected search response after reconciliation");
@@ -515,6 +521,7 @@ fn service_core_runs_search_against_phase03_query_engine() {
             },
             cancellation_id: Some("search-1".to_owned()),
             sort: None,
+            preferred: Vec::new(),
         }),
     );
 
@@ -530,6 +537,7 @@ fn service_core_runs_search_against_phase03_query_engine() {
                 )
             ],
             next_offset: None,
+            corrected: None,
         }
     );
 }
@@ -555,6 +563,7 @@ fn service_core_enforces_limits_and_returns_structured_query_errors() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     assert_eq!(too_large.error_code(), Some(IpcErrorCode::RequestTooLarge));
@@ -569,6 +578,7 @@ fn service_core_enforces_limits_and_returns_structured_query_errors() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     assert_eq!(invalid.error_code(), Some(IpcErrorCode::InvalidQuery));
@@ -592,6 +602,7 @@ fn service_core_cancellation_contract_is_explicit() {
             },
             cancellation_id: Some("search-1".to_owned()),
             sort: None,
+            preferred: Vec::new(),
         }),
     );
 
@@ -904,6 +915,7 @@ fn zero_page_size_cannot_produce_a_nonadvancing_offset() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     assert_eq!(response.error_code(), Some(IpcErrorCode::PageLimitExceeded));

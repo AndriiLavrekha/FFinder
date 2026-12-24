@@ -71,14 +71,25 @@ When no folders are configured, select **Choose drives and folders** to open set
 | `ext:pdf,docx` | Some file types |
 | `type:folder` | Folders. Also `file`, `document`, `picture`, `video`, `audio`, `archive`, `app` and `code` |
 | `size:>100MB` | Larger files and folders. Units are B, KB, MB, GB and TB; 1 KB is 1000 bytes |
+| `size:big` | At least 100 MB. Also `huge` for 1 GB, and `empty` |
+| `modified:week` | Changed in the last 7 days. Also `today`, `yesterday`, `month` for 30 days and `year` for 365 |
 | `modified:>=2026-01-01` | Files changed since a date |
 | `path:projects` | Files inside folders with this name |
+| `in:"C:/Projects"` | Directly inside this folder |
+
+Everyday words work too. Type `report last week` or `big videos`, and FFinder offers the filter as a button below the search box. It does not apply it on its own, because the words can also be part of a name.
 
 The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
 
-To see what fills a drive, choose **Folders** and select the **Size** heading. A folder shows the total size of all indexed files inside it. Excluded and unreadable files do not count, and a file with several names counts once for each name.
+To see what fills a drive, select the pie chart button next to the search box. It lists your drives, then the largest folders and files as bars. Select a folder to look inside, or a name in the path above to go back. **Backspace** goes up one folder and **Escape** returns to the search. In the results, right-click a folder and select **Show what fills it**.
+
+In a list of folders, the **Size** column shows the total size of all indexed files inside each one. Excluded and unreadable files do not count, and a file with several names counts once for each name.
 
 The best match comes first: names that are exactly your words, then names that start with them, then names with your words at the start of a word, then the rest. Files whose folder matches but not their name come last. Similar names in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own files. Of equally good matches, the newest is first. Select a column heading to sort by it instead, and **Sort → Best match** to go back. Searches and the file list each remember their order. The CLI keeps path order.
+
+Files that you opened before come first when their name matches. FFinder remembers the last 200 in your settings file on this PC. Turn this off or clear the list under **Settings → Opened files**.
+
+If nothing matches, FFinder looks for a word that is one typo away: `reprot` finds `report`. A line above the results tells you which words it used. Text in quotes is never corrected.
 
 **Enter** goes to the best match, and a second **Enter** opens it. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. The list grows as you scroll, up to the first 1,000 matches. Add a word to narrow longer lists.
 

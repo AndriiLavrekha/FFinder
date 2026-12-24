@@ -71,6 +71,7 @@ fn local_folder_baseline() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         })) else {
             panic!("expected search response")
         };

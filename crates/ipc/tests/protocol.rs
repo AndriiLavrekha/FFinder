@@ -180,6 +180,7 @@ fn search_response_roundtrips_rows_with_paths() {
                 SearchResultRow::new(ItemId::new(2), "C:/src/report, \"draft\".txt"),
             ],
             next_offset: Some(25),
+            corrected: Some("annual report".to_owned()),
         },
     );
 
@@ -207,6 +208,7 @@ fn search_response_roundtrips_result_source_identity() {
                 ),
             ],
             next_offset: None,
+            corrected: None,
         },
     );
 
@@ -397,7 +399,7 @@ fn folder_root_watch_and_reconcile_requests_roundtrip() {
 
 #[test]
 fn shutdown_request_and_responses_round_trip_under_current_protocol() {
-    assert_eq!(CURRENT_PROTOCOL_VERSION, 7);
+    assert_eq!(CURRENT_PROTOCOL_VERSION, 8);
     assert_eq!(MINIMUM_PROTOCOL_VERSION, 1);
 
     let request = IpcEnvelope::request(
@@ -444,7 +446,7 @@ fn permission_denied_error_code_roundtrips() {
 fn search_order_round_trips_and_older_messages_stay_readable() {
     use ffinder_ipc::{PageSpec, SearchRequest};
     use ffinder_query_engine::{SortField, SortOrder};
-    let envelope = |sort| {
+    let envelope = |sort, preferred: &[&str]| {
         IpcEnvelope::request(
             RequestId::new(3),
             ClientIdentity::local_user("S-1-5-21-test"),
@@ -456,10 +458,11 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
                 },
                 cancellation_id: None,
                 sort,
+                preferred: preferred.iter().map(|path| (*path).to_owned()).collect(),
             }),
         )
     };
-    let plain = envelope(None);
+    let plain = envelope(None, &[]);
     assert_eq!(IpcEnvelope::decode(&plain.encode()).unwrap(), plain);
     for field in [
         SortField::Name,
@@ -472,20 +475,24 @@ fn search_order_round_trips_and_older_messages_stay_readable() {
         SortField::Relevance,
     ] {
         for descending in [false, true] {
-            let sorted = envelope(Some(SortOrder { field, descending }));
+            let order = Some(SortOrder { field, descending });
+            let sorted = envelope(order, &["C:/a, \"b\".txt", "D:/ü"]);
             assert_eq!(IpcEnvelope::decode(&sorted.encode()).unwrap(), sorted);
         }
     }
-    // The order is the last byte. Version 4 ends before it.
+    // The order comes before the empty list of preferred paths. Version 7
+    // ends before that list, and version 4 also before the order.
     let mut bytes = plain.encode();
+    bytes.truncate(bytes.len() - 8);
+    bytes[0] = 7;
+    assert_eq!(
+        IpcEnvelope::decode(&bytes).unwrap().payload(),
+        plain.payload()
+    );
     *bytes.last_mut().unwrap() = 17;
     assert!(IpcEnvelope::decode(&bytes).is_err());
     bytes.pop();
-    let version = bytes
-        .iter()
-        .position(|byte| *byte == CURRENT_PROTOCOL_VERSION)
-        .unwrap();
-    bytes[version] = 4;
+    bytes[0] = 4;
     assert_eq!(
         IpcEnvelope::decode(&bytes).unwrap().payload(),
         plain.payload()

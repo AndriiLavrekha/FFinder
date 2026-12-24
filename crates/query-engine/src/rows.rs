@@ -314,6 +314,38 @@ impl Rows {
         }
     }
 
+    /// The folder with this lower case path, which ends with a separator.
+    pub(super) fn folder(&self, path: &str) -> Option<u32> {
+        (1..self.folder_parents.len() as u32).find(|folder| {
+            self.folder_ends_with(*folder, path) && {
+                let parts = self.folder_parts(*folder);
+                let length: usize = parts
+                    .iter()
+                    .map(|name| self.names.folded(*name).len())
+                    .sum();
+                length == path.len()
+            }
+        })
+    }
+
+    /// The row with this path in any case. Rows are in path order.
+    pub(super) fn find(&self, path: &str) -> Option<u32> {
+        let path = normalize_path(path);
+        let (mut low, mut high) = (0, self.len() as u32);
+        while low < high {
+            let row = low + (high - low) / 2;
+            let mut parts = self.folder_parts(self.folders[row as usize]);
+            parts.push(self.row_names[row as usize]);
+            let parts = parts.iter().map(|name| self.names.folded(*name));
+            match parts.cmp(path.split_inclusive('/')) {
+                Ordering::Equal => return Some(row),
+                Ordering::Less => low = row + 1,
+                Ordering::Greater => high = row,
+            }
+        }
+        None
+    }
+
     /// Moves rows into the given order.
     fn pick(&mut self, order: &[u32]) {
         fn moved<T: Copy>(column: &mut Vec<T>, order: &[u32]) {

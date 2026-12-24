@@ -17,6 +17,7 @@ fn page(host: &Host, offset: usize) -> IpcResponse {
         },
         cancellation_id: None,
         sort: None,
+        preferred: Vec::new(),
     }))
 }
 

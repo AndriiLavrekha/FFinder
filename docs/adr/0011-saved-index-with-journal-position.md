@@ -12,7 +12,7 @@ Each start scanned every drive again, for more than two minutes on three real dr
 
 - A saved index holds the change journal position from before its scan, the time of that scan and whether the scan was partial. Partial scans are saved too.
 - A start loads the saved index, shows it and reads the journal from the saved position. Only changed folders are listed, as in [ADR 0009](0009-change-journal-without-administrator-rights.md).
-- A second file per root holds the changes since the main file: hidden rows, new rows and a newer position. It is written after the first check of a start and then about every 30 minutes, so the large main file stays as it is.
+- A second file per root holds the changes since the main file: hidden rows, new rows and a newer position. It is written after the first check of a start and then about every 30 minutes, or earlier when the journal grew by 8 MB (since 0.6.0), so the large main file stays as it is.
 - The second file names the checksum of the main file it belongs to. If it is missing, damaged or belongs to another main file, the journal is read from the older position in the main file.
 - The main file is written after a full scan that found changes, and when many changes were merged in memory.
 - The format is `FFIDX004`. Older files are ignored.

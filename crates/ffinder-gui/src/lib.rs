@@ -6,11 +6,13 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
 mod files;
+mod recent;
 mod reindex;
 mod search_view;
 mod settings_view;
 mod setup;
 mod shortcut;
+mod space;
 mod theme;
 mod updates;
 
@@ -187,6 +189,8 @@ pub enum GuiPanel {
     Search,
     Settings,
     Diagnostics,
+    /// What fills a drive. Not remembered for the next start.
+    Space,
 }
 
 /// HUD view of the service connection, driving the status banner, action
@@ -322,6 +326,9 @@ pub struct FFinderGuiState {
     retry_backoff: std::time::Duration,
     selected_result: Option<usize>,
     marked: actions::Marked,
+    recent: recent::Recent,
+    /// The words the service used because the typed ones match nothing.
+    corrected: Option<String>,
     search_focus_requested: bool,
     /// Opens the window from any program. `None` when turned off.
     shortcut: Option<shortcut::Shortcut>,
@@ -369,6 +376,8 @@ impl FFinderGuiState {
             retry_backoff: RETRY_BACKOFF_INITIAL,
             selected_result: None,
             marked: actions::Marked::default(),
+            recent: recent::Recent::default(),
+            corrected: None,
             search_focus_requested: true,
             shortcut: Some(shortcut::Shortcut::default()),
             search_sort: None,
@@ -915,6 +924,11 @@ impl FFinderGuiState {
         self.is_searching = true;
         self.search_issue = None;
         SearchRequest {
+            preferred: if self.has_query() && self.sort().is_none() {
+                self.recent.preferred()
+            } else {
+                Vec::new()
+            },
             query: self.search_text.clone(),
             page: PageSpec {
                 offset,
@@ -962,6 +976,7 @@ impl FFinderGuiState {
             generation,
             rows,
             next_offset,
+            ..
         }) = response
         {
             if self.result_generation != Some(generation) {
@@ -1003,7 +1018,9 @@ impl FFinderGuiState {
                 generation,
                 rows,
                 next_offset,
+                corrected,
             }) => {
+                self.corrected = corrected;
                 let selected = self.selected_result_path().map(str::to_owned);
                 self.selected_result = None;
                 self.result_generation = Some(generation);
@@ -1057,6 +1074,7 @@ impl FFinderGuiState {
         self.files = None;
         self.search_results.clear();
         self.selected_result = None;
+        self.corrected = None;
         self.marked.clear();
         self.next_offset = None;
         self.search_limit = DEFAULT_PAGE_LIMIT;
@@ -1388,6 +1406,7 @@ impl FFinderGuiState {
     }
 
     fn apply_profile(&mut self, profile: &UserProfile) {
+        self.recent = recent::Recent::from_profile(profile);
         self.saved_filters = profile
             .saved_filters()
             .iter()
@@ -1499,7 +1518,7 @@ fn gui_panel_from_preference(preference: GuiPanelPreference) -> GuiPanel {
 
 fn gui_panel_to_preference(panel: GuiPanel) -> GuiPanelPreference {
     match panel {
-        GuiPanel::Search => GuiPanelPreference::Search,
+        GuiPanel::Search | GuiPanel::Space => GuiPanelPreference::Search,
         GuiPanel::Settings => GuiPanelPreference::Settings,
         GuiPanel::Diagnostics => GuiPanelPreference::Diagnostics,
     }
@@ -1972,6 +1991,10 @@ pub struct FFinderGuiApp {
     control: BackgroundClient,
     search: BackgroundClient,
     cancel: BackgroundClient,
+    /// Reads folders for the disk space page.
+    details: BackgroundClient,
+    details_pending: bool,
+    space: space::Space,
     control_pending: bool,
     pending_cancels: usize,
     search_stage: Option<Arc<AtomicU8>>,
@@ -2035,7 +2058,10 @@ impl FFinderGuiApp {
             state,
             control: BackgroundClient::new(client.clone()),
             search: BackgroundClient::new(client.clone()),
-            cancel: BackgroundClient::new(client),
+            cancel: BackgroundClient::new(client.clone()),
+            details: BackgroundClient::new(client),
+            details_pending: false,
+            space: space::Space::default(),
             control_pending: false,
             pending_cancels: 0,
             search_stage: None,
@@ -2390,9 +2416,11 @@ impl FFinderGuiApp {
         }
         match self.state.panel {
             GuiPanel::Search => self.render_search_screen(ctx),
+            GuiPanel::Space => self.render_space(ctx),
             panel => self.render_page(ctx, panel),
         }
         self.drive_recycle(ctx);
+        self.drive_space(ctx);
         if self.resort && self.search_stage.is_none() {
             self.resort = false;
             self.pending_search = None;
@@ -2751,6 +2779,7 @@ mod search_completion_tests {
             generation: SnapshotGeneration::new(1),
             rows: Vec::new(),
             next_offset: Some(50),
+            corrected: None,
         }));
         assert_eq!(state.search_issue(), Some(&GuiSearchIssue::Cancelled));
         assert_eq!(state.next_offset(), None);
@@ -2806,6 +2835,7 @@ mod indexed_columns {
                 generation: page.generation(),
                 rows: page.rows().to_vec(),
                 next_offset: None,
+                corrected: None,
             },
         );
         let parsed = ffinder_ipc::IpcEnvelope::decode(&reply.encode()).unwrap();
@@ -3548,6 +3578,7 @@ mod responsiveness {
                     })
                     .collect(),
                 next_offset: None,
+                corrected: None,
             })
         };
         state.prepare_search(0);

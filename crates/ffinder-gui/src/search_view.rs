@@ -21,13 +21,42 @@ const TYPE_FILTERS: [(&str, &str); 9] = [
     ("Code", "type:code"),
 ];
 
-const EXAMPLES: [(&str, &str); 8] = [
+/// Everyday words, and the filter that a person may mean by them.
+const PLAIN_WORDS: [(&str, &str, &str); 12] = [
+    ("today", "Changed today", "modified:today"),
+    ("yesterday", "Changed yesterday", "modified:yesterday"),
+    ("last week", "Changed in the last 7 days", "modified:week"),
+    ("this week", "Changed in the last 7 days", "modified:week"),
+    (
+        "last month",
+        "Changed in the last 30 days",
+        "modified:month",
+    ),
+    (
+        "this month",
+        "Changed in the last 30 days",
+        "modified:month",
+    ),
+    ("last year", "Changed in the last 365 days", "modified:year"),
+    ("this year", "Changed in the last 365 days", "modified:year"),
+    ("big", "Larger than 100 MB", "size:big"),
+    ("large", "Larger than 100 MB", "size:big"),
+    ("huge", "Larger than 1 GB", "size:huge"),
+    ("empty", "Empty", "size:empty"),
+];
+
+const EXAMPLES: [(&str, &str); 10] = [
     ("report 2026", "Both words, in the name or folder"),
     ("\"annual report\"", "Exactly this text"),
     ("report -draft", "Leave out a word"),
     ("ext:pdf,docx", "Only these file types"),
     ("type:folder", "Only folders"),
-    ("size:>100MB", "Larger than 100 MB"),
+    ("size:big", "Larger than 100 MB. Also huge or empty"),
+    ("size:>20MB", "Larger than any size"),
+    (
+        "modified:week",
+        "Changed in the last 7 days. Also today or month",
+    ),
     ("modified:>=2026-01-01", "Changed since a date"),
     ("path:projects", "Inside folders with this name"),
 ];
@@ -66,6 +95,29 @@ fn with_filter(query: &str, term: &str) -> String {
     } else {
         format!("{term} {rest}")
     }
+}
+
+/// Filters that the words of a query may stand for, each with the query that
+/// uses it. The words can also be part of a name, so the user decides.
+fn suggested_filters(query: &str) -> Vec<(&'static str, String)> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if query.contains('"') {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (plain, label, term) in PLAIN_WORDS {
+        let plain: Vec<&str> = plain.split(' ').collect();
+        let same = |part: &[&str]| {
+            let mut pairs = part.iter().zip(&plain);
+            pairs.all(|(word, plain)| word.eq_ignore_ascii_case(plain))
+        };
+        if let Some(at) = words.windows(plain.len()).position(same) {
+            let mut words = words.clone();
+            words.splice(at..at + plain.len(), [term]);
+            found.push((label, words.join(" ") + " "));
+        }
+    }
+    found
 }
 
 /// Words of the query that can appear in a name or path.
@@ -141,15 +193,25 @@ pub(super) fn count_text(count: usize) -> String {
 
 /// What the user asked for in one frame, applied after the rows are drawn.
 #[derive(Clone, Copy)]
-enum RowRequest {
+pub(super) enum RowRequest {
     Action(GuiResultAction),
     Copy,
     CopyName,
     Recycle,
+    /// Shows what fills this folder.
+    Space,
 }
 
-/// `files` tells whether actions on the files themselves are available.
-fn row_menu(ui: &mut egui::Ui, files: bool, request: &mut Option<RowRequest>) {
+/// `files` tells whether actions on the files themselves are available, and
+/// `folder` whether the row is a folder whose contents can be shown. The
+/// shortcuts work only for search results.
+pub(super) fn row_menu(
+    ui: &mut egui::Ui,
+    files: bool,
+    folder: bool,
+    shortcuts: bool,
+    request: &mut Option<RowRequest>,
+) {
     ui.set_min_width(240.0);
     for (glyph, label, shortcut, chosen) in [
         (
@@ -172,6 +234,7 @@ fn row_menu(ui: &mut egui::Ui, files: bool, request: &mut Option<RowRequest>) {
             RowRequest::Action(GuiResultAction::CopyPath),
         ),
         (icon::COPY, "Copy name", "", RowRequest::CopyName),
+        (icon::SPACE, "Show what fills it", "", RowRequest::Space),
         (
             icon::RECYCLE,
             "Move to Recycle Bin…",
@@ -179,14 +242,23 @@ fn row_menu(ui: &mut egui::Ui, files: bool, request: &mut Option<RowRequest>) {
             RowRequest::Recycle,
         ),
     ] {
-        if !files && matches!(chosen, RowRequest::Copy | RowRequest::Recycle) {
+        if !files && matches!(chosen, RowRequest::Copy | RowRequest::Recycle)
+            || !folder && matches!(chosen, RowRequest::Space)
+        {
             continue;
         }
+        let shortcut = if shortcuts { shortcut } else { "" };
         let button = egui::Button::new((glyph, label)).shortcut_text(shortcut);
         if accessible(ui.add(button), label).clicked() {
             *request = Some(chosen);
             ui.close();
         }
+    }
+}
+
+impl FFinderGuiState {
+    fn shown_words(&self) -> &str {
+        self.corrected.as_deref().unwrap_or(&self.search_text)
     }
 }
 
@@ -235,6 +307,9 @@ impl FFinderGuiApp {
         ui.allocate_ui_with_layout(size, layout, |ui| {
             if theme::show_icon_button(ui, icon::SETTINGS, "Settings").clicked() {
                 self.open_panel(GuiPanel::Settings);
+            }
+            if theme::show_icon_button(ui, icon::SPACE, "What fills my drives").clicked() {
+                self.open_space(None);
             }
             self.render_search_help(ui);
             let border = if ui.memory(|memory| memory.has_focus(id)) {
@@ -445,6 +520,7 @@ impl FFinderGuiApp {
     }
 
     fn render_result_area(&mut self, ui: &mut egui::Ui) {
+        self.render_hints(ui);
         let error = ui.visuals().error_fg_color;
         if let Some(issue) = &self.state.last_action_issue {
             ui.colored_label(error, issue);
@@ -471,6 +547,27 @@ impl FFinderGuiApp {
             self.state.selected_result = None;
         } else {
             self.render_empty(ui, waiting);
+        }
+    }
+
+    /// A corrected typo, or a filter that the words may stand for.
+    fn render_hints(&mut self, ui: &mut egui::Ui) {
+        if let Some(words) = &self.state.corrected {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Nothing matches your words. Showing results for").weak());
+                ui.label(theme::strong(words));
+            });
+        }
+        let filters = suggested_filters(&self.state.search_text);
+        if !filters.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Use as a filter:").weak());
+                for (label, query) in filters {
+                    if ui.button(label).clicked() {
+                        self.replace_query(ui.ctx(), query);
+                    }
+                }
+            });
         }
     }
 
@@ -740,6 +837,10 @@ impl FFinderGuiApp {
                 self.copy_files(&ctx);
             }
             Some(RowRequest::Recycle) => self.ask_to_recycle(),
+            Some(RowRequest::Space) => {
+                let path = self.state.selected_result_path().map(str::to_owned);
+                self.open_space(path);
+            }
             None => {}
         }
     }
@@ -814,7 +915,9 @@ impl FFinderGuiApp {
             *request = Some(RowRequest::Action(GuiResultAction::Open));
         }
         let files = self.file_actions.is_some();
-        response.context_menu(|ui| row_menu(ui, files, request));
+        let folder = self.state.selected_count() == 1
+            && self.state.search_results[index].kind_text == "Folder";
+        response.context_menu(|ui| row_menu(ui, files, folder, true, request));
     }
 
     fn row_sense(&self) -> egui::Sense {
@@ -848,7 +951,7 @@ impl FFinderGuiApp {
         } else {
             0.0
         };
-        let terms = highlight_terms(&self.state.search_text);
+        let terms = highlight_terms(self.state.shown_words());
         let mut table = TableBuilder::new(ui)
             .id_salt(("compact_results", self.state.files.is_some()))
             .sense(self.row_sense())
@@ -996,7 +1099,7 @@ impl FFinderGuiApp {
         request: &mut Option<RowRequest>,
         last_row: &mut usize,
     ) {
-        let terms = highlight_terms(&self.state.search_text);
+        let terms = highlight_terms(self.state.shown_words());
         let named = columns
             .iter()
             .any(|column| column.column() == GuiResultColumn::Name);
@@ -1114,6 +1217,25 @@ mod tests {
         }
         for (query, _) in EXAMPLES {
             assert!(ffinder_query_engine::parse_query(query).is_ok(), "{query}");
+        }
+    }
+
+    #[test]
+    fn everyday_words_offer_a_filter_that_replaces_them() {
+        let queries = |query: &str| {
+            let found = suggested_filters(query).into_iter();
+            found.map(|(_, query)| query).collect::<Vec<_>>()
+        };
+        assert_eq!(queries("report Last Week"), ["report modified:week "]);
+        assert_eq!(
+            queries("big videos today"),
+            ["big videos modified:today ", "size:big videos today "]
+        );
+        for query in ["week", "bigger", "\"big plan\"", "size:big", ""] {
+            assert!(queries(query).is_empty(), "{query}");
+        }
+        for (_, _, term) in PLAIN_WORDS {
+            assert!(ffinder_query_engine::parse_query(term).is_ok(), "{term}");
         }
     }
 

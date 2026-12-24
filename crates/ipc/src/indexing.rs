@@ -841,6 +841,7 @@ mod recovery_tests {
                 },
                 cancellation_id: None,
                 sort: None,
+                preferred: Vec::new(),
             })
             .unwrap();
         job.preview = Some(preview);

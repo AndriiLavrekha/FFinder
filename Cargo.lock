@@ -1152,6 +1152,7 @@ dependencies = [
 name = "ffinder-query-engine"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "ffinder-core-model",
  "memchr",
  "regex",

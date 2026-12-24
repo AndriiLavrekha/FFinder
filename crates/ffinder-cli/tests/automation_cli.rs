@@ -861,6 +861,7 @@ fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
                 SearchResultRow::new(ItemId::new(2), "C:/src/lib.rs"),
             ],
             next_offset: Some(20),
+            corrected: None,
         }),
     ]);
 
@@ -894,6 +895,7 @@ fn search_paths_output_returns_one_path_per_line_and_sends_page_request() {
                 },
                 cancellation_id: None,
                 sort: None,
+                preferred: Vec::new(),
             })
         ]
     );
@@ -911,6 +913,7 @@ fn search_json_output_includes_result_source_identity() {
                 SearchResultSource::folder_root("folder-root-1"),
             )],
             next_offset: None,
+            corrected: None,
         }),
     ]);
 
@@ -940,6 +943,7 @@ fn search_no_results_uses_stable_exit_code() {
             generation: SnapshotGeneration::new(5),
             rows: vec![],
             next_offset: None,
+            corrected: None,
         }),
     ]);
 
@@ -1057,6 +1061,7 @@ fn timeout_search_sends_cancel_request_with_cancellation_id() {
                 },
                 cancellation_id: Some("cli-search-1".to_owned()),
                 sort: None,
+                preferred: Vec::new(),
             }),
             IpcRequest::Cancel(CancelRequest {
                 cancellation_id: "cli-search-1".to_owned(),
@@ -1174,6 +1179,7 @@ fn sent_search_query(args: &[&str]) -> Option<String> {
             generation: SnapshotGeneration::new(5),
             rows: vec![],
             next_offset: None,
+            corrected: None,
         }),
     ]);
     let args = ["ffinder", "search"].iter().chain(args).copied();

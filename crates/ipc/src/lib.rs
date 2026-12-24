@@ -26,7 +26,7 @@ use ffinder_folder_index::{
 use ffinder_query_engine::{
     CancellationToken, FileTimes, FolderPatch, FolderRows, PageRequest, QueryEngine,
     SearchDocument, SearchResultRow, SearchResultSource, SortField, SortOrder, evaluate_query,
-    parse_query,
+    evaluate_search, parse_query,
 };
 use ffinder_winfs_usn::{JournalPosition, changes_since, journal_position};
 
@@ -37,7 +37,7 @@ pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 7;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 8;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -234,7 +234,12 @@ pub struct SearchRequest {
     pub cancellation_id: Option<String>,
     /// Older clients and services do not send or read this.
     pub sort: Option<SortOrder>,
+    /// Paths that come first among the best matches, at most
+    /// [`MAX_PREFERRED_PATHS`].
+    pub preferred: Vec<String>,
 }
+
+pub const MAX_PREFERRED_PATHS: usize = 200;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PageSpec {
@@ -270,6 +275,8 @@ pub enum IpcResponse {
         generation: SnapshotGeneration,
         rows: Vec<SearchResultRow>,
         next_offset: Option<usize>,
+        /// The words that were used because the typed ones match nothing.
+        corrected: Option<String>,
     },
     RebuildAccepted {
         target: String,
@@ -682,6 +689,7 @@ struct SearchJob {
     query: Option<ffinder_query_engine::ParsedQuery>,
     page: PageSpec,
     sort: Option<SortOrder>,
+    preferred: Vec<String>,
     preview: Option<indexing::LivePreview>,
     scanning: bool,
 }
@@ -720,11 +728,18 @@ impl SearchJob {
                 Err(_) => cancelled_search(),
             };
         };
-        match evaluate_query(&self.engine, &query, page, token) {
-            Ok(page) => IpcResponse::Search {
+        // Scripts ask for no order and get exactly what they typed.
+        let found = if self.sort.is_some() {
+            evaluate_search(&self.engine, &query, page, &self.preferred, token)
+        } else {
+            evaluate_query(&self.engine, &query, page, token).map(|page| (page, None))
+        };
+        match found {
+            Ok((page, corrected)) => IpcResponse::Search {
                 generation: page.generation(),
                 rows: page.rows().to_vec(),
                 next_offset: page.next_offset(),
+                corrected,
             },
             Err(_) => cancelled_search(),
         }
@@ -984,6 +999,12 @@ impl ServiceCore {
                 message: "page limit must be positive and within the service limit".into(),
             });
         }
+        if request.preferred.len() > MAX_PREFERRED_PATHS {
+            return Err(IpcResponse::Error {
+                code: IpcErrorCode::RequestTooLarge,
+                message: "too many preferred paths".into(),
+            });
+        }
         let engine = self
             .query_engine
             .borrow()
@@ -1004,6 +1025,7 @@ impl ServiceCore {
             query,
             page: request.page,
             sort: request.sort,
+            preferred: request.preferred,
             scanning: false,
             preview: None,
         })
@@ -1476,6 +1498,9 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             if version >= 5 {
                 output.push(encode_sort(request.sort));
             }
+            if version >= 8 {
+                write_string_vec(output, &request.preferred);
+            }
         }
         IpcPayload::Request(IpcRequest::Cancel(request)) => {
             output.push(4);
@@ -1585,13 +1610,21 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
                     }
                 }
             }
-            if let IpcResponse::Search { next_offset, .. } = result {
+            if let IpcResponse::Search {
+                next_offset,
+                corrected,
+                ..
+            } = result
+            {
                 match next_offset {
                     Some(offset) => {
                         output.push(1);
                         write_u64(output, *offset as u64);
                     }
                     None => output.push(0),
+                }
+                if version >= 8 {
+                    write_optional_string(output, corrected.as_deref());
                 }
             }
         }
@@ -1664,6 +1697,11 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                 decode_sort(cursor.read_u8()?)?
             } else {
                 None
+            },
+            preferred: if version >= 8 {
+                cursor.read_string_vec()?
+            } else {
+                Vec::new()
             },
         }))),
         4 => Ok(IpcPayload::Request(IpcRequest::Cancel(CancelRequest {
@@ -1785,6 +1823,11 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                 generation,
                 rows,
                 next_offset,
+                corrected: if version >= 8 {
+                    cursor.read_optional_string()?
+                } else {
+                    None
+                },
             }))
         }
         104 => Ok(IpcPayload::Response(IpcResponse::Cancelled)),

@@ -5,6 +5,9 @@ use super::*;
 /// similar names in the folders of the user.
 const PROGRAM_FOLDER: u8 = 5;
 
+/// The first score of names that lack some of the words.
+const IN_FOLDER: u8 = 8;
+
 /// The words a name can contain.
 pub(super) struct Ranking {
     words: Vec<String>,
@@ -45,7 +48,7 @@ impl Ranking {
         let found = found.count();
         if found < self.words.len() {
             // The rest is in the folder.
-            return if found > 0 { 8 } else { 10 };
+            return if found > 0 { IN_FOLDER } else { 10 };
         }
         if !self.words.iter().all(|word| starts_a_word(name, word)) {
             return 6;
@@ -57,8 +60,13 @@ impl Ranking {
         }
     }
 
-    pub(super) fn scores<'a>(&'a self, rows: &'a Rows) -> Scores<'a> {
+    /// Files in `preferred` come first, in that order, if their name matches.
+    pub(super) fn scores<'a>(&'a self, rows: &'a Rows, preferred: &[String]) -> Scores<'a> {
+        let preferred = preferred.iter().enumerate();
         Scores {
+            preferred: preferred
+                .filter_map(|(at, path)| Some((rows.find(path)?, at as u64)))
+                .collect(),
             ranking: self,
             rows,
             names: vec![UNKNOWN; rows.names.len()],
@@ -102,6 +110,7 @@ pub(super) struct Scores<'a> {
     rows: &'a Rows,
     names: Vec<u8>,
     folders: Vec<bool>,
+    preferred: HashMap<u32, u64>,
 }
 
 impl Scores<'_> {
@@ -113,10 +122,15 @@ impl Scores<'_> {
             *score = self.ranking.name(self.rows.names.folded(name));
         }
         let mut score = *score;
+        if score < IN_FOLDER
+            && let Some(at) = self.preferred.get(&row)
+        {
+            return *at;
+        }
         if self.folders[self.rows.folders[row as usize] as usize] {
             score += PROGRAM_FOLDER;
         }
-        u64::from(score) << 32 | u64::from(!self.rows.modified[row as usize])
+        (u64::from(score) + 1) << 32 | u64::from(!self.rows.modified[row as usize])
     }
 }
 
@@ -239,6 +253,41 @@ mod tests {
         // Only filters: the newest first.
         assert_eq!(search(&engine, "ext:pdf")[0], "C:/a/annual report.pdf");
         assert_eq!(search(&engine, "b/rep"), ["C:/b/report.pdf"]);
+    }
+
+    #[test]
+    fn preferred_files_come_first_when_their_name_matches() {
+        let engine = engine(&[
+            ("C:/a/report.pdf", 9),
+            ("C:/a/old unreported.txt", 1),
+            ("C:/report/readme.md", 5),
+            ("D:/Звіти/Report B.txt", 1),
+        ]);
+        let preferred = [
+            "c:\\A\\Old Unreported.txt",
+            "C:/report/readme.md",
+            "C:/gone/report.txt",
+            "D:/звіти/report b.txt",
+        ]
+        .map(str::to_owned);
+        let sort = SortOrder {
+            field: SortField::Relevance,
+            descending: false,
+        };
+        let page = PageRequest::new(0, 10).sorted(Some(sort));
+        let query = parse_query("report").unwrap();
+        let token = CancellationToken::new();
+        let (page, _) = evaluate_search(&engine, &query, page, &preferred, &token).unwrap();
+        let paths: Vec<_> = page.rows().iter().map(SearchResultRow::path).collect();
+        assert_eq!(
+            paths,
+            [
+                "C:/a/old unreported.txt",
+                "D:/Звіти/Report B.txt",
+                "C:/a/report.pdf",
+                "C:/report/readme.md",
+            ]
+        );
     }
 
     #[test]

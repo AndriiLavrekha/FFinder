@@ -11,6 +11,7 @@ name = "ffinder_query_engine"
 path = "src/lib.rs"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ffinder-core-model = { path = "../core-model" }
 memchr = "2"
 regex = "1"

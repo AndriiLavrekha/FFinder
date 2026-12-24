@@ -82,6 +82,8 @@ struct FullScan {
     state: SavedState,
     status: Option<FolderRootStatus>,
     saved: Instant,
+    /// The journal position that was saved then.
+    saved_at: i64,
     /// Loaded from disk and not checked since.
     restored: bool,
 }
@@ -91,11 +93,25 @@ impl FullScan {
         self.state.journal.is_some()
             && (self.restored || scan_age(&self.state) < FULL_SCAN_INTERVAL)
     }
+
+    fn position(&self) -> i64 {
+        self.state.journal.map_or(0, |(_, position)| position)
+    }
+
+    fn must_save(&self) -> bool {
+        self.restored
+            || self.saved.elapsed() >= SAVE_INTERVAL
+            || self.position() - self.saved_at >= SAVE_JOURNAL_BYTES
+    }
 }
 
 /// How often the changes and the journal position are saved. After a restart
 /// the journal must still reach back to that position.
 const SAVE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// Windows keeps 32 MB of changes by default, which a busy drive fills within
+/// half an hour. Save well before that.
+const SAVE_JOURNAL_BYTES: i64 = 8 * 1024 * 1024;
 
 /// The journal does not cover everything, for example a second name of the
 /// same file, so a full scan still runs once a day.
@@ -401,6 +417,7 @@ impl Work {
                     state,
                     status,
                     saved: Instant::now(),
+                    saved_at: state.journal.map_or(0, |(_, position)| position),
                     restored,
                 };
                 self.full_scans.insert(id.to_owned(), last);
@@ -550,9 +567,10 @@ impl Work {
             checks.remove(&id);
             if let Some(last) = self.full_scans.get_mut(&id) {
                 since = Some(last.state);
-                save = last.restored || last.saved.elapsed() >= SAVE_INTERVAL;
+                save = last.must_save();
                 if save {
                     last.saved = Instant::now();
+                    last.saved_at = last.position();
                 }
             }
             Some(id)
@@ -696,6 +714,26 @@ mod tests {
             thread::yield_now();
         }
         assert!(service.folder_root_paths().is_empty());
+    }
+
+    #[test]
+    fn a_busy_journal_is_saved_before_it_forgets() {
+        let mut last = FullScan {
+            state: SavedState {
+                journal: Some((1, 5_000_000)),
+                scanned_at: 0,
+                partial: false,
+            },
+            status: None,
+            saved: Instant::now(),
+            saved_at: 5_000_000,
+            restored: false,
+        };
+        assert!(!last.must_save());
+        last.state.journal = Some((1, 5_000_000 + SAVE_JOURNAL_BYTES));
+        assert!(last.must_save());
+        last.state.journal = None;
+        assert!(!last.must_save());
     }
 
     #[test]
@@ -889,6 +927,7 @@ mod tests {
                 },
                 cancellation_id: None,
                 sort: None,
+                preferred: Vec::new(),
             });
             work.dispatch(&service, client, request, reply).unwrap();
             assert!(work.running());

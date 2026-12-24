@@ -26,6 +26,7 @@ impl Host {
                 },
                 cancellation_id: None,
                 sort: None,
+                preferred: Vec::new(),
             }));
             let IpcResponse::Search {
                 rows,
@@ -106,6 +107,7 @@ fn setup_commits_locations_and_exclusions_together_across_restart() {
                     },
                     cancellation_id: None,
                     sort: None,
+                    preferred: Vec::new(),
                 }))
             else {
                 panic!("search failed")
@@ -171,6 +173,7 @@ fn forced_reindex_replaces_cached_rows_and_discards_an_empty_root() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         })) else {
             panic!("search failed")
         };

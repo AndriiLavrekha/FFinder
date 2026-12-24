@@ -49,11 +49,13 @@ fn search(host: &Host, changed_only: bool) -> Inventory {
             page: PageSpec { offset, limit: 500 },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         });
         let IpcResponse::Search {
             rows,
             next_offset,
             generation: current,
+            ..
         } = host.request(request)
         else {
             panic!("expected search results")

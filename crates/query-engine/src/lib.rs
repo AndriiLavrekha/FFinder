@@ -9,6 +9,7 @@ mod folder_snapshot;
 mod overlay;
 mod rank;
 mod rows;
+mod typo;
 pub use browse::{SortField, SortOrder};
 pub use file_type::file_type;
 pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
@@ -145,6 +146,8 @@ pub enum FieldPredicate {
     /// One extension, or several separated by commas.
     Extension(String),
     Path(String),
+    /// Directly inside this folder.
+    In(String),
     Type(ItemTypePredicate),
     Size(SizePredicate),
     Modified(DatePredicate),
@@ -449,7 +452,7 @@ fn lex_query(input: &str) -> Result<Vec<LexToken>, QueryDiagnostic> {
 }
 
 fn attached_field_quote_start(input: &str, cursor: usize) -> Option<usize> {
-    ["ext", "path", "type", "size", "modified", "regex"]
+    ["ext", "path", "in", "type", "size", "modified", "regex"]
         .iter()
         .find_map(|field| {
             let prefix = format!("{field}:\"");
@@ -494,7 +497,7 @@ fn split_field(token: &LexToken) -> Option<(&str, &str)> {
     }
     let (field, value) = token.value.split_once(':')?;
     match field {
-        "ext" | "path" | "type" | "size" | "modified" | "regex" => Some((field, value)),
+        "ext" | "path" | "in" | "type" | "size" | "modified" | "regex" => Some((field, value)),
         _ => None,
     }
 }
@@ -520,6 +523,9 @@ fn parse_field(
         "path" => Ok(FieldPredicate::path(unquote_attached_field_value(
             raw_value,
         ))),
+        "in" => Ok(FieldPredicate::In(
+            unquote_attached_field_value(raw_value).to_owned(),
+        )),
         "type" => match raw_value {
             "file" => Ok(FieldPredicate::item_type_file()),
             "folder" | "directory" => Ok(FieldPredicate::item_type_folder()),
@@ -540,7 +546,19 @@ fn parse_field(
     }
 }
 
+/// Words for `size:` and the smallest size that they stand for.
+const SIZE_WORDS: [(&str, u64); 2] = [("big", 100_000_000), ("huge", 1_000_000_000)];
+
 fn parse_size_predicate(raw: &str) -> Option<SizePredicate> {
+    if raw == "empty" {
+        return Some(SizePredicate::exact(0));
+    }
+    if let Some((_, bytes)) = SIZE_WORDS.iter().find(|(word, _)| *word == raw) {
+        return Some(SizePredicate::Compare {
+            op: RangeOperator::Gte,
+            bytes: *bytes,
+        });
+    }
     if let Some((min, max)) = raw.split_once("..") {
         return Some(SizePredicate::RangeInclusive {
             min: parse_bytes(min)?,
@@ -570,7 +588,30 @@ fn parse_bytes(raw: &str) -> Option<u64> {
     Some((number * unit).round() as u64)
 }
 
+/// Words for `modified:` that stand for days up to and including `today`.
+fn recent_days(word: &str, today: chrono::NaiveDate) -> Option<DatePredicate> {
+    let (first, last) = match word {
+        "today" => (0, 0),
+        "yesterday" => (1, 1),
+        "week" => (6, 0),
+        "month" => (29, 0),
+        "year" => (364, 0),
+        _ => return None,
+    };
+    let day = |ago| {
+        let day = today.checked_sub_days(chrono::Days::new(ago))?;
+        day.format("%Y%m%d").to_string().parse().ok()
+    };
+    Some(DatePredicate::RangeInclusive {
+        min: day(first)?,
+        max: day(last)?,
+    })
+}
+
 fn parse_date_predicate(raw: &str) -> Option<DatePredicate> {
+    if let Some(days) = recent_days(raw, chrono::Local::now().date_naive()) {
+        return Some(days);
+    }
     if let Some((min, max)) = raw.split_once("..") {
         return Some(DatePredicate::RangeInclusive {
             min: parse_yyyymmdd(min)?,
@@ -1162,10 +1203,43 @@ pub fn evaluate_query(
     evaluate_query_with_metrics(engine, query, page, cancellation).map(|(page, _)| page)
 }
 
+/// A search as a person expects it. The paths in `preferred` come first if
+/// their names match. If nothing matches, a typo is corrected, and the words
+/// that were used instead are returned.
+pub fn evaluate_search(
+    engine: &QueryEngine,
+    query: &ParsedQuery,
+    page: PageRequest,
+    preferred: &[String],
+    cancellation: &CancellationToken,
+) -> Result<(SearchResultPage, Option<String>), QueryEvaluationError> {
+    let (found, _) = evaluate(engine, query, page, preferred, cancellation)?;
+    if found.rows.is_empty()
+        && page.offset == 0
+        && let Some((query, words)) = typo::correct(engine, query, cancellation)?
+    {
+        let (corrected, _) = evaluate(engine, &query, page, preferred, cancellation)?;
+        if !corrected.rows.is_empty() {
+            return Ok((corrected, Some(words)));
+        }
+    }
+    Ok((found, None))
+}
+
 pub fn evaluate_query_with_metrics(
     engine: &QueryEngine,
     query: &ParsedQuery,
     page: PageRequest,
+    cancellation: &CancellationToken,
+) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
+    evaluate(engine, query, page, &[], cancellation)
+}
+
+fn evaluate(
+    engine: &QueryEngine,
+    query: &ParsedQuery,
+    page: PageRequest,
+    preferred: &[String],
     cancellation: &CancellationToken,
 ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
     let mut metrics = QueryEvaluationMetrics::default();
@@ -1186,11 +1260,15 @@ pub fn evaluate_query_with_metrics(
         for predicate in &predicates {
             cancellation.check()?;
             match RowCheck::new(predicate, rows) {
-                check @ (RowCheck::Text(_) | RowCheck::Extension(_)) => names.push(check),
+                check @ (RowCheck::Text(_) | RowCheck::Extension(_) | RowCheck::In(_)) => {
+                    names.push(check);
+                }
                 check => others.push(check),
             }
         }
-        let mut scores = ranking.as_ref().map(|ranking| ranking.scores(rows));
+        let mut scores = ranking
+            .as_ref()
+            .map(|ranking| ranking.scores(rows, preferred));
         for row in 0..rows.len() as u32 {
             cancellation.check()?;
             if !names
@@ -1283,6 +1361,11 @@ fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
         QueryPredicate::Field(FieldPredicate::Path(value)) => {
             QueryPredicate::Field(FieldPredicate::Path(normalize_path(value)))
         }
+        QueryPredicate::Field(FieldPredicate::In(value)) => {
+            let folder = normalize_path(value);
+            let folder = format!("{}/", folder.trim_end_matches('/'));
+            QueryPredicate::Field(FieldPredicate::In(folder))
+        }
         QueryPredicate::Field(FieldPredicate::Extension(value)) => QueryPredicate::Field(
             FieldPredicate::Extension(normalize_text(value.trim_start_matches('.'))),
         ),
@@ -1294,6 +1377,8 @@ fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
 /// A predicate prepared for the rows of one partition.
 enum RowCheck {
     Text(TextMatch),
+    /// Directly inside this folder of the partition, if it is there.
+    In(Option<u32>),
     /// One answer for every distinct name.
     Extension(Vec<bool>),
     /// `None` when the pattern is too expensive.
@@ -1314,6 +1399,7 @@ impl RowCheck {
             QueryPredicate::Field(FieldPredicate::Path(value)) => {
                 Self::Text(TextMatch::new(rows, value, false))
             }
+            QueryPredicate::Field(FieldPredicate::In(value)) => Self::In(rows.folder(value)),
             QueryPredicate::Field(FieldPredicate::Extension(value)) => {
                 let wanted: Vec<_> = value
                     .split(',')
@@ -1346,6 +1432,7 @@ impl RowCheck {
         let at = row as usize;
         match self {
             Self::Text(text) => text.matches(rows, row),
+            Self::In(folder) => *folder == Some(rows.folders[at]),
             Self::Extension(names) => names[rows.display_name(row) as usize],
             Self::Regex(None) => false,
             Self::Regex(Some(regex)) => {
@@ -1487,6 +1574,67 @@ pub fn normalize_text(value: &str) -> String {
 #[must_use]
 pub fn normalize_path(value: &str) -> String {
     normalize_text(value).replace('\\', "/")
+}
+
+#[cfg(test)]
+mod plain_filters {
+    use super::*;
+
+    #[test]
+    fn date_words_count_back_from_today() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        for (word, min, max) in [
+            ("today", 20260301, 20260301),
+            ("yesterday", 20260228, 20260228),
+            ("week", 20260223, 20260301),
+            ("month", 20260131, 20260301),
+            ("year", 20250302, 20260301),
+        ] {
+            let expected = DatePredicate::RangeInclusive { min, max };
+            assert_eq!(recent_days(word, today), Some(expected), "{word}");
+            assert!(parse_query(&format!("modified:{word}")).is_ok());
+        }
+        assert_eq!(recent_days("soon", today), None);
+        assert!(parse_query("modified:soon").is_err());
+    }
+
+    #[test]
+    fn a_folder_filter_finds_only_direct_contents() {
+        let documents = [
+            ("C:/Work/a.txt", ItemKind::File, 5),
+            ("C:/Work/Plans", ItemKind::Directory, 0),
+            ("C:/Work/Plans/b.txt", ItemKind::File, 200_000_000),
+            ("C:/top.txt", ItemKind::File, 0),
+            ("D:/Work/c.txt", ItemKind::File, 1),
+        ];
+        let documents = documents
+            .iter()
+            .enumerate()
+            .map(|(id, (path, kind, size))| {
+                let name = path.rsplit('/').next().unwrap();
+                SearchDocument::new(ItemId::new(id as u64 + 1), path, name, *kind, *size, 1)
+            });
+        let engine = QueryEngine::build(SnapshotGeneration::new(1), documents.collect());
+        let search = |query: &str| {
+            let page = evaluate_query(
+                &engine,
+                &parse_query(query).unwrap(),
+                PageRequest::new(0, 10),
+                &CancellationToken::new(),
+            );
+            let page = page.unwrap();
+            let paths = page.rows().iter().map(|row| row.path().to_owned());
+            paths.collect::<Vec<_>>()
+        };
+        let work = ["C:/Work/a.txt", "C:/Work/Plans"];
+        assert_eq!(search("in:c:\\work"), work);
+        assert_eq!(search("in:\"C:/Work/\""), work);
+        assert_eq!(search("in:C:/"), ["C:/top.txt"]);
+        assert!(search("in:Work").is_empty());
+        assert_eq!(search("size:big"), ["C:/Work/Plans", "C:/Work/Plans/b.txt"]);
+        assert_eq!(search("size:empty"), ["C:/top.txt"]);
+        assert!(search("size:huge").is_empty());
+    }
 }
 
 #[cfg(test)]

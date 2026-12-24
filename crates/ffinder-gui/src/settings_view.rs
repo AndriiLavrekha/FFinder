@@ -157,6 +157,7 @@ impl FFinderGuiApp {
             );
             ui.horizontal_wrapped(|ui| self.render_column_choices(ui));
         });
+        theme::card(ui, "Opened files", |ui| self.render_recent(ui));
         theme::card(ui, "Saved searches", |ui| self.render_saved_searches(ui));
         theme::card(ui, "Updates", |ui| self.updates.render_settings(ui));
         theme::card(ui, "Faster start", |ui| self.render_cache(ui, ready));

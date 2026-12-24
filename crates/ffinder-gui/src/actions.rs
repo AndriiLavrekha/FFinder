@@ -1,4 +1,5 @@
 //! Selecting several results and acting on their files.
+use super::search_view::RowRequest;
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -133,6 +134,15 @@ impl FFinderGuiState {
             GuiResultAction::OpenContainingFolder => shell.open_containing_folder(path),
             GuiResultAction::CopyPath => shell.copy_text(&paths.join("\n")),
         };
+        if outcome.is_ok() && action != GuiResultAction::CopyPath {
+            let opened = match action {
+                GuiResultAction::Open => paths,
+                _ => vec![path.to_owned()],
+            };
+            self.last_action_issue = None;
+            self.remember_opened(&opened);
+            return;
+        }
         self.last_action_issue = outcome
             .err()
             .map(|error| format!("could not {} {path}: {error}", action.verb()));
@@ -186,6 +196,44 @@ impl FFinderGuiApp {
         }
     }
 
+    /// Runs a choice from the menu of a row that is not a search result.
+    pub(super) fn run_row_request(&mut self, ctx: &egui::Context, path: &str, request: RowRequest) {
+        let mut shell = PlatformGuiShell { ctx };
+        let outcome = match request {
+            RowRequest::Action(GuiResultAction::Open) => shell.open_file(path),
+            RowRequest::Action(GuiResultAction::OpenContainingFolder) => {
+                shell.open_containing_folder(path)
+            }
+            RowRequest::Action(GuiResultAction::CopyPath) => shell.copy_text(path),
+            RowRequest::CopyName => {
+                ctx.copy_text(display_name_from_path(path));
+                Ok(())
+            }
+            RowRequest::Copy => match &self.file_actions {
+                Some(actions) => actions.copy(&[windows_path(path)]),
+                None => Ok(()),
+            },
+            RowRequest::Recycle => {
+                if self.recycle.is_none() && self.file_actions.is_some() {
+                    self.recycle = Some(Recycle::Asking(vec![windows_path(path)]));
+                }
+                Ok(())
+            }
+            RowRequest::Space => {
+                self.open_space(Some(path.to_owned()));
+                Ok(())
+            }
+        };
+        let opened = matches!(
+            request,
+            RowRequest::Action(GuiResultAction::Open | GuiResultAction::OpenContainingFolder)
+        );
+        if opened && outcome.is_ok() {
+            self.state.remember_opened(&[path.to_owned()]);
+        }
+        self.state.last_action_issue = outcome.err();
+    }
+
     /// The question before files move to the Recycle Bin, and its outcome.
     pub(super) fn drive_recycle(&mut self, ctx: &egui::Context) {
         match &self.recycle {
@@ -206,6 +254,7 @@ impl FFinderGuiApp {
                 self.recycle = None;
                 self.state.marked.clear();
                 self.state.last_action_issue = outcome.err();
+                self.reload_space_soon();
             }
         }
     }

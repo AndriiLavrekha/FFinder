@@ -148,6 +148,7 @@ fn named_pipe_transport_roundtrips_search_request() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     )
     .expect("client receives search response");
@@ -164,6 +165,7 @@ fn named_pipe_transport_roundtrips_search_request() {
                 )
             ],
             next_offset: None,
+            corrected: None,
         }
     );
     server.join().expect("server thread joins");
@@ -262,6 +264,7 @@ fn dev_server_serves_multiple_requests_then_stops_cleanly() {
             },
             cancellation_id: Some("search-1".to_owned()),
             sort: None,
+            preferred: Vec::new(),
         }),
     )
     .expect("client receives search response");
@@ -678,6 +681,7 @@ fn cancel_interrupts_an_active_search_on_another_connection() {
                     },
                     cancellation_id: Some("running".into()),
                     sort: None,
+                    preferred: Vec::new(),
                 }),
             )
             .unwrap()
@@ -780,12 +784,13 @@ fn legacy_search_receives_legacy_rows_on_the_same_pipe() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     )
     .encode();
-    // Version 2 messages end before the sort order.
+    // Version 2 messages end before the sort order and the preferred paths.
     request[0] = 2;
-    request.pop();
+    request.truncate(request.len() - 1 - 8);
     raw.write_all(&PipeFrame::encode(&request).unwrap())
         .unwrap();
     let mut length = [0u8; 4];
@@ -833,6 +838,7 @@ fn large_search_pages_fit_the_frame_and_resume_at_the_first_omitted_row() {
             },
             cancellation_id: None,
             sort: None,
+            preferred: Vec::new(),
         }),
     );
     let _ = server.join().unwrap();

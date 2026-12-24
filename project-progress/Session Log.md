@@ -510,3 +510,9 @@ The user asked for a review of the whole program. Fixed, with a test for each un
 Checked and not a fault: clients that keep their connection open do not end the background program. A test with 12 clients stays.
 
 All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not read: the Windows service runtime that this release does not use, `package-release.ps1`, `theme.rs`, and older scaffolding in `core-model`, `index-store` and `v2-advanced`.
+
+## 2026-12-24 Release 0.6.1
+
+- Pushed `d5608dc` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.1. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.

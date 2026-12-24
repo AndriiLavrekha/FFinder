@@ -76,12 +76,15 @@ When no folders are configured, select **Choose drives and folders** to open set
 | `modified:>=2026-01-01` | Files changed since a date |
 | `path:projects` | Files inside folders with this name |
 | `in:"C:/Projects"` | Directly inside this folder |
+| `within:"C:/Projects"` | Anywhere inside this folder |
 
 Everyday words work too. Type `report last week` or `big videos`, and FFinder offers the filter as a button below the search box. It does not apply it on its own, because the words can also be part of a name.
 
 The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
 
 To see what fills a drive, select the pie chart button next to the search box. It lists your drives, then the largest folders and files as bars. Select a folder to look inside, or a name in the path above to go back. **Backspace** goes up one folder and **Escape** returns to the search. In the results, right-click a folder and select **Show what fills it**.
+
+Select **Map** instead of **Bars** to see everything at once. Every file is a rectangle inside its folders, and a larger rectangle means more space. Colors show the file types. Point at a rectangle for its size and path, select a folder name to look inside, double-click a file to open it, or right-click for more actions. Very small files are left out. FFinder remembers which of the two you chose.
 
 **Find duplicates** on the same page looks for files of at least 1 MB with exactly the same contents in the folder that you see, or in all locations. FFinder compares files of the same size byte by byte, so large folders can take a while. Folders of Windows and of programs, such as `AppData`, are left out unless you start inside one. Select the copies that you do not need, or **Select all but the oldest copy**, and move them to the Recycle Bin. One copy always stays. Leaving the page stops the search.
 

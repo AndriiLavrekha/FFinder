@@ -15,6 +15,7 @@ mod settings_view;
 mod setup;
 mod shortcut;
 mod space;
+mod space_map;
 mod theme;
 mod updates;
 
@@ -334,6 +335,8 @@ pub struct FFinderGuiState {
     search_focus_requested: bool,
     /// Opens the window from any program. `None` when turned off.
     shortcut: Option<shortcut::Shortcut>,
+    /// Shows disk space as a map instead of bars.
+    space_map: bool,
     /// The order of search results. Without one, the best match is first.
     search_sort: Option<(GuiSortColumn, SortDirection)>,
 }
@@ -382,6 +385,7 @@ impl FFinderGuiState {
             corrected: None,
             search_focus_requested: true,
             shortcut: Some(shortcut::Shortcut::default()),
+            space_map: false,
             search_sort: None,
         }
     }
@@ -1402,7 +1406,13 @@ impl FFinderGuiState {
     fn write_and_apply_profile(&mut self, profile: &UserProfile) {
         self.profile_issue = None;
         match write_gui_profile(&self.profile_path, profile) {
-            Ok(()) => self.apply_profile(profile),
+            Ok(()) => {
+                // Saving never leaves the page. The profile does not know
+                // the disk space page.
+                let panel = self.panel;
+                self.apply_profile(profile);
+                self.panel = panel;
+            }
             Err(issue) => self.profile_issue = Some(issue),
         }
     }
@@ -1431,6 +1441,7 @@ impl FFinderGuiState {
         self.sort = preferences.sort().map(gui_sort_from_preference);
         self.search_sort = preferences.search_sort().map(gui_sort_from_preference);
         self.shortcut = shortcut::from_preference(preferences.shortcut());
+        self.space_map = preferences.space_map();
         self.result_columns = preferences.result_columns().to_vec();
         self.metadata_warning_accepted = preferences.is_metadata_warning_accepted();
     }
@@ -1456,6 +1467,7 @@ impl FFinderGuiState {
         )
         .with_search_sort(self.search_sort.and_then(gui_sort_to_preference))
         .with_shortcut(shortcut::to_preference(self.shortcut))
+        .with_space_map(self.space_map)
     }
 
     fn next_cancellation_id(&mut self) -> String {

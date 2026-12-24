@@ -308,20 +308,24 @@ pub(super) fn status(ui: &mut egui::Ui, color: Color32, text: &str) -> egui::Res
 }
 
 /// Icon and colour for a result.
-pub(super) fn file_icon(ui: &egui::Ui, name: &str, is_folder: bool) -> (&'static str, Color32) {
-    let colors = palette(ui);
-    if is_folder {
-        return (icon::FOLDER, colors.folder);
-    }
+/// The name of the `type:` filter for this file, or nothing.
+pub(super) fn category(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let category = ffinder_query_engine::FILE_CATEGORIES
+    ffinder_query_engine::FILE_CATEGORIES
         .iter()
         .find(|(_, list)| {
             list.split(',')
                 .any(|known| known.eq_ignore_ascii_case(extension))
         })
-        .map_or("", |(category, _)| category);
-    match category {
+        .map_or("", |(category, _)| category)
+}
+
+pub(super) fn file_icon(ui: &egui::Ui, name: &str, is_folder: bool) -> (&'static str, Color32) {
+    let colors = palette(ui);
+    if is_folder {
+        return (icon::FOLDER, colors.folder);
+    }
+    match category(name) {
         "document" => (icon::DOCUMENT, colors.accent),
         "picture" => (icon::PICTURE, colors.picture),
         "video" => (icon::VIDEO, colors.video),

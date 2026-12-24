@@ -486,3 +486,10 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Pushed `47cffc8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
 - The user signed 0.6.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
 - The packaged program was not run live before the release, because the user's FFinder was in use.
+
+## 2026-12-24 Disk space map
+
+- The user asked for a map of the used space and a switch between the views. The map asks for everything of at least 1/20,000 of the space inside a folder, in at most about 4,000 rows for each location. One page takes 80 ms on two million made-up files.
+- Found in a screenshot: every save of the settings went back to the search page, because the profile does not know the disk space page. Release 0.6.0 has this fault, for example after opening a file or resizing the window there.
+- Two tests failed now and then. Windows lists the new time of a folder up to a second late, which looked like a difference between scans. A pipe helper gave up after one second. Both tests are fixed; the program was right.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The map was not tried with a real drive.

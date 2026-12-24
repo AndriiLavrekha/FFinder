@@ -328,6 +328,19 @@ impl Rows {
         })
     }
 
+    /// For every folder, whether it is the one with this path or inside it.
+    pub(super) fn folders_within(&self, path: &str) -> Vec<bool> {
+        let mut inside = vec![false; self.folder_parents.len()];
+        if let Some(top) = self.folder(path) {
+            inside[top as usize] = true;
+            // Folders come after their parents.
+            for folder in top as usize + 1..inside.len() {
+                inside[folder] = inside[self.folder_parents[folder] as usize];
+            }
+        }
+        inside
+    }
+
     /// The row with this path in any case. Rows are in path order.
     pub(super) fn find(&self, path: &str) -> Option<u32> {
         let path = normalize_path(path);

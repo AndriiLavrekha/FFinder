@@ -1,0 +1,508 @@
+//! The disk space page as a map: every file is a rectangle inside those of its
+//! folders, and its area is its share of the space. The rectangles follow the
+//! published "squarified treemap" method (Bruls, Huizing and van Wijk, 2000).
+use super::theme;
+use super::*;
+use egui::{Align2, Color32, FontId, Rect, pos2, vec2};
+use std::collections::{HashMap, VecDeque};
+
+/// Anything below this part of the whole would be only a few pixels large.
+const SMALLEST_SHARE: u64 = 20_000;
+/// Enough to fill a screen. More would only take time.
+const MAX_ITEMS: usize = 4_000;
+const HEADER: f32 = 18.0;
+
+pub(super) struct Item {
+    pub path: String,
+    pub bytes: u64,
+    pub is_folder: bool,
+}
+
+struct Node {
+    path: String,
+    name: String,
+    bytes: u64,
+    is_folder: bool,
+    /// The largest first.
+    children: Vec<usize>,
+}
+
+/// What the user pointed at.
+#[derive(Clone)]
+pub(super) struct Target {
+    pub path: String,
+    pub bytes: u64,
+    pub is_folder: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SpaceMap {
+    /// The first node holds the shown folder or all locations.
+    nodes: Vec<Node>,
+    items: Vec<Item>,
+    /// Folders to read with everything inside. The first one is being read.
+    waiting: VecDeque<String>,
+    offset: usize,
+    received: usize,
+    smallest: u64,
+    /// The rectangle whose menu is open.
+    pub menu: Option<Target>,
+    pub selected: Option<Target>,
+}
+
+fn without_end(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+}
+
+fn parent(path: &str) -> Option<&str> {
+    path.rfind(['/', '\\']).map(|at| &path[..at])
+}
+
+impl SpaceMap {
+    /// `top` are the locations, or the one folder that is shown.
+    pub fn new(top: Vec<Item>) -> Self {
+        let total = top.iter().map(|item| item.bytes);
+        let total = total.fold(0, u64::saturating_add);
+        let mut map = Self {
+            waiting: top.iter().map(|item| item.path.clone()).collect(),
+            smallest: (total / SMALLEST_SHARE).max(1),
+            items: top,
+            ..Self::default()
+        };
+        map.nodes = build(&map.items, map.waiting.len());
+        map
+    }
+
+    pub fn is_reading(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The next request, as its query and offset.
+    pub fn request(&self) -> Option<(String, usize)> {
+        let folder = self.waiting.front()?;
+        let query = format!("within:\"{folder}\" size:>={}", self.smallest);
+        Some((query, self.offset))
+    }
+
+    /// Takes the answer to [`Self::request`].
+    pub fn receive(&mut self, items: Vec<Item>, next: Option<usize>) {
+        let locations = self.nodes.first().map_or(1, |root| {
+            if root.path.is_empty() {
+                root.children.len()
+            } else {
+                1
+            }
+        });
+        self.received += items.len();
+        self.items.extend(items);
+        match next.filter(|next| *next > self.offset && self.received < MAX_ITEMS) {
+            Some(next) => self.offset = next,
+            None => {
+                self.waiting.pop_front();
+                self.offset = 0;
+                self.received = 0;
+            }
+        }
+        self.nodes = build(&self.items, locations);
+    }
+
+    pub fn stop(&mut self) {
+        self.waiting.clear();
+    }
+}
+
+/// Connects the items. The first `top` ones are the locations.
+fn build(items: &[Item], top: usize) -> Vec<Node> {
+    let mut nodes: Vec<Node> = Vec::with_capacity(items.len() + 1);
+    if top != 1 {
+        nodes.push(Node {
+            path: String::new(),
+            name: String::new(),
+            bytes: 0,
+            is_folder: true,
+            children: Vec::new(),
+        });
+    }
+    let first = nodes.len();
+    let mut known: HashMap<&str, usize> = HashMap::new();
+    for item in items {
+        // The index can change between two answers and list an item twice.
+        known.entry(without_end(&item.path)).or_insert_with(|| {
+            let is_location = nodes.len() - first < top;
+            nodes.push(Node {
+                path: item.path.clone(),
+                name: if is_location {
+                    windows_path(&item.path)
+                } else {
+                    display_name_from_path(&item.path)
+                },
+                bytes: item.bytes,
+                is_folder: item.is_folder,
+                children: Vec::new(),
+            });
+            nodes.len() - 1
+        });
+    }
+    for index in 1..nodes.len() {
+        let mut above = 0;
+        if index >= first + top {
+            let path = nodes[index].path.clone();
+            let mut rest = parent(&path);
+            while let Some(path) = rest {
+                if let Some(found) = known.get(path) {
+                    above = *found;
+                    break;
+                }
+                rest = parent(path);
+            }
+        }
+        nodes[above].children.push(index);
+    }
+    if first == 1 {
+        let bytes = nodes[0].children.iter().map(|child| nodes[*child].bytes);
+        nodes[0].bytes = bytes.fold(0, u64::saturating_add);
+    }
+    for index in 0..nodes.len() {
+        let mut children = std::mem::take(&mut nodes[index].children);
+        children.sort_by_key(|child| std::cmp::Reverse(nodes[*child].bytes));
+        nodes[index].children = children;
+    }
+    nodes
+}
+
+/// Splits `area` into one rectangle per value, close to squares. The values
+/// go from large to small. `total` can be larger than their sum, and leaves
+/// the rest of the area empty.
+fn squarify(values: &[f64], total: f64, area: Rect) -> Vec<Rect> {
+    let mut found = Vec::with_capacity(values.len());
+    let scale = f64::from(area.width()) * f64::from(area.height()) / total.max(1.0);
+    let mut free = area;
+    let mut start = 0;
+    while start < values.len() {
+        let side = f64::from(free.width().min(free.height()));
+        if side <= 0.0 {
+            found.resize(values.len(), Rect::from_min_size(free.min, vec2(0.0, 0.0)));
+            break;
+        }
+        // Add to the row while that makes its worst shape better.
+        let (mut end, mut sum, mut worst) = (start, 0.0, f64::INFINITY);
+        while end < values.len() {
+            let area = (values[end] * scale).max(f64::MIN_POSITIVE);
+            let next = sum + area;
+            let largest = (values[start] * scale).max(f64::MIN_POSITIVE);
+            let shape =
+                (side * side * largest / (next * next)).max(next * next / (side * side * area));
+            if shape > worst {
+                break;
+            }
+            (worst, sum) = (shape, next);
+            end += 1;
+        }
+        let wide = free.width() >= free.height();
+        let depth = (sum / side) as f32;
+        let mut along = if wide { free.top() } else { free.left() };
+        for value in &values[start..end] {
+            let length = (value * scale / sum * side) as f32;
+            found.push(if wide {
+                Rect::from_min_size(pos2(free.left(), along), vec2(depth, length))
+            } else {
+                Rect::from_min_size(pos2(along, free.top()), vec2(length, depth))
+            });
+            along += length;
+        }
+        if wide {
+            free.min.x = (free.min.x + depth).min(free.max.x);
+        } else {
+            free.min.y = (free.min.y + depth).min(free.max.y);
+        }
+        start = end;
+    }
+    found
+}
+
+struct Tile {
+    node: usize,
+    area: Rect,
+    /// A folder that is large enough to show what is inside.
+    open: bool,
+    header: bool,
+}
+
+/// Folders come before what is inside them.
+fn tiles(nodes: &[Node], area: Rect) -> Vec<Tile> {
+    let mut found = Vec::new();
+    if !nodes.is_empty() {
+        place(nodes, 0, area, &mut found);
+    }
+    found
+}
+
+fn place(nodes: &[Node], node: usize, area: Rect, found: &mut Vec<Tile>) {
+    let children = &nodes[node].children;
+    let sizes: Vec<f64> = children
+        .iter()
+        .map(|child| nodes[*child].bytes as f64)
+        .collect();
+    let total = sizes.iter().sum::<f64>().max(nodes[node].bytes as f64);
+    for (child, area) in children.iter().zip(squarify(&sizes, total, area)) {
+        // Neighbours stay apart by one point.
+        let area = area.shrink(0.5);
+        if !(area.width() >= 1.0 && area.height() >= 1.0) {
+            continue;
+        }
+        let is_folder = nodes[*child].is_folder;
+        let header = is_folder && area.width() >= 40.0 && area.height() >= HEADER * 2.0;
+        let open = is_folder && area.width() >= 8.0 && area.height() >= 8.0;
+        found.push(Tile {
+            node: *child,
+            area,
+            open,
+            header,
+        });
+        if open {
+            let mut inside = area.shrink(2.0);
+            if header {
+                inside.min.y = area.min.y + HEADER;
+            }
+            place(nodes, *child, inside, found);
+        }
+    }
+}
+
+/// The colors of the map with their names.
+const KINDS: [(&str, &str); 8] = [
+    ("document", "Documents"),
+    ("picture", "Pictures"),
+    ("video", "Videos"),
+    ("audio", "Audio"),
+    ("archive", "Archives"),
+    ("app", "Apps"),
+    ("code", "Code"),
+    ("", "Other files"),
+];
+
+fn kind_color(colors: &theme::Palette, category: &str) -> Color32 {
+    let color = match category {
+        "document" => colors.accent,
+        "picture" => colors.good,
+        "video" => colors.video,
+        "audio" => colors.audio,
+        "archive" => colors.archive,
+        "app" => colors.error,
+        "code" => colors.folder,
+        _ => colors.muted,
+    };
+    // Soft enough for text on top.
+    colors.surface.lerp_to_gamma(color, 0.4)
+}
+
+pub(super) enum Action {
+    /// Go into this folder.
+    Enter(String),
+    /// Open this file.
+    Open(String),
+}
+
+impl SpaceMap {
+    /// Fills the available space, and leaves the menu to the caller.
+    pub fn render(&mut self, ui: &mut egui::Ui) -> (egui::Response, Option<Action>) {
+        let colors = theme::palette(ui);
+        ui.horizontal_wrapped(|ui| {
+            for (category, label) in KINDS {
+                // The square is part of the label, so that both wrap together.
+                let text = format!("{}{label}  ", "\u{a0}".repeat(6));
+                let text = egui::RichText::new(text).small();
+                let area = ui.add(egui::Label::new(text).extend()).rect;
+                let square =
+                    Rect::from_center_size(area.left_center() + vec2(6.0, 0.0), vec2(12.0, 12.0));
+                let color = kind_color(colors, category);
+                ui.painter().rect_filled(square, 3.0, color);
+            }
+        });
+        // One line below the map tells what is selected.
+        let size = ui.available_size() - vec2(0.0, 30.0);
+        let size = size.max(vec2(50.0, 50.0));
+        let (area, response) = ui.allocate_exact_size(size, egui::Sense::click());
+        let response = accessible(
+            response,
+            "Map of the used space. Choose Bars for a list with names and sizes.",
+        );
+        let tiles = tiles(&self.nodes, area);
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 4.0, colors.surface);
+        for tile in &tiles {
+            let node = &self.nodes[tile.node];
+            let (fill, corner) = match node.is_folder {
+                true => (colors.control, 3.0),
+                false => (kind_color(colors, theme::category(&node.name)), 1.0),
+            };
+            painter.rect_filled(tile.area, corner, fill);
+            if tile.open {
+                let line = egui::Stroke::new(1.0_f32, colors.line);
+                painter.rect_stroke(tile.area, corner, line, egui::StrokeKind::Inside);
+            }
+            let labelled = tile.header
+                || !node.is_folder && tile.area.width() >= 60.0 && tile.area.height() >= 16.0;
+            if labelled {
+                let inside = painter.with_clip_rect(tile.area.shrink2(vec2(3.0, 0.0)));
+                let font = FontId::proportional(12.0);
+                let at = tile.area.min + vec2(5.0, 2.0);
+                inside.text(at, Align2::LEFT_TOP, &node.name, font, colors.text);
+            }
+        }
+        let pointed = response.hover_pos().and_then(|at| {
+            let mut above = tiles.iter().rev();
+            above.find(|tile| tile.area.contains(at))
+        });
+        let target = pointed.map(|tile| {
+            let node = &self.nodes[tile.node];
+            Target {
+                path: node.path.clone(),
+                bytes: node.bytes,
+                is_folder: node.is_folder,
+            }
+        });
+        if let Some(tile) = pointed {
+            let line = egui::Stroke::new(2.0_f32, colors.accent);
+            painter.rect_stroke(tile.area, 2.0, line, egui::StrokeKind::Inside);
+        }
+        if let Some(selected) = &self.selected
+            && let Some(tile) = tiles
+                .iter()
+                .find(|tile| self.nodes[tile.node].path == selected.path)
+        {
+            let line = egui::Stroke::new(2.0_f32, colors.text);
+            painter.rect_stroke(tile.area, 2.0, line, egui::StrokeKind::Inside);
+        }
+        let mut action = None;
+        if response.secondary_clicked() {
+            self.menu.clone_from(&target);
+            self.selected.clone_from(&target);
+        } else if response.double_clicked() {
+            action = target
+                .as_ref()
+                .filter(|target| !target.is_folder)
+                .map(|target| Action::Open(target.path.clone()));
+        } else if response.clicked() {
+            match &target {
+                Some(target) if target.is_folder => {
+                    action = Some(Action::Enter(target.path.clone()));
+                }
+                _ => self.selected.clone_from(&target),
+            }
+        }
+        let whole = self.nodes.first().map_or(0, |root| root.bytes).max(1);
+        let text = match target.as_ref().or(self.selected.as_ref()) {
+            Some(target) => format!(
+                "{}  ·  {:.1}%  ·  {}",
+                size_text(target.bytes),
+                target.bytes as f64 * 100.0 / whole as f64,
+                windows_path(&target.path)
+            ),
+            None => "Point at a rectangle to see its name. Select a folder name to look inside, or double-click a file to open it.".to_owned(),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+        (response, action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(path: &str, bytes: u64) -> Item {
+        Item {
+            path: path.into(),
+            bytes,
+            is_folder: !path.contains('.'),
+        }
+    }
+
+    const AREA: Rect = Rect {
+        min: pos2(10.0, 20.0),
+        max: pos2(610.0, 420.0),
+    };
+
+    #[test]
+    fn areas_match_the_sizes_and_do_not_overlap() {
+        let values = [6.0, 6.0, 4.0, 3.0, 2.0, 2.0, 1.0];
+        let areas = squarify(&values, 24.0, AREA);
+        let unit = AREA.area() / 24.0;
+        for (value, area) in values.iter().zip(&areas) {
+            assert!((area.area() - *value as f32 * unit).abs() < 1.0);
+            assert!(AREA.expand(0.1).contains_rect(*area));
+            let shape = area.width() / area.height();
+            assert!((0.2..5.0).contains(&shape), "{area:?}");
+        }
+        for (index, one) in areas.iter().enumerate() {
+            for other in &areas[index + 1..] {
+                let both = one.shrink(0.1).intersect(other.shrink(0.1));
+                assert!(!both.is_positive(), "{one:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn unusual_sizes_do_not_break_the_map() {
+        assert!(squarify(&[], 0.0, AREA).is_empty());
+        for values in [vec![0.0; 3], vec![1e18, 1.0, 0.0]] {
+            let total = values.iter().sum();
+            let areas = squarify(&values, total, AREA);
+            assert_eq!(areas.len(), values.len());
+            assert!(areas.iter().all(|area| area.is_finite()));
+        }
+        let flat = Rect::from_min_size(AREA.min, vec2(0.0, 50.0));
+        assert_eq!(squarify(&[2.0, 1.0], 3.0, flat).len(), 2);
+        assert!(tiles(&[], AREA).is_empty());
+    }
+
+    #[test]
+    fn answers_become_a_tree_whatever_their_order() {
+        let mut map = SpaceMap::new(vec![item("C:/", 1_000_000)]);
+        let (query, offset) = map.request().unwrap();
+        assert_eq!((query.as_str(), offset), ("within:\"C:/\" size:>=50", 0));
+        let answer = vec![
+            item("C:/a/b/big.iso", 600_000),
+            item("C:/a", 700_000),
+            item("C:/a/b", 700_000),
+        ];
+        map.receive(answer, Some(3));
+        assert_eq!(map.request().unwrap().1, 3);
+        // A repeated row, and one whose folder is missing.
+        let answer = vec![item("C:/a", 700_000), item("C:/x/y/z.bin", 100)];
+        map.receive(answer, None);
+        assert!(!map.is_reading());
+        let names = |node: usize| {
+            let children = map.nodes[node].children.iter();
+            children
+                .map(|child| map.nodes[*child].path.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(0), ["C:/a", "C:/x/y/z.bin"]);
+        assert_eq!(names(2), ["C:/a/b"]);
+        assert_eq!(names(3), ["C:/a/b/big.iso"]);
+        let tiles = tiles(&map.nodes, AREA);
+        let big = tiles
+            .iter()
+            .find(|tile| map.nodes[tile.node].path.ends_with("iso"))
+            .unwrap();
+        let share = big.area.area() / AREA.area();
+        assert!((0.5..0.6).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn all_locations_share_one_map() {
+        let top = vec![item("C:/", 300), item("D:/Photos", 700)];
+        let mut map = SpaceMap::new(top);
+        map.receive(vec![item("C:/a.bin", 300)], None);
+        let (query, _) = map.request().unwrap();
+        assert!(query.starts_with("within:\"D:/Photos\""));
+        map.receive(vec![item("D:/Photos/b.jpg", 700)], None);
+        assert_eq!(map.nodes[0].bytes, 1000);
+        let names: Vec<_> = map.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["", "C:\\", "D:\\Photos", "a.bin", "b.jpg"]);
+        assert_eq!(map.nodes[0].children, [2, 1]);
+        assert_eq!(map.nodes[1].children, [3]);
+        assert_eq!(map.nodes[2].children, [4]);
+    }
+}

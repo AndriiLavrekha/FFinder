@@ -1,5 +1,7 @@
-//! Shows what fills a drive: the largest contents of one folder as bars.
+//! Shows what fills a drive: the largest contents of one folder as bars, or
+//! everything inside as a map.
 use super::search_view::{RowMenu, RowRequest, count_text, row_menu};
+use super::space_map::{Action, Item, SpaceMap};
 use super::theme::{self, icon};
 use super::*;
 use egui::{Align, Layout, RichText};
@@ -27,6 +29,8 @@ pub(super) struct Space {
     /// Folders to read. The first one is being read.
     waiting: std::collections::VecDeque<String>,
     issue: Option<String>,
+    /// Read only when the map is chosen.
+    map: Option<SpaceMap>,
     pub reload_at: Option<std::time::Instant>,
 }
 
@@ -63,6 +67,62 @@ pub(super) fn is_inside(folder: &str, location: &str) -> bool {
 }
 
 impl Space {
+    /// Takes a part of the map. Returns the answer if it is for something else.
+    fn receive_map(
+        &mut self,
+        request: &SearchRequest,
+        response: ServiceReply,
+    ) -> Option<ServiceReply> {
+        if !request.query.starts_with("within:") {
+            return Some(response);
+        }
+        let map = self.map.as_mut()?;
+        // Not the answer to an earlier map.
+        if map.request() != Some((request.query.clone(), request.page.offset)) {
+            return None;
+        }
+        if let Ok(IpcResponse::Search {
+            rows, next_offset, ..
+        }) = response
+        {
+            let items = rows.iter().filter_map(|row| {
+                let metadata = row.metadata()?;
+                Some(Item {
+                    path: row.path().to_owned(),
+                    bytes: metadata.size_bytes,
+                    is_folder: metadata.kind == ItemKind::Directory,
+                })
+            });
+            map.receive(items.collect(), next_offset);
+        } else {
+            map.stop();
+            self.issue = Some("The map is not complete. Refresh to try again.".into());
+        }
+        None
+    }
+
+    /// Starts the map once the sizes of its largest parts are known.
+    fn prepare_map(&mut self) {
+        if self.map.is_some() || !self.waiting.is_empty() || self.entries.is_empty() {
+            return;
+        }
+        let item = |path: &str, bytes| Item {
+            path: path.to_owned(),
+            bytes,
+            is_folder: true,
+        };
+        let bytes = self.entries.iter().map(|entry| entry.bytes.unwrap_or(0));
+        self.map = Some(SpaceMap::new(match &self.folder {
+            Some(folder) => vec![item(folder, bytes.fold(0, u64::saturating_add))],
+            None => {
+                let entries = self.entries.iter().zip(bytes);
+                entries
+                    .map(|(entry, bytes)| item(&entry.path, bytes))
+                    .collect()
+            }
+        }));
+    }
+
     fn receive(&mut self, query: &str, response: ServiceReply) {
         let Some(folder) = self.waiting.pop_front() else {
             return;
@@ -168,6 +228,24 @@ impl FFinderGuiApp {
                 }),
                 preferred: Vec::new(),
             }));
+        } else if self.state.space_map && self.state.panel == GuiPanel::Space {
+            self.space.prepare_map();
+            let Some((query, offset)) = self.space.map.as_ref().and_then(SpaceMap::request) else {
+                return;
+            };
+            self.details_pending = self.details.submit(IpcRequest::Search(SearchRequest {
+                query,
+                page: PageSpec {
+                    offset,
+                    limit: MAX_SEARCH_ROWS,
+                },
+                cancellation_id: None,
+                sort: Some(SortOrder {
+                    field: GuiSortColumn::Size,
+                    descending: true,
+                }),
+                preferred: Vec::new(),
+            }));
         }
     }
 
@@ -180,7 +258,7 @@ impl FFinderGuiApp {
             // Only the duplicate search lists all files.
             if request.query.is_empty() {
                 self.receive_duplicate_files(ctx, &request.page, response);
-            } else {
+            } else if let Some(response) = self.space.receive_map(&request, response) {
                 self.space.receive(&request.query, response);
             }
         }
@@ -308,9 +386,27 @@ impl FFinderGuiApp {
         } else if self.space.folder.is_some() && entries.len() > 1 {
             summary = format!("{summary}  ·  {} items", count_text(entries.len()));
         }
+        let reading_map = self.space.map.as_ref().is_none_or(SpaceMap::is_reading);
+        if self.state.space_map && reading_map {
+            summary += "  ·  Reading…";
+        }
         ui.add_space(8.0);
-        ui.label(RichText::new(summary).weak());
+        let mut show_map = self.state.space_map;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut show_map, false, "Bars");
+            ui.selectable_value(&mut show_map, true, "Map");
+            ui.add(egui::Label::new(RichText::new(summary).weak()).truncate());
+        });
         ui.add_space(4.0);
+        if show_map != self.state.space_map {
+            self.state.space_map = show_map;
+            self.state.persist_gui_preferences();
+        }
+        if show_map {
+            self.render_space_map(ui);
+            return;
+        }
+        let entries = &self.space.entries;
         let mut open = None;
         let mut request = None;
         let files = self.file_actions.is_some();
@@ -348,6 +444,38 @@ impl FFinderGuiApp {
         }
         if open.is_some() {
             self.open_space(open);
+        }
+    }
+}
+
+impl FFinderGuiApp {
+    fn render_space_map(&mut self, ui: &mut egui::Ui) {
+        let Some(map) = &mut self.space.map else {
+            return;
+        };
+        let (response, action) = map.render(ui);
+        let mut request = None;
+        if let Some(target) = map.menu.clone() {
+            // Never offer to recycle a whole location.
+            let mut roots = self.state.folder_roots.iter();
+            let location = roots.any(|root| is_inside(&root.path, &target.path));
+            let menu = RowMenu {
+                files: self.file_actions.is_some() && !location,
+                folder: target.is_folder,
+                ..Default::default()
+            };
+            response.context_menu(|ui| row_menu(ui, &menu, &mut request));
+            if let Some(request) = request {
+                self.run_row_request(ui.ctx(), &target.path, request);
+            }
+        }
+        match action {
+            Some(Action::Enter(folder)) => self.open_space(Some(folder)),
+            Some(Action::Open(path)) => {
+                let open = RowRequest::Action(GuiResultAction::Open);
+                self.run_row_request(ui.ctx(), &path, open);
+            }
+            None => {}
         }
     }
 }
@@ -473,6 +601,63 @@ mod tests {
         space.receive("in:\"C:/b\"", reply(&[("C:/b/1", 5), ("C:/b/2", 2)]));
         assert_eq!(space.entries.len(), 2);
         assert!(space.waiting.is_empty());
+    }
+
+    #[test]
+    fn the_chosen_view_is_remembered_and_bars_leave_no_trace() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        let mut state = FFinderGuiState::new();
+        state.set_profile_path(path.to_str().unwrap());
+        for map in [true, false] {
+            state.space_map = map;
+            state.panel = GuiPanel::Space;
+            state.persist_gui_preferences();
+            assert_eq!(state.panel, GuiPanel::Space);
+            state.remember_opened(&["C:/a.txt".into()]);
+            assert_eq!(state.panel, GuiPanel::Space);
+            let mut loaded = FFinderGuiState::new();
+            loaded.set_profile_path(path.to_str().unwrap());
+            loaded.load_profile();
+            assert_eq!(loaded.space_map, map);
+            // Older versions reject keys they do not know.
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text.contains("gui_space"), map);
+        }
+    }
+
+    #[test]
+    fn the_map_starts_after_the_sizes_and_ignores_late_answers() {
+        let mut space = Space {
+            folder: Some("C:/b".into()),
+            waiting: ["C:/b".to_owned()].into(),
+            ..Default::default()
+        };
+        space.prepare_map();
+        assert!(space.map.is_none());
+        space.receive("in:\"C:/b\"", reply(&[("C:/b/1", 5)]));
+        space.prepare_map();
+        let ask = |query: &str| SearchRequest {
+            query: query.into(),
+            page: PageSpec {
+                offset: 0,
+                limit: 9,
+            },
+            cancellation_id: None,
+            sort: None,
+            preferred: Vec::new(),
+        };
+        let late = ask("within:\"C:/a\" size:>=1");
+        assert!(space.receive_map(&late, reply(&[])).is_none());
+        assert!(space.map.as_ref().unwrap().is_reading());
+        let current = ask("within:\"C:/b\" size:>=1");
+        assert!(
+            space
+                .receive_map(&current, reply(&[("C:/b/1", 5)]))
+                .is_none()
+        );
+        assert!(!space.map.as_ref().unwrap().is_reading());
+        assert!(space.receive_map(&ask("in:\"C:/b\""), reply(&[])).is_some());
     }
 
     #[test]

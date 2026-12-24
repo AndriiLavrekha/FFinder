@@ -32,7 +32,7 @@ Install the MSI, or extract the ZIP and open `bin\ffinder.exe` to start search a
 
 Leave the search box empty to browse files sorted by full path. Select a column heading to sort by it instead. The list starts with 100 files and loads more as you scroll. Type to search: the best match comes first, and **Enter** goes to it. Clear the box to return to the list. Press **Ctrl+Alt+F** in any program to open or hide FFinder, or choose other keys in **Settings → Keyboard shortcut**. The buttons under the search box show only folders, documents, pictures and other types. The **?** button lists search examples and keyboard shortcuts. Double-click a result to open it, or right-click it for more actions. Colors follow the light or dark mode of Windows.
 
-Right-click a result, or select several, to copy the files, drag them to another program or move them to the Recycle Bin. **Space** previews pictures and text. The pie chart button shows what fills your drives and finds duplicate files. If nothing matches, FFinder corrects a small typo, and it understands words such as `last week` and `big`. See [the user guide](docs/21_user_guide.md).
+Right-click a result, or select several, to copy the files, drag them to another program or move them to the Recycle Bin. **Space** previews pictures and text. The pie chart button shows what fills your drives, as bars or as a map of rectangles, and finds duplicate files. If nothing matches, FFinder corrects a small typo, and it understands words such as `last week` and `big`. See [the user guide](docs/21_user_guide.md).
 
 Use **Settings → Rescan all** to rescan all saved locations and remove outdated results.
 

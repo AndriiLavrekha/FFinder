@@ -55,6 +55,15 @@ fn large_folder_index() {
         assert!(rows.windows(2).all(|pair| pair[0].path() < pair[1].path()));
         assert_eq!(rows[0].item_id(), ItemId::new(offset as u64 + 1));
     }
+    let start = Instant::now();
+    let query = parse_query("within:\"C:/work\" size:>=40").unwrap();
+    let largest = PageRequest::new(0, 1000).sorted(Some(SortOrder {
+        field: SortField::Size,
+        descending: true,
+    }));
+    let page = evaluate_query(&engine, &query, largest, &CancellationToken::new()).unwrap();
+    println!("search map_page_ms={}", start.elapsed().as_millis());
+    assert_eq!(page.rows().len(), 1000);
     let best = PageRequest::new(0, 50).sorted(Some(SortOrder {
         field: SortField::Relevance,
         descending: false,

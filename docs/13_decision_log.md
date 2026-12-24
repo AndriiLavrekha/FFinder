@@ -218,6 +218,17 @@ Consequences:
 - Contents are read by the window with the rights of the signed-in user, stay in memory, and are never saved or sent.
 - Content indexing and content search stay out of scope.
 
+### 2026-12-24: Disk space as a map
+
+Decision: the disk space page can show a treemap next to the bars, and remembers the choice.
+
+Rationale: users asked for a view of everything at once. The layout is written from the published squarified method (Bruls, Huizing and van Wijk, 2000). Colors, labels and behavior are original, as the [clean-room policy](17_clean_room_policy.md) requires.
+
+Consequences:
+
+- The map uses sizes from the index. It does not show where files lie on the disk, and it reads no contents.
+- The profile gets the key `gui_space` only while the map is chosen. FFinder 0.6.0 and earlier cannot read a profile with this key.
+
 ## Decisions Still Required Before Coding
 
 ### Code signing budget and certificate path

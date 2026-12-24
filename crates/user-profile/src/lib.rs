@@ -220,6 +220,7 @@ pub struct GuiPreferences {
     sort: Option<GuiSortPreference>,
     search_sort: Option<GuiSortPreference>,
     shortcut: Option<String>,
+    space_map: bool,
     result_columns: Vec<GuiResultColumnPreference>,
     metadata_warning_accepted: bool,
 }
@@ -251,6 +252,7 @@ impl Default for GuiPreferences {
             sort: None,
             search_sort: None,
             shortcut: None,
+            space_map: false,
             result_columns: columns([320, 360, 90, 140, 140, TYPE_WIDTH], false),
             metadata_warning_accepted: false,
         }
@@ -272,6 +274,7 @@ impl GuiPreferences {
             sort,
             search_sort: None,
             shortcut: None,
+            space_map: false,
             result_columns,
             metadata_warning_accepted,
         }
@@ -285,6 +288,18 @@ impl GuiPreferences {
     }
 
     /// The keys that open the window, in the text form of the GUI.
+    #[must_use]
+    /// Shows disk space as a map instead of bars.
+    pub const fn with_space_map(mut self, space_map: bool) -> Self {
+        self.space_map = space_map;
+        self
+    }
+
+    #[must_use]
+    pub const fn space_map(&self) -> bool {
+        self.space_map
+    }
+
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
@@ -485,6 +500,11 @@ impl UserProfile {
             output.push_str(sort_direction_to_text(sort.direction));
             output.push('\n');
         }
+        // Only the choice that differs, so that older versions can read
+        // the profile of everyone else.
+        if preferences.space_map {
+            output.push_str("gui_space\tmap\n");
+        }
         if let Some(shortcut) = &preferences.shortcut {
             output.push_str("gui_shortcut\t");
             output.push_str(&escape_field(shortcut));
@@ -567,6 +587,9 @@ impl UserProfile {
                     } else {
                         profile.gui_preferences.search_sort = sort;
                     }
+                }
+                ["gui_space", view] if is_v2 => {
+                    profile.gui_preferences.space_map = *view == "map";
                 }
                 ["gui_shortcut", shortcut] if is_v2 => {
                     profile.gui_preferences.shortcut = Some(unescape_field(shortcut)?);

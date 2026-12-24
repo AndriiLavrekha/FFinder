@@ -18,7 +18,7 @@ provider_last_used: claude
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-24
-last_milestone: All eight features for 0.6.0
+last_milestone: Disk space map
 deployed: false
 deployment_url:
 sensitivity: normal
@@ -50,6 +50,8 @@ Release 0.6.0 is public and signed. New in it:
 
 The IPC protocol is version 8.
 
+Committed after 0.6.0, not pushed: the disk space page can show a map (`space_map.rs`, filter `within:`), and saving settings no longer leaves that page.
+
 ## Last Session
 
 Built the eight points that the user approved for 0.6.0. All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. An end-to-end test sends the new requests to the real service process. The pages were checked in screenshots with made-up files. Windows made real PNG and JPEG previews in 0.1 to 0.2 seconds. On two million made-up files, a typo correction takes 0.6 seconds in all.
@@ -58,7 +60,7 @@ Built the eight points that the user approved for 0.6.0. All tests, clippy with 
 
 ## Next Action
 
-Ask the user how the update to 0.6.0 works. Ask them to drag files out with a mouse and to paste copied files, because neither was tested. Ask whether Ctrl+Alt+F brings the window to the front over other programs. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
+Ask whether to push and publish 0.6.1 with the map and the fix; the user signs. Ask how the update to 0.6.0 works. Ask them to drag files out with a mouse and to paste copied files, because neither was tested. Ask whether Ctrl+Alt+F brings the window to the front over other programs. The user uploads `assets/social-preview.png` in the GitHub settings. Never push branches of the private archive to the public repository. In the private archive, this work is on `release/0.4.0`; its `main` has an unrelated history.
 
 ## Remaining Work
 

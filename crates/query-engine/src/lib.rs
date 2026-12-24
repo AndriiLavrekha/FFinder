@@ -148,6 +148,8 @@ pub enum FieldPredicate {
     Path(String),
     /// Directly inside this folder.
     In(String),
+    /// Inside this folder, at any depth.
+    Within(String),
     Type(ItemTypePredicate),
     Size(SizePredicate),
     Modified(DatePredicate),
@@ -452,14 +454,16 @@ fn lex_query(input: &str) -> Result<Vec<LexToken>, QueryDiagnostic> {
 }
 
 fn attached_field_quote_start(input: &str, cursor: usize) -> Option<usize> {
-    ["ext", "path", "in", "type", "size", "modified", "regex"]
-        .iter()
-        .find_map(|field| {
-            let prefix = format!("{field}:\"");
-            input[cursor..]
-                .starts_with(&prefix)
-                .then_some(cursor + field.len() + 1)
-        })
+    [
+        "ext", "path", "in", "within", "type", "size", "modified", "regex",
+    ]
+    .iter()
+    .find_map(|field| {
+        let prefix = format!("{field}:\"");
+        input[cursor..]
+            .starts_with(&prefix)
+            .then_some(cursor + field.len() + 1)
+    })
 }
 
 fn parse_primary(token: &LexToken) -> Result<QueryPredicate, QueryDiagnostic> {
@@ -497,7 +501,9 @@ fn split_field(token: &LexToken) -> Option<(&str, &str)> {
     }
     let (field, value) = token.value.split_once(':')?;
     match field {
-        "ext" | "path" | "in" | "type" | "size" | "modified" | "regex" => Some((field, value)),
+        "ext" | "path" | "in" | "within" | "type" | "size" | "modified" | "regex" => {
+            Some((field, value))
+        }
         _ => None,
     }
 }
@@ -524,6 +530,9 @@ fn parse_field(
             raw_value,
         ))),
         "in" => Ok(FieldPredicate::In(
+            unquote_attached_field_value(raw_value).to_owned(),
+        )),
+        "within" => Ok(FieldPredicate::Within(
             unquote_attached_field_value(raw_value).to_owned(),
         )),
         "type" => match raw_value {
@@ -1260,7 +1269,10 @@ fn evaluate(
         for predicate in &predicates {
             cancellation.check()?;
             match RowCheck::new(predicate, rows) {
-                check @ (RowCheck::Text(_) | RowCheck::Extension(_) | RowCheck::In(_)) => {
+                check @ (RowCheck::Text(_)
+                | RowCheck::Extension(_)
+                | RowCheck::In(_)
+                | RowCheck::Within(_)) => {
                     names.push(check);
                 }
                 check => others.push(check),
@@ -1362,9 +1374,10 @@ fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
             QueryPredicate::Field(FieldPredicate::Path(normalize_path(value)))
         }
         QueryPredicate::Field(FieldPredicate::In(value)) => {
-            let folder = normalize_path(value);
-            let folder = format!("{}/", folder.trim_end_matches('/'));
-            QueryPredicate::Field(FieldPredicate::In(folder))
+            QueryPredicate::Field(FieldPredicate::In(normalize_folder(value)))
+        }
+        QueryPredicate::Field(FieldPredicate::Within(value)) => {
+            QueryPredicate::Field(FieldPredicate::Within(normalize_folder(value)))
         }
         QueryPredicate::Field(FieldPredicate::Extension(value)) => QueryPredicate::Field(
             FieldPredicate::Extension(normalize_text(value.trim_start_matches('.'))),
@@ -1374,11 +1387,17 @@ fn normalize_predicate(predicate: &QueryPredicate) -> QueryPredicate {
     }
 }
 
+fn normalize_folder(path: &str) -> String {
+    format!("{}/", normalize_path(path).trim_end_matches('/'))
+}
+
 /// A predicate prepared for the rows of one partition.
 enum RowCheck {
     Text(TextMatch),
     /// Directly inside this folder of the partition, if it is there.
     In(Option<u32>),
+    /// Whether each folder of the partition is this one or inside it.
+    Within(Vec<bool>),
     /// One answer for every distinct name.
     Extension(Vec<bool>),
     /// `None` when the pattern is too expensive.
@@ -1400,6 +1419,9 @@ impl RowCheck {
                 Self::Text(TextMatch::new(rows, value, false))
             }
             QueryPredicate::Field(FieldPredicate::In(value)) => Self::In(rows.folder(value)),
+            QueryPredicate::Field(FieldPredicate::Within(value)) => {
+                Self::Within(rows.folders_within(value))
+            }
             QueryPredicate::Field(FieldPredicate::Extension(value)) => {
                 let wanted: Vec<_> = value
                     .split(',')
@@ -1433,6 +1455,7 @@ impl RowCheck {
         match self {
             Self::Text(text) => text.matches(rows, row),
             Self::In(folder) => *folder == Some(rows.folders[at]),
+            Self::Within(folders) => folders[rows.folders[at] as usize],
             Self::Extension(names) => names[rows.display_name(row) as usize],
             Self::Regex(None) => false,
             Self::Regex(Some(regex)) => {
@@ -1631,6 +1654,11 @@ mod plain_filters {
         assert_eq!(search("in:\"C:/Work/\""), work);
         assert_eq!(search("in:C:/"), ["C:/top.txt"]);
         assert!(search("in:Work").is_empty());
+        assert!(search("within:Work").is_empty());
+        let mut everything = search("path:c:/");
+        everything.retain(|path| path.starts_with("C:/Work/"));
+        assert!(everything.len() > work.len());
+        assert_eq!(search("within:\"C:/Work\""), everything);
         assert_eq!(search("size:big"), ["C:/Work/Plans", "C:/Work/Plans/b.txt"]);
         assert_eq!(search("size:empty"), ["C:/top.txt"]);
         assert!(search("size:huge").is_empty());

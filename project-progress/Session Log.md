@@ -525,3 +525,9 @@ All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not 
 - The layout of the map is only computed when its contents or the window size change.
 - The type colors cannot all be told apart by color-blind users. Names on large rectangles, the line below the map and the bars help.
 - All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The load on a real drive was not measured.
+
+## 2026-12-24 Release 0.6.2
+
+- Pushed `d4452b8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.2. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.

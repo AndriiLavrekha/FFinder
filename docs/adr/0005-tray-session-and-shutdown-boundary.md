@@ -101,3 +101,12 @@ A global shortcut opens the search window from any program. The tray thread regi
 - The registration ends with the tray window.
 
 On keyboard layouts with AltGr, Windows treats AltGr as Ctrl+Alt. The default Ctrl+Alt+F then also reacts to AltGr+F. The user can change it or turn it off.
+
+## 2026-12-26 Windows sign-in
+
+The current per-user application starts in the interactive session at sign-in. Settings reads the registration when opened. Only a deliberate change can register FFinder. Loading a profile never changes Windows startup.
+
+- Windows Installer owns `FFinderInstalledTray` through the optional `LoginStartup` feature. Its command is `"<exe>" tray --login`. The app stores only the window choice in `HKCU\Software\FFinder\ShowWindowAtSignIn`. A value of `1` opens search. Existing users without a value keep background startup. A plain `tray` launch, including a quiet update restart, stays hidden.
+- The portable copy owns `FFinderTray`. Its command is `"<exe>"` for search or `"<exe>" tray` for background startup. Disabling startup removes that value.
+
+The [registry adapter](../../crates/ffinder-app/src/startup_registry.rs) uses the existing Windows bindings for `RegGetValueW`, `RegSetKeyValueW` and `RegDeleteKeyValueW`. Each call uses the current user's hive, with no retained handles. The [installer adapter](../../crates/ffinder-app/src/installed_startup.rs) checks the installation path, feature state and quoted command. Settings runs these operations off the UI thread and reports failures.

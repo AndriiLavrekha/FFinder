@@ -163,8 +163,8 @@ impl FFinderGuiState {
 
 /// Moving files to the Recycle Bin, from the question to the result.
 pub(super) enum Recycle {
-    Asking(Vec<String>),
-    Working(Receiver<Result<(), String>>),
+    Asking(Vec<String>, Option<duplicates::Selection>),
+    Working(Receiver<Result<(), String>>, Vec<String>),
 }
 
 impl FFinderGuiApp {
@@ -204,7 +204,7 @@ impl FFinderGuiApp {
         if self.recycle.is_none()
             && let Some((_, paths)) = self.action_files()
         {
-            self.recycle = Some(Recycle::Asking(paths));
+            self.recycle = Some(Recycle::Asking(paths, None));
         }
     }
 
@@ -212,6 +212,10 @@ impl FFinderGuiApp {
     pub(super) fn run_row_request(&mut self, ctx: &egui::Context, path: &str, request: RowRequest) {
         let mut shell = PlatformGuiShell { ctx };
         let outcome = match request {
+            RowRequest::Pin => {
+                self.toggle_pin(path);
+                Ok(())
+            }
             RowRequest::Action(GuiResultAction::Open) => shell.open_file(path),
             RowRequest::Action(GuiResultAction::OpenContainingFolder) => {
                 shell.open_containing_folder(path)
@@ -227,7 +231,7 @@ impl FFinderGuiApp {
             },
             RowRequest::Recycle => {
                 if self.recycle.is_none() && self.file_actions.is_some() {
-                    self.recycle = Some(Recycle::Asking(vec![windows_path(path)]));
+                    self.recycle = Some(Recycle::Asking(vec![windows_path(path)], None));
                 }
                 Ok(())
             }
@@ -254,12 +258,12 @@ impl FFinderGuiApp {
     pub(super) fn drive_recycle(&mut self, ctx: &egui::Context) {
         match &self.recycle {
             None => {}
-            Some(Recycle::Asking(paths)) => match recycle_question(ctx, paths) {
+            Some(Recycle::Asking(paths, _)) => match recycle_question(ctx, paths) {
                 Some(true) => self.start_recycling(ctx),
                 Some(false) => self.recycle = None,
                 None => {}
             },
-            Some(Recycle::Working(result)) => {
+            Some(Recycle::Working(result, paths)) => {
                 let outcome = match result.try_recv() {
                     Err(TryRecvError::Empty) => return,
                     Err(TryRecvError::Disconnected) => {
@@ -267,17 +271,20 @@ impl FFinderGuiApp {
                     }
                     Ok(outcome) => outcome,
                 };
+                let paths = paths.clone();
                 self.recycle = None;
                 self.state.marked.clear();
                 self.state.last_action_issue = outcome.err();
-                self.refresh_duplicates();
-                self.reload_space_soon();
+                if self.state.last_action_issue.is_none() {
+                    self.refresh_duplicates(&paths);
+                }
+                self.reload_affected_spaces(&paths);
             }
         }
     }
 
     fn start_recycling(&mut self, ctx: &egui::Context) {
-        let Some(Recycle::Asking(paths)) = self.recycle.take() else {
+        let Some(Recycle::Asking(paths, duplicates)) = self.recycle.take() else {
             return;
         };
         let Some(actions) = self.file_actions.clone() else {
@@ -286,11 +293,14 @@ impl FFinderGuiApp {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         // Large folders take a while, and Windows can ask a question.
+        self.recycle = Some(Recycle::Working(receiver, paths.clone()));
         std::thread::spawn(move || {
-            let _ = sender.send(actions.recycle(&paths));
+            let verified = duplicates.map_or(Ok(()), |selection| {
+                selection.verify(&|file| actions.identity(file))
+            });
+            let _ = sender.send(verified.and_then(|()| actions.recycle(&paths)));
             ctx.request_repaint();
         });
-        self.recycle = Some(Recycle::Working(receiver));
     }
 }
 

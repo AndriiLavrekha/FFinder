@@ -1328,7 +1328,8 @@ pub fn run_service_host_autonomous(
         roots.keys().cloned().collect(),
         limits.reconcile_interval_ticks().max(1),
     );
-    // Startup scans run independently. Registration prompts a catch-up scan.
+    // Load cached rows immediately. Live scans wait briefly for the first
+    // registered directory read, without blocking requests or other roots.
     for (id, path) in roots {
         start_root_watcher(&mut watchers, &service, id, path, &wake);
     }
@@ -1347,10 +1348,24 @@ pub fn run_service_host_autonomous(
             .saturating_mul(UNJOURNALED_SCAN_FACTOR);
     // Wake signals run extra ticks, so schedules follow elapsed time.
     let started = Instant::now();
+    let mut last_tick = started;
     let tick_length = limits.tick_interval().as_millis().max(1);
     let mut tick = |service: &ServiceCore| {
+        let now = Instant::now();
+        if now.duration_since(last_tick) > (limits.tick_interval() * 4).max(Duration::from_secs(30))
+        {
+            service.observe_change_gap();
+            for id in service.folder_root_paths().into_keys() {
+                service.queue_folder_check(id, None);
+            }
+        }
+        last_tick = now;
         let tick_index = (started.elapsed().as_millis() / tick_length) as u64;
-        for (id, path) in service.take_folder_root_changes() {
+        let changes = service.take_folder_root_changes();
+        if !changes.is_empty() {
+            service.prune_history();
+        }
+        for (id, path) in changes {
             if let Some(mut watcher) = watchers.remove(&id) {
                 watcher.retire();
             }
@@ -1366,6 +1381,7 @@ pub fn run_service_host_autonomous(
             let Ok((_, outcomes)) =
                 poll_root_outcomes(watcher, service, limits.tick_limits().watcher())
             else {
+                service.observe_change_gap();
                 continue;
             };
             for outcome in outcomes {
@@ -1377,17 +1393,17 @@ pub fn run_service_host_autonomous(
                     service.queue_folder_paths(&root_id, paths);
                     continue;
                 }
+                service.observe_change_gap();
                 for response in dispatch_root_outcome(service, &ClientIdentity::service(), outcome)
                 {
-                    if let IpcResponse::FolderRootChanged { root } = response
-                        && root.freshness == ffinder_ipc::FolderRootFreshness::Stale
-                    {
+                    if let IpcResponse::FolderRootChanged { root } = response {
                         scheduler.request_scan(&root.id, tick_index);
                         missed.insert(root.id);
                     }
                 }
             }
         }
+        service.flush_changes(false);
         if let Ok(due) = scheduler.take_due_roots(tick_index, limits.tick_limits().reconciliation())
         {
             for id in due {
@@ -1412,6 +1428,7 @@ pub fn run_service_host_autonomous(
     )
     .map_err(ServiceHostError::Transport)?;
 
+    service.flush_changes(true);
     for watcher in watchers.values_mut() {
         watcher.retire();
     }
@@ -1434,7 +1451,10 @@ fn start_root_watcher(
         path.clone(),
         Some(wake.clone()),
     ) {
-        Ok(watcher) => {
+        Ok(mut watcher) => {
+            if let Some(registered) = watcher.take_registration() {
+                service.await_folder_watcher(id.clone(), registered);
+            }
             watchers.insert(id, watcher);
         }
         Err(_) => {

@@ -8,7 +8,7 @@ fn main() {
         }
         #[cfg(windows)]
         AppRole::Tray => {
-            std::process::exit(ffinder_app::tray_app::run_tray_app(args.len() == 1));
+            std::process::exit(ffinder_app::tray_app::run_tray_app(&args[1..]));
         }
         #[cfg(not(windows))]
         AppRole::Tray => {
@@ -16,7 +16,12 @@ fn main() {
             std::process::exit(1);
         }
         AppRole::Gui => {
-            if let Err(error) = ffinder_gui::run_gui_app(ffinder_app::file_actions()) {
+            if let Err(error) = ffinder_gui::run_gui_app(
+                ffinder_app::file_actions(),
+                ffinder_app::startup_handler(),
+                ffinder_app::explorer_handler(),
+                None,
+            ) {
                 eprintln!("ffinder gui startup error: {error}");
                 std::process::exit(1);
             }

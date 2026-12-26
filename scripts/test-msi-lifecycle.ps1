@@ -15,7 +15,7 @@ function Assert-Lifecycle {
 }
 
 function Read-Fixture {
-    param([string]$Directory)
+    param([string]$Directory, [switch]$BeforeUpgrade)
     $base = (Get-Item -LiteralPath $Directory).FullName
     $sums = Get-Content -LiteralPath (Join-Path $base 'SHA256SUMS.txt')
     $metadataPath = Join-Path $base 'RELEASE-METADATA.txt'
@@ -29,12 +29,14 @@ function Read-Fixture {
     Assert-Lifecycle ($meta.'executable-sha256' -match '^[a-f0-9]{64}$') 'Missing executable digest.'
     $version = [version]$meta.'msi-product-version'
     $inspect = Join-Path $PSScriptRoot 'inspect-msi-database.ps1'
-    & powershell.exe -NoProfile -File $inspect -MsiPath $msi -ExpectedVersion $version | Out-Host
+    $options = @()
+    if ($BeforeUpgrade) { $options += '-AllowLegacyStartup' }
+    & powershell.exe -NoProfile -File $inspect -MsiPath $msi -ExpectedVersion $version @options | Out-Host
     Assert-Lifecycle ($LASTEXITCODE -eq 0) "Invalid installer database for $version"
     return @{ Path=$msi; Version=$version; ExeHash=$meta.'executable-sha256'; Hash=$hash }
 }
 
-$old = Read-Fixture $Before
+$old = Read-Fixture $Before -BeforeUpgrade
 $new = Read-Fixture $After
 Assert-Lifecycle ($old.Version -lt $new.Version) 'The second installer must be newer.'
 if ($ExerciseRecovery) {
@@ -106,7 +108,10 @@ function Assert-Installed($Package,[bool]$Startup) {
     Assert-Lifecycle ((Get-ItemProperty -LiteralPath $marker).Application -eq $exe -and (Get-ItemProperty -LiteralPath $marker).Documents -eq $Package.Version.ToString()) 'Incorrect installed version or path.'
     Assert-Lifecycle (Test-Path -LiteralPath $link) 'Start menu shortcut missing.'
     $value = Get-LoginValue FFinderInstalledTray
-    $expected = if ($Startup) { '"{0}" tray' -f $exe }
+    $expected = if ($Startup) { '"{0}" tray --login' -f $exe }
+    if ($Startup -and $Package.Path -eq $old.Path -and $value -eq ('"{0}" tray' -f $exe)) {
+        $expected = '"{0}" tray' -f $exe
+    }
     Assert-Lifecycle ($value -eq $expected -and $null -eq (Get-LoginValue FFinderTray)) 'Unexpected sign-in entry.'
     $state = if ($Startup) { 'enabled' } else { 'disabled' }
     $status = & $exe admin startup status

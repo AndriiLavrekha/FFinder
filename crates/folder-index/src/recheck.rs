@@ -156,6 +156,36 @@ pub fn recheck_folders(
 /// More rows than this are left to a full scan.
 const MAX_CHECKS: usize = 500_000;
 
+impl FolderRootConfig {
+    /// Apply scan rules without touching the file. A removed file may have no
+    /// metadata left, and an ambiguous short name could mask an exclusion.
+    #[must_use]
+    pub fn allows_history_path(&self, path: &Path, cache: Option<&Path>) -> bool {
+        let Ok(relative) = path.strip_prefix(&self.root_path) else {
+            return false;
+        };
+        let Some(name) = relative.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        if relative.components().count() > FolderScanOptions::default().max_depth + 1
+            || relative.components().any(|component| match component {
+                std::path::Component::Normal(part) => part.to_str().is_none_or(may_be_short_name),
+                _ => true,
+            })
+            || is_cache_directory(path, cache)
+        {
+            return false;
+        }
+        let relative_text = relative_slash_path(&self.root_path, path);
+        (self.include_rules.is_empty()
+            || self
+                .include_rules
+                .iter()
+                .any(|rule| rule.matches(&relative_text, name)))
+            && is_listed(self, &folded_exclusions(self), cache, relative) == Some(true)
+    }
+}
+
 /// Whether a full scan would list this path. `None` if its name is not valid
 /// text.
 fn is_listed(

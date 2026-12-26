@@ -14,9 +14,11 @@ Open PowerShell on 64-bit Windows and run:
 irm https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/scripts/install.ps1 | iex
 ```
 
-This installs the latest release for your Windows account, starts it and opens the search window. No administrator rights are needed. FFinder then runs in the background and starts each time you sign in. Choose your drives in the window and select **Start indexing**. Run the same command again to update; it closes and restarts FFinder.
+This installs the latest release for your Windows account and opens the search window. No administrator rights are needed. Choose your drives in the window and select **Start indexing**. Run the same command again to update. Updates keep your startup choice.
 
-FFinder runs as a background process of your account, not as a machine-wide Windows service, so it only sees files you can access. Turn off the start at sign-in with `& "$env:LOCALAPPDATA\Programs\FFinder\bin\ffinder.exe" admin startup disable`. Uninstall it in **Windows Settings > Apps > Installed apps**.
+The script sets FFinder to run in the background when you sign in. To see search after a restart, go to **Settings → Startup at Windows sign-in** and choose **Open the search window**. Choose **Off** to start FFinder manually. This setting applies only to your Windows account.
+
+FFinder only sees files your account can access. Uninstall it in **Windows Settings > Apps > Installed apps**.
 
 [The script](scripts/install.ps1) compares the download with the release's `SHA256SUMS.txt`. That catches a damaged download, but does not prove who published it. The program is not signed with a Windows certificate yet.
 
@@ -34,7 +36,15 @@ Leave the search box empty to browse files sorted by full path. Select a column 
 
 Right-click a result, or select several, to copy the files, drag them to another program or move them to the Recycle Bin. **Space** previews pictures and text. The pie chart button shows what fills your drives, as bars or as a map of rectangles, and finds duplicate files. If nothing matches, FFinder corrects a small typo, and it understands words such as `last week` and `big`. See [the user guide](docs/21_user_guide.md).
 
-Use **Settings → Rescan all** to rescan all saved locations and remove outdated results.
+## New in 0.7.0
+
+- Press **Ctrl+T** to open a search tab, **Ctrl+Tab** to switch, and **Ctrl+W** to close the current tab. Typed results continue past 1,000 matches.
+- Choose **Filters** to narrow a search by date, size, extension, folder or type. Choose **Saved** to keep a live search as a smart folder or open a pinned file.
+- In **Settings**, edit exclusions, pause indexing or enable **Search with FFinder** in File Explorer. **Rescan all** still checks every saved location.
+- Press **Space** for source, document and archive previews. Duplicate cleanup verifies both copies again after confirmation.
+- **File changes** and **Folder sizes** start off. Enable them separately to keep up to seven days of file activity or compare folder sizes over 30 days. Both histories stay on this PC.
+
+See the [0.7.0 release notes](docs/0.7.0.md) for measurements and limitations.
 
 ## Faster restarts
 

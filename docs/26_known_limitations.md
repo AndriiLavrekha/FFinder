@@ -29,7 +29,10 @@ This document must be reviewed before publishing any release artifact.
 
 - Search covers filename/path metadata first.
 - Content indexing and property extraction are not part of the MVP. A preview and the duplicate search read files only when the user starts them.
-- The duplicate search covers files of at least 1 MB, compares at most the 100,000 largest ones, and leaves out folders of Windows and of programs. It does not find similar pictures.
+- Duplicate detection defaults to 1 MB and compares at most 100,000 candidates. It checks matching contents and file identities again after confirmation. A path could still change before Windows moves the file. The estimate of recoverable space is based on logical lengths.
+- File changes are a limited record of watcher events. They can miss changes during downtime, overflow or a crash. Folder trends sample large indexed folders. Missing samples do not imply deletion. Both features start off and require a local profile.
+- The GUI fetches typed matches as you scroll. Traversed pages use memory until the query or index generation changes. Broad queries and typo correction can still take more than 100 ms.
+- Document previews are excerpts. Complex, image-only or encrypted PDFs may have no readable text. Documents over 8 MiB, ZIP64 files and archives with over 4,096 entries are outside the preview limits.
 - A preview shows a picture only if Windows can make one in a separate process. Other programs can add file types.
 - Regex mode is available only for bounded filename/path metadata matching. It has parser/evaluator tests and deterministic operation-count gates, but no wall-clock latency or memory budget claims yet.
 - The GUI saves its preferences under the current user profile. They include the last 200 files that were opened with FFinder, unless this is turned off. Searches are not recorded.

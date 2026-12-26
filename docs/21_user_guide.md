@@ -21,9 +21,19 @@ The portable package (no installer) contains:
 1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
 2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size, the modification and creation time in your time zone, and type. Folders show a dash for size.
 3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
-4. Right-click the icon for **Index status**, **Refresh connection**, service controls or **Exit tray**. To stop both processes, choose **Shut down server**, wait for the service to stop, then **Exit tray**. Exiting only the tray leaves indexing running.
+4. Right-click the icon for **Index status**, **Refresh connection**, service controls or **Exit FFinder**. Exiting FFinder also stops the background indexer.
 
-For quiet startup, run `.\bin\ffinder.exe tray`. For optional sign-in startup, run `.\bin\ffinder.exe admin startup enable`. The explicit `gui` command opens a standalone window without a tray.
+For quiet startup, run `.\bin\ffinder.exe tray`. The explicit `gui` command opens a standalone window without a tray.
+
+### Start FFinder with Windows
+
+In **Settings → Startup at Windows sign-in**, choose what happens each time you sign in to this account, including after a restart.
+
+- **Open the search window** starts FFinder and shows search.
+- **Run in the background** starts indexing and puts the FFinder icon near the clock. Click it to open search.
+- **Off** leaves FFinder closed until you start it yourself.
+
+The change takes effect at your next sign-in. It leaves the current session running. If you use the portable ZIP, choose **Off** before moving or deleting it. You can turn startup back on from the new location.
 
 ## Choose drives and exclusions
 
@@ -39,11 +49,17 @@ The first time you open the search window with no saved locations, FFinder offer
 | `*.tmp` | Names ending in .tmp |
 | `Users\Shared` | Relative paths starting with Users\Shared, including Users\SharedOld |
 
-Matching ignores case on Windows. Do not enter absolute paths in the exclusion box. To use different rules for different drives, add them in separate batches. To change rules on an existing location, remove it in Settings and add it again through setup. Removing a location leaves your files intact.
+Rules ignore case on Windows. Use relative folders. To change existing rules, select **Exclusions** beside a location in Settings and choose **Save exclusions**. Its old results disappear until FFinder rebuilds that location. If another operation is finishing, wait for it and retry. The editor leaves custom rules it cannot display unchanged.
+
+To reduce background work, choose **Pause for 15 min**, **Pause for 1 hour** or **Pause until resumed**. You can still search while paused. Results can be out of date until FFinder catches up. Select **Resume indexing** to continue early.
 
 4. Choose **Start indexing**. You can search while the background process scans. Choose **Back to settings** to leave without adding locations.
 
 Check **Index status** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
+
+## Search from Explorer
+
+Turn on the option under **Settings → File Explorer**. Right-click a folder and select **Search with FFinder**. On Windows 11 it may be under **Show more options**. Type after the folder filter. FFinder searches indexed files only. Add the location through Settings if needed. If FFinder is already running, your other search stays open in its own window. Disable the option before deleting or moving a portable copy.
 
 ## Browse all indexed files
 
@@ -52,6 +68,14 @@ After choosing your locations, leave the search box empty. **All files** shows i
 During the first scan, **Found so far** shows a running count and up to the first 100 paths discovered so far. The order can change as earlier paths are found. Once a folder finishes, the full published list becomes scrollable. Further folders join as their scans finish. Existing results remain available during rebuilds. Check **Index status** for offline or partial coverage.
 
 Type to filter immediately. Clear the query to return to the beginning of the file list. Install the matching app and background process together. Close the older tray and stop its server before upgrading.
+
+## Tabs, filters and saved searches
+
+Choose **New tab** or press **Ctrl+T**. Each tab keeps its search and sort order while the window is running. Use **Ctrl+Tab** to switch and **Ctrl+W** to close a tab.
+
+Choose **Filters** and combine extensions, file type, a folder, a size range in whole MB or dates. **Apply filters** adds the terms to your search. You can edit or remove those terms directly.
+
+Choose **Saved** and give the current search a name. A smart folder runs the search again whenever you open it. For example, save `type:document modified:week` to find documents modified in the last seven days. Right-click a result to pin or unpin it. **Saved** lists pinned files and folders along with smart folders.
 
 ## Searching
 
@@ -96,7 +120,7 @@ Files that you opened before come first when their name matches. FFinder remembe
 
 If nothing matches, FFinder looks for a word that is one typo away: `reprot` finds `report`. A line above the results tells you which words it used. Text in quotes is never corrected.
 
-**Enter** goes to the best match, and a second **Enter** opens it. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. The list grows as you scroll, up to the first 1,000 matches. Add a word to narrow longer lists.
+**Enter** goes to the best match, and a second **Enter** opens it. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. Scroll to load further matches. A change to the index can restart the list at the first page.
 
 Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
 
@@ -228,7 +252,7 @@ File-list export/import uses a separate project-owned text format:
 
 These commands operate on explicit local files only. The GUI Settings view also uses the same profile format. At startup, the tray/HUD and plain GUI resolve `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been chosen; if that file exists it is loaded. The visible Settings path remains editable for a different local profile.
 
-The GUI persists only local presentation preferences: selected HUD panel, accepted metadata notice, window placement and size after a user move/resize, result sort and column visibility/width, saved filters, and bookmarks. It preserves the existing history-disabled default and does not automatically record searches or runs. Search results, IPC replies, service state, and credentials are never written to the profile. Preference changes are written atomically after the user action, not while the interface merely repaints.
+The GUI saves presentation preferences, saved searches and pins in your profile. You can turn off ranking by previously opened files and clear the list in **Settings → Opened files**. File activity and folder sizes have separate opt-ins. Changing the profile path does not change those settings.
 
 Profiles written by current builds use `FFINDER-USER-PROFILE\t2`. Existing version 1 profiles load with deterministic GUI defaults (Search panel, default visible columns and widths, no saved sort or geometry, and history disabled unless the v1 profile enabled it); they are upgraded when next saved. Invalid or unsupported profiles are left unchanged and reported in Settings rather than replacing the active GUI preferences.
 

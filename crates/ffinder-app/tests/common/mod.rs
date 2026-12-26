@@ -24,15 +24,34 @@ impl Host {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        let host = Self {
+        let mut host = Self {
             child,
             pipe: pipe.clone(),
         };
-        assert!(matches!(
-            host.request(IpcRequest::Status),
-            IpcResponse::Status(_)
-        ));
-        host
+        // A newly spawned child can still be loading its executable when
+        // the first connect ends. Retry only the read-only readiness probe.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match NamedPipeTransport::send_request(
+                pipe,
+                ClientIdentity::service(),
+                IpcRequest::Status,
+            ) {
+                Ok(IpcResponse::Status(_)) => return host,
+                Err(error)
+                    if error.code() == ffinder_ipc::PipeTransportErrorCode::Win32
+                        && Instant::now() < deadline =>
+                {
+                    if let Some(status) = host.child.try_wait().unwrap() {
+                        panic!(
+                            "Service exited before the first status reply ({status}): {error:?}"
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                other => panic!("Service failed its readiness probe: {other:?}"),
+            }
+        }
     }
 
     pub fn request(&self, request: IpcRequest) -> IpcResponse {

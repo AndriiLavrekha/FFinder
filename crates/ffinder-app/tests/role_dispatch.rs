@@ -32,6 +32,18 @@ fn admin_first_argument_selects_admin_role_with_remaining_args() {
 }
 
 #[test]
+fn explorer_uses_a_literal_folder_and_never_treats_extra_arguments_as_a_query() {
+    assert_eq!(
+        parse_role(&args(&["ffinder.exe", "search-here", r"C:\A & B"])),
+        AppRole::Tray
+    );
+    assert_ne!(
+        parse_role(&args(&["ffinder.exe", "search-here", r"C:\a", "extra"])),
+        AppRole::Tray
+    );
+}
+
+#[test]
 fn unknown_first_argument_falls_through_to_cli_with_full_args() {
     let full = args(&["ffinder.exe", "status", "--output", "json"]);
     assert_eq!(parse_role(&full), AppRole::Cli(full.clone()));

@@ -67,7 +67,15 @@
       <Component Id="InstalledLogin" Directory="BinFolder" Guid="94BD88FF-FC7C-4968-A3CD-146C42E7DB81">
         <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
                        Name="FFinderInstalledTray" Type="string" KeyPath="yes"
-                       Value="&quot;[#ffinder.exe]&quot; tray" />
+                       Value="&quot;[#ffinder.exe]&quot; tray --login" />
+      </Component>
+    </Feature>
+    <Feature Id="ExplorerSearch" Title="Search folders from File Explorer" Level="2" AllowAdvertise="no">
+      <Component Id="ExplorerCommand" Directory="BinFolder" Guid="FC918815-6780-4A5D-9AEF-ED7D858629BA">
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\FFinderInstalled"
+                       Type="string" Value="Search with FFinder" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\FFinderInstalled\command"
+                       Type="string" KeyPath="yes" Value="&quot;[#ffinder.exe]&quot; search-here &quot;%1&quot;" />
       </Component>
     </Feature>
   </Package>

@@ -34,11 +34,7 @@ function Install-FFinder {
 
     $code = 0
     $installed = Get-Item -LiteralPath $program -ErrorAction SilentlyContinue
-    if ($installed -and $installed.VersionInfo.ProductVersion.Trim() -eq $version) {
-        # Windows Installer can refuse to install the same version from a renamed package.
-        & $program admin startup enable
-        if ($LASTEXITCODE -ne 0) { throw "FFinder $version is installed, but its start at sign-in could not be turned on." }
-    } else {
+    if (-not $installed -or $installed.VersionInfo.ProductVersion.Trim() -ne $version) {
         Write-Host "Downloading FFinder $version..."
         $package = Join-Path $folder $name
         Invoke-WebRequest -UseBasicParsing -Uri "$releases/download/v$version/$name" -OutFile $package
@@ -52,10 +48,11 @@ function Install-FFinder {
             $running | Stop-Process -Force -ErrorAction SilentlyContinue
             $running | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
         }
-        # ADDLOCAL=ALL includes the optional start at sign-in.
+        # On upgrade, let Windows Installer migrate the user's startup choice.
+        $features = if ($installed) { "" } else { " ADDLOCAL=Main,LoginStartup" }
         $log = Join-Path $folder "install.log"
         $installer = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -Wait -PassThru `
-            -ArgumentList "/i `"$package`" /qn /norestart ADDLOCAL=ALL /L*v `"$log`""
+            -ArgumentList "/i `"$package`" /qn /norestart$features /L*v `"$log`""
         $code = $installer.ExitCode
         # 3010 and 1641: installed, Windows wants a restart.
         if ($code -notin 0, 3010, 1641) {
@@ -67,7 +64,7 @@ function Install-FFinder {
 
     # Explorer starts it without administrator rights, even from an elevated window.
     Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList "`"$program`""
-    Write-Host "FFinder $version is installed. It runs in the background and starts when you sign in."
+    Write-Host "FFinder $version is installed. You can change what happens at sign-in in Settings."
     Write-Host "On first use, choose your drives in the FFinder window and select Start indexing."
     if ($code -ne 0) { Write-Host "Restart Windows to finish the installation." }
 }

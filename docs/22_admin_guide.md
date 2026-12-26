@@ -4,11 +4,13 @@ Extract the ZIP to a directory controlled by the account using FFinder. Start `b
 
 ## Startup and shutdown
 
-From the extracted folder, use `bin\ffinder.exe admin startup status` to check the current user's sign-in setting. Use `admin startup enable` or `admin startup disable` to change it. Exit the tray and use `bin\ffinder.exe admin shutdown` to stop a remaining background process. Use the same Windows account throughout.
+Use **Settings → Startup at Windows sign-in** to [choose whether to open search, start in the background or stay off](21_user_guide.md#start-ffinder-with-windows). From the extracted folder, use `bin\ffinder.exe admin startup status` to check the current user's sign-in setting. Use `admin startup enable` for background startup or `admin startup disable` to turn it off. Exit the tray and use `bin\ffinder.exe admin shutdown` to stop a remaining background process. Use the same Windows account throughout.
 
 ## Installer readiness
 
-The current preview is distributed locally as a portable ZIP. The experimental per-user MSI is for isolated validation only. It targets `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut that opens the interactive application. It has no machine service or system PATH action. Login startup is off by default. In the installed copy, the same startup commands manage the optional Windows Installer feature. The feature owns a separate sign-in entry so uninstall can remove it without deleting a portable registration. Avoid enabling both copies at once.
+The MSI installs under `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut. A manual MSI installation leaves the optional startup and Explorer features off. The PowerShell script enables startup on a fresh install and preserves existing choices on upgrade. The MSI owns its own sign-in and Explorer commands and removes them on uninstall. A portable copy registers separately. Disable its commands before moving or deleting it.
+
+Version 0.7.0 uses IPC version 9. Upgrade the UI and background program together. File activity is stored beside the default folder configuration in `folder-roots.ffroots.changes`. Folder trends are in `profile.sizes`. The two options are independent and store unencrypted paths under the Windows profile. They require a local profile. Clear both in Settings before uninstalling if you do not want them retained.
 
 The default MSI application directory is reserved for installed copies. Keep portable copies elsewhere. If the registration marker disagrees with that path, startup management stops and requests repair. The installed app checks that the actual sign-in command matches the Windows Installer feature state. If startup reports a mismatch, close FFinder and repair the installed package with its trusted original installer. Check startup status again. Repair can restore a missing application file and the per-user sign-in command. If the installer package is locked, release the lock and retry. Close the tray and background process before upgrades to avoid deferred file replacement. Real installation and removal still require clean-machine verification.
 

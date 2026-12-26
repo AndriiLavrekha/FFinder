@@ -295,6 +295,77 @@ mod tests {
     }
 
     #[test]
+    fn typed_pages_keep_selection_and_restart_on_concurrent_publication() {
+        let (mut app, jobs, reply) = browser();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FFinderGuiApp| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 620.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.render_frame(ctx),
+            );
+        };
+        let results = |offset: usize, count: usize, generation| IpcResponse::Search {
+            generation: SnapshotGeneration::new(generation),
+            rows: (offset..offset + count)
+                .map(|i| {
+                    SearchResultRow::new(ItemId::new(i as u64), format!("C:/files/{i:05}.txt"))
+                })
+                .collect(),
+            next_offset: Some(offset + count),
+            corrected: None,
+        };
+        app.state.set_search_text("files");
+        app.submit_search(0);
+        let mut offset = 0;
+        while offset < 3_000 {
+            let job = jobs.try_recv().expect("requested continuation");
+            let IpcRequest::Search(request) = &job.request else {
+                panic!("expected search")
+            };
+            assert_eq!(request.page.offset, offset);
+            // Long paths can shorten a pipe response.
+            let count = request.page.limit.min(137);
+            reply
+                .send((job.request, Ok(results(offset, count, 1))))
+                .unwrap();
+            frame(&mut app);
+            if offset == 0 {
+                app.state.select_result(17);
+            }
+            offset += count;
+            assert_eq!(app.state.table_len(), offset);
+            assert_eq!(app.state.selected_result_path(), Some("C:/files/00017.txt"));
+            app.load_more(offset - 1);
+        }
+        assert_eq!(app.state.search_results[2333].name, "02333.txt");
+        let old_page = jobs.try_recv().unwrap().request;
+        reply.send((old_page, Ok(results(offset, 10, 2)))).unwrap();
+        frame(&mut app);
+        assert!(app.state.search_results.is_empty());
+        assert_eq!(app.state.selected_result_path(), None);
+        let restart = jobs.try_recv().expect("refresh the new generation");
+        assert!(matches!(&restart.request, IpcRequest::Search(r) if r.page.offset == 0));
+        // A superseded request cannot append to the replacement list.
+        app.cancel_active_search();
+        app.state.set_search_text("changed");
+        app.submit_search(0);
+        reply
+            .send((restart.request, Ok(results(0, 50, 2))))
+            .unwrap();
+        frame(&mut app);
+        assert!(app.state.search_results.is_empty());
+        assert!(
+            matches!(jobs.try_recv().unwrap().request, IpcRequest::Search(r) if r.query == "changed")
+        );
+    }
+
+    #[test]
     fn first_scan_refreshes_without_a_generation_change_and_typing_replaces_it() {
         let (mut app, jobs, reply) = browser();
         let ctx = egui::Context::default();

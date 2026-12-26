@@ -40,11 +40,19 @@ const FILE_ACTION_MODIFIED: u32 = 0x0000_0003;
 const FILE_ACTION_RENAMED_OLD_NAME: u32 = 0x0000_0004;
 const FILE_ACTION_RENAMED_NEW_NAME: u32 = 0x0000_0005;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 pub struct FolderWatcherEvent {
     root_id: String,
     kind: FolderRootWatchEventKind,
     path: PathBuf,
+    observed: std::time::Instant,
+}
+
+// Arrival time is for the consent boundary, not the identity of a change.
+impl PartialEq for FolderWatcherEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.root_id == other.root_id && self.kind == other.kind && self.path == other.path
+    }
 }
 
 impl FolderWatcherEvent {
@@ -54,6 +62,7 @@ impl FolderWatcherEvent {
             root_id: root_id.into(),
             kind,
             path,
+            observed: std::time::Instant::now(),
         }
     }
 
@@ -366,14 +375,14 @@ impl WindowsFolderWatcherRuntime {
     pub fn poll_once_result(
         &mut self,
     ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
-        self.poll_interruptible(&AtomicBool::new(false), &mut None)
+        self.poll_interruptible(&AtomicBool::new(false), || {})
     }
 
     #[cfg(windows)]
     fn poll_interruptible(
         &mut self,
         stop: &AtomicBool,
-        ready: &mut Option<mpsc::SyncSender<()>>,
+        registered: impl FnOnce(),
     ) -> Result<Vec<FolderWatcherEvent>, WindowsFolderWatcherError> {
         let size = self.config.buffer_size_bytes();
         let mut buffer = vec![0_u32; size.div_ceil(4)];
@@ -401,9 +410,7 @@ impl WindowsFolderWatcherRuntime {
         if ok == 0 {
             return Err(last_watcher_win32_error("ReadDirectoryChangesW"));
         }
-        if let Some(ready) = ready.take() {
-            let _ = ready.send(());
-        }
+        registered();
         loop {
             // SAFETY: the sole outstanding operation uses the directory
             // handle for signaling. No reference into its buffer is live.
@@ -554,6 +561,12 @@ impl ThreadedFolderWatcherRuntime {
         let registered = runtime.spawn_worker(config.clone(), None, wake)?;
         runtime.registration = Some((config, registered));
         Ok(runtime)
+    }
+
+    /// A host which gates its initial scan takes ownership of this signal.
+    /// Other hosts keep the synthetic Online event for backwards compatibility.
+    pub fn take_registration(&mut self) -> Option<mpsc::Receiver<()>> {
+        self.registration.take().map(|(_, receiver)| receiver)
     }
 
     fn spawn_worker(
@@ -754,10 +767,31 @@ fn run_threaded_watcher_loop(
     wake: Option<WakeSignal>,
 ) {
     let mut ready = Some(ready);
+    let mut reconnecting = false;
     while !stop.load(Ordering::SeqCst) {
         #[cfg(windows)]
         let events = watcher
-            .poll_interruptible(stop, &mut ready)
+            .poll_interruptible(stop, || {
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(());
+                } else if reconnecting {
+                    enqueue_watcher_events(
+                        &mut pending.lock().unwrap(),
+                        &config,
+                        vec![FolderWatcherEvent::new(
+                            config.root_id(),
+                            FolderRootWatchEventKind::Online,
+                            config.root_path().clone(),
+                        )],
+                    );
+                } else {
+                    return;
+                }
+                reconnecting = false;
+                if let Some(wake) = &wake {
+                    wake.signal();
+                }
+            })
             .unwrap_or_else(|_| {
                 vec![FolderWatcherEvent::new(
                     config.root_id(),
@@ -767,15 +801,17 @@ fn run_threaded_watcher_loop(
             });
         #[cfg(not(windows))]
         let events = watcher.poll_once();
-        if let Some(ready) = ready.take() {
-            let _ = ready.send(());
-        }
         if stop.load(Ordering::SeqCst) {
             return;
         }
         let offline = events
             .iter()
             .any(|e| e.kind() == FolderRootWatchEventKind::Offline);
+        // An unsuccessful first read must unblock eager callers too, without
+        // advertising coverage. A subsequent registration reports Online.
+        if offline {
+            ready.take();
+        }
         enqueue_watcher_events(&mut pending.lock().unwrap(), &config, events);
         if let Some(wake) = &wake {
             wake.signal();
@@ -790,18 +826,7 @@ fn run_threaded_watcher_loop(
                 }
                 if let Ok(reopened) = WindowsFolderWatcherRuntime::open(config.clone()) {
                     watcher = reopened;
-                    enqueue_watcher_events(
-                        &mut pending.lock().unwrap(),
-                        &config,
-                        vec![FolderWatcherEvent::new(
-                            config.root_id(),
-                            FolderRootWatchEventKind::Online,
-                            config.root_path().clone(),
-                        )],
-                    );
-                    if let Some(wake) = &wake {
-                        wake.signal();
-                    }
+                    reconnecting = true;
                     break;
                 }
             }
@@ -1132,7 +1157,18 @@ where
     }
     let mut events = runtime.poll_once();
     let events_polled = events.len();
-    events.retain(|event| !service.is_health_file(event.path()));
+    events.retain(|event| {
+        !service.is_health_file(event.path()) && !service.is_history_file(event.path())
+    });
+    // History needs the original order, including create/remove/create for
+    // the same name. Only indexing may collapse such sequences into one read.
+    if service.recording_changes() && events_polled <= limits.max_events_per_poll() {
+        for event in &events {
+            if escalating_reason(event.kind()).is_none() {
+                service.observe_change(event.root_id(), event.kind(), event.path(), event.observed);
+            }
+        }
+    }
 
     // Beyond the limit the batch is truncated, so we know changes were lost.
     // Recover by re-scanning each affected root rather than reporting an

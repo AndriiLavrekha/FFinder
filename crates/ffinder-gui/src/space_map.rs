@@ -58,6 +58,8 @@ pub(super) struct SpaceMap {
     received: usize,
     total: u64,
     largest_file: u64,
+    categories: [u64; KINDS.len()],
+    replacing: bool,
     /// The last layout. It only changes with the nodes and the area.
     layout: Option<(Rect, Vec<Tile>)>,
     /// The rectangle whose menu is open.
@@ -92,8 +94,10 @@ impl SpaceMap {
         map
     }
 
-    /// Shows an earlier map of the same place until the first answer.
+    /// Keep a usable map while replacement pages arrive.
     pub fn after(mut self, earlier: Self) -> Self {
+        self.replacing = true;
+        self.categories = earlier.categories;
         self.nodes = earlier.nodes;
         self.largest_file = earlier.largest_file;
         self.layout = earlier.layout;
@@ -105,6 +109,21 @@ impl SpaceMap {
     fn rebuild(&mut self) {
         self.nodes = build(&self.items, self.top);
         let files = self.nodes.iter().filter(|node| !node.is_folder);
+        self.categories = [0; KINDS.len()];
+        for file in files.clone() {
+            self.categories[file.kind] = self.categories[file.kind].saturating_add(file.bytes);
+        }
+        if let Some(selected) = &self.selected {
+            self.selected = self
+                .nodes
+                .iter()
+                .find(|node| node.path == selected.path)
+                .map(|node| Target {
+                    path: node.path.clone(),
+                    bytes: node.bytes,
+                    is_folder: node.is_folder,
+                });
+        }
         self.largest_file = files.map(|node| node.bytes).max().unwrap_or(0);
         self.layout = None;
     }
@@ -137,7 +156,10 @@ impl SpaceMap {
                 self.received = 0;
             }
         }
-        self.rebuild();
+        if !self.replacing || !self.is_reading() {
+            self.replacing = false;
+            self.rebuild();
+        }
     }
 
     pub fn stop(&mut self) {
@@ -421,9 +443,16 @@ impl SpaceMap {
         let colors = theme::palette(ui);
         let vivid = theme::vivid(ui);
         ui.horizontal_wrapped(|ui| {
-            for ((_, label), color) in KINDS.into_iter().zip(vivid.kinds) {
+            for (((_, label), color), bytes) in
+                KINDS.into_iter().zip(vivid.kinds).zip(self.categories)
+            {
                 // The square is part of the label, so that both wrap together.
-                let text = format!("{}{label}  ", "\u{a0}".repeat(6));
+                let amount = if bytes > 0 {
+                    size_text(bytes)
+                } else {
+                    "—".into()
+                };
+                let text = format!("{}{label} {amount}  ", "\u{a0}".repeat(6));
                 let text = egui::RichText::new(text).small();
                 let area = ui.add(egui::Label::new(text).extend()).rect;
                 let square =
@@ -431,6 +460,11 @@ impl SpaceMap {
                 ui.painter().rect_filled(square, 3.0, color);
             }
         });
+        let listed = self.categories.into_iter().fold(0, u64::saturating_add);
+        ui.small(format!(
+            "Category totals cover {} of mapped files. Smaller or unlisted files are excluded.",
+            size_text(listed)
+        ));
         // One line below the map tells what is selected.
         let size = ui.available_size() - vec2(0.0, 30.0);
         let size = size.max(vec2(50.0, 50.0));
@@ -714,15 +748,34 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_map_stays_until_the_first_answer() {
+    fn an_earlier_map_stays_until_all_replacement_pages_arrive() {
         let mut earlier = SpaceMap::new(vec![item("C:/", 100)]);
         earlier.receive(vec![item("C:/a.bin", 100)], None);
         let mut map = SpaceMap::new(vec![item("C:/", 50)]).after(earlier);
         assert!(map.is_reading());
         assert_eq!(map.nodes[1].path, "C:/a.bin");
         map.receive(vec![item("C:/b.bin", 50)], None);
+        assert_eq!(map.nodes[1].path, "C:/a.bin");
+        map.receive(vec![], None);
         assert_eq!(map.nodes.len(), 2);
         assert_eq!(map.nodes[1].path, "C:/b.bin");
+    }
+
+    #[test]
+    fn category_totals_only_count_distinct_files_not_their_parents() {
+        let mut map = SpaceMap::new(vec![item("C:/", 100)]);
+        map.receive(vec![item("C:/a", 100)], None);
+        map.receive(
+            vec![
+                item("C:/a/p.jpg", 20),
+                item("C:/a/p.jpg", 20),
+                item("C:/a/p.pdf", 50),
+            ],
+            None,
+        );
+        assert_eq!(map.categories[kind_of("x.jpg")], 20);
+        assert_eq!(map.categories[kind_of("x.pdf")], 50);
+        assert_eq!(map.categories.iter().sum::<u64>(), 70);
     }
 
     #[test]

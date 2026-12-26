@@ -397,6 +397,14 @@ impl UserProfile {
         self.bookmarks.push(bookmark);
     }
 
+    pub fn remove_bookmark(&mut self, name: &str) {
+        self.bookmarks.retain(|entry| entry.name != name);
+    }
+
+    pub fn remove_saved_filter(&mut self, name: &str) {
+        self.saved_filters.retain(|entry| entry.name != name);
+    }
+
     pub fn set_gui_preferences(&mut self, preferences: GuiPreferences) {
         self.gui_preferences = preferences;
     }

@@ -8,7 +8,8 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$MsiPath,
-    [Parameter(Mandatory = $true)][string]$ExpectedVersion
+    [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+    [switch]$AllowLegacyStartup
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,7 +68,13 @@ foreach ($row in 'LocalAppDataFolder|TARGETDIR|LocalApp','UserPrograms|LocalAppD
 }
 $registry = @(Get-MsiRows $database 'SELECT Root, `Key`, Name, Component_ FROM Registry')
 $components = @(Get-MsiRows $database 'SELECT Component, Directory_ FROM Component')
-Assert-True ($registry.Count -eq 4 -and $components.Count -eq 4) "Unexpected components or registry writes."
+$legacy = $AllowLegacyStartup -and $components.Count -eq 4
+if ($legacy) {
+    Assert-True ($registry.Count -eq 4) "Unexpected legacy registry writes."
+} else {
+    Assert-True ($registry.Count -eq 6 -and $components.Count -eq 5) "Unexpected components or registry writes."
+    Assert-True ($components -contains 'ExplorerCommand|BinFolder') "Unexpected Explorer component location."
+}
 foreach ($name in 'Application','Documents','Notices') {
     Assert-True ($registry -contains "1|Software\FFinder\Installer|$name|$name") "Missing HKCU installer marker."
 }
@@ -77,15 +84,25 @@ foreach ($component in 'Application|BinFolder','Documents|DocsFolder','Notices|I
 # Startup must be separately selectable and absent at the default install level.
 Assert-True ($properties -contains 'INSTALLLEVEL|1') "Default startup must be off."
 $features = @(Get-MsiRows $database 'SELECT Feature, Level, Attributes FROM Feature')
-Assert-True ($features.Count -eq 2 -and $features -contains 'Main|1|0' -and $features -contains 'LoginStartup|2|8') "Startup must be optional and non-advertised."
+$featureCount = if ($legacy) { 2 } else { 3 }
+Assert-True ($features.Count -eq $featureCount -and $features -contains 'Main|1|0' -and $features -contains 'LoginStartup|2|8') "Startup must be optional and non-advertised."
 $links = @(Get-MsiRows $database 'SELECT Feature_, Component_ FROM FeatureComponents')
-Assert-True ($links.Count -eq 4 -and $links -contains 'LoginStartup|InstalledLogin' -and $links -notcontains 'Main|InstalledLogin') "Only the startup feature may own login."
+Assert-True ($links.Count -eq $components.Count -and $links -contains 'LoginStartup|InstalledLogin' -and $links -notcontains 'Main|InstalledLogin') "Only the startup feature may own login."
 foreach ($name in 'Application','Documents','Notices') {
     Assert-True ($links -contains "Main|$name") "Main must own $name."
 }
 $values = @(Get-MsiRows $database 'SELECT Root, `Key`, Name, Value, Component_ FROM Registry')
 Assert-True ($values -contains '1|Software\FFinder\Installer|Application|[#ffinder.exe]|Application') "Startup ownership needs the installed path."
-Assert-True ($values -contains '1|Software\Microsoft\Windows\CurrentVersion\Run|FFinderInstalledTray|"[#ffinder.exe]" tray|InstalledLogin') "Missing isolated installed sign-in value."
+$login = '1|Software\Microsoft\Windows\CurrentVersion\Run|FFinderInstalledTray|"[#ffinder.exe]" tray'
+$validLogin = $values -contains "$login --login|InstalledLogin"
+if ($AllowLegacyStartup -and $values -contains "$login|InstalledLogin") { $validLogin = $true }
+Assert-True $validLogin "Missing isolated installed sign-in value."
+if (-not $legacy) {
+    Assert-True ($features -contains 'ExplorerSearch|2|8' -and $links -contains 'ExplorerSearch|ExplorerCommand') "Explorer must be optional."
+    $verb = '1|Software\Classes\Directory\shell\FFinderInstalled'
+    Assert-True ($values -contains ($verb + '||Search with FFinder|ExplorerCommand')) "Unexpected Explorer label."
+    Assert-True ($values -contains ($verb + '\command||"[#ffinder.exe]" search-here "%1"|ExplorerCommand')) "Explorer must quote the folder."
+}
 $ids = @(Get-MsiRows $database 'SELECT Component, ComponentId FROM Component')
 Assert-True ($ids -contains 'Application|{EB7BC762-6C12-4B50-8FB0-C305C0C2D081}') "Installed startup requires the stable application component GUID."
 $files = @(Get-MsiRows $database 'SELECT `File`, Component_, FileName FROM `File`')

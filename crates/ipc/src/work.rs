@@ -120,6 +120,7 @@ const FULL_SCAN_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ScanKind {
     Full,
+    Remove,
     /// Loads the saved index.
     Restore,
     /// Rechecks single paths that the watcher reported.
@@ -153,6 +154,7 @@ pub(super) struct Work {
     patch_after: BTreeMap<String, Instant>,
     /// Folders that wait for a full scan. Other changes still go through.
     postponed: std::collections::BTreeSet<String>,
+    deferred_since: Option<Instant>,
 }
 
 /// Such scans use at most a tenth of the time, and so do rechecks of changed
@@ -193,10 +195,19 @@ impl Work {
             patch_after: BTreeMap::new(),
             full_scans: BTreeMap::new(),
             postponed: Default::default(),
+            deferred_since: None,
         })
     }
     pub fn running(&self) -> bool {
         self.scan.is_some() || self.retiring.is_some() || !self.searches.is_empty()
+    }
+
+    fn defer_for_search(&mut self, busy: bool, now: Instant) -> bool {
+        if !busy {
+            self.deferred_since = None;
+            return false;
+        }
+        now.duration_since(*self.deferred_since.get_or_insert(now)) < Duration::from_millis(500)
     }
 
     /// A patch finishes in moments and is not reported as a scan.
@@ -233,7 +244,7 @@ impl Work {
                 reply.send(response)
             }
             IpcRequest::FolderRoots => {
-                let mut roots = service.folder_roots.borrow().clone();
+                let mut roots = service.reported_roots();
                 for root in &mut roots {
                     let detail = root.detail.get_or_insert_with(String::new);
                     if self.scan.as_ref().is_some_and(|s| {
@@ -287,7 +298,8 @@ impl Work {
                     Ok(job) => job,
                     Err(response) => return reply.send(response),
                 };
-                job.scanning = self.scanning() || !service.pending_scans.borrow().is_empty();
+                job.scanning = !service.paused_at(indexing::unix_seconds())
+                    && (self.scanning() || !service.pending_scans.borrow().is_empty());
                 job.preview = self.scan.as_ref().and_then(|s| s.preview.clone());
                 let token = Arc::new(CancellationToken::new());
                 let cancel = Arc::clone(&token);
@@ -325,6 +337,47 @@ impl Work {
                     reply.send(cancellation_not_found())
                 }
             }
+            IpcRequest::FolderExclusions {
+                ref id,
+                exclusions: Some(_),
+            } => {
+                // Every worker publishes a complete generation. Only a
+                // background update of this same location can be replaced
+                // by the new rules without losing unrelated work or a reply.
+                if self.scan.as_ref().is_some_and(|scan| {
+                    scan.id != *id || scan.reply.is_some() || scan.kind == ScanKind::Remove
+                }) && service.owns_index(&client.sid)
+                {
+                    return reply.send(IpcResponse::Error {
+                        code: IpcErrorCode::AlreadyExists,
+                        message: "An index update is in progress. Your exclusions were not saved. Please try again when the update finishes.".into(),
+                    });
+                }
+                let id = id.clone();
+                let previous = service.query_engine.borrow().clone();
+                let before = *service.generation.borrow();
+                let response =
+                    service.handle_request_for_client(&client.sid, client.is_admin, request);
+                if *service.generation.borrow() != before {
+                    self.restore.remove(&id);
+                    self.full_scans.remove(&id);
+                    self.postponed.remove(&id);
+                    self.history.records.remove(&id);
+                    self.history.save(service);
+                    if let Some(scan) = &mut self.scan
+                        && scan.id == id
+                    {
+                        scan.preview = None;
+                        scan.stop.cancel();
+                    }
+                    for search in &mut self.searches {
+                        search.token.cancel();
+                        search.cancelled = true;
+                    }
+                    let _ = thread::Builder::new().spawn(move || drop(previous));
+                }
+                reply.send(response)
+            }
             IpcRequest::FolderRootRemove { ref id }
             | IpcRequest::FolderRootReconcile {
                 ref id,
@@ -354,6 +407,9 @@ impl Work {
                     IpcRequest::FolderRootRebuild { .. } => IndexAction::Rebuild,
                     _ => IndexAction::Reconcile,
                 };
+                if action != IndexAction::Remove && service.paused_at(indexing::unix_seconds()) {
+                    return reply.send(controls::paused_error());
+                }
                 service.queue_folder_scan(id.clone());
                 self.waiting.insert(id.clone(), (action, reply));
                 Ok(())
@@ -426,6 +482,8 @@ impl Work {
     }
 
     pub fn poll(&mut self, service: &ServiceCore) {
+        service.poll_registrations();
+        let paused = service.paused_at(indexing::unix_seconds());
         while let Some(index) = self
             .searches
             .iter()
@@ -439,6 +497,14 @@ impl Work {
                 result
             });
         }
+        if let Some(scan) = &mut self.scan {
+            if paused && !matches!(scan.kind, ScanKind::Remove | ScanKind::Restore) {
+                scan.preview = None;
+                scan.stop.cancel();
+                service.queue_folder_scan(scan.id.clone());
+            }
+            scan.stop.set_foreground_busy(!self.searches.is_empty());
+        }
         if self.scan.as_ref().is_some_and(|s| s.worker.is_finished()) {
             let scan = self.scan.take().unwrap();
             let result = scan.worker.join().unwrap_or_else(|_| {
@@ -447,6 +513,12 @@ impl Work {
                     message: "scan worker failed".into(),
                 })
             });
+            if paused && !matches!(scan.kind, ScanKind::Remove | ScanKind::Restore) {
+                if let Some(reply) = scan.reply {
+                    let _ = reply.send(controls::paused_error());
+                }
+                return;
+            }
             let complete = result
                 .as_ref()
                 .is_ok_and(|publication| publication.complete);
@@ -538,6 +610,9 @@ impl Work {
         }
         self.retiring = None;
         let now = Instant::now();
+        if self.defer_for_search(!self.searches.is_empty(), now) {
+            return;
+        }
         self.postponed.retain(|id| {
             let wait = self.scan_after.get(id).is_some_and(|after| *after > now);
             if !wait {
@@ -551,10 +626,21 @@ impl Work {
         // steady stream of edits.
         let mut scans = service.pending_scans.borrow_mut();
         let mut checks = service.pending_checks.borrow_mut();
-        let restoring = scans.front().is_some_and(|id| self.restore.contains(id));
+        let next = scans.iter().position(|id| {
+            self.restore.contains(id)
+                || self
+                    .waiting
+                    .get(id)
+                    .is_some_and(|(action, _)| *action == IndexAction::Remove)
+                || (!paused && !service.waiting_for_watcher(id, now))
+        });
+        let restoring = next.is_some_and(|at| self.restore.contains(&scans[at]));
+        if paused && next.is_none() {
+            return;
+        }
         let journal = checks
             .keys()
-            .filter(|id| !restoring && !scans.contains(id))
+            .filter(|id| !paused && !restoring && !scans.contains(id))
             .find(|id| {
                 self.full_scans
                     .get(*id)
@@ -575,8 +661,9 @@ impl Work {
             }
             Some(id)
         } else {
-            scans.pop_front().or_else(|| {
-                while let Some((id, full_scan_age)) = checks.pop_first() {
+            next.and_then(|at| scans.remove(at)).or_else(|| {
+                while let Some(id) = checks.keys().find(|id| !scans.contains(*id)).cloned() {
+                    let full_scan_age = checks.remove(&id).unwrap();
                     let recent = self.full_scans.get(&id).is_some_and(|last| {
                         let age = scan_age(&last.state);
                         age < FULL_SCAN_INTERVAL && full_scan_age.is_some_and(|enough| age < enough)
@@ -619,6 +706,11 @@ impl Work {
                 None => (IndexAction::Reconcile, None),
             }
         };
+        if action != IndexAction::Restore && !patch {
+            // A live scan covers all changes queued before it starts. Changes
+            // arriving after this point remain queued for a follow-up check.
+            service.pending_checks.borrow_mut().remove(&id);
+        }
         let stop = Arc::new(FolderScanCancellation::new());
         let cancel = Arc::clone(&stop);
         let mut preview = None;
@@ -636,6 +728,7 @@ impl Work {
                 self.scan = Some(Scan {
                     kind: match action {
                         IndexAction::Restore => ScanKind::Restore,
+                        IndexAction::Remove => ScanKind::Remove,
                         IndexAction::Patch if since.is_some() => ScanKind::Journal,
                         IndexAction::Patch => ScanKind::Paths,
                         _ => ScanKind::Full,
@@ -671,6 +764,231 @@ impl Drop for Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn location() -> (tempfile::TempDir, ServiceCore) {
+        let dir = tempfile::tempdir().unwrap();
+        let service = ServiceCore::new(ServiceState::ready(
+            SnapshotGeneration::new(1),
+            vec![],
+            vec![],
+        ));
+        service.handle_request(
+            ClientIdentity::service(),
+            IpcRequest::FolderRootAdd {
+                id: "files".into(),
+                path: dir.path().to_string_lossy().to_string(),
+            },
+        );
+        std::fs::write(dir.path().join("first.txt"), "1").unwrap();
+        service.queue_folder_scan("files".into());
+        (dir, service)
+    }
+
+    #[test]
+    fn pause_blocks_scans_until_expiry_and_reconciles_after_a_long_gap() {
+        let (_dir, service) = location();
+        let mut work = Work::new(&service).unwrap();
+        let now = indexing::unix_seconds();
+        for (action, seconds) in [
+            (IndexingAction::Pause15, 900),
+            (IndexingAction::Pause60, 3600),
+        ] {
+            service.handle_indexing(action, now);
+            assert!(service.paused_at(now + seconds - 1));
+            work.poll(&service);
+            assert!(work.scan.is_none());
+            assert!(!service.paused_at(now + seconds + 10000));
+            assert_eq!(
+                service.pending_checks.borrow_mut().remove("files"),
+                Some(None)
+            );
+        }
+        work.poll(&service);
+        assert!(work.scan.is_some());
+        service.handle_indexing(IndexingAction::PauseUntilResumed, now);
+        assert!(service.paused_at(now + 100000));
+        work.poll(&service);
+        assert!(service.pending_scans.borrow().contains(&"files".to_owned()));
+    }
+
+    #[test]
+    fn registered_watcher_keeps_edits_during_initial_scan_without_a_second_scan() {
+        let (dir, service) = location();
+        let (ready, registered) = std::sync::mpsc::channel();
+        service.await_folder_watcher("files".into(), registered);
+        let mut work = Work::new(&service).unwrap();
+        work.poll(&service);
+        assert!(work.scan.is_none());
+        ready.send(()).unwrap();
+        work.poll(&service);
+        assert_eq!(work.scan.as_ref().unwrap().kind, ScanKind::Full);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !work.scan.as_ref().unwrap().worker.is_finished() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        let added = dir.path().join("second.txt");
+        std::fs::write(&added, "2").unwrap();
+        service.queue_folder_paths("files", [(added, true)]);
+        loop {
+            work.poll(&service);
+            if let Some(last) = work.full_scans.get_mut("files") {
+                last.state.journal = None;
+            }
+            assert!(
+                work.scan
+                    .as_ref()
+                    .is_none_or(|scan| scan.kind == ScanKind::Paths)
+            );
+            if !work.running() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+        }
+        assert_eq!(
+            service.query_engine.borrow().as_ref().unwrap().file_count(),
+            2
+        );
+        service.queue_folder_check("files".into(), None);
+        work.poll(&service);
+        assert_eq!(work.scan.as_ref().unwrap().kind, ScanKind::Full);
+    }
+
+    #[test]
+    fn late_watcher_registration_after_the_fallback_scan_requests_reconciliation() {
+        let (_dir, service) = location();
+        let (ready, registered) = std::sync::mpsc::channel();
+        service.await_folder_watcher("files".into(), registered);
+        let now = Instant::now() + Duration::from_secs(20);
+        assert!(!service.waiting_for_watcher("files", now));
+        ready.send(()).unwrap();
+        service.poll_registrations();
+        assert_eq!(service.pending_checks.borrow().get("files"), Some(&None));
+    }
+
+    #[test]
+    fn foreground_queries_defer_bulk_work_but_do_not_starve_it() {
+        let (_dir, service) = location();
+        let mut work = Work::new(&service).unwrap();
+        let now = Instant::now();
+        assert!(work.defer_for_search(true, now));
+        assert!(!work.defer_for_search(true, now + Duration::from_secs(1)));
+        assert!(!work.defer_for_search(false, now));
+        assert!(work.defer_for_search(true, now));
+    }
+    #[test]
+    fn exclusion_edits_wait_for_a_patch_or_removal_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("settings");
+        let service = ServiceCore::with_folder_root_config_file(
+            ServiceState::ready(SnapshotGeneration::new(1), vec![], vec![]),
+            ServiceLimits::default(),
+            &config,
+        )
+        .unwrap();
+        service.set_shutdown_policy(ShutdownPolicy::RequireOwnerSid("owner".into()));
+        for id in ["a", "b"] {
+            let path = dir.path().join(id);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("first.txt"), "first").unwrap();
+            service.handle_request(
+                ClientIdentity::service(),
+                IpcRequest::FolderRootAdd {
+                    id: id.into(),
+                    path: path.to_string_lossy().into_owned(),
+                },
+            );
+            service.run_update(id, IndexAction::Reconcile);
+        }
+        let mut work = Work::new(&service).unwrap();
+        let mut sequence = 0;
+        let mut dispatch = |work: &mut Work, request| {
+            sequence += 1;
+            let name = NamedPipeName::new(format!(
+                "ffinder-edit-test-{}-{sequence}",
+                std::process::id()
+            ))
+            .unwrap();
+            let pipe = PipeHandle::create_server(&name).unwrap();
+            let client = PipeHandle::connect_client(&name).unwrap();
+            pipe.connect().unwrap();
+            let reply = Reply {
+                pipe,
+                version: CURRENT_PROTOCOL_VERSION,
+                search_offset: 0,
+                id: RequestId::new(1),
+            };
+            work.dispatch(
+                &service,
+                CapturedClientIdentity {
+                    sid: "owner".into(),
+                    is_admin: false,
+                },
+                request,
+                reply,
+            )
+            .unwrap();
+            client
+        };
+        let read = |client: PipeHandle| {
+            let bytes = client.read_frame(Duration::from_secs(3)).unwrap();
+            IpcEnvelope::decode(&bytes).unwrap()
+        };
+        let edit = || IpcRequest::FolderExclusions {
+            id: "a".into(),
+            exclusions: Some(vec!["*.txt".into()]),
+        };
+        for kind in [ScanKind::Paths, ScanKind::Remove] {
+            let removal = if kind == ScanKind::Remove {
+                Some(dispatch(
+                    &mut work,
+                    IpcRequest::FolderRootRemove { id: "b".into() },
+                ))
+            } else {
+                let path = dir.path().join("b/second.txt");
+                fs::write(&path, "second").unwrap();
+                service.queue_folder_paths("b", [(path, true)]);
+                None
+            };
+            work.poll(&service);
+            assert_eq!(work.scan.as_ref().unwrap().kind, kind);
+            let generation = *service.generation.borrow();
+            let settings = fs::read(&config).unwrap();
+            let response = read(dispatch(&mut work, edit()));
+            let IpcPayload::Response(IpcResponse::Error { code, message }) = response.payload()
+            else {
+                panic!("expected retry, got {response:?}");
+            };
+            assert_eq!(*code, IpcErrorCode::AlreadyExists);
+            assert!(message.contains("try again"));
+            assert_eq!(*service.generation.borrow(), generation);
+            assert_eq!(fs::read(&config).unwrap(), settings);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while work.running() {
+                assert!(Instant::now() < deadline);
+                work.poll(&service);
+                assert!(work.scan.as_ref().is_none_or(|scan| scan.kind == kind));
+                thread::yield_now();
+            }
+            assert!(service.pending_scans.borrow().is_empty());
+            if let Some(client) = removal {
+                assert!(
+                    matches!(read(client).payload(), IpcPayload::Response(IpcResponse::FolderRootRemoved{id}) if id=="b")
+                );
+            } else {
+                assert_eq!(
+                    service.query_engine.borrow().as_ref().unwrap().file_count(),
+                    3
+                );
+            }
+        }
+        assert!(matches!(
+            read(dispatch(&mut work, edit())).payload(),
+            IpcPayload::Response(IpcResponse::FolderExclusions { .. })
+        ));
+        assert_eq!(service.pending_scans.borrow().front().unwrap(), "a");
+    }
+
     #[test]
     fn remove_dispatch_keeps_the_current_generation_until_the_worker_finishes() {
         let service = ServiceCore::new(ServiceState::ready(

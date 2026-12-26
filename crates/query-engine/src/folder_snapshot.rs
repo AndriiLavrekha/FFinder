@@ -3,9 +3,68 @@
 //! folder number must refer to an earlier entry. The checksum detects corruption.
 use super::*;
 use ffinder_core_model::SegmentPayloadChecksum;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"FFIDX004";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bounded<'a>(&'a [u8]);
+    impl std::io::Read for Bounded<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(buf.len() <= 64 * 1024);
+            self.0.read(buf)
+        }
+    }
+
+    #[test]
+    fn streaming_restore_bounds_input_and_rejects_truncation_growth_and_corrupt_lengths() {
+        let rows = (0..20_000)
+            .map(|id| {
+                let name = format!("file-{id:05}.txt");
+                SearchDocument::new_with_source(
+                    ItemId::new(id),
+                    format!("C:/a/{name}"),
+                    name,
+                    ItemKind::File,
+                    7,
+                    20261222,
+                    SearchResultSource::folder_root("a"),
+                )
+            })
+            .collect();
+        let empty = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
+        let mut bytes = QueryEngine::build(SnapshotGeneration::new(2), rows)
+            .encode_folder("a", "config", &SavedState::default())
+            .unwrap();
+        let restore = |data: &[u8], len| {
+            empty.restore_folder_from(
+                SnapshotGeneration::new(3),
+                "a",
+                Path::new("C:/a"),
+                "config",
+                (Bounded(data), len),
+                20_000,
+            )
+        };
+        let len = bytes.len();
+        assert!(len > 1_000_000);
+        assert_eq!(restore(&bytes, len).unwrap().0.file_count(), 20_000);
+        assert!(restore(&bytes, len + 1).is_none());
+        assert!(restore(&bytes[..len - 1], len).is_none());
+        assert!(restore(&bytes, MAX_FOLDER_SNAPSHOT_BYTES + 1).is_none());
+        bytes.push(0);
+        assert!(restore(&bytes, len).is_none());
+        bytes.pop();
+        bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let checksum = SegmentPayloadChecksum::from_bytes(&bytes[..len - 8]);
+        bytes[len - 8..].copy_from_slice(&checksum.get().to_le_bytes());
+        assert!(restore(&bytes, len).is_none());
+    }
+}
 pub const MAX_FOLDER_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
 fn put_u32(output: &mut Vec<u8>, n: usize) -> Option<()> {
@@ -18,27 +77,54 @@ fn put_text(output: &mut Vec<u8>, text: &str) -> Option<()> {
     Some(())
 }
 
-struct Reader<'a>(&'a [u8]);
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(n)?;
-        self.0 = rest;
-        Some(head)
+/// Only one input buffer and one reusable string survive between reads.
+/// A Windows path is limited to 32,767 UTF-16 code units.
+struct Reader<R> {
+    input: BufReader<R>,
+    remaining: usize,
+    checksum: SegmentPayloadChecksum,
+    text: Vec<u8>,
+}
+
+impl<R: Read> Reader<R> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.remaining = self.remaining.checked_sub(N)?;
+        let mut buf = [0; N];
+        self.input.read_exact(&mut buf).ok()?;
+        self.checksum = self.checksum.extend(&buf);
+        Some(buf)
     }
     fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(self.take()?))
     }
     fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+        Some(u64::from_le_bytes(self.take()?))
     }
-    fn text(&mut self) -> Option<&'a str> {
+    fn text(&mut self) -> Option<&str> {
         let len = self.u32()? as usize;
-        std::str::from_utf8(self.take(len)?).ok()
+        if len > 128 * 1024 {
+            return None;
+        }
+        self.remaining = self.remaining.checked_sub(len)?;
+        self.text.clear();
+        self.text.reserve_exact(len);
+        self.text.resize(len, 0);
+        self.input.read_exact(&mut self.text).ok()?;
+        self.checksum = self.checksum.extend(&self.text);
+        std::str::from_utf8(&self.text).ok()
     }
     /// Reads a count of items that take at least `size` bytes each.
     fn count(&mut self, size: usize) -> Option<usize> {
         let count = self.u32()? as usize;
-        (count <= self.0.len() / size).then_some(count)
+        (count <= self.remaining / size).then_some(count)
+    }
+
+    fn finish(mut self) -> Option<u64> {
+        let mut tail = [0; 8];
+        self.input.read_exact(&mut tail).ok()?;
+        let key = u64::from_le_bytes(tail);
+        (self.remaining == 0 && self.checksum.get() == key && self.input.read(&mut [0]).ok()? == 0)
+            .then_some(key)
     }
 }
 
@@ -118,6 +204,7 @@ fn encode(
 
 /// The checked contents of one saved file.
 struct Decoded {
+    key: u64,
     state: SavedState,
     main: u64,
     hidden: Vec<u32>,
@@ -125,27 +212,26 @@ struct Decoded {
 }
 
 fn decode(
-    bytes: &[u8],
+    (input, len): (impl Read, usize),
     id: &str,
     root: &Path,
     config: &str,
     budget: usize,
     max_entries: usize,
 ) -> Option<Decoded> {
-    if bytes.len() > MAX_FOLDER_SNAPSHOT_BYTES {
+    if len > MAX_FOLDER_SNAPSHOT_BYTES {
         return None;
     }
-    let (payload, tail) = bytes.split_at_checked(bytes.len().checked_sub(8)?)?;
-    if SegmentPayloadChecksum::from_bytes(payload).get()
-        != u64::from_le_bytes(tail.try_into().ok()?)
-    {
+    let mut data = Reader {
+        input: BufReader::with_capacity(64 * 1024, input),
+        remaining: len.checked_sub(8)?,
+        checksum: SegmentPayloadChecksum::from_bytes(&[]),
+        text: Vec::new(),
+    };
+    if data.take()? != *MAGIC || data.text()? != config {
         return None;
     }
-    let mut data = Reader(payload);
-    if data.take(MAGIC.len())? != MAGIC || data.text()? != config {
-        return None;
-    }
-    let flags = data.take(1)?[0];
+    let [flags] = data.take()?;
     let journal = (data.u64()?, data.u64()? as i64);
     let state = SavedState {
         journal: (flags & 1 != 0).then_some(journal),
@@ -154,6 +240,10 @@ fn decode(
     };
     let main = data.u64()?;
     let hidden = data.count(4)?;
+    if hidden > max_entries || hidden > budget / 4 {
+        return None;
+    }
+    let budget = budget - hidden * 4;
     let hidden = (0..hidden).map(|_| data.u32()).collect::<Option<_>>()?;
     let mut folder_rows = FolderRows::default();
     let rows = &mut folder_rows.rows;
@@ -202,9 +292,18 @@ fn decode(
         });
     }
     let count = data.count(37)?;
-    if count > max_entries || rows.bytes() + count * 45 > budget {
+    if count > max_entries || rows.bytes() + count * 45 + refinement::reserved_bytes(count) > budget
+    {
         return None;
     }
+    rows.folders.reserve_exact(count);
+    rows.row_names.reserve_exact(count);
+    rows.days.reserve_exact(count);
+    rows.modified.reserve_exact(count);
+    rows.created.reserve_exact(count);
+    rows.sizes.reserve_exact(count);
+    rows.ids.reserve_exact(count);
+    rows.kinds.reserve_exact(count);
     for _ in 0..count {
         let (folder, name) = (data.u32()?, data.u32()?);
         if !*inside.get(folder as usize)?
@@ -220,17 +319,15 @@ fn decode(
         rows.created.push(data.u32()?);
         rows.sizes.push(data.u64()?);
         rows.ids.push(data.u64()?);
-        rows.kinds.push(match data.take(1)?[0] {
+        rows.kinds.push(match data.take::<1>()?[0] {
             1 => ItemKind::File,
             2 => ItemKind::Directory,
             3 => ItemKind::Other,
             _ => return None,
         });
     }
-    if !data.0.is_empty() {
-        return None;
-    }
     Some(Decoded {
+        key: data.finish()?,
         state,
         main,
         hidden,
@@ -283,12 +380,24 @@ impl QueryEngine {
         bytes: &[u8],
         max_entries: usize,
     ) -> Option<(Self, SavedState)> {
+        self.restore_update_from(id, root, config, (bytes, bytes.len()), max_entries)
+    }
+
+    #[must_use]
+    pub fn restore_update_from(
+        &self,
+        id: &str,
+        root: &Path,
+        config: &str,
+        input: (impl Read, usize),
+        max_entries: usize,
+    ) -> Option<(Self, SavedState)> {
         let (Some(at), None) = self.folder_parts(id) else {
             return None;
         };
         let main = &self.partitions[at];
         let budget = INDEX_BYTES_BUDGET.saturating_sub(self.estimated_bytes());
-        let update = decode(bytes, id, root, config, budget, max_entries)?;
+        let update = decode(input, id, root, config, budget, max_entries)?;
         if update.main == 0
             || update.main != main.saved_as.load(Ordering::Relaxed)
             || !update.hidden.is_sorted_by(|a, b| a < b)
@@ -324,6 +433,7 @@ impl QueryEngine {
             files,
             hidden: update.hidden,
             sorted: Mutex::default(),
+            refinement: Mutex::default(),
             saved_as: Arc::clone(&main.saved_as),
             rows: Arc::clone(&main.rows),
         });
@@ -362,11 +472,31 @@ impl QueryEngine {
         bytes: &[u8],
         max_entries: usize,
     ) -> Option<(Self, SavedState)> {
+        self.restore_folder_from(
+            generation,
+            id,
+            root,
+            config,
+            (bytes, bytes.len()),
+            max_entries,
+        )
+    }
+
+    #[must_use]
+    pub fn restore_folder_from(
+        &self,
+        generation: SnapshotGeneration,
+        id: &str,
+        root: &Path,
+        config: &str,
+        input: (impl Read, usize),
+        max_entries: usize,
+    ) -> Option<(Self, SavedState)> {
         if self.folder_parts(id).0.is_some() {
             return None;
         }
         let saved = decode(
-            bytes,
+            input,
             id,
             root,
             config,
@@ -379,7 +509,7 @@ impl QueryEngine {
         let mut partition = Partition::build(saved.rows);
         // Without a journal position, only a full scan can confirm the rows.
         partition.provisional = saved.state.journal.is_none();
-        partition.saved_as = Arc::new(snapshot_key(bytes)?.into());
+        partition.saved_as = Arc::new(saved.key.into());
         let mut partitions = self.partitions.clone();
         partitions.push(Arc::new(partition));
         let engine = Self {

@@ -8,6 +8,7 @@ mod folder_sizes;
 mod folder_snapshot;
 mod overlay;
 mod rank;
+mod refinement;
 mod rows;
 mod typo;
 pub use browse::{SortField, SortOrder};
@@ -15,6 +16,7 @@ pub use file_type::file_type;
 pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 use rank::{Best, Ranking};
+use refinement::Candidates;
 pub use rows::{FolderRows, entry_order};
 use rows::{Rows, TextMatch};
 
@@ -816,6 +818,8 @@ struct Partition {
     hidden: Vec<u32>,
     /// `files` in the last requested order, kept so scrolling never sorts.
     sorted: Mutex<Option<(SortField, Arc<[u32]>)>>,
+    /// The last complete set of matches for a simple word, before ranking.
+    refinement: Mutex<Option<Arc<Candidates>>>,
     /// Key of the snapshot that holds `rows`, or 0. Updates share it.
     saved_as: Arc<AtomicU64>,
     folder_sizes: folder_sizes::FolderSizes,
@@ -975,6 +979,7 @@ impl Partition {
             files: Self::file_order(&rows),
             hidden: Vec::new(),
             sorted: Mutex::default(),
+            refinement: Mutex::default(),
             saved_as: Arc::default(),
             folder_sizes: folder_sizes::FolderSizes::new(&rows),
             rows: Arc::new(rows),
@@ -1228,17 +1233,18 @@ pub fn evaluate_search(
     preferred: &[String],
     cancellation: &CancellationToken,
 ) -> Result<(SearchResultPage, Option<String>), QueryEvaluationError> {
-    let (found, _) = evaluate(engine, query, page, preferred, cancellation)?;
-    if found.rows.is_empty()
-        && page.offset == 0
+    let found = evaluate(engine, query, page, preferred, cancellation)?;
+    // A continuation carries the original query, including any typo. Only
+    // correct when the exact query has no hits anywhere in the index.
+    if found.matched == 0
         && let Some((query, words)) = typo::correct(engine, query, cancellation)?
     {
-        let (corrected, _) = evaluate(engine, &query, page, preferred, cancellation)?;
-        if !corrected.rows.is_empty() {
-            return Ok((corrected, Some(words)));
+        let corrected = evaluate(engine, &query, page, preferred, cancellation)?;
+        if corrected.matched > 0 {
+            return Ok((corrected.finish(cancellation)?.0, Some(words)));
         }
     }
-    Ok((found, None))
+    Ok((found.finish(cancellation)?.0, None))
 }
 
 pub fn evaluate_query_with_metrics(
@@ -1247,16 +1253,41 @@ pub fn evaluate_query_with_metrics(
     page: PageRequest,
     cancellation: &CancellationToken,
 ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
-    evaluate(engine, query, page, &[], cancellation)
+    evaluate(engine, query, page, &[], cancellation)?.finish(cancellation)
 }
 
-fn evaluate(
-    engine: &QueryEngine,
+struct Evaluation<'a> {
+    page: SearchResultPage,
+    matched: usize,
+    metrics: QueryEvaluationMetrics,
+    updates: Vec<(&'a Partition, Candidates)>,
+}
+
+impl Evaluation<'_> {
+    fn finish(
+        self,
+        cancellation: &CancellationToken,
+    ) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
+        // Even a completed partition must wait for the other partitions,
+        // sorting and a possible typo correction to succeed.
+        cancellation.check()?;
+        for (partition, candidates) in self.updates {
+            *partition
+                .refinement
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(candidates));
+        }
+        Ok((self.page, self.metrics))
+    }
+}
+
+fn evaluate<'a>(
+    engine: &'a QueryEngine,
     query: &ParsedQuery,
     page: PageRequest,
     preferred: &[String],
     cancellation: &CancellationToken,
-) -> Result<(SearchResultPage, QueryEvaluationMetrics), QueryEvaluationError> {
+) -> Result<Evaluation<'a>, QueryEvaluationError> {
     let mut metrics = QueryEvaluationMetrics::default();
     cancellation.check()?;
     let mut found = Vec::new();
@@ -1264,15 +1295,20 @@ fn evaluate(
     let mut path = String::new();
     let end = page.offset.saturating_add(page.limit);
     let predicates: Vec<_> = query.predicates().iter().map(normalize_predicate).collect();
+    let word = refinement::eligible_word(&predicates, page);
+    let mut updates = Vec::new();
     let by_match = page.sort.filter(|sort| sort.field == SortField::Relevance);
     let ranking = by_match.map(|_| Ranking::new(&predicates));
     let mut best = by_match.map(|sort| Best::new(end, sort.descending));
     'partitions: for (part, partition) in engine.partitions.iter().enumerate() {
         let rows = &*partition.rows;
+        let word = word.filter(|_| refinement::reserved_bytes(rows.len()) > 0);
+        let previous = word.and_then(|word| partition.narrowing(engine.generation, word));
+        let mut candidates = word.map(|_| Vec::new());
         // Checks of distinct names come first. They need no text per row.
         let mut names = Vec::new();
         let mut others = Vec::new();
-        for predicate in &predicates {
+        for predicate in predicates.iter().filter(|_| previous.is_none()) {
             cancellation.check()?;
             match RowCheck::new(predicate, rows) {
                 check @ (RowCheck::Text(_)
@@ -1287,21 +1323,41 @@ fn evaluate(
         let mut scores = ranking
             .as_ref()
             .map(|ranking| ranking.scores(rows, preferred));
-        for row in 0..rows.len() as u32 {
+        let count = previous
+            .as_ref()
+            .map_or(rows.len(), |old| old.matches.len());
+        for at in 0..count {
             cancellation.check()?;
-            if !names
-                .iter()
-                .all(|check| check.matches(partition, row, &mut path))
-                || partition.is_hidden(row)
-            {
-                continue;
-            }
+            let row = if let (Some(previous), Some(word)) = (&previous, word) {
+                let row = previous.matches[at];
+                if !rows.contains_word(row, word) {
+                    continue;
+                }
+                row
+            } else {
+                let row = at as u32;
+                if !names
+                    .iter()
+                    .all(|check| check.matches(partition, row, &mut path))
+                    || partition.is_hidden(row)
+                {
+                    continue;
+                }
+                row
+            };
             metrics.evaluated_documents += 1;
             if !others
                 .iter()
                 .all(|check| check.matches(partition, row, &mut path))
             {
                 continue;
+            }
+            if let Some(matches) = &mut candidates {
+                if matches.len() == refinement::MAX_MATCHES {
+                    candidates = None;
+                } else {
+                    matches.push(row);
+                }
             }
             // With an order the first row can be anywhere, so every match counts.
             if let (Some(best), Some(scores)) = (&mut best, &mut scores) {
@@ -1314,6 +1370,16 @@ fn evaluate(
             if page.sort.is_none() && matched > end {
                 break 'partitions;
             }
+        }
+        if let (Some(word), Some(matches)) = (word, candidates) {
+            updates.push((
+                &**partition,
+                Candidates {
+                    generation: engine.generation,
+                    word: word.into(),
+                    matches: matches.into_boxed_slice(),
+                },
+            ));
         }
     }
     if let Some(best) = best {
@@ -1352,7 +1418,12 @@ fn evaluate(
             keyed.select_nth_unstable_by(end, order);
             keyed.truncate(end);
         }
-        keyed.sort_unstable_by(order);
+        if (1..keyed.len()).contains(&page.offset) {
+            keyed.select_nth_unstable_by(page.offset, order);
+        }
+        if let Some(page) = keyed.get_mut(page.offset..) {
+            page.sort_unstable_by(order);
+        }
         found = keyed.into_iter().skip(page.offset).map(|r| r.1).collect();
     }
     let rows = found
@@ -1360,10 +1431,12 @@ fn evaluate(
         .map(|(part, row)| engine.partitions[*part as usize].result_row(*row))
         .collect();
     let next_offset = (end < matched).then_some(end);
-    Ok((
-        SearchResultPage::new(engine.generation, rows, next_offset),
+    Ok(Evaluation {
+        page: SearchResultPage::new(engine.generation, rows, next_offset),
+        matched,
         metrics,
-    ))
+        updates,
+    })
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

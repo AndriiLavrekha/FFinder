@@ -14,6 +14,99 @@ const PAGE_WIDTH: f32 = 960.0;
 const MAX_KEPT: usize = 8;
 /// The index needs a moment to notice recycled files.
 const RELOAD_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+const LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn review_searches(today: chrono::NaiveDate) -> [(&'static str, String); 3] {
+    let before = |days| {
+        today
+            .checked_sub_days(chrono::Days::new(days))
+            .unwrap_or(today)
+    };
+    [
+        (
+            "Old installers",
+            format!("type:file ext:msi,msix,appx,msu modified:<{}", before(90)),
+        ),
+        (
+            "Older downloads",
+            format!("type:file path:Downloads modified:<{}", before(90)),
+        ),
+        (
+            "Large temporary files",
+            "type:file ext:tmp,temp size:>=100MB".into(),
+        ),
+    ]
+}
+
+fn local_drives<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut drives: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let [letter, b':', b'/' | b'\\', ..] = path.as_bytes() else {
+                return None;
+            };
+            letter
+                .is_ascii_alphabetic()
+                .then(|| format!("{}:/", char::from(letter.to_ascii_uppercase())))
+        })
+        .collect();
+    drives.sort();
+    drives.dedup();
+    drives
+}
+
+type DriveSizes = Vec<(String, Option<u64>)>;
+
+/// One worker at a time, even if a mapped drive is slow to answer.
+#[derive(Default)]
+pub(super) struct Capacity {
+    free: DriveSizes,
+    reading: Option<std::sync::mpsc::Receiver<DriveSizes>>,
+    checked: Option<std::time::Instant>,
+}
+
+impl Capacity {
+    fn update(&mut self, ctx: &egui::Context, roots: &[FolderRootStatus]) {
+        if let Some(reading) = &self.reading {
+            match reading.try_recv() {
+                Ok(free) => self.free = free,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.free.clear(),
+            }
+            self.reading = None;
+        }
+        let drives = local_drives(
+            roots
+                .iter()
+                .filter(|root| root.freshness != FolderRootFreshness::Offline)
+                .map(|root| root.path.as_str()),
+        );
+        if drives.is_empty() {
+            self.free.clear();
+            return;
+        }
+        if self.checked.is_some_and(|at| at.elapsed() < LIVE_INTERVAL)
+            && self.free.iter().map(|(name, _)| name).eq(&drives)
+        {
+            return;
+        }
+        self.checked = Some(std::time::Instant::now());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.reading = Some(receiver);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let free = drives
+                .into_iter()
+                .map(|drive| {
+                    let available = fs2::available_space(windows_path(&drive)).ok();
+                    (drive, available)
+                })
+                .collect();
+            let _ = sender.send(free);
+            ctx.request_repaint();
+        });
+    }
+}
 
 struct Entry {
     path: String,
@@ -43,6 +136,8 @@ pub(super) struct Space {
     read_at: Option<chrono::DateTime<chrono::Local>>,
     /// A location was still being scanned then.
     unfinished: bool,
+    /// Global generation when the initial folder request was dispatched.
+    generation: Option<SnapshotGeneration>,
 }
 
 /// The query for everything directly inside a folder.
@@ -70,14 +165,39 @@ fn trail(location: &str, folder: &str) -> Vec<(String, String)> {
 }
 
 pub(super) fn is_inside(folder: &str, location: &str) -> bool {
-    let (folder, location) = (folder.to_lowercase(), location.to_lowercase());
+    let normalize = |path: &str| path.to_lowercase().replace('\\', "/");
+    let (folder, location) = (normalize(folder), normalize(location));
     let location = without_end(&location);
     without_end(&folder)
         .strip_prefix(location)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
+pub(super) fn incomplete(root: &FolderRootStatus) -> bool {
+    let mut parts = root.detail.as_deref().unwrap_or_default().split(" | ");
+    let complete = match root.freshness {
+        FolderRootFreshness::Offline => false,
+        FolderRootFreshness::Fresh => parts.next().is_some_and(str::is_empty),
+        FolderRootFreshness::Stale => matches!(
+            parts.next(),
+            Some(
+                "reconciliation completed; stale until watcher baseline is active"
+                    | "recursive scan completed; stale until reconciliation"
+            )
+        ),
+    };
+    !complete || parts.any(|part| !part.starts_with("last complete scan "))
+}
+
 impl Space {
+    fn affected(&self, paths: &[String]) -> bool {
+        self.folder.as_ref().is_none_or(|folder| {
+            paths
+                .iter()
+                .any(|path| is_inside(path, folder) || is_inside(folder, path))
+        })
+    }
+
     /// Whether this can be shown again without reading it.
     fn is_recent(&self, now: chrono::DateTime<chrono::Local>) -> bool {
         let minutes = if self.unfinished { 1 } else { 60 };
@@ -224,7 +344,7 @@ impl FFinderGuiApp {
         shown.sort();
         locations.sort();
         let current = self.space.folder.is_some() || shown == locations;
-        if !current || !self.space.is_recent(chrono::Local::now()) {
+        if !current || !self.space.is_recent(chrono::Local::now()) || self.space_changed() {
             self.read_space(folder);
         }
     }
@@ -254,14 +374,23 @@ impl FFinderGuiApp {
             Vec::new()
         };
         let map = self.space.map.take().filter(|_| same);
+        let clicked = self.space.clicked.take().filter(|_| same);
+        let unfinished = self.state.folder_roots.iter().any(|root| {
+            folder
+                .as_ref()
+                .is_none_or(|path| is_inside(path, &root.path))
+                && incomplete(root)
+        });
         self.space = Space {
             more: same && folder.is_some() && self.space.more,
-            folder,
-            unfinished: self
+            generation: self
                 .state
-                .folder_roots
-                .iter()
-                .any(|root| root.freshness == FolderRootFreshness::Stale),
+                .status
+                .as_ref()
+                .and_then(|status| status.generation),
+            clicked,
+            folder,
+            unfinished,
             earlier_map: map.is_some(),
             map,
             entries,
@@ -340,6 +469,29 @@ impl FFinderGuiApp {
         if self.state.panel != GuiPanel::Space {
             return;
         }
+        if !self.hud_hidden && self.duplicates.is_none() {
+            self.capacity.update(ctx, &self.state.folder_roots);
+            if !self.control_pending
+                && let Some(last) = self.last_refresh_attempt
+            {
+                let due = LIVE_INTERVAL.saturating_sub(last.elapsed());
+                if due.is_zero() {
+                    self.refresh_status();
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(due);
+                }
+            }
+            let reading_map =
+                self.state.space_map && self.space.map.as_ref().is_some_and(SpaceMap::is_reading);
+            if !self.details_pending
+                && self.space.waiting.is_empty()
+                && !reading_map
+                && self.space_changed()
+            {
+                self.read_space(self.space.folder.clone());
+            }
+        }
         self.read_next_folder();
         if self.details_pending {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -351,6 +503,26 @@ impl FFinderGuiApp {
             } else {
                 ctx.request_repaint_after(remaining);
             }
+        }
+    }
+
+    fn space_changed(&self) -> bool {
+        let current = self
+            .state
+            .status
+            .as_ref()
+            .and_then(|status| status.generation);
+        current.is_some() && self.space.generation != current
+    }
+
+    pub(super) fn reload_affected_spaces(&mut self, paths: &[String]) {
+        if paths.is_empty() {
+            self.reload_space_soon();
+            return;
+        }
+        self.kept_spaces.retain(|space| !space.affected(paths));
+        if self.space.affected(paths) {
+            self.space.reload_at = Some(std::time::Instant::now() + RELOAD_DELAY);
         }
     }
 
@@ -368,6 +540,9 @@ impl FFinderGuiApp {
             .frame(fill.inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ctx, |ui| {
                 self.render_notices(ui);
+                if let Some(trends) = &mut self.trends {
+                    ui.collapsing("Where did my disk space go?", |ui| trends.growth(ui));
+                }
                 self.render_space_entries(ui);
             });
     }
@@ -432,7 +607,7 @@ impl FFinderGuiApp {
             }
         });
         if read {
-            self.kept_spaces.clear();
+            self.capacity.checked = None;
             self.read_space(self.space.folder.clone());
         } else if let Some(folder) = open {
             self.open_space(folder);
@@ -446,6 +621,33 @@ impl FFinderGuiApp {
         if let Some(issue) = &self.state.last_action_issue {
             ui.colored_label(ui.visuals().error_fg_color, issue);
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Review files", |ui| {
+                ui.weak("Search all indexed locations. Review files before removing any.");
+                for (name, query) in review_searches(chrono::Local::now().date_naive()) {
+                    if ui.button(name).on_hover_text(&query).clicked() {
+                        self.state.set_search_text(query);
+                        self.open_panel(GuiPanel::Search);
+                        self.submit_search(0);
+                        ui.close();
+                    }
+                }
+            });
+            for (drive, bytes) in &self.capacity.free {
+                if self
+                    .space
+                    .folder
+                    .as_ref()
+                    .is_none_or(|path| is_inside(path, drive))
+                {
+                    let size = bytes.map_or_else(|| "unavailable".into(), size_text);
+                    ui.weak(format!("{} free {size}", without_end(drive)));
+                }
+            }
+            if self.space.unfinished {
+                ui.weak("Partial index coverage");
+            }
+        });
         let entries = &self.space.entries;
         let reading = !self.space.waiting.is_empty();
         if entries.is_empty() {
@@ -471,7 +673,7 @@ impl FFinderGuiApp {
         }
         let map = self.space.map.as_ref();
         let reading_map = self.space.earlier_map || map.is_none_or(SpaceMap::is_reading);
-        if self.state.space_map && reading_map {
+        if reading || self.state.space_map && reading_map {
             summary += "  ·  Reading…";
         } else if let Some(read_at) = self.space.read_at {
             summary += &format!("  ·  Read at {}", read_at.format("%H:%M"));
@@ -665,6 +867,98 @@ mod tests {
     use super::*;
     use ffinder_core_model::ItemId;
     use ffinder_query_engine::SearchResultRow;
+
+    #[test]
+    fn completed_scan_timestamp_is_not_a_coverage_warning() {
+        let base = "reconciliation completed; stale until watcher baseline is active";
+        let timestamp = " | last complete scan 2026-12-26 16:00:00 UTC, 12 entries in 1ms";
+        let status = |extra: &str| {
+            FolderRootStatus::stale("root", "C:/", format!("{base}{extra}{timestamp}"))
+        };
+        assert!(!incomplete(&status("")));
+        for warning in [
+            " | scanning",
+            " | scan queued",
+            " | Indexing paused. Results may be out of date.",
+            " | Cache recovery failed.",
+        ] {
+            assert!(incomplete(&status(warning)));
+        }
+        assert!(incomplete(&FolderRootStatus::offline("root", "C:/", base)));
+    }
+
+    #[test]
+    fn recycling_invalidates_only_intersecting_scopes_in_either_path_style() {
+        let client = StartupErrorClient {
+            error: GuiServiceError::service_unavailable("test"),
+        };
+        let mut app = FFinderGuiApp::with_state(client, FFinderGuiState::new());
+        app.kept_spaces = ["C:/a/b", "C:/a/b/child", "C:/a/bb", "D:/a"]
+            .map(|folder| Space {
+                folder: Some(folder.to_owned()),
+                ..Default::default()
+            })
+            .into();
+        app.reload_affected_spaces(&["c:\\a\\b\\child".into()]);
+        assert!(app.space.reload_at.is_some());
+        assert_eq!(app.kept_spaces.len(), 2);
+        assert_eq!(app.kept_spaces[0].folder.as_deref(), Some("C:/a/bb"));
+    }
+
+    #[test]
+    fn review_shortcuts_make_ordinary_editable_file_searches() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap();
+        let reviews = review_searches(today);
+        for (_, query) in &reviews {
+            ffinder_query_engine::parse_query(query).unwrap();
+            assert!(query.contains("type:file"));
+        }
+        assert!(reviews[0].1.contains("ext:msi"));
+        assert!(reviews[0].1.contains("modified:<2026-09-27"));
+        assert!(reviews[1].1.contains("path:Downloads"));
+        assert!(reviews[2].1.contains("size:>=100MB"));
+    }
+
+    #[test]
+    fn disk_free_space_is_checked_once_per_drive_and_skips_remote_names() {
+        assert_eq!(
+            local_drives(["D:/", "d:/nested", "C:\\Here", "//remote/share", "relative"]),
+            ["C:/", "D:/"]
+        );
+    }
+
+    #[test]
+    fn generation_refresh_preserves_the_list_and_navigation_rejects_late_answers() {
+        let client = StartupErrorClient {
+            error: GuiServiceError::service_unavailable("test"),
+        };
+        let mut app = FFinderGuiApp::with_state(client, FFinderGuiState::new());
+        app.state.folder_roots = vec![FolderRootStatus::fresh("c", "C:/")];
+        app.state.status = Some(GuiStatus {
+            health: ServiceHealth::Ready,
+            generation: Some(SnapshotGeneration::new(1)),
+            client_sid: "test".into(),
+        });
+        let (jobs, _asked) = std::sync::mpsc::sync_channel(4);
+        app.details.requests = jobs;
+        let (answers, replies) = std::sync::mpsc::channel();
+        app.details.replies = replies;
+        let ctx = egui::Context::default();
+        app.open_space(Some("C:/a".into()));
+        let request = _asked.try_recv().unwrap().request;
+        answers.send((request, reply(&[("C:/a/one", 5)]))).unwrap();
+        app.drive_space(&ctx);
+        app.state.status.as_mut().unwrap().generation = Some(SnapshotGeneration::new(2));
+        app.drive_space(&ctx);
+        let refresh = _asked.try_recv().unwrap().request;
+        assert_eq!(app.space.entries[0].path, "C:/a/one");
+        app.open_space(Some("C:/b".into()));
+        answers.send((refresh, reply(&[("C:/a/two", 4)]))).unwrap();
+        app.drive_space(&ctx);
+        assert_eq!(app.space.folder.as_deref(), Some("C:/b"));
+        assert!(app.space.entries.is_empty());
+        assert_eq!(app.kept_spaces.len(), 1);
+    }
 
     #[test]
     fn the_trail_leads_from_the_location_to_the_folder() {

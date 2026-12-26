@@ -1025,9 +1025,15 @@ impl SegmentPayloadChecksum {
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Self {
         const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+        Self(FNV_OFFSET_BASIS).extend(bytes)
+    }
+
+    /// Continue the same checksum across successive chunks of a stream.
+    #[must_use]
+    pub fn extend(self, bytes: &[u8]) -> Self {
         const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-        let mut hash = FNV_OFFSET_BASIS;
+        let mut hash = self.0;
         for byte in bytes {
             hash ^= u64::from(*byte);
             hash = hash.wrapping_mul(FNV_PRIME);

@@ -8,7 +8,7 @@ const RECONCILED: &str = "reconciliation completed; stale until watcher baseline
 const PARTIAL: &str =
     "partial coverage: some entries were inaccessible or a scan limit was reached";
 
-fn unix_seconds() -> u64 {
+pub(super) fn unix_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
@@ -147,26 +147,25 @@ impl IndexJob {
         let data = self
             .cache
             .as_ref()?
-            .read(id, ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES)
+            .open_snapshot(id, ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES)
             .ok()?;
         let max_entries = FolderScanOptions::default().max_entries;
-        let (mut engine, mut state) = self.previous.as_ref()?.restore_folder(
+        let (mut engine, mut state) = self.previous.as_ref()?.restore_folder_from(
             self.generation,
             id,
             self.config.root_path(),
             &self.cache_identity(),
-            &data,
+            data,
             max_entries,
         )?;
-        drop(data);
         // Without a usable update, the journal is read from further back.
         let limit = ffinder_query_engine::MAX_FOLDER_SNAPSHOT_BYTES;
-        if let Ok(update) = self.cache.as_ref()?.read_update(id, limit)
-            && let Some(updated) = engine.restore_update(
+        if let Ok(update) = self.cache.as_ref()?.open_update(id, limit)
+            && let Some(updated) = engine.restore_update_from(
                 id,
                 self.config.root_path(),
                 &self.cache_identity(),
-                &update,
+                update,
                 max_entries,
             )
         {
@@ -367,7 +366,49 @@ impl IndexJob {
     }
 }
 
+pub(super) struct Registration {
+    registered: std::sync::mpsc::Receiver<()>,
+    deadline: std::time::Instant,
+    fallback: bool,
+}
+
 impl ServiceCore {
+    pub fn await_folder_watcher(&self, id: String, registered: std::sync::mpsc::Receiver<()>) {
+        self.registrations.borrow_mut().insert(
+            id,
+            Registration {
+                registered,
+                deadline: std::time::Instant::now() + Duration::from_secs(1),
+                fallback: false,
+            },
+        );
+    }
+
+    pub(super) fn poll_registrations(&self) {
+        self.registrations.borrow_mut().retain(|id, registration| {
+            match registration.registered.try_recv() {
+                Ok(()) if !registration.fallback => false,
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                _ => {
+                    if self.folder_root_config_for_id(id).is_some() {
+                        self.queue_folder_check(id.clone(), None);
+                    }
+                    false
+                }
+            }
+        });
+    }
+
+    pub(super) fn waiting_for_watcher(&self, id: &str, now: std::time::Instant) -> bool {
+        self.registrations
+            .borrow_mut()
+            .get_mut(id)
+            .is_some_and(|registration| {
+                registration.fallback |= now >= registration.deadline;
+                !registration.fallback
+            })
+    }
+
     /// Coalesce duplicate notifications without losing a follow-up scan for
     /// edits observed during a running scan.
     pub fn queue_folder_scan(&self, id: String) {
@@ -423,7 +464,7 @@ impl ServiceCore {
         }
     }
 
-    fn following_generation(&self) -> SnapshotGeneration {
+    pub(super) fn following_generation(&self) -> SnapshotGeneration {
         SnapshotGeneration::new(
             self.generation
                 .borrow()
@@ -478,6 +519,11 @@ impl ServiceCore {
     }
 
     pub(super) fn run_update(&self, id: &str, action: IndexAction) -> IpcResponse {
+        if matches!(action, IndexAction::Rebuild | IndexAction::Reconcile)
+            && self.paused_at(unix_seconds())
+        {
+            return controls::paused_error();
+        }
         let job = match self.prepare_update(id, action) {
             Ok(job) => job,
             Err(response) => return response,

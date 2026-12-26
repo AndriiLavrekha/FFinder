@@ -5,8 +5,13 @@
 use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
+mod activity;
 mod duplicates;
+mod explorer;
 mod files;
+mod index_controls;
+mod layout_save;
+mod navigation;
 mod preview;
 mod recent;
 mod reindex;
@@ -16,13 +21,16 @@ mod setup;
 mod shortcut;
 mod space;
 mod space_map;
+mod startup;
 mod theme;
+mod trends;
 mod updates;
 
 pub use actions::{FileActions, Picture};
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
+pub use explorer::explorer_query;
 use ffinder_core_model::SnapshotGeneration;
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CacheAction, CancelRequest, ClientIdentity, FolderRootFreshness,
@@ -36,11 +44,14 @@ use ffinder_user_profile::{
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
     UserProfileSettings, WindowGeometry, default_profile_path,
 };
+pub use startup::{ExplorerHandler, StartupHandler, StartupMode};
 pub use theme::install_theme;
 pub use updates::{UpdateInstaller, system_command};
 
 pub const DEFAULT_PAGE_LIMIT: usize = 50;
-/// The service sends at most this many rows of a search.
+/// A larger continuation amortizes sorting when scrolling quickly.
+const CONTINUATION_LIMIT: usize = 256;
+/// Maximum rows per request for space and duplicate checks.
 const MAX_SEARCH_ROWS: usize = 1000;
 const LIVE_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
 pub const METADATA_PRIVACY_WARNING: &str = "Any app running under your Windows account can search the file and folder names that FFinder knows. Results are not filtered by Windows folder permissions. Settings, under Faster start, controls what is saved on this PC. Do not run FFinder as administrator.";
@@ -309,8 +320,8 @@ pub struct FFinderGuiState {
     request_offset: usize,
     result_generation: Option<SnapshotGeneration>,
     next_offset: Option<usize>,
-    /// Rows to ask for. Grows as the user scrolls down.
-    search_limit: usize,
+    /// Keep the same ranking if a file is opened between pages.
+    search_preferred: Vec<String>,
     is_searching: bool,
     active_cancellation_id: Option<String>,
     next_search_number: u64,
@@ -325,6 +336,7 @@ pub struct FFinderGuiState {
     bookmarks: Vec<GuiBookmark>,
     window_geometry: Option<WindowGeometry>,
     result_columns: Vec<GuiResultColumnPreference>,
+    layout_save: layout_save::LayoutSave,
     connection_state: ConnectionState,
     retry_backoff: std::time::Duration,
     selected_result: Option<usize>,
@@ -362,7 +374,7 @@ impl FFinderGuiState {
             request_offset: 0,
             result_generation: None,
             next_offset: None,
-            search_limit: DEFAULT_PAGE_LIMIT,
+            search_preferred: Vec::new(),
             is_searching: false,
             active_cancellation_id: None,
             next_search_number: 1,
@@ -377,6 +389,7 @@ impl FFinderGuiState {
             bookmarks: Vec::new(),
             window_geometry: None,
             result_columns: GuiPreferences::default().result_columns().to_vec(),
+            layout_save: layout_save::LayoutSave::default(),
             connection_state: ConnectionState::Connecting,
             retry_backoff: RETRY_BACKOFF_INITIAL,
             selected_result: None,
@@ -929,21 +942,24 @@ impl FFinderGuiState {
         self.active_cancellation_id = Some(id.clone());
         self.is_searching = true;
         self.search_issue = None;
-        SearchRequest {
-            preferred: if self.has_query() && self.sort().is_none() {
+        if offset == 0 {
+            self.search_preferred = if self.has_query() && self.sort().is_none() {
                 self.recent.preferred()
             } else {
                 Vec::new()
-            },
+            };
+        }
+        SearchRequest {
+            preferred: self.search_preferred.clone(),
             query: self.search_text.clone(),
             page: PageSpec {
                 offset,
                 limit: if self.search_text.trim().is_empty() {
                     ffinder_ipc::FILE_PAGE_SIZE
                 } else if offset == 0 {
-                    self.search_limit
-                } else {
                     DEFAULT_PAGE_LIMIT
+                } else {
+                    CONTINUATION_LIMIT
                 },
             },
             cancellation_id: Some(id),
@@ -982,10 +998,15 @@ impl FFinderGuiState {
             generation,
             rows,
             next_offset,
-            ..
+            corrected,
         }) = response
         {
-            if self.result_generation != Some(generation) {
+            if self.result_generation != Some(generation)
+                || self.corrected != corrected
+                || self.request_offset != self.search_results.len()
+                || next_offset
+                    .is_some_and(|next| rows.is_empty() || next != self.request_offset + rows.len())
+            {
                 self.clear_results();
                 self.is_searching = false;
                 self.active_cancellation_id = None;
@@ -1083,7 +1104,7 @@ impl FFinderGuiState {
         self.corrected = None;
         self.marked.clear();
         self.next_offset = None;
-        self.search_limit = DEFAULT_PAGE_LIMIT;
+        self.search_preferred.clear();
         self.result_generation = None;
         self.last_action_issue = None;
     }
@@ -1177,7 +1198,11 @@ impl FFinderGuiState {
         // must not be merged with it.
         self.result_generation = None;
         self.next_offset = None;
-        self.persist_gui_preferences();
+        self.persist_preferences(Some(if self.has_query() {
+            layout_save::SortChange::Search
+        } else {
+            layout_save::SortChange::Browse
+        }));
     }
 
     /// The order on screen. The full file list uses paths by default.
@@ -1293,6 +1318,7 @@ impl FFinderGuiState {
     }
 
     pub fn set_profile_path(&mut self, value: impl Into<String>) {
+        self.flush_layout();
         self.profile_path = value.into();
     }
 
@@ -1325,6 +1351,7 @@ impl FFinderGuiState {
     }
 
     pub fn load_profile(&mut self) {
+        self.flush_layout();
         self.profile_issue = None;
         match read_gui_profile(&self.profile_path) {
             Ok(profile) => self.apply_profile(&profile),
@@ -1377,46 +1404,41 @@ impl FFinderGuiState {
         self.is_searching = true;
     }
 
-    fn profile_for_write(&mut self) -> Option<UserProfile> {
+    fn profile_for_write(&mut self) -> Option<layout_save::ProfileUpdate> {
         self.profile_issue = None;
-        if self.profile_path.trim().is_empty() {
-            self.profile_issue = Some(GuiProfileIssue {
-                message: "choose a profile file before loading or saving".to_owned(),
-            });
-            return None;
-        }
-
-        match fs::read_to_string(&self.profile_path) {
-            Ok(input) => match UserProfile::from_project_text(&input) {
-                Ok(profile) => Some(profile),
-                Err(error) => {
-                    self.profile_issue = Some(GuiProfileIssue {
-                        message: format!("decode profile failed: {error}"),
-                    });
-                    None
+        // A bookmark or history edit must see the latest layout, including
+        // changes made while an earlier save was still in progress.
+        self.finish_layout_write();
+        match layout_save::read_for_update(&self.profile_path) {
+            Ok(mut profile) => {
+                if self.layout_save.changed.is_some() {
+                    let merged = layout_save::merge_preferences(
+                        profile.gui_preferences(),
+                        &self.layout_save.baseline,
+                        &self.gui_preferences(),
+                        None,
+                    );
+                    profile.set_gui_preferences(merged);
                 }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Some(UserProfile::new(UserProfileSettings::history_disabled()))
+                Some(profile)
             }
-            Err(error) => {
-                self.profile_issue = Some(GuiProfileIssue {
-                    message: format!("read profile failed: {error}"),
-                });
+            Err(issue) => {
+                self.profile_issue = Some(issue);
                 None
             }
         }
     }
 
-    fn write_and_apply_profile(&mut self, profile: &UserProfile) {
+    fn write_and_apply_profile(&mut self, profile: &layout_save::ProfileUpdate) {
         self.profile_issue = None;
         match write_gui_profile(&self.profile_path, profile) {
             Ok(()) => {
-                // Saving never leaves the page. The profile does not know
-                // the disk space page.
-                let panel = self.panel;
+                self.layout_save.changed = None;
+                // Saved defaults may belong to a different tab or window.
+                // Keep the order used to request the preceding page.
+                let active = (self.panel, self.sort, self.search_sort);
                 self.apply_profile(profile);
-                self.panel = panel;
+                (self.panel, self.sort, self.search_sort) = active;
             }
             Err(issue) => self.profile_issue = Some(issue),
         }
@@ -1449,16 +1471,27 @@ impl FFinderGuiState {
         self.space_map = preferences.space_map();
         self.result_columns = preferences.result_columns().to_vec();
         self.metadata_warning_accepted = preferences.is_metadata_warning_accepted();
+        self.layout_save.baseline = self.gui_preferences();
     }
 
     fn persist_gui_preferences(&mut self) {
+        self.persist_preferences(None);
+    }
+
+    fn persist_preferences(&mut self, sort_changed: Option<layout_save::SortChange>) {
         if self.profile_path.trim().is_empty() {
             return;
         }
         let Some(mut profile) = self.profile_for_write() else {
             return;
         };
-        profile.set_gui_preferences(self.gui_preferences());
+        let merged = layout_save::merge_preferences(
+            profile.gui_preferences(),
+            &self.layout_save.baseline,
+            &self.gui_preferences(),
+            sort_changed,
+        );
+        profile.set_gui_preferences(merged);
         self.write_and_apply_profile(&profile);
     }
 
@@ -1507,19 +1540,10 @@ fn read_gui_profile(path: &str) -> Result<UserProfile, GuiProfileIssue> {
     })
 }
 
-fn write_gui_profile(path: &str, profile: &UserProfile) -> Result<(), GuiProfileIssue> {
-    if path.trim().is_empty() {
-        return Err(GuiProfileIssue {
-            message: "choose a profile file before loading or saving".to_owned(),
-        });
-    }
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| GuiProfileIssue {
-                message: format!("create profile directory failed: {error}"),
-            })?;
-        }
-    }
+fn write_gui_profile(
+    path: &str,
+    profile: &layout_save::ProfileUpdate,
+) -> Result<(), GuiProfileIssue> {
     AtomicFile::new(path, AllowOverwrite)
         .write(|file| file.write_all(profile.to_project_text().as_bytes()))
         .map_err(|error| GuiProfileIssue {
@@ -1855,7 +1879,6 @@ fn map_transport_error(error: PipeTransportError) -> GuiServiceError {
     }
 }
 
-const GEOMETRY_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 const MIN_COLUMN_WIDTH: u32 = 70;
 const MIN_PATH_WIDTH: u32 = 160;
 
@@ -2014,6 +2037,8 @@ pub struct FFinderGuiApp {
     details: BackgroundClient,
     details_pending: bool,
     space: space::Space,
+    capacity: space::Capacity,
+    trends: Option<trends::Trends>,
     /// Other places that the disk space page has read, the last one at the end.
     kept_spaces: Vec<space::Space>,
     duplicates: Option<duplicates::Duplicates>,
@@ -2043,6 +2068,7 @@ pub struct FFinderGuiApp {
     cache_directory: Option<String>,
     cache_enabled: Option<bool>,
     cache_notice: Option<String>,
+    index_controls: index_controls::IndexControls,
     setup: Option<setup::Setup>,
     reindex: Option<reindex::Reindex>,
     reindex_notice: Option<String>,
@@ -2054,11 +2080,13 @@ pub struct FFinderGuiApp {
     profile_bookmark_path: String,
     last_refresh_attempt: Option<std::time::Instant>,
     observed_window_geometry: Option<WindowGeometry>,
-    /// When the window last moved or changed size without being saved.
-    geometry_changed: Option<std::time::Instant>,
     result_layout: ResultLayout,
     scroll_to_selection: bool,
     updates: updates::Updates,
+    startup: Option<startup::WindowsSetting<StartupMode>>,
+    explorer: Option<startup::WindowsSetting<bool>>,
+    activity: activity::ActivityView,
+    navigation: navigation::Navigation,
     file_actions: Option<Arc<dyn FileActions>>,
     recycle: Option<actions::Recycle>,
 }
@@ -2066,9 +2094,19 @@ pub struct FFinderGuiApp {
 impl FFinderGuiApp {
     #[must_use]
     pub fn new(client: impl GuiIpcClient + Clone + Send + 'static) -> Self {
+        Self::new_with_periodic_trends(client, true)
+    }
+
+    fn new_with_periodic_trends(
+        client: impl GuiIpcClient + Clone + Send + 'static,
+        periodic: bool,
+    ) -> Self {
         let mut state = FFinderGuiState::new();
         state.load_default_profile_if_available();
+        let trends =
+            trends::trusted_path().map(|path| trends::Trends::new(client.clone(), path, periodic));
         let mut app = Self::with_state(client, state);
+        app.trends = trends;
         app.updates = updates::Updates::load();
         app
     }
@@ -2086,6 +2124,8 @@ impl FFinderGuiApp {
             details: BackgroundClient::new(client),
             details_pending: false,
             space: space::Space::default(),
+            capacity: space::Capacity::default(),
+            trends: None,
             kept_spaces: Vec::new(),
             duplicates: None,
             preview: None,
@@ -2108,6 +2148,7 @@ impl FFinderGuiApp {
             cache_directory: None,
             cache_enabled: None,
             cache_notice: None,
+            index_controls: index_controls::IndexControls::default(),
             setup: None,
             reindex: None,
             reindex_notice: None,
@@ -2119,13 +2160,31 @@ impl FFinderGuiApp {
             profile_bookmark_path: String::new(),
             last_refresh_attempt: None,
             observed_window_geometry,
-            geometry_changed: None,
             result_layout: ResultLayout::default(),
             scroll_to_selection: false,
             updates: updates::Updates::disabled(),
+            startup: None,
+            explorer: None,
+            activity: activity::ActivityView::default(),
+            navigation: navigation::Navigation::default(),
             file_actions: None,
             recycle: None,
         }
+    }
+
+    pub fn set_startup_handler(&mut self, handler: Option<StartupHandler>) {
+        self.startup = handler.map(startup::WindowsSetting::new);
+    }
+
+    pub fn set_explorer_handler(&mut self, handler: Option<ExplorerHandler>) {
+        self.explorer = handler.map(startup::WindowsSetting::new);
+    }
+
+    pub fn search_in_folder(&mut self, query: String) {
+        self.state.on_hud_shown();
+        self.state.set_search_text(query);
+        self.select_query = false;
+        self.pending_search = Some((0.0, 0));
     }
 
     /// The window where the user left it, or in a comfortable size.
@@ -2257,8 +2316,17 @@ impl FFinderGuiApp {
                     let success = matches!(response, Ok(IpcResponse::Status(_)));
                     self.state.receive_status(response);
                     if success && self.state.actions_enabled() {
-                        self.submit_control(IpcRequest::FolderRoots);
+                        self.submit_control(IpcRequest::Indexing(
+                            ffinder_ipc::IndexingAction::Status,
+                        ));
                     }
+                }
+                IpcRequest::Indexing(action) => self.receive_indexing(action, response),
+                IpcRequest::FolderExclusions { id, exclusions } => {
+                    if exclusions.is_some() {
+                        self.activity = activity::ActivityView::default();
+                    }
+                    self.receive_exclusions(&id, exclusions.is_some(), response);
                 }
                 IpcRequest::FolderSetup { .. } => match response {
                     Ok(IpcResponse::FolderRoots { roots }) => {
@@ -2295,6 +2363,7 @@ impl FFinderGuiApp {
                         self.submit_control(IpcRequest::Cache(CacheAction::Status));
                     }
                 }
+                IpcRequest::ChangeHistory(action) => self.activity.receive(action, response),
                 IpcRequest::Cache(action) => match response {
                     Ok(IpcResponse::CacheStatus { enabled, directory }) => {
                         self.cache_directory = Some(directory);
@@ -2320,6 +2389,9 @@ impl FFinderGuiApp {
                 },
                 other => {
                     let adding = matches!(other, IpcRequest::FolderRootAdd { .. });
+                    if matches!(other, IpcRequest::FolderRootRemove { .. }) {
+                        self.activity = activity::ActivityView::default();
+                    }
                     self.state.receive_folder_action(other, response);
                     if adding && self.state.folder_root_issue().is_none() {
                         self.folder_root_id.clear();
@@ -2406,6 +2478,10 @@ impl FFinderGuiApp {
 }
 
 impl eframe::App for FFinderGuiApp {
+    fn on_exit(&mut self) {
+        self.save_window_geometry();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.observe_window_geometry(ctx);
         self.render_frame(ctx);
@@ -2416,10 +2492,13 @@ impl FFinderGuiApp {
     fn render_frame(&mut self, ctx: &egui::Context) {
         self.receive_background();
         while let Ok((IpcRequest::Search(request), result)) = self.search.replies.try_recv() {
-            self.search_stage = None;
             if self.state.active_cancellation_id != request.cancellation_id {
+                if self.state.active_cancellation_id.is_none() {
+                    self.search_stage = None;
+                }
                 continue;
             }
+            self.search_stage = None;
             if self.state.search_text != request.query {
                 self.state.is_searching = false;
                 self.state.active_cancellation_id = None;
@@ -2433,6 +2512,18 @@ impl FFinderGuiApp {
                 if std::mem::take(&mut self.select_first) {
                     self.select_first_result();
                 }
+            } else if let Ok(IpcResponse::Search {
+                generation,
+                corrected,
+                ..
+            }) = &result
+                && (self.state.result_generation != Some(*generation)
+                    || self.state.corrected != *corrected)
+            {
+                // A concurrent publication can reorder everything. Disarm
+                // the old list and restart with the new first page.
+                self.state.active_cancellation_id = None;
+                self.submit_search(0);
             } else {
                 self.state.apply_next_page(result);
             }
@@ -2452,6 +2543,7 @@ impl FFinderGuiApp {
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
+        self.state.drive_layout_save(ctx);
         if self.resort && self.search_stage.is_none() {
             self.resort = false;
             self.pending_search = None;
@@ -2494,28 +2586,16 @@ impl FFinderGuiApp {
             None => self.observed_window_geometry = Some(geometry),
             Some(previous) if previous != geometry => {
                 self.observed_window_geometry = Some(geometry);
-                self.geometry_changed = Some(std::time::Instant::now());
+                self.state.window_geometry = Some(geometry);
+                self.state.layout_save.schedule();
             }
             Some(_) => {}
         }
-        // Saving waits for the disk. Doing it for every step of a drag makes
-        // the window stutter.
-        if let Some(changed) = self.geometry_changed {
-            let remaining = GEOMETRY_SAVE_DELAY.saturating_sub(changed.elapsed());
-            if remaining.is_zero() {
-                self.save_window_geometry();
-            } else {
-                ctx.request_repaint_after(remaining);
-            }
-        }
     }
 
-    /// Saves a pending window position now, for example before exiting.
+    /// Flushes the latest window position and column widths before exiting.
     pub fn save_window_geometry(&mut self) {
-        if self.geometry_changed.take().is_some() {
-            self.state
-                .set_window_geometry(self.observed_window_geometry);
-        }
+        self.state.flush_layout();
     }
 
     fn submit_search(&mut self, offset: usize) {
@@ -2579,7 +2659,7 @@ impl FFinderGuiApp {
     /// the activating keys are ignored while the search box has focus so
     /// Enter there still runs the search.
     fn handle_result_keyboard(&mut self, ui: &egui::Ui, search_box_focused: bool) {
-        if self.recycle.is_some() {
+        if self.recycle.is_some() || self.tools_open() {
             return;
         }
         let (down, up, enter, delete, copy, modifiers) = ui.input(|input| {
@@ -2753,12 +2833,22 @@ pub fn app_icon() -> egui::IconData {
 }
 
 /// Runs the plain-window GUI app (previous `ffinder-gui.exe` behavior).
-pub fn run_gui_app(actions: Option<Arc<dyn FileActions>>) -> eframe::Result {
+pub fn run_gui_app(
+    actions: Option<Arc<dyn FileActions>>,
+    startup: Option<StartupHandler>,
+    explorer: Option<ExplorerHandler>,
+    query: Option<String>,
+) -> eframe::Result {
     let mut app = match RealGuiIpcClient::default_local_service() {
-        Ok(client) => FFinderGuiApp::new(client),
-        Err(error) => FFinderGuiApp::new(StartupErrorClient { error }),
+        Ok(client) => FFinderGuiApp::new_with_periodic_trends(client, false),
+        Err(error) => FFinderGuiApp::new_with_periodic_trends(StartupErrorClient { error }, false),
     };
     app.file_actions = actions;
+    app.set_startup_handler(startup);
+    app.set_explorer_handler(explorer);
+    if let Some(query) = query {
+        app.search_in_folder(query);
+    }
     let viewport = app.viewport();
     eframe::run_native(
         "FFinder",
@@ -3081,6 +3171,10 @@ mod qualification {
             "Add drives or folders",
             "Rescan all",
             "Rescan C:/documents/0",
+            "Pause for 15 min",
+            "Pause for 1 hour",
+            "Pause until resumed",
+            "Edit exclusions for C:/documents/0",
             "Remove C:/documents/0",
             "Name for the search",
         ] {
@@ -3407,12 +3501,13 @@ mod responsiveness {
     }
 
     #[test]
-    fn scrolling_near_the_end_asks_for_a_longer_list_up_to_the_limit() {
-        for (count, scrolled, expected) in [
-            (50, true, Some(100)),
-            (800, true, Some(MAX_SEARCH_ROWS)),
-            (800, false, None),
-            (MAX_SEARCH_ROWS, true, None),
+    fn scrolling_asks_only_for_the_next_bounded_page_even_past_one_thousand() {
+        for (count, scrolled) in [
+            (50, true),
+            (800, true),
+            (800, false),
+            (MAX_SEARCH_ROWS, true),
+            (5_000, true),
         ] {
             let (mut app, _calls, _release) = app(false);
             let (jobs, pending) = mpsc::sync_channel(1);
@@ -3426,8 +3521,14 @@ mod responsiveness {
                 IpcRequest::Search(request) => (request.page.offset, request.page.limit),
                 other => panic!("unexpected {other:?}"),
             });
-            assert_eq!(asked, expected.map(|limit| (0, limit)));
-            // The rows and the selection stay while the longer list loads.
+            if scrolled {
+                let (offset, limit) = asked.expect("next page requested");
+                assert_eq!(offset, count);
+                assert!((1..=MAX_SEARCH_ROWS).contains(&limit));
+            } else {
+                assert_eq!(asked, None);
+            }
+            // The rows and the selection stay while the next page loads.
             assert_eq!(app.state.search_results.len(), count);
             assert_eq!(app.state.selected_result(), Some(3));
         }
@@ -3560,7 +3661,62 @@ mod responsiveness {
         assert_eq!(saved[0].width(), 402);
         assert_eq!(saved[1].width(), columns[1].width());
         assert_eq!(saved[2], columns[2]);
-        assert!(std::fs::read_to_string(path).unwrap().contains("402"));
+        assert!(!path.exists(), "drag release must not wait for disk");
+        app.result_layout.widths[0] = 406.1;
+        let updated = saved[..3].to_vec();
+        app.save_dragged_widths(&updated);
+        assert!(!path.exists(), "a second drag should coalesce");
+        // Exiting during the delay must save the final width.
+        app.save_window_geometry();
+        let mut restarted = FFinderGuiState::new();
+        restarted.set_profile_path(path.to_string_lossy());
+        restarted.load_profile();
+        assert_eq!(
+            restarted.result_column_width(GuiResultColumn::Name),
+            Some(406)
+        );
+        assert_eq!(restarted.result_columns[1], columns[1]);
+    }
+
+    #[test]
+    fn pinning_and_saving_a_folder_do_not_change_the_active_tab_page_order() {
+        let (mut app, _calls, _release) = app(false);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        app.state.set_profile_path(path.to_string_lossy());
+        app.state
+            .set_sort(GuiSortColumn::Name, SortDirection::Ascending);
+        // A tab can have a different order than the saved default.
+        let browsing = Some((GuiSortColumn::Modified, SortDirection::Ascending));
+        app.state.sort = browsing;
+        app.state.search_sort = Some((GuiSortColumn::Size, SortDirection::Descending));
+        let first = app.state.prepare_search(0);
+        app.toggle_pin("C:/tmp/report.txt");
+        app.state.save_current_search_filter("Mine");
+        assert_eq!(app.state.prepare_search(50).sort, first.sort);
+        assert_eq!(app.state.sort, browsing);
+        assert_eq!(app.state.bookmarks.len(), 1);
+        assert_eq!(app.state.saved_filters.len(), 1);
+    }
+
+    #[test]
+    fn a_profile_edit_during_the_drag_delay_preserves_both_changes() {
+        let (mut app, _calls, _release) = app(false);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        app.state.set_profile_path(path.to_string_lossy());
+        let columns = app.state.result_columns[..3].to_vec();
+        app.result_layout.widths = vec![410.0, 700.0, columns[2].width() as f32];
+        app.save_dragged_widths(&columns);
+        assert!(!path.exists());
+        app.state.save_current_search_filter("My search");
+        app.save_window_geometry();
+        app.state.load_profile();
+        assert_eq!(
+            app.state.result_column_width(GuiResultColumn::Name),
+            Some(410)
+        );
+        assert_eq!(app.state.saved_filters().len(), 1);
     }
 
     #[test]

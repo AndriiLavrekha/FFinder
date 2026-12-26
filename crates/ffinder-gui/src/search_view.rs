@@ -194,6 +194,7 @@ pub(super) fn count_text(count: usize) -> String {
 /// What the user asked for in one frame, applied after the rows are drawn.
 #[derive(Clone, Copy)]
 pub(super) enum RowRequest {
+    Pin,
     Action(GuiResultAction),
     Copy,
     CopyName,
@@ -231,6 +232,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Action(GuiResultAction::OpenContainingFolder),
         ),
         (icon::PREVIEW, "Preview", "Space", RowRequest::Preview),
+        ("\u{E718}", "Pin or unpin", "", RowRequest::Pin),
         (icon::COPY, "Copy", "Ctrl+C", RowRequest::Copy),
         (
             icon::COPY,
@@ -251,6 +253,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
+            RowRequest::Pin => menu.result && !menu.several,
             _ => true,
         };
         if !offered {
@@ -286,6 +289,7 @@ impl FFinderGuiApp {
                 bar(ui, 12)
                     .show(ui, |ui| {
                         self.render_notices(ui);
+                        self.show_tabs(ui);
                         let focused = self.render_search_box(ui);
                         self.render_type_filters(ui);
                         focused
@@ -304,6 +308,7 @@ impl FFinderGuiApp {
                 self.handle_result_keyboard(ui, search_box_focused);
                 self.render_result_area(ui);
             });
+        self.render_tools(ctx);
     }
 
     fn render_search_box(&mut self, ui: &mut egui::Ui) -> bool {
@@ -321,6 +326,7 @@ impl FFinderGuiApp {
                 self.open_space(None);
             }
             self.render_search_help(ui);
+            self.search_tools(ui);
             let border = if ui.memory(|memory| memory.has_focus(id)) {
                 colors.accent
             } else {
@@ -420,7 +426,7 @@ impl FFinderGuiApp {
     }
 
     /// Changes the query for the user and puts the caret after it.
-    fn replace_query(&mut self, ctx: &egui::Context, query: String) {
+    pub(super) fn replace_query(&mut self, ctx: &egui::Context, query: String) {
         let id = egui::Id::new("search_input");
         let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         let end = egui::text::CCursor::new(query.chars().count());
@@ -436,7 +442,7 @@ impl FFinderGuiApp {
     /// Without this, the list would vanish for a moment with every letter.
     fn keep_previous_rows(&mut self) {
         if !self.state.search_results.is_empty() {
-            self.previous_rows = self.state.search_results.clone();
+            self.previous_rows = std::mem::take(&mut self.state.search_results);
         }
     }
 
@@ -681,9 +687,6 @@ impl FFinderGuiApp {
                 format!("{} of ", count_text(index + 1))
             });
         match (self.state.next_offset.is_some(), count) {
-            (true, MAX_SEARCH_ROWS..) => {
-                format!("{position}first {} matches", count_text(count))
-            }
             (true, _) => format!("{position}{}+ matches", count_text(count)),
             (false, 1) => "1 match".to_owned(),
             (false, _) => format!("{position}{} matches", count_text(count)),
@@ -846,6 +849,11 @@ impl FFinderGuiApp {
                 self.copy_files(&ctx);
             }
             Some(RowRequest::Recycle) => self.ask_to_recycle(),
+            Some(RowRequest::Pin) => {
+                if let Some(path) = self.state.selected_result_path().map(str::to_owned) {
+                    self.toggle_pin(&path);
+                }
+            }
             Some(RowRequest::Preview) => {
                 if let Some(path) = self.state.selected_result_path().map(str::to_owned) {
                     self.open_preview(ui.ctx(), &path);
@@ -859,14 +867,16 @@ impl FFinderGuiApp {
         }
     }
 
-    /// The path column fills the window, so its width is not a choice.
+    /// The path (or first visible column) expands to fit the window.
     pub(super) fn save_dragged_widths(&mut self, columns: &[GuiResultColumnPreference]) {
         let mut changed = false;
-        for (column, width) in columns.iter().zip(&self.result_layout.widths) {
+        let flexible = columns
+            .iter()
+            .position(|column| column.column() == GuiResultColumn::Path)
+            .unwrap_or_default();
+        for (index, (column, width)) in columns.iter().zip(&self.result_layout.widths).enumerate() {
             let width = width.round() as u32;
-            if column.column() == GuiResultColumn::Path
-                || width == column.width().max(MIN_COLUMN_WIDTH)
-            {
+            if index == flexible || width == column.width().max(MIN_COLUMN_WIDTH) {
                 continue;
             }
             let kind = column.column();
@@ -878,25 +888,24 @@ impl FFinderGuiApp {
             }
         }
         if changed {
-            self.state.persist_gui_preferences();
+            self.state.layout_save.schedule();
         }
     }
 
-    /// Asks for a longer first page instead of a second one. Rows of two
-    /// index versions could otherwise repeat or miss a file.
+    /// Follow the service's continuation, including shortened pipe replies.
     pub(super) fn load_more(&mut self, last_row: usize) {
         let count = self.state.search_results.len();
         if self.state.files.is_none()
-            && self.state.next_offset.is_some()
+            && let Some(offset) = self.state.next_offset
+            && offset == count
+            && offset > 0
             && self.state.search_issue.is_none()
             && self.search_stage.is_none()
             && self.pending_search.is_none()
             && !self.resort
-            && count < MAX_SEARCH_ROWS
             && last_row + PREFETCH_ROWS >= count
         {
-            self.state.search_limit = (count * 2).min(MAX_SEARCH_ROWS);
-            self.dispatch_search(0);
+            self.dispatch_search(offset);
         }
     }
 

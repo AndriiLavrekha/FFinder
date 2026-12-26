@@ -1,11 +1,19 @@
-//! Per-user login startup registration for the tray role through the HKCU
-//! Run key (`Software\Microsoft\Windows\CurrentVersion\Run`).
-//!
-//! No elevation is required: the key lives in the current user's hive.
-//! Win32 unsafe boundary (documented APIs only): RegOpenKeyExW,
-//! RegSetValueExW, RegQueryValueExW, RegDeleteValueW, RegCloseKey.
+//! Current-user Windows startup registration. The portable copy owns one
+//! Run value. The installed copy leaves its separate value to Windows Installer.
 
+#[cfg(windows)]
+use ffinder_gui::StartupMode;
 use std::fmt;
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+    System::Registry::{
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    },
+};
+
+#[cfg(windows)]
+pub(super) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Production Run-key value name for the tray role.
 pub const STARTUP_RUN_VALUE_NAME: &str = "FFinderTray";
@@ -53,74 +61,121 @@ impl StartupRegistry {
 
 #[cfg(windows)]
 impl StartupRegistry {
-    /// Registers `"<executable>" tray` to run at the current user's login.
+    pub(super) fn configure(
+        &self,
+        executable: &str,
+        desired: Option<StartupMode>,
+    ) -> Result<StartupMode, String> {
+        let window = format!("\"{executable}\"");
+        let background = format!("{window} tray");
+        match desired {
+            Some(StartupMode::Window) => set_string(RUN_KEY, &self.value_name, &window),
+            Some(StartupMode::Background) => self.enable(executable),
+            Some(StartupMode::Off) => self.disable(),
+            None => Ok(()),
+        }
+        .map_err(|error| error.to_string())?;
+        let command =
+            registry_string(RUN_KEY, &self.value_name).map_err(|error| error.to_string())?;
+        match command {
+            None => Ok(StartupMode::Off),
+            Some(value) if value.eq_ignore_ascii_case(&window) => Ok(StartupMode::Window),
+            Some(value) if value.eq_ignore_ascii_case(&background) => Ok(StartupMode::Background),
+            Some(_) => Err(
+                "A different portable copy is set to start. Turn off startup in that copy first."
+                    .into(),
+            ),
+        }
+    }
+
+    /// Register the quiet tray launch used by the command line.
     pub fn enable(&self, executable: &str) -> Result<(), StartupRegistryError> {
-        let key = RunKey::open()?;
-        let value_name = wide_null(&self.value_name);
-        let command = format!("\"{executable}\" tray");
-        let data: Vec<u16> = wide_null(&command);
-        let byte_len = (data.len() * 2) as u32;
-        // SAFETY: the key handle is open with write access; the value name
-        // and REG_SZ data are NUL-terminated UTF-16 buffers living across
-        // the call.
-        let status = unsafe {
-            registry_sys::RegSetValueExW(
-                key.raw,
-                value_name.as_ptr(),
-                0,
-                registry_sys::REG_SZ,
-                data.as_ptr().cast(),
-                byte_len,
-            )
-        };
-        if status != registry_sys::ERROR_SUCCESS {
-            return Err(StartupRegistryError {
-                operation: "RegSetValueExW",
-                code: status,
-            });
-        }
-        Ok(())
+        set_string(RUN_KEY, &self.value_name, &format!("\"{executable}\" tray"))
     }
 
-    /// Removes the registration; a missing value is not an error.
+    /// Remove only this value. A missing registration is already disabled.
     pub fn disable(&self) -> Result<(), StartupRegistryError> {
-        let key = RunKey::open()?;
-        let value_name = wide_null(&self.value_name);
-        // SAFETY: open key handle plus NUL-terminated value name.
-        let status = unsafe { registry_sys::RegDeleteValueW(key.raw, value_name.as_ptr()) };
-        if status != registry_sys::ERROR_SUCCESS && status != registry_sys::ERROR_FILE_NOT_FOUND {
-            return Err(StartupRegistryError {
-                operation: "RegDeleteValueW",
-                code: status,
-            });
-        }
-        Ok(())
-    }
-
-    /// Whether the registration currently exists.
-    pub fn status(&self) -> Result<bool, StartupRegistryError> {
-        let key = RunKey::open()?;
-        let value_name = wide_null(&self.value_name);
-        // SAFETY: open key handle plus NUL-terminated value name; null data
-        // pointers query existence only.
-        let status = unsafe {
-            registry_sys::RegQueryValueExW(
-                key.raw,
-                value_name.as_ptr(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        match status {
-            registry_sys::ERROR_SUCCESS => Ok(true),
-            registry_sys::ERROR_FILE_NOT_FOUND => Ok(false),
+        let key = wide_null(RUN_KEY);
+        let name = wide_null(&self.value_name);
+        // SAFETY: both UTF-16 strings are terminated and live through the call.
+        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) } {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
             code => Err(StartupRegistryError {
-                operation: "RegQueryValueExW",
+                operation: "RegDeleteKeyValueW",
                 code,
             }),
         }
+    }
+
+    pub fn status(&self) -> Result<bool, StartupRegistryError> {
+        Ok(registry_string(RUN_KEY, &self.value_name)?.is_some())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn registry_string(
+    key: &str,
+    name: &str,
+) -> Result<Option<String>, StartupRegistryError> {
+    let key = wide_null(key);
+    let name = wide_null(name);
+    let mut buffer = vec![0u16; 32768];
+    let mut bytes = (buffer.len() * 2) as u32;
+    // SAFETY: the subkey and name are terminated, and bytes describes the
+    // writable UTF-16 buffer. RegGetValue checks the registry value type.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    match result {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        ERROR_SUCCESS => {
+            let invalid = StartupRegistryError {
+                operation: "Read startup setting",
+                code: ERROR_INVALID_DATA,
+            };
+            let value = buffer[..bytes as usize / 2]
+                .strip_suffix(&[0])
+                .ok_or_else(|| invalid.clone())?;
+            String::from_utf16(value).map(Some).map_err(|_| invalid)
+        }
+        code => Err(StartupRegistryError {
+            operation: "RegGetValueW",
+            code,
+        }),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn set_string(key: &str, name: &str, value: &str) -> Result<(), StartupRegistryError> {
+    let key = wide_null(key);
+    let name = wide_null(name);
+    let data = wide_null(value);
+    // SAFETY: the strings live through the call and the byte count includes
+    // the terminating UTF-16 NUL. No owned key handles are returned.
+    let code = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    match code {
+        ERROR_SUCCESS => Ok(()),
+        code => Err(StartupRegistryError {
+            operation: "RegSetKeyValueW",
+            code,
+        }),
     }
 }
 
@@ -149,97 +204,44 @@ impl StartupRegistry {
 }
 
 #[cfg(windows)]
-struct RunKey {
-    raw: *mut std::ffi::c_void,
-}
-
-#[cfg(windows)]
-impl RunKey {
-    fn open() -> Result<Self, StartupRegistryError> {
-        let path = wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: HKEY_CURRENT_USER is a predefined key; the subkey path is
-        // NUL-terminated UTF-16; the opened key is closed by Drop. New Windows
-        // accounts can lack the key, so it is created when missing.
-        let status = unsafe {
-            registry_sys::RegCreateKeyExW(
-                registry_sys::HKEY_CURRENT_USER,
-                path.as_ptr(),
-                0,
-                std::ptr::null(),
-                0,
-                registry_sys::KEY_QUERY_VALUE | registry_sys::KEY_SET_VALUE,
-                std::ptr::null(),
-                &mut raw,
-                std::ptr::null_mut(),
-            )
-        };
-        if status != registry_sys::ERROR_SUCCESS {
-            return Err(StartupRegistryError {
-                operation: "RegCreateKeyExW",
-                code: status,
-            });
-        }
-        Ok(Self { raw })
-    }
-}
-
-#[cfg(windows)]
-impl Drop for RunKey {
-    fn drop(&mut self) {
-        // SAFETY: the key handle is owned by this wrapper and closed once.
-        unsafe {
-            let _ = registry_sys::RegCloseKey(self.raw);
-        }
-    }
-}
-
-#[cfg(windows)]
 pub(super) fn wide_null(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-#[cfg(windows)]
-mod registry_sys {
-    use std::ffi::c_void;
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
 
-    pub const HKEY_CURRENT_USER: *mut c_void = 0x8000_0001_u32 as usize as *mut c_void;
-    pub const KEY_QUERY_VALUE: u32 = 0x0001;
-    pub const KEY_SET_VALUE: u32 = 0x0002;
-    pub const REG_SZ: u32 = 1;
-    pub const ERROR_SUCCESS: u32 = 0;
-    pub const ERROR_FILE_NOT_FOUND: u32 = 2;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        pub fn RegCreateKeyExW(
-            hKey: *mut c_void,
-            lpSubKey: *const u16,
-            Reserved: u32,
-            lpClass: *const u16,
-            dwOptions: u32,
-            samDesired: u32,
-            lpSecurityAttributes: *const c_void,
-            phkResult: *mut *mut c_void,
-            lpdwDisposition: *mut u32,
-        ) -> u32;
-        pub fn RegSetValueExW(
-            hKey: *mut c_void,
-            lpValueName: *const u16,
-            Reserved: u32,
-            dwType: u32,
-            lpData: *const u8,
-            cbData: u32,
-        ) -> u32;
-        pub fn RegQueryValueExW(
-            hKey: *mut c_void,
-            lpValueName: *const u16,
-            lpReserved: *mut u32,
-            lpType: *mut u32,
-            lpData: *mut u8,
-            lpcbData: *mut u32,
-        ) -> u32;
-        pub fn RegDeleteValueW(hKey: *mut c_void, lpValueName: *const u16) -> u32;
-        pub fn RegCloseKey(hKey: *mut c_void) -> u32;
+    #[test]
+    fn portable_sign_in_opens_the_window_or_starts_quietly() {
+        struct Cleanup<'a>(&'a StartupRegistry);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.disable();
+            }
+        }
+        let registry =
+            StartupRegistry::for_value_name(&format!("FFinderWindowTest{}", std::process::id()));
+        let _cleanup = Cleanup(&registry);
+        let path = r"C:\Example Files\ffinder.exe";
+        for (mode, expected) in [
+            (
+                StartupMode::Window,
+                Some(r#""C:\Example Files\ffinder.exe""#),
+            ),
+            (
+                StartupMode::Background,
+                Some(r#""C:\Example Files\ffinder.exe" tray"#),
+            ),
+            (StartupMode::Off, None),
+        ] {
+            assert_eq!(registry.configure(path, Some(mode)).unwrap(), mode);
+            if expected.is_some() {
+                assert!(registry.configure(r"D:\other\ffinder.exe", None).is_err());
+            }
+            assert_eq!(registry.configure(path, None).unwrap(), mode);
+            let actual = registry_string(RUN_KEY, &registry.value_name).unwrap();
+            assert_eq!(actual.as_deref(), expected);
+        }
     }
 }

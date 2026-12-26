@@ -50,5 +50,16 @@ anywhere, so decoding pictures is a risk.
 - A file type has a picture preview only if Windows can show a thumbnail of it.
 - The duplicate check covers files of at least 1 MB and leaves out folders of
   Windows and of programs, unless the user starts inside one.
-- A file can change after the check. Before moving anything, FFinder checks
-  that another copy of the same size still exists.
+- In 0.7.0 the minimum size is adjustable. The search starts at 1 MB.
+  The worker verifies distinct identities and matching contents again after
+  confirmation. Any failed verification stops the batch. A path can still
+  change between the last check and the Windows shell operation.
+
+## 0.7.0 document previews
+
+The window reads at most 8 MiB of an archive or document plus one byte for
+the size check. It limits expansion of the selected XML or PDF text stream
+to 1 MiB and displays at most 64 KiB of text. ZIP and JAR previews list up
+to 200 names. Office and OpenDocument previews read selected XML parts.
+The PDF reader handles simple literal text in supported streams. It does
+not execute embedded code, write archive members to disk or follow links.

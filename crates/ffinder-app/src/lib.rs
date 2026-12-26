@@ -14,6 +14,8 @@ pub mod tray_shell;
 #[cfg(windows)]
 mod updater;
 
+use ffinder_gui::{StartupHandler, StartupMode};
+
 /// Shell actions for the window, where this system has them.
 #[must_use]
 pub fn file_actions() -> Option<std::sync::Arc<dyn ffinder_gui::FileActions>> {
@@ -41,6 +43,7 @@ pub fn parse_role(args: &[String]) -> AppRole {
     match args.get(1).map(String::as_str) {
         Some("service") => AppRole::Service(args[2..].to_vec()),
         None | Some("tray") => AppRole::Tray,
+        Some("search-here") if args.len() == 3 => AppRole::Tray,
         Some("gui") => AppRole::Gui,
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
         _ => AppRole::Cli(args.to_vec()),
@@ -271,31 +274,52 @@ pub fn run_admin_command(command: AdminCommand) -> i32 {
             ffinder_service_host::ServiceLifecycleAction::Stop,
             ffinder_service_host::ServiceStartMode::Demand,
         ),
-        AdminCommand::StartupEnable => run_startup(Some(true)),
-        AdminCommand::StartupDisable => run_startup(Some(false)),
+        AdminCommand::StartupEnable => run_startup(Some(StartupMode::Background)),
+        AdminCommand::StartupDisable => run_startup(Some(StartupMode::Off)),
         AdminCommand::StartupStatus => run_startup(None),
     }
 }
 
-fn run_startup(desired: Option<bool>) -> i32 {
-    let result = (|| -> Result<bool, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        if let Some(enabled) = installed_startup::configure(&exe, desired)? {
-            return Ok(enabled);
-        }
-        let registry = startup_registry::StartupRegistry::for_tray();
-        match desired {
-            Some(true) => registry.enable(exe.to_str().ok_or("Invalid executable path")?),
-            Some(false) => registry.disable(),
-            None => return registry.status().map_err(|e| e.to_string()),
-        }
-        .map_err(|e| e.to_string())?;
-        registry.status().map_err(|e| e.to_string())
-    })();
-    match result {
-        Ok(enabled) => {
-            let state = if enabled { "enabled" } else { "disabled" };
+#[must_use]
+pub fn startup_handler() -> Option<StartupHandler> {
+    cfg!(windows).then_some(configure_startup)
+}
+
+#[must_use]
+pub fn explorer_handler() -> Option<ffinder_gui::ExplorerHandler> {
+    #[cfg(windows)]
+    return Some(installed_startup::configure_explorer);
+    #[cfg(not(windows))]
+    None
+}
+
+#[cfg(windows)]
+fn configure_startup(desired: Option<StartupMode>) -> Result<StartupMode, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mode = match installed_startup::configure(&exe, desired)? {
+        Some(mode) => mode,
+        None => startup_registry::StartupRegistry::for_tray()
+            .configure(exe.to_str().ok_or("Invalid executable path")?, desired)?,
+    };
+    if desired.is_some_and(|wanted| wanted != mode) {
+        return Err("Windows did not apply the startup change.".into());
+    }
+    Ok(mode)
+}
+
+#[cfg(not(windows))]
+fn configure_startup(_: Option<StartupMode>) -> Result<StartupMode, String> {
+    Err("Startup is only available on Windows.".into())
+}
+
+fn run_startup(desired: Option<StartupMode>) -> i32 {
+    match configure_startup(desired) {
+        Ok(mode) => {
+            let state = match mode {
+                StartupMode::Off => "disabled",
+                StartupMode::Background => "enabled",
+                StartupMode::Window => "enabled (open search window)",
+            };
             println!("ffinder admin: tray startup registration is {state}");
             0
         }

@@ -68,29 +68,46 @@ fn with_history(profile: &UserProfile, enabled: bool, runs: &[String]) -> UserPr
 impl FFinderGuiState {
     /// Called after files were opened.
     pub(super) fn remember_opened(&mut self, paths: &[String]) {
-        if !self.recent.enabled || self.profile_path.trim().is_empty() {
+        if self.profile_path.trim().is_empty() {
             return;
         }
-        let mut recent = self.recent.paths.clone();
+        let Some(mut profile) = self.profile_for_write() else {
+            return;
+        };
+        // A different window may have disabled or cleared history since
+        // this one was opened. Only merge with the current saved entries.
+        let current = if profile.existed {
+            Recent::from_profile(&profile)
+        } else {
+            Recent::default()
+        };
+        if !current.enabled {
+            self.recent = current;
+            return;
+        }
+        let mut recent = current.paths;
         for path in paths.iter().filter(|path| path.len() <= MAX_PATH_BYTES) {
             recent.retain(|known| known != path);
             recent.insert(0, path.clone());
         }
         recent.truncate(MAX_PREFERRED_PATHS);
-        self.save_recent(true, &recent);
+        *profile = with_history(&profile, true, &recent);
+        self.write_and_apply_profile(&profile);
     }
 
     pub(super) fn set_remember_opened(&mut self, enabled: bool) {
-        self.save_recent(enabled, &[]);
+        if let Some(mut profile) = self.profile_for_write() {
+            let current = Recent::from_profile(&profile);
+            *profile = with_history(&profile, enabled, &current.paths);
+            self.write_and_apply_profile(&profile);
+        }
     }
 
     pub(super) fn forget_opened(&mut self) {
-        self.save_recent(self.recent.enabled, &[]);
-    }
-
-    fn save_recent(&mut self, enabled: bool, paths: &[String]) {
-        if let Some(profile) = self.profile_for_write() {
-            self.write_and_apply_profile(&with_history(&profile, enabled, paths));
+        if let Some(mut profile) = self.profile_for_write() {
+            let enabled = Recent::from_profile(&profile).enabled;
+            *profile = with_history(&profile, enabled, &[]);
+            self.write_and_apply_profile(&profile);
         }
     }
 }
@@ -119,6 +136,35 @@ impl FFinderGuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_window_cannot_restore_forgotten_or_disabled_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("profile.ffprofile");
+        let mut first = FFinderGuiState::new();
+        first.set_profile_path(path.to_string_lossy());
+        first.set_remember_opened(true);
+        first.remember_opened(&["C:/old.txt".into()]);
+        let mut second = FFinderGuiState::new();
+        second.set_profile_path(path.to_string_lossy());
+        second.load_profile();
+        first.forget_opened();
+        second.remember_opened(&["C:/new.txt".into()]);
+        assert_eq!(second.recent.preferred(), ["C:/new.txt"]);
+        first.remember_opened(&["C:/other.txt".into()]);
+        assert_eq!(first.recent.preferred(), ["C:/other.txt", "C:/new.txt"]);
+        first.set_remember_opened(false);
+        second.remember_opened(&["C:/private.txt".into()]);
+        assert!(!second.recent.is_enabled());
+        assert!(second.recent.preferred().is_empty());
+        second.forget_opened();
+        first.load_profile();
+        assert!(!first.recent.is_enabled());
+        assert!(first.recent.preferred().is_empty());
+        std::fs::remove_file(&path).unwrap();
+        second.remember_opened(&["C:/private.txt".into()]);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn opened_files_come_first_until_the_user_turns_it_off() {

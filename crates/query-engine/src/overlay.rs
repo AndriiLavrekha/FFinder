@@ -338,6 +338,7 @@ impl QueryEngine {
             files: base.files.iter().copied().filter(visible).collect(),
             hidden,
             sorted: Mutex::new(sorted),
+            refinement: Mutex::default(),
             saved_as: Arc::clone(&base.saved_as),
             rows: Arc::clone(&base.rows),
         };

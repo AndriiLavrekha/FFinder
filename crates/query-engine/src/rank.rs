@@ -40,17 +40,35 @@ impl Ranking {
         if self.words.is_empty() {
             return 0;
         }
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        if name == self.whole || stem == self.whole {
-            return 0;
+        if let Some(suffix) = name.strip_prefix(&self.whole) {
+            if suffix.is_empty()
+                || suffix
+                    .strip_prefix('.')
+                    .is_some_and(|ext| !ext.contains('.'))
+            {
+                return 0;
+            }
+            if self.words.len() == 1 {
+                return 2;
+            }
         }
-        let found = self.words.iter().filter(|word| name.contains(*word));
-        let found = found.count();
+        // Check presence and word boundaries together. Many names begin
+        // with the first word, which needs no substring search.
+        let mut found = 0;
+        let mut boundaries = true;
+        for word in &self.words {
+            if name.starts_with(word) {
+                found += 1;
+            } else if let Some(boundary) = word_boundary(name, word) {
+                found += 1;
+                boundaries &= boundary;
+            }
+        }
         if found < self.words.len() {
             // The rest is in the folder.
             return if found > 0 { IN_FOLDER } else { 10 };
         }
-        if !self.words.iter().all(|word| starts_a_word(name, word)) {
+        if !boundaries {
             return 6;
         }
         if name.starts_with(&self.words[0]) {
@@ -75,13 +93,20 @@ impl Ranking {
     }
 }
 
-fn starts_a_word(name: &str, word: &str) -> bool {
-    name.match_indices(word).any(|(at, _)| {
-        !name[..at]
+/// None for a missing word, otherwise whether it starts at a boundary.
+fn word_boundary(name: &str, word: &str) -> Option<bool> {
+    let mut found = None;
+    for (at, _) in name.match_indices(word) {
+        if !name[..at]
             .chars()
             .next_back()
             .is_some_and(char::is_alphanumeric)
-    })
+        {
+            return Some(true);
+        }
+        found = Some(false);
+    }
+    found
 }
 
 /// Marks folders that hold system files, caches and downloaded code.
@@ -142,7 +167,7 @@ pub(super) struct Best {
     full: usize,
     worst_first: bool,
     /// The last key that was good enough when rows were dropped.
-    limit: u64,
+    limit: Option<u64>,
 }
 
 impl Best {
@@ -152,13 +177,14 @@ impl Best {
             end,
             full: end.max(2048).saturating_mul(2),
             worst_first,
-            limit: u64::MAX,
+            limit: None,
         }
     }
 
     pub(super) fn add(&mut self, key: u64, row: (u32, u32)) {
         let key = if self.worst_first { !key } else { key };
-        if key > self.limit {
+        // Input is in (partition, row) order, so a later tie cannot win.
+        if self.limit.is_some_and(|limit| key >= limit) {
             return;
         }
         self.rows.push((key, row));
@@ -172,14 +198,20 @@ impl Best {
             // The position separates equal keys, so pages never repeat a row.
             self.rows.select_nth_unstable(self.end - 1);
             self.rows.truncate(self.end);
-            self.limit = self.rows[self.end - 1].0;
+            self.limit = Some(self.rows[self.end - 1].0);
         }
     }
 
     pub(super) fn finish(mut self, offset: usize) -> Vec<(u32, u32)> {
         self.drop_extra();
-        self.rows.sort_unstable();
         self.rows.truncate(self.end);
+        if offset >= self.rows.len() {
+            return Vec::new();
+        }
+        if offset > 0 {
+            self.rows.select_nth_unstable(offset);
+        }
+        self.rows[offset..].sort_unstable();
         self.rows.into_iter().skip(offset).map(|r| r.1).collect()
     }
 }
@@ -222,6 +254,24 @@ mod tests {
     fn search(engine: &QueryEngine, query: &str) -> Vec<String> {
         let page = page(engine, query, 0, 100);
         page.rows().iter().map(|row| row.path().into()).collect()
+    }
+
+    #[test]
+    fn multiple_words_score_exact_stems_boundaries_and_partial_names() {
+        let ranking = Ranking::new(parse_query("report 1").unwrap().predicates());
+        for (name, score) in [
+            ("report 1.txt", 0),
+            ("report 1.tar.gz", 2),
+            ("report-11.txt", 2),
+            ("report-21.txt", 6),
+            ("report-21-1", 2),
+            ("my report 1", 4),
+            ("äreport-1", 6),
+            ("my report", IN_FOLDER),
+            ("other", 10),
+        ] {
+            assert_eq!(ranking.name(name), score, "{name}");
+        }
     }
 
     #[test]

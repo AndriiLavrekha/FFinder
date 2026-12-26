@@ -1,8 +1,10 @@
-//! Shows a picture or the start of a text file, only when the user asks.
+//! Reads a bounded preview only when the user asks.
 //! See `docs/adr/0013-reading-file-contents-on-request.md`.
 use super::*;
 use std::io::Read;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+mod documents;
 
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
 const PICTURE_SIZE: u32 = 1024;
@@ -92,6 +94,17 @@ fn load(path: &str, actions: Option<&dyn FileActions>) -> Loaded {
         }
         let mut bytes = Vec::new();
         let file = std::fs::File::open(path)?;
+        if is_online_only(&file.metadata()?) {
+            return Ok(Loaded::Nothing("This file is only online.".into()));
+        }
+        let extension = Path::new(path)
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if documents::supports(&extension) {
+            return documents::read(file, &extension);
+        }
         file.take(MAX_TEXT_BYTES).read_to_end(&mut bytes)?;
         let cut = metadata.len() > MAX_TEXT_BYTES;
         let start = if cut {
@@ -100,6 +113,9 @@ fn load(path: &str, actions: Option<&dyn FileActions>) -> Loaded {
             &bytes
         };
         if let Some(mut text) = text(start) {
+            if theme::category(path) == "code" {
+                text = documents::source(&text);
+            }
             if cut {
                 text.push_str("\n…");
             }
@@ -268,6 +284,105 @@ impl FFinderGuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(name: &str, data: &[u8]) -> Loaded {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(name);
+        fs::write(&path, data).unwrap();
+        load(path.to_str().unwrap(), None)
+    }
+
+    fn zip_data(name: &str, data: &str) -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        archive
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(data.as_bytes()).unwrap();
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn documents_and_archives_show_only_passive_local_data() {
+        let xml = r#"<w:document><w:p><w:r><w:t>Salt &amp; pepper</w:t></w:r></w:p></w:document>"#;
+        let data = zip_data("word/document.xml", xml);
+        let Loaded::Text(text) = preview("tiny.docx", &data) else {
+            panic!("Word text")
+        };
+        assert!(text.contains("Salt & pepper"));
+        let Loaded::Text(text) = preview("files.zip", &data) else {
+            panic!("ZIP listing")
+        };
+        assert!(text.contains("word/document.xml"));
+        assert!(!text.contains("Salt"));
+        let data = zip_data("content.xml", "<doc><text:p>Leaf</text:p></doc>");
+        let Loaded::Text(text) = preview("tiny.odt", &data) else {
+            panic!("OpenDocument text")
+        };
+        assert!(text.contains("Leaf"));
+    }
+
+    #[test]
+    fn source_is_numbered_and_indentation_is_preserved() {
+        let Loaded::Text(text) = preview("code.rs", b"fn run() {\n\twork();\n}\n") else {
+            panic!("source")
+        };
+        assert!(text.contains("1   fn run()"));
+        assert!(text.contains("2       work();"));
+    }
+
+    #[test]
+    fn pdf_reads_simple_text_operators_from_plain_and_deflated_streams() {
+        let stream = br"BT /F1 14 Tf (Hello \(there\)) Tj [(One) -110 (Two)] TJ ET";
+        for compressed in [false, true] {
+            let mut pdf = b"%PDF-1.4\n1 0 obj\n<< ".to_vec();
+            let data = if compressed {
+                pdf.extend_from_slice(b"/Filter /FlateDecode ");
+                let mut writer =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                writer.write_all(stream).unwrap();
+                writer.finish().unwrap()
+            } else {
+                stream.to_vec()
+            };
+            pdf.extend_from_slice(format!("/Length {} >>\nstream\n", data.len()).as_bytes());
+            pdf.extend_from_slice(&data);
+            pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+            let Loaded::Text(text) = preview("tiny.pdf", &pdf) else {
+                panic!("PDF text")
+            };
+            assert!(text.contains("Hello (there)"));
+            assert!(text.contains("One") && text.contains("Two"));
+        }
+    }
+
+    #[test]
+    fn malformed_or_oversized_previews_return_a_reason() {
+        for (name, data) in [
+            ("bad.pdf", b"%PDF-1.4\nstream\nBT (bad) Tj".to_vec()),
+            ("bad.zip", vec![0xff; 150]),
+            (
+                "big.docx",
+                zip_data("word/document.xml", &"x".repeat(2 * 1024 * 1024)),
+            ),
+            (
+                "bad.docx",
+                zip_data("word/document.xml", "<doc><p>Unclosed"),
+            ),
+            (
+                "entity.docx",
+                zip_data(
+                    "word/document.xml",
+                    r#"<!DOCTYPE x SYSTEM "file:///test"><doc><t>ignored</t></doc>"#,
+                ),
+            ),
+            ("big.zip", vec![0; 9 * 1024 * 1024]),
+        ] {
+            let Loaded::Nothing(reason) = preview(name, &data) else {
+                panic!("must decline {name}")
+            };
+            assert!(!reason.is_empty());
+        }
+    }
 
     #[test]
     fn text_is_told_apart_from_other_files() {

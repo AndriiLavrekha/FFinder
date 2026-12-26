@@ -1,12 +1,12 @@
 # ADR 0004: Shell Integration Security Boundary
 
-Status: proposed
+Status: accepted for local folder searches in 0.7.0
 
 ## Context
 
 Future Windows shell integration could add context menu actions such as "Search with FFinder" or "Index this folder". Those actions run in a sensitive UI path: selected filesystem paths may contain secrets, command invocation is easy to quote incorrectly, and shell extensions can degrade Explorer stability.
 
-FFinder currently has no shell extension or shell action runtime.
+The optional directory command runs FFinder outside Explorer.
 
 ## Decision
 
@@ -25,7 +25,7 @@ The future design must satisfy:
 
 ## Consequences
 
-- Shell integration remains disabled until this ADR is reviewed and accepted.
-- Any implementation must start with tests for path quoting, argument parsing, explicit confirmation state, and service authorization behavior.
-- MSI/installer registry work must not silently enable shell actions.
+- The new optional Windows Installer feature `ExplorerSearch` owns the installed command. A portable copy uses a separate per-account key. The installer script selects only the main and startup features on a fresh install.
+- The command invokes `"<exe>" search-here "%1"` with no shell interpreter. The app accepts one absolute local drive path, checks its drive type and rejects embedded quotes and relative components. It searches only the existing index.
+- With the tray already running, a separate window preserves the current search. A window cannot register the command for another portable executable. Disable the command before moving the portable folder.
 - GUI/CLI may expose local commands later, but those commands must not bypass the service.

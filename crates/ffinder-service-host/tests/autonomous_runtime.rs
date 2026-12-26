@@ -262,6 +262,7 @@ fn watcher_events_trigger_prompt_reconcile_despite_long_schedule() {
 #[test]
 fn live_edits_scan_watch_remove_and_reuse_a_root_without_restart() {
     use ffinder_daemon::{FolderReconciliationTickLimits, FolderWatcherPollLimits};
+    use ffinder_ipc::{IndexingAction, IndexingStatus};
     use ffinder_service_host::FolderRuntimeTickLimits;
     let unique = format!(
         "ffinder-live-edit-{}-{}",
@@ -330,9 +331,34 @@ fn live_edits_scan_watch_remove_and_reuse_a_root_without_restart() {
             IpcResponse::FolderRootChanged { .. }
         ));
         wait(&initial);
+        assert_eq!(
+            send(IpcRequest::Indexing(IndexingAction::PauseUntilResumed)),
+            IpcResponse::Indexing(IndexingStatus::Manual)
+        );
         std::fs::rename(dir.join(&initial), dir.join(&renamed)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(count(&initial), 1);
+        assert_eq!(count(&renamed), 0);
+        assert_eq!(
+            send(IpcRequest::Indexing(IndexingAction::Resume)),
+            IpcResponse::Indexing(IndexingStatus::Running)
+        );
         wait(&renamed);
         assert_eq!(count(&initial), 0);
+        let edit = |rules| IpcRequest::FolderExclusions {
+            id: "docs".into(),
+            exclusions: Some(rules),
+        };
+        assert!(matches!(
+            send(edit(vec!["*.txt".into()])),
+            IpcResponse::FolderExclusions { .. }
+        ));
+        assert_eq!(count(&renamed), 0);
+        assert!(matches!(
+            send(edit(vec![])),
+            IpcResponse::FolderExclusions { .. }
+        ));
+        wait(&renamed);
         assert!(matches!(
             send(IpcRequest::FolderRootRemove { id: "docs".into() }),
             IpcResponse::FolderRootRemoved { .. }

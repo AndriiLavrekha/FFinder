@@ -44,4 +44,10 @@ jobs:
           $program = "$env:LOCALAPPDATA\Programs\FFinder\bin\ffinder.exe"
           if (-not (Test-Path -LiteralPath $program)) { throw "FFinder was not installed." }
           $run = (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Run).FFinderInstalledTray
-          if ($run -ne "`"$program`" tray") { throw "Start at sign-in is not registered: $run" }
+          # This job installs the latest public release, which can predate 0.7.0.
+          if ($run -notin "`"$program`" tray", "`"$program`" tray --login") {
+            throw "Start at sign-in is not registered: $run"
+          }
+          if (Test-Path 'HKCU:\Software\Classes\Directory\shell\FFinderInstalled\command') {
+            throw "Explorer integration must start off."
+          }

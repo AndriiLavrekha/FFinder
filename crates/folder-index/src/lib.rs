@@ -195,6 +195,12 @@ impl FolderRootConfigStore {
         &self.roots
     }
 
+    pub fn replace_exclusions(&mut self, id: &FolderRootId, rules: Vec<FolderRule>) {
+        if let Some(root) = self.roots.iter_mut().find(|root| root.id() == id) {
+            root.exclude_rules = rules;
+        }
+    }
+
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = String::from("ffinder-folder-roots-v1\n");
@@ -339,6 +345,8 @@ impl Default for FolderScanOptions {
 #[derive(Debug, Default)]
 pub struct FolderScanCancellation {
     cancelled: AtomicBool,
+    foreground: AtomicBool,
+    steps: std::sync::atomic::AtomicUsize,
 }
 
 impl FolderScanCancellation {
@@ -346,6 +354,8 @@ impl FolderScanCancellation {
     pub const fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            foreground: AtomicBool::new(false),
+            steps: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -353,7 +363,18 @@ impl FolderScanCancellation {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    pub fn set_foreground_busy(&self, busy: bool) {
+        self.foreground.store(busy, Ordering::Relaxed);
+    }
+
     fn check(&self) -> Result<(), FolderScanError> {
+        // Back off across all read-ahead workers. Keep making progress even
+        // when clients issue a continuous stream of searches.
+        if self.foreground.load(Ordering::Relaxed)
+            && self.steps.fetch_add(1, Ordering::Relaxed) % 128 == 0
+        {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         if self.cancelled.load(Ordering::Relaxed) {
             Err(FolderScanError::Cancelled)
         } else {

@@ -268,16 +268,22 @@ impl FolderCache {
         }
         Ok(())
     }
-    pub fn read(&self, id: &str, limit: usize) -> io::Result<Vec<u8>> {
+    /// The decoder checks this length again while reading the same handle.
+    pub fn open_snapshot(&self, id: &str, limit: usize) -> io::Result<(fs::File, usize)> {
         let file = self.file(id);
         if !self.enabled()? || pending(&invalidation(&file))? || !ordinary(&file, false)? {
             return Err(io::ErrorKind::NotFound.into());
         }
-        let mut bytes = Vec::new();
         let input = fs::File::open(file)?;
-        if input.metadata()?.len() > limit as u64 {
+        let len = input.metadata()?.len();
+        if len > limit as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        Ok((input, len as usize))
+    }
+    pub fn read(&self, id: &str, limit: usize) -> io::Result<Vec<u8>> {
+        let (input, _) = self.open_snapshot(id, limit)?;
+        let mut bytes = Vec::new();
         input.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > limit {
             return Err(io::ErrorKind::InvalidData.into());
@@ -330,6 +336,9 @@ impl FolderCache {
     }
     pub fn read_update(&self, id: &str, limit: usize) -> io::Result<Vec<u8>> {
         self.read(&update_id(id), limit)
+    }
+    pub fn open_update(&self, id: &str, limit: usize) -> io::Result<(fs::File, usize)> {
+        self.open_snapshot(&update_id(id), limit)
     }
     pub fn discard_update(&self, id: &str) -> io::Result<()> {
         self.discard_file(&update_id(id))

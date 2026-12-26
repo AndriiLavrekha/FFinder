@@ -76,7 +76,14 @@ impl Names {
         let (mut at, mut name) = (0, 0);
         while let Some(offset) = finder.find(&bytes[at..]) {
             let start = at + offset;
-            name += self.ends[name..].partition_point(|end| *end as usize <= start);
+            // Common terms hit consecutive names. Avoid a binary search
+            // over the entire remaining dictionary for every one of them.
+            if self.ends[name] as usize <= start {
+                name += 1;
+                if self.ends[name] as usize <= start {
+                    name += self.ends[name..].partition_point(|end| *end as usize <= start);
+                }
+            }
             let end = self.ends[name] as usize;
             if start + text.len() <= end {
                 found[name] = true;
@@ -185,6 +192,7 @@ impl Rows {
             + (29 + 8) * self.len()
             + 8 * self.ids.len()
             + 64 * self.aliases.len()
+            + refinement::reserved_bytes(self.len())
     }
 
     pub(super) fn id(&self, row: u32) -> ItemId {

@@ -99,6 +99,17 @@ impl FFinderGuiApp {
 
     pub(super) fn open_panel(&mut self, panel: GuiPanel) {
         self.recording_shortcut = false;
+        self.activity = activity::ActivityView::default();
+        if panel == GuiPanel::Settings
+            && let Some(startup) = &mut self.startup
+        {
+            startup.refresh();
+        }
+        if panel == GuiPanel::Settings
+            && let Some(explorer) = &mut self.explorer
+        {
+            explorer.refresh();
+        }
         self.state.set_panel(panel);
         if panel == GuiPanel::Search {
             self.state.on_hud_shown();
@@ -109,6 +120,7 @@ impl FFinderGuiApp {
 
     /// At most a few short messages: connection, privacy, updates.
     pub(super) fn render_notices(&mut self, ui: &mut egui::Ui) {
+        self.render_pause_notice(ui);
         if let Some(banner) = self.state.connection_banner() {
             let color = ui.visuals().warn_fg_color;
             theme::callout(ui, |ui| {
@@ -147,6 +159,31 @@ impl FFinderGuiApp {
         theme::card(ui, "Drives and folders", |ui| {
             self.render_locations(ui, ready)
         });
+        if let Some(startup) = &mut self.startup {
+            theme::card(ui, "Startup at Windows sign-in", |ui| {
+                startup.render(ui, |ui, mode| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(mode, StartupMode::Off, "Off");
+                        ui.radio_value(mode, StartupMode::Window, "Open the search window");
+                        ui.radio_value(mode, StartupMode::Background, "Run in the background");
+                    });
+                })
+            });
+        }
+        if let Some(explorer) = &mut self.explorer {
+            theme::card(ui, "File Explorer", |ui| {
+                explorer.render(ui, |ui, enabled| {
+                    ui.checkbox(
+                        enabled,
+                        "Show “Search with FFinder” when I right-click a folder",
+                    );
+                });
+                theme::muted(
+                    ui,
+                    "Searches indexed files only. On Windows 11, choose Show more options.",
+                );
+            });
+        }
         if self.shortcut_support != shortcut::Support::None {
             theme::card(ui, "Keyboard shortcut", |ui| self.render_shortcut(ui));
         }
@@ -158,6 +195,10 @@ impl FFinderGuiApp {
             ui.horizontal_wrapped(|ui| self.render_column_choices(ui));
         });
         theme::card(ui, "Opened files", |ui| self.render_recent(ui));
+        theme::card(ui, "File changes", |ui| self.render_file_changes(ui));
+        if let Some(trends) = &mut self.trends {
+            theme::card(ui, "Folder sizes", |ui| trends.settings(ui));
+        }
         theme::card(ui, "Saved searches", |ui| self.render_saved_searches(ui));
         theme::card(ui, "Updates", |ui| self.updates.render_settings(ui));
         theme::card(ui, "Faster start", |ui| self.render_cache(ui, ready));
@@ -183,6 +224,7 @@ impl FFinderGuiApp {
     }
 
     fn render_locations(&mut self, ui: &mut egui::Ui, ready: bool) {
+        self.render_pause_buttons(ui, ready);
         theme::muted(
             ui,
             "FFinder searches the names in these places. Removing one never deletes files.",
@@ -192,7 +234,10 @@ impl FFinderGuiApp {
             ui.separator();
             location_row(ui, &root.path, |ui| {
                 let remove = ui
-                    .add_enabled(ready, egui::Button::new("Remove"))
+                    .add_enabled(
+                        ready && !self.index_controls.editing(),
+                        egui::Button::new("Remove"),
+                    )
                     .on_hover_text("Stop searching here. Your files stay.");
                 if accessible(remove, &format!("Remove {}", root.path)).clicked() {
                     request = Some(IpcRequest::FolderRootRemove {
@@ -200,7 +245,10 @@ impl FFinderGuiApp {
                     });
                 }
                 let rescan = ui
-                    .add_enabled(ready, egui::Button::new("Rescan"))
+                    .add_enabled(
+                        ready && !self.index_controls.paused(),
+                        egui::Button::new("Rescan"),
+                    )
                     .on_hover_text("Read this place again from the start.");
                 if accessible(rescan, &format!("Rescan {}", root.path)).clicked() {
                     request = Some(IpcRequest::FolderRootRebuild {
@@ -208,11 +256,25 @@ impl FFinderGuiApp {
                         force: true,
                     });
                 }
+                let edit = ui.add_enabled(
+                    ready && !self.index_controls.editing(),
+                    egui::Button::new("Exclusions"),
+                );
+                if accessible(edit, &format!("Edit exclusions for {}", root.path)).clicked() {
+                    request = Some(IpcRequest::FolderExclusions {
+                        id: root.id.clone(),
+                        exclusions: None,
+                    });
+                }
                 if root.freshness == FolderRootFreshness::Offline {
                     ui.colored_label(ui.visuals().warn_fg_color, "Offline");
                 }
             });
+            if let Some(edit) = self.index_controls.editor(ui, &root.id, ready) {
+                request = Some(edit);
+            }
         }
+        self.index_controls.show_notice(ui);
         if let Some(request) = request {
             self.submit_control(request);
         }
@@ -222,7 +284,7 @@ impl FFinderGuiApp {
             if ui.add_enabled(ready, add).clicked() {
                 self.setup = Some(setup::Setup::new(self.state.folder_roots.is_empty()));
             }
-            self.render_reindex_button(ui, ready);
+            self.render_reindex_button(ui, ready && !self.index_controls.paused());
         });
         self.render_reindex_progress(ui);
         if self.reindex.is_some() {

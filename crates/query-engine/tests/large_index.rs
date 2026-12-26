@@ -162,6 +162,58 @@ fn large_folder_index() {
         assert_eq!(found.rows().len(), 50);
         println!("best_match={text:?} ms={}", now.elapsed().as_millis());
     }
+    // Narrow to a row well beyond the first page. Reverse order gives each
+    // fresh request a longer predecessor, so it cannot reuse a prefix.
+    let words = [
+        "report-23",
+        "report-234",
+        "report-2345",
+        "report-23456",
+        "report-234567",
+    ];
+    let mut fresh = Vec::new();
+    let mut narrowed = Vec::new();
+    let token = CancellationToken::new();
+    let timed = |word| {
+        let query = parse_query(word).unwrap();
+        let start = Instant::now();
+        let result = evaluate_search(&engine, &query, best, &[], &token).unwrap();
+        (start.elapsed().as_micros(), result)
+    };
+    for _ in 0..7 {
+        let reference: Vec<_> = words.into_iter().rev().map(timed).collect();
+        let typing = words.map(timed);
+        assert_eq!(
+            typing.last().unwrap().1.0.item_ids(),
+            [ItemId::new(234_568)]
+        );
+        for (reference, actual) in reference.iter().rev().zip(&typing) {
+            assert_eq!(reference.1, actual.1);
+        }
+        fresh.push(reference.iter().map(|sample| sample.0).sum::<u128>());
+        narrowed.push(typing.iter().map(|sample| sample.0).sum::<u128>());
+    }
+    fresh.sort_unstable();
+    narrowed.sort_unstable();
+    println!(
+        "typing_5_median_us={} fresh_5_median_us={}",
+        narrowed[3], fresh[3]
+    );
+    let now = Instant::now();
+    let deep = evaluate_search(
+        &engine,
+        &parse_query("report").unwrap(),
+        PageRequest::new(count - 50, 50).sorted(Some(SortOrder {
+            field: SortField::Relevance,
+            descending: false,
+        })),
+        &[],
+        &token,
+    )
+    .unwrap();
+    assert_eq!(deep.0.rows().len(), 50);
+    assert_eq!(deep.0.next_offset(), None);
+    println!("deep_relevance_ms={}", now.elapsed().as_millis());
     let snapshot = engine
         .encode_folder("archive", "archive", &Default::default())
         .unwrap();

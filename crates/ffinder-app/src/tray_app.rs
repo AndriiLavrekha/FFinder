@@ -27,9 +27,28 @@ const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const FRAME_WAKE_INTERVAL: Duration = Duration::from_millis(500);
 const SERVICE_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn show_on_launch(args: &[String], show_at_login: impl FnOnce() -> bool) -> bool {
+    // Explicit tray launches, including restarts after updates, stay quiet.
+    args.is_empty() || (args == ["tray", "--login"] && show_at_login())
+}
+
 /// Runs the tray role; returns a process exit code.
-pub fn run_tray_app(show_on_launch: bool) -> i32 {
+pub fn run_tray_app(args: &[String]) -> i32 {
     crate::tray_shell::detach_private_console();
+    let query = match args {
+        [verb, folder] if verb == "search-here" => match ffinder_gui::explorer_query(folder) {
+            Ok(query) => Some(query),
+            Err(message) => {
+                eprintln!("ffinder: {message}");
+                return 2;
+            }
+        },
+        _ => None,
+    };
+    let show_on_launch = query.is_some()
+        || show_on_launch(args, || {
+            crate::installed_startup::show_window().unwrap_or(false)
+        });
     let instance = match SingleInstance::acquire(TRAY_SINGLE_INSTANCE_NAME) {
         Ok(instance) => instance,
         Err(error) => {
@@ -38,6 +57,21 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         }
     };
     if !instance.is_primary() {
+        if query.is_some() {
+            // Keep the existing search intact. Only the primary owns the tray.
+            return match ffinder_gui::run_gui_app(
+                crate::file_actions(),
+                crate::startup_handler(),
+                crate::explorer_handler(),
+                query,
+            ) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("ffinder: {error}");
+                    1
+                }
+            };
+        }
         // Another tray owns this session: ask it to show the HUD and exit.
         let _ = instance.signal_show_hud();
         return 0;
@@ -98,6 +132,8 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
         shortcut: None,
     };
     app.gui.enable_shortcut();
+    app.gui.set_startup_handler(crate::startup_handler());
+    app.gui.set_explorer_handler(crate::explorer_handler());
     if let Some(actions) = crate::file_actions() {
         app.gui.enable_file_actions(actions);
     }
@@ -106,6 +142,9 @@ pub fn run_tray_app(show_on_launch: bool) -> i32 {
     }
     if show_on_launch {
         app.gui.on_hud_shown();
+        if let Some(query) = query {
+            app.gui.search_in_folder(query);
+        }
     } else {
         app.gui.on_hud_hidden();
     }
@@ -511,6 +550,15 @@ mod shell_exec_sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_installed_login_consults_the_window_preference() {
+        assert!(show_on_launch(&[], || unreachable!()));
+        assert!(!show_on_launch(&["tray".into()], || unreachable!()));
+        let login = ["tray".into(), "--login".into()];
+        assert!(show_on_launch(&login, || true));
+        assert!(!show_on_launch(&login, || false));
+    }
 
     #[test]
     fn a_service_that_does_not_stop_is_ended_after_the_timeout() {

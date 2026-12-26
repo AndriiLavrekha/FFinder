@@ -30,14 +30,18 @@ use ffinder_query_engine::{
 };
 use ffinder_winfs_usn::{JournalPosition, changes_since, journal_position};
 
+mod controls;
+pub use controls::{IndexingAction, IndexingStatus};
 mod health;
+mod history;
+pub use history::{FileChange, HistoryAction, HistoryPage};
 mod indexing;
 
 pub const FILE_PAGE_SIZE: usize = 100;
 #[cfg(windows)]
 mod work;
 
-pub const CURRENT_PROTOCOL_VERSION: u8 = 8;
+pub const CURRENT_PROTOCOL_VERSION: u8 = 9;
 pub const MINIMUM_PROTOCOL_VERSION: u8 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const DEFAULT_TRANSPORT_REQUEST_ID: RequestId = RequestId::new(1);
@@ -94,8 +98,15 @@ impl IpcEnvelope {
         client_identity: ClientIdentity,
         request: IpcRequest,
     ) -> Self {
+        // Even an older host must be able to decode the version probe and
+        // return UnsupportedVersion. Actual requests use the current schema.
+        let version = if matches!(request, IpcRequest::Negotiate { .. }) {
+            MINIMUM_PROTOCOL_VERSION
+        } else {
+            CURRENT_PROTOCOL_VERSION
+        };
         Self {
-            version: CURRENT_PROTOCOL_VERSION,
+            version,
             request_id,
             client_identity,
             payload: IpcPayload::Request(request),
@@ -199,6 +210,12 @@ pub enum IpcRequest {
     Cancel(CancelRequest),
     Rebuild(RebuildRequest),
     FolderRoots,
+    Indexing(IndexingAction),
+    FolderExclusions {
+        id: String,
+        /// None reads the rules, Some replaces them, including an empty list.
+        exclusions: Option<Vec<String>>,
+    },
     FolderSetup {
         paths: Vec<String>,
         exclusions: Vec<String>,
@@ -224,6 +241,7 @@ pub enum IpcRequest {
         force: bool,
     },
     Cache(CacheAction),
+    ChangeHistory(HistoryAction),
     Shutdown,
 }
 
@@ -260,6 +278,11 @@ pub struct RebuildRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IpcResponse {
+    Indexing(IndexingStatus),
+    FolderExclusions {
+        id: String,
+        exclusions: Vec<String>,
+    },
     Negotiated {
         version: u8,
     },
@@ -305,6 +328,7 @@ pub enum IpcResponse {
         code: IpcErrorCode,
         message: String,
     },
+    ChangeHistory(HistoryPage),
     CacheStatus {
         directory: String,
         enabled: bool,
@@ -625,6 +649,7 @@ impl ShutdownPolicy {
 }
 
 pub struct ServiceCore {
+    history: RefCell<Option<history::Activity>>,
     state: ServiceState,
     limits: ServiceLimits,
     generation: RefCell<Option<SnapshotGeneration>>,
@@ -632,6 +657,8 @@ pub struct ServiceCore {
     pending_scans: RefCell<VecDeque<String>>,
     pending_paths: RefCell<BTreeMap<String, ChangedPaths>>,
     pending_checks: RefCell<BTreeMap<String, Option<Duration>>>,
+    indexing: Cell<IndexingStatus>,
+    registrations: RefCell<BTreeMap<String, indexing::Registration>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
@@ -794,9 +821,12 @@ impl ServiceCore {
             pending_scans: RefCell::new(VecDeque::new()),
             pending_paths: RefCell::new(BTreeMap::new()),
             pending_checks: RefCell::new(BTreeMap::new()),
+            indexing: Cell::new(IndexingStatus::Running),
+            registrations: RefCell::default(),
             folder_root_config: None,
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
+            history: RefCell::new(None),
         }
     }
 
@@ -817,6 +847,11 @@ impl ServiceCore {
         let store = read_folder_root_config_file(&config_path)?;
         let folder_roots = folder_root_statuses_from_config_store(&store);
         let mut service = Self::with_limits(state, limits);
+        if allow_default {
+            *service.history.get_mut() =
+                Some(history::Activity::load(&config_path, history::now()));
+        }
+        service.indexing.set(controls::load_pause(&config_path));
         service.folder_roots = RefCell::new(folder_roots);
         let cache = ffinder_index_store::folder_cache::FolderCache::beside(&config_path)
             .with_profile_default(allow_default);
@@ -830,6 +865,7 @@ impl ServiceCore {
             pending_changes: BTreeMap::new(),
             store,
         }));
+        service.prune_history();
         Ok(service)
     }
 
@@ -937,6 +973,23 @@ impl ServiceCore {
     ) -> IpcResponse {
         let identity = ClientIdentity::local_user(client_sid.to_owned());
         match request {
+            IpcRequest::Indexing(_) | IpcRequest::FolderExclusions { .. }
+                if !self.owns_index(client_sid) =>
+            {
+                IpcResponse::Error {
+                    code: IpcErrorCode::PermissionDenied,
+                    message: "Only the service owner can manage indexing.".into(),
+                }
+            }
+            IpcRequest::Indexing(action) => self.handle_indexing(action, indexing::unix_seconds()),
+            IpcRequest::FolderExclusions { id, exclusions } => {
+                let editing = exclusions.is_some();
+                let reply = self.handle_exclusions(id, exclusions);
+                if editing && reply.error_code().is_none() {
+                    self.prune_history();
+                }
+                reply
+            }
             IpcRequest::Negotiate {
                 client_min_version,
                 client_max_version,
@@ -960,12 +1013,16 @@ impl ServiceCore {
             IpcRequest::Cancel(_) => cancellation_not_found(),
             IpcRequest::Rebuild(request) => self.handle_rebuild(request),
             IpcRequest::FolderRoots => IpcResponse::FolderRoots {
-                roots: self.folder_roots.borrow().clone(),
+                roots: self.reported_roots(),
             },
             IpcRequest::FolderSetup { paths, exclusions } => self.setup_folders(paths, exclusions),
             IpcRequest::FolderRootAdd { id, path } => self.handle_folder_root_add(id, path),
             IpcRequest::FolderRootRemove { id } => {
-                self.run_update(&id, indexing::IndexAction::Remove)
+                let reply = self.run_update(&id, indexing::IndexAction::Remove);
+                if reply.error_code().is_none() {
+                    self.prune_history();
+                }
+                reply
             }
             IpcRequest::FolderRootRebuild { id, force } => {
                 self.handle_folder_root_rebuild(id, force)
@@ -977,6 +1034,7 @@ impl ServiceCore {
                 self.handle_folder_root_reconcile(id, force)
             }
             IpcRequest::Cache(action) => self.handle_cache(action),
+            IpcRequest::ChangeHistory(action) => self.handle_history(client_sid, action),
             IpcRequest::Shutdown => {
                 if self
                     .shutdown_policy
@@ -1063,32 +1121,10 @@ impl ServiceCore {
         if paths.is_empty() || paths.len() > 64 || exclusions.len() > 128 {
             return invalid("Choose 1 to 64 locations and up to 128 exclusions.");
         }
-        let mut rules = Vec::new();
-        for entry in exclusions {
-            let value = entry.trim();
-            let pattern = value.strip_prefix("*.");
-            if value.len() > 512
-                || value.contains([':', '?', '\0', '\r', '\n'])
-                || pattern.unwrap_or(value).contains('*')
-                || matches!(value, "." | "..")
-            {
-                return invalid("Use a name, relative path prefix or *.extension.");
-            }
-            let rule = if let Some(ext) = pattern {
-                if ext.is_empty() || ext.contains(['/', '\\']) {
-                    return invalid("Enter an extension such as *.tmp.");
-                }
-                FolderRule::suffix(format!(".{ext}"))
-            } else if value.contains(['/', '\\']) {
-                FolderRule::prefix(value)
-            } else {
-                FolderRule::name(value)
-            };
-            let Ok(rule) = rule else {
-                return invalid("Invalid exclusion. Use a relative path without .. components.");
-            };
-            rules.push(rule);
-        }
+        let rules = match controls::parse_exclusions(&exclusions) {
+            Ok(rules) => rules,
+            Err(message) => return invalid(message),
+        };
         let mut config = config.borrow_mut();
         let mut candidate = config.store.clone();
         let mut added = Vec::new();
@@ -1533,6 +1569,33 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             write_string_vec(output, exclusions);
         }
         IpcPayload::Request(IpcRequest::FolderRoots) => output.push(6),
+        IpcPayload::Request(IpcRequest::Indexing(action)) => {
+            output.extend_from_slice(&[15, *action as u8]);
+        }
+        IpcPayload::Request(IpcRequest::FolderExclusions { id, exclusions }) => {
+            output.push(16);
+            write_string(output, id);
+            output.push(u8::from(exclusions.is_some()));
+            if let Some(entries) = exclusions {
+                write_string_vec(output, entries);
+            }
+        }
+        IpcPayload::Response(IpcResponse::Indexing(status)) => {
+            output.push(115);
+            match status {
+                IndexingStatus::Running => output.push(0),
+                IndexingStatus::Manual => output.push(1),
+                IndexingStatus::Until(end) => {
+                    output.push(2);
+                    write_u64(output, *end);
+                }
+            }
+        }
+        IpcPayload::Response(IpcResponse::FolderExclusions { id, exclusions }) => {
+            output.push(116);
+            write_string(output, id);
+            write_string_vec(output, exclusions);
+        }
         IpcPayload::Request(IpcRequest::FolderRootAdd { id, path }) => {
             output.push(7);
             write_string(output, id);
@@ -1557,6 +1620,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             output.push(11);
             write_string(output, id);
             output.push(u8::from(*force));
+        }
+        IpcPayload::Request(IpcRequest::ChangeHistory(action)) => {
+            output.push(19);
+            action.encode(output);
         }
         IpcPayload::Request(IpcRequest::Shutdown) => output.push(12),
         IpcPayload::Request(IpcRequest::Cache(action)) => {
@@ -1686,6 +1753,10 @@ fn encode_payload(output: &mut Vec<u8>, payload: &IpcPayload, version: u8) {
             write_u64(output, generation.get());
             write_u64(output, *indexed_entries as u64);
         }
+        IpcPayload::Response(IpcResponse::ChangeHistory(page)) => {
+            output.push(119);
+            page.encode(output);
+        }
         IpcPayload::Response(IpcResponse::ShutdownAccepted) => output.push(112),
         IpcPayload::Response(IpcResponse::CacheStatus { enabled, directory }) => {
             output.push(113);
@@ -1728,6 +1799,34 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
             force: decode_bool(cursor.read_u8()?)?,
         }))),
         6 => Ok(IpcPayload::Request(IpcRequest::FolderRoots)),
+        15 if version >= 9 => Ok(IpcPayload::Request(IpcRequest::Indexing(
+            match cursor.read_u8()? {
+                0 => IndexingAction::Status,
+                1 => IndexingAction::Pause15,
+                2 => IndexingAction::Pause60,
+                3 => IndexingAction::PauseUntilResumed,
+                4 => IndexingAction::Resume,
+                _ => return Err(malformed("invalid indexing duration")),
+            },
+        ))),
+        16 if version >= 9 => Ok(IpcPayload::Request(IpcRequest::FolderExclusions {
+            id: cursor.read_string()?,
+            exclusions: decode_bool(cursor.read_u8()?)?
+                .then(|| cursor.read_string_vec())
+                .transpose()?,
+        })),
+        115 if version >= 9 => Ok(IpcPayload::Response(IpcResponse::Indexing(
+            match cursor.read_u8()? {
+                0 => IndexingStatus::Running,
+                1 => IndexingStatus::Manual,
+                2 => IndexingStatus::Until(cursor.read_u64()?),
+                _ => return Err(malformed("invalid indexing status")),
+            },
+        ))),
+        116 if version >= 9 => Ok(IpcPayload::Response(IpcResponse::FolderExclusions {
+            id: cursor.read_string()?,
+            exclusions: cursor.read_string_vec()?,
+        })),
         7 => Ok(IpcPayload::Request(IpcRequest::FolderRootAdd {
             id: cursor.read_string()?,
             path: cursor.read_string()?,
@@ -1761,6 +1860,12 @@ fn decode_payload(cursor: &mut ByteCursor<'_>, version: u8) -> Result<IpcPayload
                 3 => CacheAction::Clear,
                 _ => return Err(malformed("invalid cache operation")),
             },
+        ))),
+        19 if version >= 9 => Ok(IpcPayload::Request(IpcRequest::ChangeHistory(
+            HistoryAction::decode(cursor)?,
+        ))),
+        119 if version >= 9 => Ok(IpcPayload::Response(IpcResponse::ChangeHistory(
+            HistoryPage::decode(cursor)?,
         ))),
         101 => Ok(IpcPayload::Response(IpcResponse::Negotiated {
             version: cursor.read_u8()?,

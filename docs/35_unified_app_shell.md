@@ -15,7 +15,9 @@ existing CLI verbs unchanged.
 | Invocation | Role |
 |---|---|
 | `ffinder service [--pipe S] [--folder-root-config P] [--request-limit N] [--windows-service]` | Background service. Console mode is the portable user-process service; `--windows-service` enters the SCM dispatcher for the installed service. `--request-limit` keeps the bounded development loop. |
-| `ffinder tray` | Per-user tray icon plus the HUD search window in one process. |
+| `ffinder` | Start the tray and open the search window. |
+| `ffinder tray` | Start the per-user tray with the search window hidden. |
+| `ffinder tray --login` | Windows Installer's sign-in command. Show search only if the user chose that option in Settings. |
 | `ffinder gui` | Plain search window without a tray (compatibility/diagnostics). |
 | `ffinder admin ...` | Administrative commands (see below). |
 | anything else | Existing CLI verbs (`search`, `status`, `folders`, `diagnostics`, ...), byte-compatible with the previous `ffinder` CLI. |
@@ -75,11 +77,10 @@ against the client's impersonation token:
 | `ffinder admin shutdown [--pipe S]` | Sends the authorized IPC shutdown request. Exit codes: 0 accepted, 6 denied, 3 service unavailable. |
 | `ffinder admin service install [--auto-start]` | Registers the Windows service (elevated). `--auto-start` selects automatic start at boot; the default is demand start. |
 | `ffinder admin service uninstall` / `start` / `stop` | Manage the installed service (elevated). |
-| `ffinder admin startup enable` | Writes the per-user HKCU Run value `FFinderTray` = `"<exe>" tray` so the tray starts at login. No elevation needed. |
+| `ffinder admin startup enable` | Enable background startup at sign-in for this account. No elevation needed. |
 | `ffinder admin startup disable` / `status` | Remove or report the login registration. |
 
-Startup registration never requires the UI to remain open: the service
-auto-starts through the SCM and the tray auto-starts through the Run key.
+Both Settings and the command line use the same [per-user startup controls](adr/0005-tray-session-and-shutdown-boundary.md#2026-12-26-windows-sign-in). The tray starts or reconnects to the background indexer.
 
 ## Failure handling
 

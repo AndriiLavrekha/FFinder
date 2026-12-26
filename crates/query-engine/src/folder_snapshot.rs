@@ -8,63 +8,6 @@ use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"FFIDX004";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Bounded<'a>(&'a [u8]);
-    impl std::io::Read for Bounded<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            assert!(buf.len() <= 64 * 1024);
-            self.0.read(buf)
-        }
-    }
-
-    #[test]
-    fn streaming_restore_bounds_input_and_rejects_truncation_growth_and_corrupt_lengths() {
-        let rows = (0..20_000)
-            .map(|id| {
-                let name = format!("file-{id:05}.txt");
-                SearchDocument::new_with_source(
-                    ItemId::new(id),
-                    format!("C:/a/{name}"),
-                    name,
-                    ItemKind::File,
-                    7,
-                    20261222,
-                    SearchResultSource::folder_root("a"),
-                )
-            })
-            .collect();
-        let empty = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
-        let mut bytes = QueryEngine::build(SnapshotGeneration::new(2), rows)
-            .encode_folder("a", "config", &SavedState::default())
-            .unwrap();
-        let restore = |data: &[u8], len| {
-            empty.restore_folder_from(
-                SnapshotGeneration::new(3),
-                "a",
-                Path::new("C:/a"),
-                "config",
-                (Bounded(data), len),
-                20_000,
-            )
-        };
-        let len = bytes.len();
-        assert!(len > 1_000_000);
-        assert_eq!(restore(&bytes, len).unwrap().0.file_count(), 20_000);
-        assert!(restore(&bytes, len + 1).is_none());
-        assert!(restore(&bytes[..len - 1], len).is_none());
-        assert!(restore(&bytes, MAX_FOLDER_SNAPSHOT_BYTES + 1).is_none());
-        bytes.push(0);
-        assert!(restore(&bytes, len).is_none());
-        bytes.pop();
-        bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
-        let checksum = SegmentPayloadChecksum::from_bytes(&bytes[..len - 8]);
-        bytes[len - 8..].copy_from_slice(&checksum.get().to_le_bytes());
-        assert!(restore(&bytes, len).is_none());
-    }
-}
 pub const MAX_FOLDER_SNAPSHOT_BYTES: usize = 512 * 1024 * 1024;
 
 fn put_u32(output: &mut Vec<u8>, n: usize) -> Option<()> {
@@ -517,5 +460,63 @@ impl QueryEngine {
             partitions,
         };
         Some((engine, saved.state))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Bounded<'a>(&'a [u8]);
+    impl std::io::Read for Bounded<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(buf.len() <= 64 * 1024);
+            self.0.read(buf)
+        }
+    }
+
+    #[test]
+    fn streaming_restore_bounds_input_and_rejects_truncation_growth_and_corrupt_lengths() {
+        let rows = (0..20_000)
+            .map(|id| {
+                let name = format!("file-{id:05}.txt");
+                SearchDocument::new_with_source(
+                    ItemId::new(id),
+                    format!("C:/a/{name}"),
+                    name,
+                    ItemKind::File,
+                    7,
+                    20261222,
+                    SearchResultSource::folder_root("a"),
+                )
+            })
+            .collect();
+        let empty = QueryEngine::build(SnapshotGeneration::new(1), vec![]);
+        let mut bytes = QueryEngine::build(SnapshotGeneration::new(2), rows)
+            .encode_folder("a", "config", &SavedState::default())
+            .unwrap();
+        let restore = |data: &[u8], len| {
+            empty.restore_folder_from(
+                SnapshotGeneration::new(3),
+                "a",
+                Path::new("C:/a"),
+                "config",
+                (Bounded(data), len),
+                20_000,
+            )
+        };
+        let len = bytes.len();
+        assert!(len > 1_000_000);
+        assert_eq!(restore(&bytes, len).unwrap().0.file_count(), 20_000);
+        assert!(restore(&bytes, len + 1).is_none());
+        assert!(restore(&bytes[..len - 1], len).is_none());
+        assert!(restore(&bytes, MAX_FOLDER_SNAPSHOT_BYTES + 1).is_none());
+        bytes.push(0);
+        assert!(restore(&bytes, len).is_none());
+        bytes.pop();
+        bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let checksum = SegmentPayloadChecksum::from_bytes(&bytes[..len - 8]);
+        bytes[len - 8..].copy_from_slice(&checksum.get().to_le_bytes());
+        assert!(restore(&bytes, len).is_none());
     }
 }

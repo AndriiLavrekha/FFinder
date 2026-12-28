@@ -1,5 +1,7 @@
 # FFinder Design Pack
 
+For proposed file tools after 0.7.0, start with the [file tools design](superpowers/specs/2026-12-28-file-tools-design.md) and [implementation sequence](superpowers/plans/2026-12-28-file-tools.md).
+
 Status: [Inference-heavy design package]
 
 This package turns the initial Everything/Search Everything analysis into a structured project brief, architecture proposal, implementation roadmap, test strategy, risk register, and agent-ready prompt set for **FFinder**.

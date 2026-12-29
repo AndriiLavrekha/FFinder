@@ -2493,6 +2493,20 @@ impl FFinderGuiApp {
     }
 }
 
+/// NTFS compares names one UTF-16 unit at a time, so ß never equals SS.
+#[must_use]
+pub fn fold_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 impl eframe::App for FFinderGuiApp {
     fn on_exit(&mut self) {
         self.save_window_geometry();

@@ -136,6 +136,7 @@ impl Palette {
             ui.add_space(4.0);
             egui::ScrollArea::vertical()
                 .max_height((screen.y - 164.0).max(108.0))
+                .min_scrolled_height((screen.y - 164.0).max(108.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if choices.is_empty() {

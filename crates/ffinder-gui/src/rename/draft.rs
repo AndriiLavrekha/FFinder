@@ -111,7 +111,8 @@ impl Draft {
                     Err(e) => row.blocked = Some(e),
                     Ok(path) => {
                         if path != row.source
-                            && let Some(previous) = destinations.insert(path.to_uppercase(), index)
+                            && let Some(previous) =
+                                destinations.insert(crate::fold_name(&path), index)
                         {
                             duplicates.extend([index, previous]);
                         }
@@ -130,7 +131,7 @@ impl Draft {
             .rows
             .iter()
             .filter(|row| row.blocked.is_some() || row.destination == row.source)
-            .map(|row| row.source.to_uppercase())
+            .map(|row| crate::fold_name(&row.source))
             .collect();
         while let Some(path) = occupied.pop() {
             if let Some(index) = destinations.remove(&path) {
@@ -139,7 +140,7 @@ impl Draft {
                     row.blocked = Some(
                         "The destination is held by a skipped, unchanged or blocked item.".into(),
                     );
-                    occupied.push(row.source.to_uppercase());
+                    occupied.push(crate::fold_name(&row.source));
                 }
             }
         }

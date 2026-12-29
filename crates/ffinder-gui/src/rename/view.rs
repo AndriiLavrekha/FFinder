@@ -21,6 +21,8 @@ fn field(ui: &mut egui::Ui, label: &str, value: &mut String, limit: usize) -> bo
         crate::accessible(
             ui.add(
                 egui::TextEdit::singleline(value)
+                    // Labels above come and go. The id must not move with them.
+                    .id_salt(label)
                     .char_limit(limit)
                     .desired_width(ui.available_width().max(80.0)),
             ),
@@ -148,13 +150,17 @@ impl Session {
             }
             ui.separator();
             let id = std::mem::discriminant(&self.stage);
+            let tallest = (screen.y - 125.0).clamp(42.0, 660.0);
             egui::ScrollArea::vertical()
                 .id_salt(("change_content", id))
-                .max_height((screen.y - 125.0).clamp(42.0, 660.0))
+                .max_height(tallest)
+                // The dialog is sized by its last frame, often just a spinner.
+                .min_scrolled_height(tallest)
                 .auto_shrink([false, true])
                 .show(ui, |ui| self.content(ui, &mut action));
         });
-        if popup.should_close() {
+        // Escape cancels. A stray click beside the dialog must not.
+        if popup.should_close() && !popup.backdrop_response.clicked() {
             Action::Close
         } else {
             action
@@ -172,9 +178,13 @@ impl Session {
             }
             return;
         }
-        if let Some(issue) = &self.issue {
-            ui.label(issue);
-        }
+        // Scopes keep later widget ids, and so keyboard focus, in place
+        // while their contents come and go.
+        ui.scope(|ui| {
+            if let Some(issue) = &self.issue {
+                ui.label(issue);
+            }
+        });
         match &self.stage {
             Stage::Edit => self.editor(ui, action),
             Stage::Review(plan) => review(
@@ -265,29 +275,31 @@ impl Session {
                 }
             }
         }
-        if self.job.is_some() || self.next_preview.is_some() {
-            ui.label("Updating names…");
-        }
-        if let Some(preview) = &self.preview {
-            ui.label(format!(
-                "{} to check · {} skipped · {} errors",
-                preview.inputs.len(),
-                preview.skipped.len(),
-                preview.errors
-            ));
-            if preview.errors > 0 {
-                ui.label("Fix or uncheck blocked items before review.");
+        ui.scope(|ui| {
+            if self.job.is_some() || self.next_preview.is_some() {
+                ui.label("Updating names…");
             }
-            if ui
-                .add_enabled(
-                    !preview.inputs.is_empty() && preview.errors == 0,
-                    egui::Button::new("Review changes"),
-                )
-                .clicked()
-            {
-                *action = Action::Review(d.kind);
+            if let Some(preview) = &self.preview {
+                ui.label(format!(
+                    "{} to check · {} skipped · {} errors",
+                    preview.inputs.len(),
+                    preview.skipped.len(),
+                    preview.errors
+                ));
+                if preview.errors > 0 {
+                    ui.label("Fix or uncheck blocked items before review.");
+                }
+                if ui
+                    .add_enabled(
+                        !preview.inputs.is_empty() && preview.errors == 0,
+                        egui::Button::new("Review changes"),
+                    )
+                    .clicked()
+                {
+                    *action = Action::Review(d.kind);
+                }
             }
-        }
+        });
         if ui.button("Recheck originals").clicked() {
             *action = Action::Inspect;
         }
@@ -388,7 +400,11 @@ fn review(
     });
     ui.label("No overwrite. A failure or cancellation can leave completed changes in place.");
     if blocked > 0 {
-        ui.label("Review the conflicts below. Nothing will change until all remaining items pass.");
+        ui.label(if recovering(plan.kind) {
+            "Ready files will be recovered. Blocked files stay as they are, and the record stays until every file is verified or you export it."
+        } else {
+            "Review the conflicts below. Nothing will change until all remaining items pass."
+        });
     }
     if !draft.items.is_empty() {
         if ui.button("Edit selection and names").clicked() {

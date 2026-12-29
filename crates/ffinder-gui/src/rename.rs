@@ -23,6 +23,7 @@ pub(super) struct Changes {
     session: Option<Session>,
     probe: Option<Receiver<Result<ChangeStatus, String>>>,
     checked: bool,
+    retry_at: Option<Instant>,
     pending: bool,
 }
 
@@ -38,7 +39,7 @@ impl Changes {
     }
 
     fn probe(&mut self, host: &Arc<dyn FileActions>, ctx: &egui::Context) {
-        if !self.checked {
+        if !self.checked && self.retry_at.is_none_or(|at| Instant::now() >= at) {
             self.checked = true;
             let (send, recv) = mpsc::sync_channel(1);
             let host = host.clone();
@@ -57,6 +58,14 @@ impl Changes {
             match probe.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(Ok(status)) => self.pending = status.pending,
+                // Another window holds the lock. Ask again, or the notice
+                // about interrupted changes would never appear.
+                Ok(Err(reason)) if reason.contains("busy") => {
+                    let pause = Duration::from_secs(2);
+                    self.checked = false;
+                    self.retry_at = Some(Instant::now() + pause);
+                    ctx.request_repaint_after(pause);
+                }
                 _ => {}
             }
             self.probe = None;
@@ -325,12 +334,18 @@ impl Session {
     }
 }
 
+fn recovering(kind: ChangeKind) -> bool {
+    matches!(kind, ChangeKind::Finish | ChangeKind::Restore)
+}
+
 fn can_apply(plan: &ChangePlan) -> bool {
-    !plan.rows.is_empty()
-        && plan
-            .rows
-            .iter()
-            .all(|row| row.blocked.is_none() && row.stamp.is_some())
+    let ready = |row: &ChangeRow| row.blocked.is_none() && row.stamp.is_some();
+    // Recovery takes what it can.
+    if recovering(plan.kind) {
+        plan.rows.iter().any(ready)
+    } else {
+        !plan.rows.is_empty() && plan.rows.iter().all(ready)
+    }
 }
 
 impl FFinderGuiApp {

@@ -1,10 +1,10 @@
 ---
 runtime_updated: 2026-12-29
 gate_implementation: passed
-checkpoint_at: 2026-12-29T17:12:06Z
-worktree_dirty: false
+checkpoint_at: 2026-12-29T19:37:50Z
+worktree_dirty: true
 base_branch: release/0.4.0
-base_commit: 2be447f09167f52610d8e2082d909790f952be10
+base_commit: a1c8bd13cfdd1b8bfbc39b4a99c4f10642948847
 gate_deploy: not-started
 gate_review: in-progress
 gate_tests: passing
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Fixed copy staging (`write(true)` with `create_new`) and cycle and recovery failures (NTFS name tunneling changed creation times). Kept the Recycle Bin as permissive as 0.7.0. `verify-rust.ps1` passed with 786 tests, 15 ignored; packaging passed.
+Fixed copy staging and cycle and recovery failures, then had the code reviewed twice by a second agent. Fixed its recovery, rename dialog, path and guard findings. `verify-rust.ps1` passed with 801 tests, 15 ignored; packaging passed.
 
 ## Next Action
 
-Try the file tools by hand in a disposable account and get an independent review of the implementation before any 0.8.0 release. Release, signing and publishing need separate approval.
+Try the file tools by hand in a disposable account, run the Recycle Bin and tray tests, and decide on the plan items listed as missing in the milestone checkpoint. Version bump, release notes, signing and publishing need separate approval.
 
 ## Remaining Work
 
@@ -69,7 +69,7 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-No blocker for source. Before release: physical GUI, second account and independent review are outstanding.
+No blocker for source. Not release ready: physical GUI and second-account checks are outstanding.
 
 ## Deployment
 

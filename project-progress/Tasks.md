@@ -6,7 +6,7 @@ updated: 2026-12-29
 # Tasks
 
 - [x] Finish 0.8.0 milestone A, verify locally and push the source.
-- [ ] Before a 0.8.0 release: manual GUI and second-account checks, independent review of the implementation.
+- [ ] Before a 0.8.0 release: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 - [x] Design the ten file tools and map them to four implementation milestones.
 - [x] Complete an independent review of the design and plans, correct the documents, and verify coverage before starting any code.

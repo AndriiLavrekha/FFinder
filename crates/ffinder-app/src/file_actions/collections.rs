@@ -134,6 +134,19 @@ pub(super) struct TrustedStore {
     expected: Vec<u16>,
 }
 
+/// Retries for half a second. Not for locks: a busy lock must answer at once.
+fn patient<T>(mut work: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let start = std::time::Instant::now();
+    loop {
+        match work() {
+            Err(_) if start.elapsed() < std::time::Duration::from_millis(500) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn name_wide(path: &Path) -> Result<Vec<u16>, String> {
     let name = path.to_str().ok_or(UNSAFE_STORE)?;
     if name.contains('\0') {
@@ -267,6 +280,10 @@ impl TrustedStore {
     }
 
     pub(super) fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        patient(|| self.read_once(name))
+    }
+
+    fn read_once(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
         let Some(file) = self.file(name, OPEN_EXISTING)? else {
             return Ok(None);
         };
@@ -293,8 +310,10 @@ impl TrustedStore {
                 .and_then(|_| file.sync_all())
                 .map_err(|e| e.to_string())?;
             self.validate(&file, false)?;
-            let replace = self.file(name, OPEN_EXISTING)?.is_some();
-            checked::publish(&file, &self.directory.join(name), replace)
+            patient(|| {
+                let replace = self.file(name, OPEN_EXISTING)?.is_some();
+                checked::publish(&file, &self.directory.join(name), replace)
+            })
         })();
         if let Err(reason) = outcome {
             let remove = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -396,6 +415,33 @@ mod tests {
         assert_ne!(one.is_ok(), two.is_ok());
         let final_state = store.collections(None).unwrap();
         assert_eq!(final_state, one.or(two).unwrap());
+    }
+
+    #[test]
+    fn a_record_held_for_a_moment_is_retried_but_a_busy_lock_is_not() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let store = TrustedStore::at(&root.path().join("private")).unwrap();
+        store.write("record", b"old").unwrap();
+        // As a scanner does: reading is shared, replacing is not.
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(store.directory().join("record"))
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(reader);
+            });
+            store.write("record", b"new").unwrap();
+        });
+        assert_eq!(store.read("record").unwrap().unwrap(), b"new");
+
+        let _held = store.lock("guard").unwrap();
+        let start = std::time::Instant::now();
+        assert!(store.lock("guard").unwrap_err().contains("busy"));
+        assert!(start.elapsed() < std::time::Duration::from_millis(250));
     }
 
     #[test]

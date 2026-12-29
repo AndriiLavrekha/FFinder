@@ -320,6 +320,7 @@ impl FFinderGuiApp {
             egui::ScrollArea::vertical()
                 .id_salt("shelf_body")
                 .max_height((screen.height() - 104.0).max(70.0))
+                .min_scrolled_height((screen.height() - 104.0).max(70.0))
                 .show(ui, |ui| {
                     if let Some(reason) = &shelf.issue {
                         ui.colored_label(ui.visuals().error_fg_color, reason);

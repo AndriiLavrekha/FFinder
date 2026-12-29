@@ -68,6 +68,21 @@ impl Record {
         Path::new(&self.entries[i].source).with_file_name(format!(".ffinder-{:032x}-{i}", self.id))
     }
 
+    fn listing(&self) -> String {
+        let mut text = String::from(
+            "FFinder interrupted file change. Each file is at one of its three names.\r\n",
+        );
+        for (i, e) in self.entries.iter().enumerate() {
+            text += &format!(
+                "\r\nOriginal:  {}\r\nTemporary: {}\r\nIntended:  {}\r\n",
+                e.source,
+                self.stage(i).display(),
+                e.destination
+            );
+        }
+        text
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let mut bytes = VERSION.to_vec();
         bytes.extend(self.id.to_le_bytes());
@@ -396,11 +411,16 @@ pub(super) fn acknowledge(store: &TrustedStore, expected: u128) -> Result<String
     if expected != token(name, &data) {
         return Err("Recovery changed. Review it again.".into());
     }
-    let export = format!("export-{:032x}.bin", id()?);
+    // A readable list of names, or the raw bytes of a record nobody can read.
+    let (kind, contents) = match slot(&data, name) {
+        Ok(Some(record)) => ("txt", record.listing().into_bytes()),
+        _ => ("bin", data),
+    };
+    let export = format!("export-{:032x}.{kind}", id()?);
     if store.read(&export)?.is_some() {
         return Err("Export already exists.".into());
     }
-    store.write(&export, &data)?;
+    store.write(&export, &contents)?;
     write(store, name, None)?;
     Ok(store.directory().join(export).display().to_string())
 }
@@ -490,6 +510,177 @@ mod tests {
                     "{n}"
                 );
             }
+        }
+    }
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        store: TrustedStore,
+    }
+    impl Fixture {
+        fn new(files: &[&str]) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            for name in files {
+                fs::write(root.path().join(name), name).unwrap();
+            }
+            let store = TrustedStore::at(&root.path().join("private")).unwrap();
+            Self { root, store }
+        }
+        /// Renames the pairs and stops at interruption point `stop`.
+        fn stop(&self, pairs: &[(&str, &str)], stop: usize) {
+            let inputs: Vec<_> = pairs
+                .iter()
+                .map(|(a, b)| pair(self.root.path(), a, b))
+                .collect();
+            let plan = preview(&self.store, ChangeKind::Rename, &inputs, RUN).unwrap();
+            super::FAIL_AT.set(stop);
+            assert!(apply(&self.store, &plan, RUN).unwrap().pending);
+        }
+        fn recover(&self, choice: ChangeKind) -> ffinder_gui::ChangeReport {
+            let plan = preview(&self.store, choice, &[], RUN).unwrap();
+            apply(&self.store, &plan, RUN).unwrap()
+        }
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.root.path().join(name)).unwrap_or_default()
+        }
+        fn temporary(&self) -> Vec<std::path::PathBuf> {
+            fs::read_dir(self.root.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains(".ffinder-"))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn edited_files_still_recover() {
+        for choice in [ChangeKind::Finish, ChangeKind::Restore] {
+            // Both swapped files wait under temporary names after stop 5.
+            let f = Fixture::new(&["A", "B"]);
+            f.stop(&[("A", "B"), ("B", "A")], 5);
+            for path in f.temporary() {
+                let old = fs::read_to_string(&path).unwrap();
+                fs::write(path, format!("{old} edited")).unwrap();
+            }
+            assert!(!f.recover(choice).pending);
+            let expected = if choice == ChangeKind::Finish {
+                ("B edited", "A edited")
+            } else {
+                ("A edited", "B edited")
+            };
+            assert_eq!((f.read("A").as_str(), f.read("B").as_str()), expected);
+
+            // A file already renamed and then edited.
+            let f = Fixture::new(&["A", "B"]);
+            f.stop(&[("A", "C"), ("B", "D")], 3);
+            fs::write(f.root.path().join("C"), "edited").unwrap();
+            assert!(!f.recover(choice).pending);
+        }
+    }
+
+    #[test]
+    fn a_new_file_at_a_vacated_name_does_not_block_finishing() {
+        // Stop 3 leaves only B to rename. Stop 5 leaves only the records.
+        for stop in [3, 5] {
+            let f = Fixture::new(&["A", "B"]);
+            f.stop(&[("A", "C"), ("B", "D")], stop);
+            fs::write(f.root.path().join("A"), "new").unwrap();
+            assert!(!f.recover(ChangeKind::Finish).pending, "{stop}");
+            assert_eq!(
+                (f.read("A"), f.read("C"), f.read("D")),
+                ("new".into(), "A".into(), "B".into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_participant_leaves_the_others_recoverable_and_listed() {
+        let f = Fixture::new(&["A", "B", "C"]);
+        f.stop(&[("A", "B"), ("B", "A"), ("C", "D")], 7);
+        // Another program replaces the waiting A.
+        let staged = f.temporary();
+        assert_eq!(staged.len(), 2);
+        let first = staged
+            .iter()
+            .find(|p| p.to_string_lossy().ends_with("-0"))
+            .unwrap();
+        fs::remove_file(first).unwrap();
+        let plan = preview(&f.store, ChangeKind::Finish, &[], RUN).unwrap();
+        assert!(plan.rows[0].blocked.is_some());
+        let report = apply(&f.store, &plan, RUN).unwrap();
+        assert!(report.pending);
+        // Files that did arrive are not reported as failed.
+        assert!(
+            report.rows[1..].iter().all(|r| r.blocked.is_none()),
+            "{report:?}"
+        );
+        assert_eq!((f.read("A"), f.read("D")), ("B".into(), "C".into()));
+        assert!(f.temporary().is_empty());
+        let token = super::status(&f.store).unwrap().pending_id.unwrap();
+        let exported = super::acknowledge(&f.store, token).unwrap();
+        let text = fs::read_to_string(exported).unwrap();
+        for name in ["A", "B", "C", "D"] {
+            let path = f.root.path().join(name).display().to_string();
+            assert!(text.contains(&path), "{text}");
+        }
+        assert!(text.contains(".ffinder-"));
+    }
+
+    #[test]
+    fn a_chain_recovers_from_every_stop() {
+        for n in 1.. {
+            let finished = [("B", "A"), ("C", "B")];
+            let original = [("A", "A"), ("B", "B")];
+            let mut done = false;
+            for choice in [ChangeKind::Finish, ChangeKind::Restore] {
+                let f = Fixture::new(&["A", "B"]);
+                let inputs = [pair(f.root.path(), "A", "B"), pair(f.root.path(), "B", "C")];
+                let plan = preview(&f.store, ChangeKind::Rename, &inputs, RUN).unwrap();
+                super::FAIL_AT.set(n);
+                if !apply(&f.store, &plan, RUN).unwrap().pending {
+                    super::FAIL_AT.set(0);
+                    done = true;
+                    break;
+                }
+                let (choice, plan) = match preview(&f.store, choice, &[], RUN) {
+                    Ok(plan) => (choice, plan),
+                    // Restoring is refused once every file change finished.
+                    Err(_) => (
+                        ChangeKind::Finish,
+                        preview(&f.store, ChangeKind::Finish, &[], RUN).unwrap(),
+                    ),
+                };
+                assert!(!apply(&f.store, &plan, RUN).unwrap().pending, "{n}");
+                let expected = if choice == ChangeKind::Finish {
+                    finished
+                } else {
+                    original
+                };
+                for (name, content) in expected {
+                    assert_eq!(f.read(name), content, "{n} {choice:?} {name}");
+                }
+            }
+            if done {
+                // B moves aside, then two final renames: nine points and the
+                // records. Staging both files would give thirteen.
+                assert_eq!(n, 11, "only the occupied name moves aside");
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn torn_and_newer_records_stay_pending_and_export_unchanged() {
+        let newer = super::protect(b"pending.binFFINDER-CHANGES\x02later", true).unwrap();
+        let torn = newer[..newer.len() / 2].to_vec();
+        for bytes in [newer, torn] {
+            let f = Fixture::new(&[]);
+            f.store.write(super::PENDING, &bytes).unwrap();
+            assert!(preview(&f.store, ChangeKind::Finish, &[], RUN).is_err());
+            let token = super::status(&f.store).unwrap().pending_id.unwrap();
+            let exported = super::acknowledge(&f.store, token).unwrap();
+            assert!(exported.ends_with(".bin"));
+            assert_eq!(fs::read(exported).unwrap(), bytes);
         }
     }
 

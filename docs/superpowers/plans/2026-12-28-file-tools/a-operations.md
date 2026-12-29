@@ -14,7 +14,7 @@ Apply the [shared constraints](../2026-12-28-file-tools.md#global-constraints) a
 
 ## Implementation checkpoint · 29 December 2026
 
-Milestone A is implemented on `release/0.4.0` and pushed as source. No tag, signature or release. The public release stays 0.7.0 and GitHub Actions stays disabled. The platform decision is in [ADR 0014](../../../adr/0014-local-file-tools.md).
+Milestone A is on `release/0.4.0` and pushed as source. An independent review then found recovery, dialog and path defects, fixed in a second commit. No tag, signature or release. The public release stays 0.7.0 and GitHub Actions stays disabled. The platform decision is in [ADR 0014](../../../adr/0014-local-file-tools.md).
 
 Causes of the four earlier failures:
 
@@ -25,12 +25,12 @@ Also changed: the Recycle Bin keeps only the shared change lock and protection o
 
 | Local evidence | Result |
 | --- | --- |
-| `verify-rust.ps1` | Format, Clippy with warnings denied and workspace tests passed: 786 passed, 15 ignored. |
+| `verify-rust.ps1` | Format, Clippy with warnings denied and workspace tests passed: 801 passed, 15 ignored. |
 | `test-release-packaging.ps1` and `git diff --check` | Passed. No installation or app launch. |
-| Recovery | Swap interrupted at 13 points, including completion bookkeeping, then finished with undo, or restored. Contents and creation times checked. |
+| Recovery | Swaps and chains interrupted at every step, then finished or restored. Edited, replaced and newly created files covered. 1,000 files renamed in 27 s. |
 | Layout | Automated AccessKit checks of Tools, palette, shelf, lock and rename dialogs at 480 × 360 points and scales 1, 1.5 and 2. |
 
-Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored Recycle Bin and tray tests, and an independent review of the implementation. The task checkboxes below stay open until those are done.
+Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored Recycle Bin and tray tests. Missing from the plan: a scope picker for an empty selection (A1), junction, denied-open and placeholder tests (A2), cancelling lock lookup (A3), full-disk and second-account tests (A4, A6), and index exclusions for folder copy (A6). The task checkboxes below stay open until those are done.
 
 ### A1 · Tools, selection and keyboard routing
 

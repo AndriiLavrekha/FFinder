@@ -15,6 +15,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
+pub(super) use ffinder_gui::fold_name as fold;
+
 const FLAGS: u32 =
     FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_BACKUP_SEMANTICS;
 const UNSAFE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_REPARSE_POINT
@@ -131,15 +133,6 @@ pub(super) fn keep_created(file: &File, expected: FileStamp) -> Result<(), Strin
     let created = UNIX_EPOCH - Duration::from_secs(11_644_473_600) + since_1601;
     file.set_times(FileTimes::new().set_created(created))
         .map_err(|e| format!("Cannot keep the creation date: {e}"))
-}
-
-/// Everything but the creation time, for recovery after a stop between a
-/// rename and `keep_created`. The NTFS file ID carries a reuse sequence.
-pub(super) fn same_but_created(a: FileStamp, b: FileStamp) -> bool {
-    FileStamp {
-        created: b.created,
-        ..a
-    } == b
 }
 
 pub(super) fn exact(file: &File, path: &Path) -> Result<(), String> {
@@ -325,7 +318,7 @@ pub(super) fn occupant(path: &Path) -> Result<Option<(FileStamp, String)>, Strin
         .strip_prefix(r"\\?\")
         .ok_or("Unsupported file location.")?;
     let requested = path_text(path)?;
-    if actual.to_uppercase() != requested.to_uppercase() {
+    if fold(actual) != fold(requested) {
         return Err("Use the long file name.".into());
     }
     let leaf = Path::new(actual)

@@ -359,3 +359,195 @@ fn rejects_overflow_and_invalid_names_before_review() {
     rule.replace = "../x".into();
     assert!(rule.compile().unwrap().name("a.txt", 0, stamp()).is_err());
 }
+
+fn window(size: f32) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::Vec2::splat(size),
+        )),
+        ..Default::default()
+    }
+}
+
+fn many(count: usize) -> Draft {
+    let files = (0..count)
+        .map(|i| (format!(r"C:\folder\file{i}.txt"), Some(stamp())))
+        .collect();
+    Draft::new(ChangeKind::Rename, files)
+}
+
+#[test]
+fn typing_keeps_focus_while_labels_above_the_field_change() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut session = Session::new(many(1));
+    let run = |session: &mut Session, input: egui::RawInput| {
+        let mut action = Action::None;
+        let output = ctx.run(input, |ctx| action = session.show(ctx));
+        (action, output.platform_output.accesskit_update.unwrap())
+    };
+    let _ = run(&mut session, window(900.0));
+    let (_, tree) = run(&mut session, window(900.0));
+    let (field, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == egui::accesskit::Role::TextInput && n.label() == Some("Final name")
+        })
+        .expect("Final name field");
+    // AccessKit ids are egui ids.
+    let _ = run(&mut session, {
+        let mut input = window(900.0);
+        input.events.push(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Focus,
+                target: *field,
+                data: None,
+            },
+        ));
+        input
+    });
+    for (step, letter) in ["n", "e", "w"].into_iter().enumerate() {
+        // Labels above the field come and go between keystrokes.
+        session.issue = (step == 1).then(|| "Something above changed.".into());
+        session.next_preview = (step == 2).then(Instant::now);
+        let mut input = window(900.0);
+        input.events.push(egui::Event::Text(letter.into()));
+        let _ = run(&mut session, input);
+    }
+    assert_eq!(session.draft.items[0].alias.as_deref(), Some("new"));
+}
+
+#[test]
+fn review_stays_tall_after_the_spinner() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new(many(20));
+    let show = |session: &mut Session| {
+        let _ = ctx.run(window(900.0), |ctx| {
+            session.show(ctx);
+        });
+    };
+    let height = || {
+        ctx.memory(|m| m.area_rect(egui::Id::new("review_file_changes")))
+            .unwrap()
+            .height()
+    };
+    // A short frame, as while the destinations are checked.
+    session.set_stage(Stage::Message("checking".into()));
+    show(&mut session);
+    show(&mut session);
+    let rows = (0..20)
+        .map(|i| ChangeRow {
+            source: format!(r"C:\a{i}"),
+            destination: format!(r"C:\b{i}"),
+            stamp: Some(stamp()),
+            blocked: None,
+        })
+        .collect();
+    session.set_stage(Stage::Review(ChangePlan {
+        kind: ChangeKind::Rename,
+        id: 9,
+        snapshot: vec![],
+        rows,
+    }));
+    for _ in 0..3 {
+        show(&mut session);
+    }
+    assert!(height() > 500.0, "{}", height());
+}
+
+#[test]
+fn a_click_outside_keeps_the_typed_names() {
+    let ctx = egui::Context::default();
+    let mut session = Session::new(many(1));
+    let run = |session: &mut Session, events: Vec<egui::Event>| {
+        let mut input = window(900.0);
+        input.events = events;
+        let mut action = Action::None;
+        let _ = ctx.run(input, |ctx| action = session.show(ctx));
+        action
+    };
+    run(&mut session, vec![]);
+    run(&mut session, vec![]);
+    let outside = egui::pos2(3.0, 3.0);
+    for pressed in [true, false] {
+        let action = run(
+            &mut session,
+            vec![
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(!matches!(action, Action::Close));
+    }
+}
+
+#[test]
+fn only_recovery_may_apply_around_a_blocked_row() {
+    let row = |blocked: Option<String>| ChangeRow {
+        source: r"C:\a".into(),
+        destination: r"C:\b".into(),
+        stamp: Some(stamp()),
+        blocked,
+    };
+    let plan = |kind, rows| ChangePlan {
+        kind,
+        id: 1,
+        snapshot: vec![],
+        rows,
+    };
+    let mixed = vec![row(None), row(Some("occupied".into()))];
+    assert!(can_apply(&plan(ChangeKind::Finish, mixed.clone())));
+    assert!(can_apply(&plan(ChangeKind::Restore, mixed.clone())));
+    assert!(!can_apply(&plan(ChangeKind::Rename, mixed)));
+    let blocked = vec![row(Some("occupied".into()))];
+    assert!(!can_apply(&plan(ChangeKind::Finish, blocked)));
+}
+
+#[test]
+fn a_checkbox_keeps_focus_while_the_preview_clears() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut session = Session::new(many(2));
+    let run = |session: &mut Session, events: Vec<egui::Event>| {
+        let mut input = window(900.0);
+        input.events = events;
+        let output = ctx.run(input, |ctx| {
+            session.show(ctx);
+        });
+        output.platform_output.accesskit_update.unwrap()
+    };
+    session.preview = Some(session.draft.build(&AtomicBool::new(false)).unwrap());
+    run(&mut session, vec![]);
+    let tree = run(&mut session, vec![]);
+    for name in ["Include 2", "Up", "Down"] {
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(name) && !n.is_disabled())
+            .unwrap_or_else(|| panic!("{name}"));
+        session.preview = Some(session.draft.build(&AtomicBool::new(false)).unwrap());
+        session.issue = None;
+        run(&mut session, vec![]);
+        run(
+            &mut session,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target: *id,
+                    data: None,
+                },
+            )],
+        );
+        session.preview = None;
+        session.issue = Some("Something above changed.".into());
+        assert_eq!(run(&mut session, vec![]).focus, *id, "{name}");
+        assert_eq!(run(&mut session, vec![]).focus, *id, "{name}");
+    }
+}

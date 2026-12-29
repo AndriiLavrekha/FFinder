@@ -17,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_WR
 
 const CHANGED: &str = "An item, parent folder or review changed. Preview again.";
 const OCCUPIED: &str = "The destination is occupied. Choose another name.";
+const TOO_LONG: &str = "The folder path is too long for a temporary name.";
 const LIMIT: &str = "Choose up to 1,000 items, 10,000 expanded entries and 64 directory levels.";
 
 fn running(cancel: &AtomicBool) -> Result<(), String> {
@@ -86,6 +87,8 @@ fn checked_input(
         checked::unique(&item.file)?;
         if copying {
             copy::check_streams(&item.file)?;
+            let temporary = parent(to)?.join(format!(".ffinder-{:032x}.tmp", 0));
+            checked::path_text(&temporary).map_err(|_| TOO_LONG)?;
         }
     }
     let from_parent = directory(&item.parents)?;
@@ -166,7 +169,7 @@ fn independent(inputs: &[ChangeInput]) -> Result<(), String> {
     for input in inputs {
         checked::user_path(Path::new(&input.source), false)?;
         checked::user_path(Path::new(&input.destination), false)?;
-        if !roots.insert(input.source.to_uppercase()) {
+        if !roots.insert(checked::fold(&input.source)) {
             return Err("A source occurs twice.".into());
         }
     }
@@ -175,7 +178,7 @@ fn independent(inputs: &[ChangeInput]) -> Result<(), String> {
             if Path::new(path)
                 .ancestors()
                 .skip(1)
-                .any(|p| roots.contains(&p.to_string_lossy().to_uppercase()))
+                .any(|p| roots.contains(&checked::fold(&p.to_string_lossy())))
             {
                 return Err(
                     "Overlapping selections and destinations inside a source are unsafe.".into(),
@@ -193,7 +196,7 @@ fn distinct(rec: &Record) -> Result<(), String> {
         if !ids.insert(key(e.stamp)) {
             return Err("Select each file only once.".into());
         }
-        if !outputs.insert(e.destination.to_uppercase()) {
+        if !outputs.insert(checked::fold(&e.destination)) {
             return Err("Two outputs have the same name.".into());
         }
     }
@@ -204,71 +207,170 @@ struct Held {
     item: Item,
     target: Vec<File>,
     current: String,
+    /// The object as it is now, with the reviewed creation time.
+    stamp: FileStamp,
+    /// Renamed, but not yet checked at its new name.
+    unverified: bool,
 }
 
-fn locate(rec: &Record, review: ChangeKind, cancel: &AtomicBool) -> Result<Vec<Held>, String> {
-    distinct(rec)?;
-    let wanted: HashSet<_> = rec.entries.iter().map(|e| key(e.stamp)).collect();
-    let recovery = matches!(review, ChangeKind::Finish | ChangeKind::Restore);
-    let restore = review == ChangeKind::Restore;
-    if rec.step == Step::Transfer && restore != rec.restoring {
-        return Err(
-            "File changes finished. Complete the original recovery choice to update the record."
-                .into(),
-        );
-    }
-    // Only recovery may meet a creation time that was not yet put back.
-    let matches =
-        |a: FileStamp, b: FileStamp| a == b || recovery && checked::same_but_created(a, b);
-    let mut result = Vec::new();
-    for (i, e) in rec.entries.iter().enumerate() {
-        running(cancel)?;
-        let from = Path::new(&e.source);
-        let to = Path::new(&e.destination);
-        let stage = rec.stage(i);
-        checked::user_path(&stage, true)?;
-        let old = checked::pin_directory(parent(from)?)?;
-        let target = checked::pin_directory(parent(to)?)?;
-        verify(&old, e.from_parent)?;
-        verify(&target, e.to_parent.ok_or(CHANGED)?)?;
-        if e.stamp.volume != e.from_parent.volume || e.stamp.volume != directory(&target)?.volume {
-            return Err(CHANGED.into());
+/// Recovery keeps the reason per entry, so one file cannot strand the rest.
+type Located = Result<Held, String>;
+
+/// Finds one entry's file by identity. Only recovery accepts changed
+/// contents: a rename never alters them, so it is still the same object.
+fn hold(rec: &Record, i: usize, recovery: bool) -> Located {
+    let e = &rec.entries[i];
+    let matches = |a: FileStamp| {
+        if recovery {
+            key(a) == key(e.stamp) && a.directory == e.stamp.directory
+        } else {
+            a == e.stamp
         }
-        let mut current = None;
-        for path in [from, stage.as_path(), to] {
-            let Some((actual, name)) = checked::occupant(path)? else {
+    };
+    let from = Path::new(&e.source);
+    let to = Path::new(&e.destination);
+    let stage = rec.stage(i);
+    let old = checked::pin_directory(parent(from)?)?;
+    let target = checked::pin_directory(parent(to)?)?;
+    verify(&old, e.from_parent)?;
+    verify(&target, e.to_parent.ok_or(CHANGED)?)?;
+    if e.stamp.volume != e.from_parent.volume || e.stamp.volume != directory(&target)?.volume {
+        return Err(CHANGED.into());
+    }
+    let mut current = None;
+    let mut unreadable = None;
+    for path in [from, stage.as_path(), to] {
+        // A temporary name that is too long was never used.
+        if path == stage && checked::path_text(path).is_err() {
+            continue;
+        }
+        let (actual, name) = match checked::occupant(path) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(reason) => {
+                unreadable = Some(reason);
                 continue;
-            };
-            if matches(actual, e.stamp) {
-                if name != e.source && name != e.destination && Path::new(&name) != stage {
-                    return Err(CHANGED.into());
-                }
-                if current.replace(name.clone()).is_some_and(|s| s != name) {
-                    return Err("Ambiguous names in recovery.".into());
-                }
-            } else if path == stage || !wanted.contains(&key(actual)) {
-                return Err(format!("{OCCUPIED} {}", path.display()));
+            }
+        };
+        if matches(actual) {
+            if name != e.source && name != e.destination && Path::new(&name) != stage {
+                return Err(CHANGED.into());
+            }
+            if current.replace(name.clone()).is_some_and(|s| s != name) {
+                return Err("Ambiguous names in recovery.".into());
             }
         }
-        let current = current.ok_or(CHANGED)?;
-        if !recovery && current != e.source {
-            return Err(CHANGED.into());
-        }
-        if rec.step == Step::Transfer && current != *goal(e, restore) {
-            return Err(CHANGED.into());
-        }
-        let item = checked::item(Path::new(&current), DELETE | FILE_WRITE_ATTRIBUTES, true)?;
-        if !matches(item.stamp, e.stamp) || item.stamp.directory {
-            return Err(CHANGED.into());
-        }
-        checked::unique(&item.file)?;
-        result.push(Held {
-            item,
-            target,
-            current,
-        });
     }
-    Ok(result)
+    // Whatever is at an unrelated name does not concern recovery.
+    if !recovery && let Some(reason) = unreadable {
+        return Err(reason);
+    }
+    let current = current.ok_or(CHANGED)?;
+    if !recovery && current != e.source {
+        return Err(CHANGED.into());
+    }
+    let item = checked::item(Path::new(&current), DELETE | FILE_WRITE_ATTRIBUTES, true)?;
+    if !matches(item.stamp) || item.stamp.directory {
+        return Err(CHANGED.into());
+    }
+    checked::unique(&item.file)?;
+    let stamp = FileStamp {
+        created: e.stamp.created,
+        ..item.stamp
+    };
+    Ok(Held {
+        item,
+        target,
+        current,
+        stamp,
+        unverified: false,
+    })
+}
+
+/// The file at a goal name, if that name is taken.
+fn at_goal(e: &Entry, restore: bool) -> Result<Option<(u64, [u8; 16])>, String> {
+    Ok(checked::occupant(Path::new(goal(e, restore)))?.map(|(stamp, _)| key(stamp)))
+}
+
+/// Files standing on a name another file wants. They move aside first.
+fn in_the_way(
+    rec: &Record,
+    held: &[Located],
+    restore: bool,
+) -> Result<HashSet<(u64, [u8; 16])>, String> {
+    let mut found = HashSet::new();
+    for (e, h) in rec.entries.iter().zip(held) {
+        let Ok(h) = h else { continue };
+        if h.current != *goal(e, restore)
+            && let Some(id) = at_goal(e, restore)?
+        {
+            found.insert(id);
+        }
+    }
+    Ok(found)
+}
+
+fn locate(rec: &Record, review: ChangeKind, cancel: &AtomicBool) -> Result<Vec<Located>, String> {
+    distinct(rec)?;
+    let recovery = matches!(review, ChangeKind::Finish | ChangeKind::Restore);
+    let restore = review == ChangeKind::Restore;
+    let mut result = Vec::new();
+    for i in 0..rec.entries.len() {
+        running(cancel)?;
+        let held = hold(rec, i, recovery);
+        if !recovery && let Err(reason) = &held {
+            return Err(reason.clone());
+        }
+        result.push(held);
+    }
+    // A taken goal is free only if its occupant is about to move. Blocking
+    // one entry can block those waiting for its name.
+    loop {
+        running(cancel)?;
+        let leaving: HashSet<_> = rec
+            .entries
+            .iter()
+            .zip(&result)
+            .filter_map(|(e, h)| {
+                h.as_ref()
+                    .ok()
+                    .filter(|h| h.current != *goal(e, restore))
+                    .map(|h| key(h.stamp))
+            })
+            .collect();
+        let aside = in_the_way(rec, &result, restore).unwrap_or_default();
+        let mut changed = false;
+        for (i, (e, held)) in rec.entries.iter().zip(&mut result).enumerate() {
+            let Ok(h) = held else { continue };
+            if h.current == *goal(e, restore) {
+                continue;
+            }
+            let free = match at_goal(e, restore) {
+                Ok(None) => true,
+                Ok(Some(id)) => leaving.contains(&id),
+                Err(_) => false,
+            };
+            let stage = rec.stage(i);
+            let too_long = aside.contains(&key(h.stamp))
+                && Path::new(&h.current) != stage
+                && checked::path_text(&stage).is_err();
+            if !free || too_long {
+                let reason = if too_long {
+                    TOO_LONG.into()
+                } else {
+                    format!("{OCCUPIED} {}", goal(e, restore))
+                };
+                if !recovery {
+                    return Err(reason);
+                }
+                *held = Err(reason);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(result);
+        }
+    }
 }
 
 fn goal(e: &Entry, restore: bool) -> &String {
@@ -354,16 +456,47 @@ fn new_batch(
     Ok((rec, rows))
 }
 
-fn reviewed(rec: &Record, held: &[Held], restore: bool) -> Vec<ChangeRow> {
+fn reviewed(rec: &Record, held: &[Located], restore: bool) -> Vec<ChangeRow> {
     rec.entries
         .iter()
         .zip(held)
-        .map(|(e, h)| ChangeRow {
-            source: h.current.clone(),
+        .map(|(e, h)| {
+            let found = ChangeRow {
+                destination: goal(e, restore).clone(),
+                ..row(e)
+            };
+            match h {
+                Ok(h) => ChangeRow {
+                    source: h.current.clone(),
+                    stamp: Some(h.stamp),
+                    ..found
+                },
+                Err(reason) => ChangeRow {
+                    blocked: Some(reason.clone()),
+                    ..found
+                },
+            }
+        })
+        .collect()
+}
+
+/// Every file change is done and only the records remain, so the files no
+/// longer matter.
+fn finished(rec: &Record, restore: bool) -> Result<Vec<ChangeRow>, String> {
+    if restore != rec.restoring {
+        return Err(
+            "File changes finished. Complete the original recovery choice to update the record."
+                .into(),
+        );
+    }
+    Ok(rec
+        .entries
+        .iter()
+        .map(|e| ChangeRow {
             destination: goal(e, restore).clone(),
             ..row(e)
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn preview(
@@ -401,8 +534,12 @@ pub(super) fn preview(
                     recovery::pending(store)?
                 }
             };
-            let held = locate(&rec, kind, cancel)?;
-            let rows = reviewed(&rec, &held, kind == ChangeKind::Restore);
+            let restore = kind == ChangeKind::Restore;
+            let rows = if rec.step == Step::Transfer {
+                finished(&rec, restore)?
+            } else {
+                reviewed(&rec, &locate(&rec, kind, cancel)?, restore)
+            };
             (rec, rows)
         }
     };
@@ -422,7 +559,11 @@ pub(super) fn apply(
 ) -> Result<ChangeReport, String> {
     running(cancel)?;
     let _guard = store.lock(recovery::LOCK)?;
-    if plan.rows.is_empty() || plan.rows.iter().any(|r| r.blocked.is_some()) {
+    // Recovery may leave some files for later.
+    let partial = matches!(plan.kind, ChangeKind::Finish | ChangeKind::Restore);
+    if plan.rows.iter().all(|r| r.blocked.is_some())
+        || !partial && plan.rows.iter().any(|r| r.blocked.is_some())
+    {
         return Err("Review the ready files again.".into());
     }
     let mut rec = Record::decode(&recovery::protect(&plan.snapshot, false)?)?;
@@ -463,15 +604,30 @@ pub(super) fn apply(
         return Ok(copy_batch(&rec, cancel));
     }
     let restore = plan.kind == ChangeKind::Restore;
+    if rec.step == Step::Transfer {
+        let rows = finished(&rec, restore)?;
+        if rows != plan.rows {
+            return Err(CHANGED.into());
+        }
+        recovery::complete(store, &mut rec)?;
+        return Ok(ChangeReport {
+            message: format!("Verified {} files.", rows.len()),
+            rows,
+            pending: false,
+        });
+    }
     let mut held = locate(&rec, plan.kind, cancel)?;
     if reviewed(&rec, &held, restore) != plan.rows {
         return Err(CHANGED.into());
     }
     running(cancel)?;
-    rec.restoring = restore;
-    if rec.step != Step::Transfer {
-        recovery::checkpoint(store, &mut rec, Step::Prepared, 0)?;
+    for (e, h) in rec.entries.iter_mut().zip(&held) {
+        if let Ok(h) = h {
+            e.stamp = h.stamp;
+        }
     }
+    rec.restoring = restore;
+    recovery::checkpoint(store, &mut rec, Step::Prepared, 0)?;
     let result = run(store, &mut rec, &mut held, cancel);
     let pending = result.is_err();
     let rows = rec
@@ -480,7 +636,11 @@ pub(super) fn apply(
         .zip(held)
         .map(|(e, h)| ChangeRow {
             destination: goal(e, restore).clone(),
-            blocked: pending.then(|| format!("Recovery needed. Last observed at {}", h.current)),
+            blocked: match h {
+                Ok(h) => (pending && (h.unverified || h.current != *goal(e, restore)))
+                    .then(|| format!("Recovery needed. Last observed at {}", h.current)),
+                Err(reason) => Some(reason),
+            },
             ..row(e)
         })
         .collect();
@@ -495,23 +655,32 @@ pub(super) fn apply(
     })
 }
 
+/// Only files standing on a wanted name move aside: swaps, cycles, chains and
+/// case changes. The rest are renamed once.
 fn run(
     store: &TrustedStore,
     rec: &mut Record,
-    held: &mut [Held],
+    held: &mut [Located],
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    // A stopped run can leave a moved file with a tunneled creation time.
-    for (h, e) in held.iter().zip(&rec.entries) {
-        checked::keep_created(&h.item.file, e.stamp)?;
+    let restoring = rec.restoring;
+    for (e, h) in rec.entries.iter().zip(held.iter()) {
+        // A stopped run can leave a moved file with a tunneled creation time.
+        if let Ok(h) = h {
+            checked::keep_created(&h.item.file, e.stamp)?;
+        }
     }
+    let aside = in_the_way(rec, held, restoring)?;
     for staging in [true, false] {
-        for (i, h) in held.iter_mut().enumerate() {
+        for (i, held) in held.iter_mut().enumerate() {
+            let Ok(h) = held else { continue };
             running(cancel)?;
             let entry = &rec.entries[i];
             let stage = rec.stage(i);
-            let goal = goal(entry, rec.restoring);
-            if &h.current == goal || staging && Path::new(&h.current) == stage {
+            let goal = goal(entry, restoring);
+            if &h.current == goal
+                || staging && (Path::new(&h.current) == stage || !aside.contains(&key(entry.stamp)))
+            {
                 continue;
             }
             let (intent, done, destination) = if staging {
@@ -527,7 +696,7 @@ fn run(
             let pins = checked::pin_directory(parent(&destination)?)?;
             verify(
                 &pins,
-                if staging || rec.restoring {
+                if staging || restoring {
                     entry.from_parent
                 } else {
                     entry.to_parent.ok_or(CHANGED)?
@@ -541,6 +710,7 @@ fn run(
             }
             checked::publish(&h.item.file, &destination, false)?;
             h.current = checked::path_text(&destination)?.into();
+            h.unverified = true;
             #[cfg(test)]
             recovery::interrupt()?;
             checked::keep_created(&h.item.file, entry.stamp)?;
@@ -548,10 +718,18 @@ fn run(
             if checked::stamp(&h.item.file)? != entry.stamp {
                 return Err(CHANGED.into());
             }
+            h.unverified = false;
             recovery::checkpoint(store, rec, done, i)?;
             #[cfg(test)]
             recovery::interrupt()?;
         }
+    }
+    let left = held.iter().filter(|h| h.is_err()).count();
+    if left > 0 {
+        // The whole record stays: temporary names depend on the entry order.
+        return Err(format!(
+            "{left} files could not be verified and were left as they are."
+        ));
     }
     recovery::complete(store, rec)
 }
@@ -709,6 +887,58 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_deep_folder_needs_no_temporary_name_for_a_plain_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let used = root.path().as_os_str().len() + 1;
+        let deep = root.path().join("d".repeat(230 - used));
+        fs::create_dir(&deep).unwrap();
+        let store = TrustedStore::at(&root.path().join("private")).unwrap();
+        for name in ["A", "C"] {
+            fs::write(deep.join(name), name).unwrap();
+        }
+        let plan = preview(&store, ChangeKind::Rename, &[pair(&deep, "A", "B")], RUN).unwrap();
+        assert!(!apply(&store, &plan, RUN).unwrap().pending);
+        let swap = [pair(&deep, "B", "C"), pair(&deep, "C", "B")];
+        let refused = preview(&store, ChangeKind::Rename, &swap, RUN).unwrap_err();
+        assert_eq!(refused, TOO_LONG);
+    }
+
+    #[test]
+    fn names_ntfs_keeps_apart_stay_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        for name in ["straße", "strasse"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let files = [pair(dir, "straße", "one"), pair(dir, "strasse", "two")];
+        let plan = preview(&store, ChangeKind::Rename, &files, RUN).unwrap();
+        assert!(!apply(&store, &plan, RUN).unwrap().pending);
+        assert_eq!(fs::read_to_string(dir.join("two")).unwrap(), "strasse");
+    }
+
+    #[test]
+    fn a_copy_too_deep_for_its_temporary_name_is_blocked_at_review() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        fs::write(dir.join("A"), b"1").unwrap();
+        let used = dir.as_os_str().len() + 1;
+        let deep = dir.join("d".repeat(230 - used));
+        fs::create_dir(&deep).unwrap();
+        let files = [ChangeInput {
+            source: dir.join("A").to_str().unwrap().into(),
+            destination: deep.join("A").to_str().unwrap().into(),
+            expected: None,
+        }];
+        let copy = preview(&store, ChangeKind::Copy, &files, RUN).unwrap();
+        assert_eq!(copy.rows[0].blocked.as_deref(), Some(TOO_LONG));
+        // A plain move needs no temporary name.
+        let plan = preview(&store, ChangeKind::Move, &files, RUN).unwrap();
+        assert!(!apply(&store, &plan, RUN).unwrap().pending);
+    }
+
+    #[test]
     fn case_change_swap_and_cycle_recover() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -790,7 +1020,7 @@ pub(super) mod tests {
         fs::create_dir(dir.join("out")).unwrap();
         assert!(apply(&store, &plan, RUN).is_err());
         let plan = preview(&store, ChangeKind::Move, &inputs, RUN).unwrap();
-        recovery::FAIL_AT.set(5);
+        recovery::FAIL_AT.set(2);
         assert!(apply(&store, &plan, RUN).unwrap().pending);
         let restore = preview(&store, ChangeKind::Restore, &[], RUN).unwrap();
         recovery::FAIL_AT.set(2);

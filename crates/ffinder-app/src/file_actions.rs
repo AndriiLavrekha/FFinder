@@ -64,8 +64,28 @@ const MAX_PICTURE_SIDE: i32 = 4096;
 
 pub struct WindowsFileActions;
 
-pub(crate) fn update_guard() -> Result<std::fs::File, String> {
-    recovery::lock_clear(&TrustedStore::open()?)
+/// Holds off file changes while something else touches files.
+pub(crate) fn update_guard() -> Result<Option<std::fs::File>, String> {
+    let store = dirs::data_local_dir()
+        .ok_or("Cannot verify FFinder's private location.")?
+        .join(r"FFinder\Tools");
+    guard_for(TrustedStore::open(), &store)
+}
+
+/// Where the private folder was never made, no change can be running or
+/// pending, so the Recycle Bin and updates keep working. An existing folder
+/// that fails its checks may hold an unresolved record.
+fn guard_for(
+    opened: Result<TrustedStore, String>,
+    store: &std::path::Path,
+) -> Result<Option<std::fs::File>, String> {
+    match opened {
+        Ok(store) => recovery::lock_clear(&store).map(Some),
+        Err(reason) => match std::fs::symlink_metadata(store) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(reason),
+        },
+    }
 }
 
 pub(crate) fn change_active() -> bool {
@@ -155,8 +175,11 @@ impl FileActions for WindowsFileActions {
     }
 
     fn recycle(&self, paths: &[String]) -> Result<(), String> {
-        let store = TrustedStore::open()?;
-        let _guard = recovery::lock_clear(&store)?;
+        // A missing item is reported before anything else happens.
+        for path in paths {
+            std::fs::symlink_metadata(path).map_err(|error| format!("{path}: {error}"))?;
+        }
+        let _guard = update_guard()?;
         // Shell recycling remains a path handoff with no reviewed identity to
         // compare. Only keep FFinder's own data out of it.
         for path in paths {
@@ -739,6 +762,17 @@ mod tests {
         let decide = |flags| unsafe { sink_pre_delete(null_mut(), flags, null_mut()) };
         assert_eq!(decide(0), E_ABORT);
         assert_eq!(decide(TSF_DELETE_RECYCLE_IF_POSSIBLE as u32), S_OK);
+    }
+
+    #[test]
+    fn only_a_store_that_was_never_made_is_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let failed = || Err("unsupported".to_owned());
+        assert!(matches!(
+            super::guard_for(failed(), &root.path().join("missing")),
+            Ok(None)
+        ));
+        assert!(super::guard_for(failed(), root.path()).is_err());
     }
 
     #[test]

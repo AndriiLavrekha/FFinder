@@ -190,3 +190,10 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Recycle Bin: dropped the new type checks that refused items 0.7.0 accepted.
 - 786 tests passed, 15 ignored. Packaging and diff checks passed. Actions stays disabled. No release.
 - Not run: physical GUI, second account, Recycle Bin and tray tests, independent review of the code.
+
+## 2026-12-29 Independent review and fixes
+
+- A review agent found three blockers: recovery could leave files stuck under temporary names, two rename fields lost focus after one letter, and the dialog shrank. All reproduced as tests and fixed.
+- Also fixed: occupants only are staged, record file retries, Recycle Bin and updates without a private store, temporary path length, a backdrop click discarding names, names such as straße and strasse, startup notice while busy.
+- 801 tests passed, 15 ignored.
+- A second review pass found no data loss and five smaller faults, all fixed: the store fallback for Recycle Bin and updates, recovery report wording, keyboard focus in the rename editor, deep folders, names such as ß.

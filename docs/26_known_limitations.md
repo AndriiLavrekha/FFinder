@@ -24,6 +24,13 @@ This document must be reviewed before publishing any release artifact.
 These are in the source after 0.7.0 and in no release yet.
 
 - Bulk rename and Move to work on single files on local NTFS volumes. Folders can be copied, not moved. Move to stays on one volume.
+- Renaming 1,000 files took 27 s on the development PC, because every step is written to disk.
+- A file that was replaced or deleted after an interruption cannot be recovered automatically. Export the record to see its names.
+- Undo of the last rename is all or nothing: one edited file refuses it.
+- A damaged saved-collections file cannot be reset from the window.
+- Lock lookup shows only your own sign-in session, so service names rarely appear.
+- A copy stopped by a crash can leave a `.ffinder-*.tmp` file in the destination folder.
+- Copy to includes folders that are excluded from the index. Lock lookup cannot be cancelled.
 - While an interrupted change waits for a decision, further changes, the Recycle Bin and update installation are refused. Search keeps working.
 - An automatic update refused because of a running or interrupted change is tried again after the next start. If a change begins while the update helper is already running, the helper reports a failed update and that version needs installing from the window.
 - Lock lookup can miss a program. No result does not prove that a file is free.

@@ -95,6 +95,7 @@ impl FFinderGuiApp {
                     ));
                     egui::ScrollArea::vertical()
                         .max_height((ctx.screen_rect().height() - 190.0).max(85.0))
+                        .min_scrolled_height((ctx.screen_rect().height() - 190.0).max(85.0))
                         .show(ui, |ui| {
                             for holder in &result.holders {
                                 ui.horizontal_wrapped(|ui| {

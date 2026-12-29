@@ -33,7 +33,7 @@ mod tools;
 mod trends;
 mod updates;
 
-pub use actions::{FileActions, Picture};
+pub use actions::{FileActions, Picture, Seen};
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};

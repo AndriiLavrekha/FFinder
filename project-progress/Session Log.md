@@ -197,3 +197,7 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Also fixed: occupants only are staged, record file retries, Recycle Bin and updates without a private store, temporary path length, a backdrop click discarding names, names such as straße and strasse, startup notice while busy.
 - 801 tests passed, 15 ignored.
 - A second review pass found no data loss and five smaller faults, all fixed: the store fallback for Recycle Bin and updates, recovery report wording, keyboard focus in the rename editor, deep folders, names such as ß.
+
+## 2026-12-29: Recycle Bin identity recheck
+
+Recycle Bin refuses the batch if an item was replaced after the question. `verify-rust.ps1` passed (802 tests, 15 ignored); ignored Recycle Bin test passed. Committed and pushed as source. Not reviewed by a second agent.

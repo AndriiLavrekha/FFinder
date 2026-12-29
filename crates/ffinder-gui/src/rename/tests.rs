@@ -10,7 +10,10 @@ impl FileActions for Host {
     fn drag(&self, _: &[String]) -> Result<(), String> {
         unreachable!()
     }
-    fn recycle(&self, _: &[String]) -> Result<(), String> {
+    fn seen(&self, _: &str) -> Result<crate::Seen, String> {
+        Ok(None)
+    }
+    fn recycle(&self, _: &[(String, crate::Seen)]) -> Result<(), String> {
         unreachable!()
     }
     fn picture(&self, _: &str, _: u32) -> Result<crate::Picture, String> {

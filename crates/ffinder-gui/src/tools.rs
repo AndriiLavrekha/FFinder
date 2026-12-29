@@ -382,7 +382,11 @@ mod tests {
         key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
         assert!(app.palette.is_none());
         assert_eq!(app.state.search_text, "x");
-        app.recycle = Some(actions::Recycle::Asking(vec!["x".into()], None));
+        app.recycle = Some(actions::Recycle::Asking(
+            vec!["x".into()],
+            None,
+            std::thread::spawn(|| Ok(Vec::new())),
+        ));
         key(&mut app, &ctx, egui::Key::K, egui::Modifiers::CTRL);
         assert!(app.palette.is_none());
         assert!(app.recycle.is_some());
@@ -400,7 +404,10 @@ mod tests {
         fn drag(&self, _: &[String]) -> Result<(), String> {
             Ok(())
         }
-        fn recycle(&self, _: &[String]) -> Result<(), String> {
+        fn seen(&self, _: &str) -> Result<crate::Seen, String> {
+            Ok(None)
+        }
+        fn recycle(&self, _: &[(String, crate::Seen)]) -> Result<(), String> {
             Ok(())
         }
         fn picture(&self, _: &str, _: u32) -> Result<crate::Picture, String> {

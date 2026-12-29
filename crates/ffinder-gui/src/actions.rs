@@ -3,6 +3,7 @@ use super::search_view::RowRequest;
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread::JoinHandle;
 
 /// Opening many files at once can bury the desktop in windows.
 const MAX_OPEN: usize = 20;
@@ -57,15 +58,23 @@ pub trait FileActions: Send + Sync {
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
     fn drag(&self, paths: &[String]) -> Result<(), String>;
+    /// What is at a path now, without following a link. Fails where there is
+    /// nothing. Blocks.
+    fn seen(&self, path: &str) -> Result<Seen, String>;
     /// Moves the files to the Recycle Bin and never deletes them for good.
-    /// Blocks, and can show Windows messages.
-    fn recycle(&self, paths: &[String]) -> Result<(), String>;
+    /// Refuses all of them if one is no longer what was seen. Blocks, and can
+    /// show Windows messages.
+    fn recycle(&self, items: &[(String, Seen)]) -> Result<(), String>;
     /// A picture of the file, at most about `size` pixels wide and high.
     /// Blocks.
     fn picture(&self, path: &str, size: u32) -> Result<Picture, String>;
     /// Volume and number of an open file. All names of one file share it.
     fn identity(&self, file: &std::fs::File) -> Option<(u64, [u8; 16])>;
 }
+
+/// Volume, number and whether it is a folder. `None` where Windows gives no
+/// reliable number, so nothing can be compared later.
+pub type Seen = Option<(u64, [u8; 16], bool)>;
 
 pub struct Picture {
     /// Width and height.
@@ -211,7 +220,11 @@ impl FFinderGuiState {
 
 /// Moving files to the Recycle Bin, from the question to the result.
 pub(super) enum Recycle {
-    Asking(Vec<String>, Option<duplicates::Selection>),
+    Asking(
+        Vec<String>,
+        Option<duplicates::Selection>,
+        JoinHandle<Result<Vec<Seen>, String>>,
+    ),
     Working(Receiver<Result<(), String>>, Vec<String>),
 }
 
@@ -252,8 +265,24 @@ impl FFinderGuiApp {
         if self.recycle.is_none()
             && let Some((_, paths)) = self.action_files()
         {
-            self.recycle = Some(Recycle::Asking(paths, None));
+            self.question(paths, None);
         }
+    }
+
+    /// Asks before recycling, and notes what each path holds while the user
+    /// reads, so that a later replacement is not recycled.
+    pub(super) fn question(
+        &mut self,
+        paths: Vec<String>,
+        duplicates: Option<duplicates::Selection>,
+    ) {
+        let Some(actions) = self.file_actions.clone() else {
+            return;
+        };
+        let asked = paths.clone();
+        let seen =
+            std::thread::spawn(move || asked.iter().map(|path| actions.seen(path)).collect());
+        self.recycle = Some(Recycle::Asking(paths, duplicates, seen));
     }
 
     /// Runs a choice from the menu of a row that is not a search result.
@@ -282,8 +311,8 @@ impl FFinderGuiApp {
                 None => Ok(()),
             },
             RowRequest::Recycle => {
-                if self.recycle.is_none() && self.file_actions.is_some() {
-                    self.recycle = Some(Recycle::Asking(vec![windows_path(path)], None));
+                if self.recycle.is_none() {
+                    self.question(vec![windows_path(path)], None);
                 }
                 Ok(())
             }
@@ -310,11 +339,17 @@ impl FFinderGuiApp {
     pub(super) fn drive_recycle(&mut self, ctx: &egui::Context) {
         match &self.recycle {
             None => {}
-            Some(Recycle::Asking(paths, _)) => match recycle_question(ctx, paths) {
-                Some(true) => self.start_recycling(ctx),
-                Some(false) => self.recycle = None,
-                None => {}
-            },
+            Some(Recycle::Asking(paths, _, seen)) => {
+                let ready = seen.is_finished();
+                if !ready {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                match recycle_question(ctx, paths, ready) {
+                    Some(true) => self.start_recycling(ctx),
+                    Some(false) => self.recycle = None,
+                    None => {}
+                }
+            }
             Some(Recycle::Working(result, paths)) => {
                 let outcome = match result.try_recv() {
                     Err(TryRecvError::Empty) => return,
@@ -336,7 +371,7 @@ impl FFinderGuiApp {
     }
 
     fn start_recycling(&mut self, ctx: &egui::Context) {
-        let Some(Recycle::Asking(paths, duplicates)) = self.recycle.take() else {
+        let Some(Recycle::Asking(paths, duplicates, seen)) = self.recycle.take() else {
             return;
         };
         let Some(actions) = self.file_actions.clone() else {
@@ -350,14 +385,20 @@ impl FFinderGuiApp {
             let verified = duplicates.map_or(Ok(()), |selection| {
                 selection.verify(&|file| actions.identity(file))
             });
-            let _ = sender.send(verified.and_then(|()| actions.recycle(&paths)));
+            let outcome = verified.and_then(|()| {
+                let seen = seen
+                    .join()
+                    .map_err(|_| "Checking the items stopped unexpectedly.".to_owned())??;
+                actions.recycle(&paths.into_iter().zip(seen).collect::<Vec<_>>())
+            });
+            let _ = sender.send(outcome);
             ctx.request_repaint();
         });
     }
 }
 
 /// Returns the answer once there is one.
-fn recycle_question(ctx: &egui::Context, paths: &[String]) -> Option<bool> {
+fn recycle_question(ctx: &egui::Context, paths: &[String], ready: bool) -> Option<bool> {
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("recycle"));
     let frame = egui::Frame::popup(&ctx.style()).inner_margin(20);
@@ -376,9 +417,8 @@ fn recycle_question(ctx: &egui::Context, paths: &[String]) -> Option<bool> {
         theme::muted(ui, "Folders move with everything inside them. You can restore all of it from the Recycle Bin.");
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui
-                .add(theme::primary_button(ui, "Move to Recycle Bin"))
-                .clicked()
+            let confirm = theme::primary_button(ui, "Move to Recycle Bin");
+            if ui.add_enabled(ready, confirm).clicked()
             {
                 answer = Some(true);
             }
@@ -473,7 +513,15 @@ mod tests {
             self.0.lock().unwrap().push(format!("drag {paths:?}"));
             Ok(())
         }
-        fn recycle(&self, paths: &[String]) -> Result<(), String> {
+        fn seen(&self, path: &str) -> Result<Seen, String> {
+            Ok(Some((path.len() as u64, [1; 16], false)))
+        }
+        fn recycle(&self, items: &[(String, Seen)]) -> Result<(), String> {
+            let paths: Vec<_> = items.iter().map(|(path, _)| path).collect();
+            // What reaches the shell is what was noted for that path.
+            for (path, seen) in items {
+                assert_eq!(*seen, self.seen(path)?);
+            }
             self.0.lock().unwrap().push(format!("recycle {paths:?}"));
             Err("in use".into())
         }

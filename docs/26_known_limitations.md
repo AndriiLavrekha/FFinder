@@ -33,6 +33,7 @@ These are in the source after 0.7.0 and in no release yet.
 - Copy to includes folders that are excluded from the index. Lock lookup cannot be cancelled.
 - While an interrupted change waits for a decision, further changes, the Recycle Bin and update installation are refused. Search keeps working.
 - An automatic update refused because of a running or interrupted change is tried again after the next start. If a change begins while the update helper is already running, the helper reports a failed update and that version needs installing from the window.
+- The Recycle Bin rechecks each item itself, not the contents of a folder. Windows takes a path, so a replacement in the moment between the check and the move is not caught. Items on file systems without file IDs are not compared.
 - Lock lookup can miss a program. No result does not prove that a file is free.
 - Dragging from the shelf, Explorer paste, window switching, behaviour with a second Windows account and recovery after a real power loss have not been checked by hand.
 

@@ -174,14 +174,19 @@ impl FileActions for WindowsFileActions {
         Ok(())
     }
 
-    fn recycle(&self, paths: &[String]) -> Result<(), String> {
+    fn seen(&self, path: &str) -> Result<ffinder_gui::Seen, String> {
+        checked::seen(std::path::Path::new(path))
+    }
+
+    fn recycle(&self, items: &[(String, ffinder_gui::Seen)]) -> Result<(), String> {
+        let paths: Vec<String> = items.iter().map(|(path, _)| path.clone()).collect();
+        let paths = paths.as_slice();
         // A missing item is reported before anything else happens.
         for path in paths {
             std::fs::symlink_metadata(path).map_err(|error| format!("{path}: {error}"))?;
         }
         let _guard = update_guard()?;
-        // Shell recycling remains a path handoff with no reviewed identity to
-        // compare. Only keep FFinder's own data out of it.
+        // Keep FFinder's own data out of it.
         for path in paths {
             checked::unprotected(std::path::Path::new(path))?;
         }
@@ -193,6 +198,8 @@ impl FileActions for WindowsFileActions {
             // object of this function is released.
             unsafe { CoUninitialize() };
         });
+        // The shell takes paths, so compare as late as possible.
+        checked::unchanged(items)?;
         recycle(paths)
     }
 
@@ -775,6 +782,10 @@ mod tests {
         assert!(super::guard_for(failed(), root.path()).is_err());
     }
 
+    fn unseen(paths: &[String]) -> Vec<(String, ffinder_gui::Seen)> {
+        paths.iter().map(|path| (path.clone(), None)).collect()
+    }
+
     #[test]
     fn a_missing_file_is_reported_before_anything_is_recycled() {
         let directory = tempfile::tempdir().unwrap();
@@ -782,7 +793,7 @@ mod tests {
         std::fs::write(&kept, "x").unwrap();
         let missing = directory.path().join("missing.txt");
         let paths = [&kept, &missing].map(|path| path.to_str().unwrap().to_owned());
-        assert!(WindowsFileActions.recycle(&paths).is_err());
+        assert!(WindowsFileActions.recycle(&unseen(&paths)).is_err());
         assert!(kept.exists());
     }
 
@@ -850,7 +861,18 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("inside.txt"), "x").unwrap();
         let paths = [&file, &folder].map(|path| path.to_str().unwrap().to_owned());
-        WindowsFileActions.recycle(&paths).unwrap();
+        let items: Vec<_> = paths
+            .iter()
+            .map(|path| (path.clone(), WindowsFileActions.seen(path).unwrap()))
+            .collect();
+        // A replaced item stops the whole batch.
+        std::fs::rename(&file, directory.path().join("away")).unwrap();
+        std::fs::write(&file, "another").unwrap();
+        assert!(WindowsFileActions.recycle(&items).is_err());
+        assert!(file.exists() && folder.exists());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::rename(directory.path().join("away"), &file).unwrap();
+        WindowsFileActions.recycle(&items).unwrap();
         assert!(!file.exists() && !folder.exists());
     }
 }

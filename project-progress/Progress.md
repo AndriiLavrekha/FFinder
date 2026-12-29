@@ -1,10 +1,10 @@
 ---
 runtime_updated: 2026-12-29
 gate_implementation: passed
-checkpoint_at: 2026-12-29T19:37:50Z
-worktree_dirty: true
+checkpoint_at: 2026-12-29T21:54:56Z
+worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: a1c8bd13cfdd1b8bfbc39b4a99c4f10642948847
+base_commit: a28b43fe0266f00ff1cb5c67fe23bbb0a422cee6
 gate_deploy: not-started
 gate_review: in-progress
 gate_tests: passing
@@ -32,6 +32,8 @@ commit_progress: true
 
 0.8.0 milestone A is implemented, verified locally and pushed as source to public `main`. See the [implementation checkpoint](../docs/superpowers/plans/2026-12-28-file-tools/a-operations.md#implementation-checkpoint--29-december-2026). No tag or release; public release stays 0.7.0. Keep Actions disabled.
 
+Added after `a28b43f` and pushed: the Recycle Bin rechecks each item's identity after the question. `verify-rust.ps1` passed (802 tests, 15 ignored); the ignored Recycle Bin test passed. Not reviewed by a second agent.
+
 ## Current State
 
 Release 0.7.0 is public. New since 0.5.1:
@@ -53,11 +55,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Fixed copy staging and cycle and recovery failures, then had the code reviewed twice by a second agent. Fixed its recovery, rename dialog, path and guard findings. `verify-rust.ps1` passed with 801 tests, 15 ignored; packaging passed.
+Fixed copy staging and cycle and recovery failures, then had the code reviewed twice by a second agent. Fixed its recovery, rename dialog, path and guard findings. `verify-rust.ps1` passed with 801 tests, 15 ignored; packaging passed. Then added the Recycle Bin identity recheck (802 tests).
 
 ## Next Action
 
-Try the file tools by hand in a disposable account, run the Recycle Bin and tray tests, and decide on the plan items listed as missing in the milestone checkpoint. Version bump, release notes, signing and publishing need separate approval.
+Try the file tools by hand in a disposable account, run the tray tests, and decide on the plan items listed as missing in the milestone checkpoint. Version bump, release notes, signing and publishing need separate approval.
 
 ## Remaining Work
 

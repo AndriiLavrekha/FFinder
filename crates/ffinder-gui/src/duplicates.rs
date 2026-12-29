@@ -591,6 +591,8 @@ impl FFinderGuiApp {
             .fold((0, 0u64), |(count, bytes), (group, _)| {
                 (count + 1, bytes.saturating_add(group.bytes))
             });
+        // Asked after the closure, which holds the list.
+        let mut chosen = None;
         ui.horizontal_wrapped(|ui| {
             if count == 0 {
                 if ui.button("Select all but the oldest copy").clicked() {
@@ -607,8 +609,7 @@ impl FFinderGuiApp {
                 match found.selection() {
                     Ok(selection) => {
                         *issue = None;
-                        self.recycle =
-                            Some(actions::Recycle::Asking(selection.paths(), Some(selection)));
+                        chosen = Some(selection);
                     }
                     Err(error) => *issue = Some(error),
                 }
@@ -617,6 +618,9 @@ impl FFinderGuiApp {
                 found.mark_extra(false);
             }
         });
+        if let Some(selection) = chosen {
+            self.question(selection.paths(), Some(selection));
+        }
     }
 
     fn render_duplicate_list(&mut self, ui: &mut egui::Ui) {

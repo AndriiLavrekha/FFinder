@@ -1,7 +1,7 @@
 //! Check every component before descending. Retain the handles until the
 //! dependent operation ends. Never follow a final-component reparse point.
 use super::{WindowsFileActions, last_error};
-use ffinder_gui::{FileActions, FileStamp, validate_file_name};
+use ffinder_gui::{FileActions, FileStamp, Seen, validate_file_name};
 use std::{
     fs::{File, FileTimes, OpenOptions},
     io,
@@ -89,6 +89,37 @@ pub(super) fn unprotected(path: &Path) -> Result<(), String> {
     };
     if in_private_data(path)? || in_private_data(&real)? {
         return Err(PROTECTED.into());
+    }
+    Ok(())
+}
+
+/// For the Recycle Bin, so without the limits of `stamp`: only what is there
+/// now. An item that cannot be opened or numbered is unknown, not refused.
+pub(super) fn seen(path: &Path) -> Result<Seen, String> {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let file = match open(path, FILE_READ_ATTRIBUTES, share) {
+        Ok(file) => file,
+        Err(_) => {
+            std::fs::symlink_metadata(path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            return Ok(None);
+        }
+    };
+    let directory = file.metadata().map_err(|e| e.to_string())?.is_dir();
+    Ok(WindowsFileActions
+        .identity(&file)
+        .filter(|(volume, id)| *volume != 0 && *id != [0; 16])
+        .map(|(volume, id)| (volume, id, directory)))
+}
+
+/// Every path still holds what was seen there.
+pub(super) fn unchanged(items: &[(String, Seen)]) -> Result<(), String> {
+    for (path, before) in items {
+        if before.is_some() && seen(Path::new(path))? != *before {
+            return Err(format!(
+                "{path} was replaced after FFinder asked. Nothing was moved."
+            ));
+        }
     }
     Ok(())
 }
@@ -446,6 +477,48 @@ mod tests {
         fs::write(root.path().join("A"), b"1").unwrap();
         fs::hard_link(root.path().join("A"), root.path().join("B")).unwrap();
         assert!(unprotected(&root.path().join("B")).is_ok());
+    }
+
+    #[test]
+    fn recycling_refuses_what_was_replaced_after_the_question() {
+        let root = tempfile::tempdir().unwrap();
+        let [file, folder, away, linked] =
+            ["file", "folder", "away", "linked"].map(|name| root.path().join(name));
+        fs::write(&file, b"1").unwrap();
+        fs::create_dir(&folder).unwrap();
+        let note = |path: &Path| {
+            let found = seen(path).unwrap();
+            assert!(found.is_some());
+            [(path.to_str().unwrap().to_owned(), found)]
+        };
+
+        // Edits, other names, changed contents and links stay the same item.
+        let (before_file, before_folder) = (note(&file), note(&folder));
+        fs::write(&file, b"edited in place").unwrap();
+        fs::hard_link(&file, &linked).unwrap();
+        fs::write(folder.join("new"), b"1").unwrap();
+        unchanged(&before_file).unwrap();
+        unchanged(&before_folder).unwrap();
+        let junction = root.path().join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&junction, &folder])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let before_junction = note(&junction);
+        assert_ne!(before_junction[0].1, before_folder[0].1, "not followed");
+        unchanged(&before_junction).unwrap();
+
+        fs::rename(&file, &away).unwrap();
+        assert!(unchanged(&before_file).is_err(), "missing");
+        fs::write(&file, b"another").unwrap();
+        assert!(unchanged(&before_file).is_err(), "replaced");
+        fs::rename(&folder, root.path().join("old")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        assert!(unchanged(&before_folder).is_err(), "folder replaced");
+
+        assert!(seen(&root.path().join("missing")).is_err());
     }
 
     #[test]

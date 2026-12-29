@@ -23,6 +23,8 @@ Causes of the four earlier failures:
 
 Also changed: the Recycle Bin keeps only the shared change lock and protection of FFinder data. The added check had refused hard links, links, cloud files and file systems other than NTFS, which 0.7.0 accepted.
 
+Added later: the Recycle Bin notes each item's volume, file ID and kind when it asks, and refuses the whole batch if any differs just before the shell call. Items without a reliable ID are not compared.
+
 | Local evidence | Result |
 | --- | --- |
 | `verify-rust.ps1` | Format, Clippy with warnings denied and workspace tests passed: 801 passed, 15 ignored. |
@@ -30,7 +32,7 @@ Also changed: the Recycle Bin keeps only the shared change lock and protection o
 | Recovery | Swaps and chains interrupted at every step, then finished or restored. Edited, replaced and newly created files covered. 1,000 files renamed in 27 s. |
 | Layout | Automated AccessKit checks of Tools, palette, shelf, lock and rename dialogs at 480 × 360 points and scales 1, 1.5 and 2. |
 
-Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored Recycle Bin and tray tests. Missing from the plan: a scope picker for an empty selection (A1), junction, denied-open and placeholder tests (A2), cancelling lock lookup (A3), full-disk and second-account tests (A4, A6), and index exclusions for folder copy (A6). The task checkboxes below stay open until those are done.
+Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored tray tests. Missing from the plan: a scope picker for an empty selection (A1), junction, denied-open and placeholder tests (A2), cancelling lock lookup (A3), full-disk and second-account tests (A4, A6), and index exclusions for folder copy (A6). The task checkboxes below stay open until those are done.
 
 ### A1 · Tools, selection and keyboard routing
 

@@ -304,7 +304,12 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn tools_open(&self) -> bool {
-        self.navigation.filters.is_some() || self.navigation.saved
+        self.navigation.filters.is_some()
+            || self.navigation.saved
+            || self.palette.is_some()
+            || self.shelf.is_open()
+            || self.changes.is_open()
+            || self.locks.is_some()
     }
 
     pub(super) fn toggle_pin(&mut self, path: &str) {
@@ -348,7 +353,7 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn render_tools(&mut self, ctx: &egui::Context) {
-        if !self.tools_open() {
+        if self.navigation.filters.is_none() && !self.navigation.saved {
             return;
         }
         let mut close = false;

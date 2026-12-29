@@ -61,7 +61,8 @@ const EXAMPLES: [(&str, &str); 10] = [
     ("path:projects", "Inside folders with this name"),
 ];
 
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 10] = [
+    ("Ctrl+K", "Find an action in Tools"),
     ("Enter", "Search box: go to the best match"),
     ("Up, Down", "Choose a result"),
     ("Shift or Ctrl", "Hold and click to choose several"),
@@ -192,8 +193,12 @@ pub(super) fn count_text(count: usize) -> String {
 }
 
 /// What the user asked for in one frame, applied after the rows are drawn.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowRequest {
+    Shelf,
+    AddToShelf,
+    Changes(ChangeKind),
+    Locks,
     Pin,
     Action(GuiResultAction),
     Copy,
@@ -216,40 +221,83 @@ pub(super) struct RowMenu {
     pub result: bool,
 }
 
+pub(super) const ROW_ACTIONS: &[(&str, &str, &str, RowRequest)] = &[
+    (icon::FOLDER, "Open shelf", "", RowRequest::Shelf),
+    (icon::FOLDER, "Add to shelf", "", RowRequest::AddToShelf),
+    (
+        icon::FILE,
+        "Rename…",
+        "F2",
+        RowRequest::Changes(ChangeKind::Rename),
+    ),
+    (
+        icon::COPY,
+        "Copy to…",
+        "",
+        RowRequest::Changes(ChangeKind::Copy),
+    ),
+    (
+        icon::FOLDER,
+        "Move to…",
+        "",
+        RowRequest::Changes(ChangeKind::Move),
+    ),
+    (
+        icon::BACK,
+        "Undo last rename…",
+        "",
+        RowRequest::Changes(ChangeKind::Undo),
+    ),
+    (
+        icon::BACK,
+        "Review recovery…",
+        "",
+        RowRequest::Changes(ChangeKind::Finish),
+    ),
+    (icon::HELP, "What's using this file?", "", RowRequest::Locks),
+    (
+        icon::OPEN,
+        "Open",
+        "Enter",
+        RowRequest::Action(GuiResultAction::Open),
+    ),
+    (
+        icon::FOLDER,
+        "Show in folder",
+        "Ctrl+Enter",
+        RowRequest::Action(GuiResultAction::OpenContainingFolder),
+    ),
+    (icon::PREVIEW, "Preview", "Space", RowRequest::Preview),
+    ("\u{E718}", "Pin or unpin", "", RowRequest::Pin),
+    (icon::COPY, "Copy", "Ctrl+C", RowRequest::Copy),
+    (
+        icon::COPY,
+        "Copy path",
+        "Ctrl+Shift+C",
+        RowRequest::Action(GuiResultAction::CopyPath),
+    ),
+    (icon::COPY, "Copy name", "", RowRequest::CopyName),
+    (icon::SPACE, "Show what fills it", "", RowRequest::Space),
+    (
+        icon::RECYCLE,
+        "Move to Recycle Bin…",
+        "Delete",
+        RowRequest::Recycle,
+    ),
+];
+
 pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<RowRequest>) {
     ui.set_min_width(240.0);
-    for (glyph, label, shortcut, chosen) in [
-        (
-            icon::OPEN,
-            "Open",
-            "Enter",
-            RowRequest::Action(GuiResultAction::Open),
-        ),
-        (
-            icon::FOLDER,
-            "Show in folder",
-            "Ctrl+Enter",
-            RowRequest::Action(GuiResultAction::OpenContainingFolder),
-        ),
-        (icon::PREVIEW, "Preview", "Space", RowRequest::Preview),
-        ("\u{E718}", "Pin or unpin", "", RowRequest::Pin),
-        (icon::COPY, "Copy", "Ctrl+C", RowRequest::Copy),
-        (
-            icon::COPY,
-            "Copy path",
-            "Ctrl+Shift+C",
-            RowRequest::Action(GuiResultAction::CopyPath),
-        ),
-        (icon::COPY, "Copy name", "", RowRequest::CopyName),
-        (icon::SPACE, "Show what fills it", "", RowRequest::Space),
-        (
-            icon::RECYCLE,
-            "Move to Recycle Bin…",
-            "Delete",
-            RowRequest::Recycle,
-        ),
-    ] {
+    for &(glyph, label, shortcut, chosen) in ROW_ACTIONS {
         let offered = match chosen {
+            RowRequest::Shelf
+            | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish | ChangeKind::Restore) => {
+                false
+            }
+            RowRequest::AddToShelf => menu.result && menu.files,
+            RowRequest::Changes(ChangeKind::Copy) => menu.result && menu.files,
+            RowRequest::Changes(_) => menu.result && menu.files && (!menu.folder || menu.several),
+            RowRequest::Locks => menu.result && menu.files && !menu.folder && !menu.several,
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
@@ -326,7 +374,13 @@ impl FFinderGuiApp {
                 self.open_space(None);
             }
             self.render_search_help(ui);
-            self.search_tools(ui);
+            if size.x < 650.0 {
+                ui.menu_button("More", |ui| {
+                    ui.horizontal(|ui| self.search_tools(ui));
+                });
+            } else {
+                self.search_tools(ui);
+            }
             let border = if ui.memory(|memory| memory.has_focus(id)) {
                 colors.accent
             } else {
@@ -368,6 +422,9 @@ impl FFinderGuiApp {
             ),
             "Search files and folders",
         );
+        if self.tools_open() || self.recycle.is_some() || self.preview.is_some() {
+            return false;
+        }
         if response.changed() {
             self.query_edited(ui.input(|input| input.time));
         }
@@ -507,6 +564,19 @@ impl FFinderGuiApp {
         ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Min), |ui| {
             ui.spacing_mut().interact_size.y = 28.0;
             self.render_sort_menu(ui, &columns);
+            let label = if self.shelf.len() == 0 {
+                "Tools".to_owned()
+            } else {
+                format!("Tools · {}", self.shelf.len())
+            };
+            if accessible(
+                ui.button(label).on_hover_text("Find an action (Ctrl+K)"),
+                "Tools",
+            )
+            .clicked()
+            {
+                self.open_palette(ui.ctx());
+            }
             let layout = Layout::left_to_right(Align::Min).with_main_wrap(true);
             ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -833,37 +903,60 @@ impl FFinderGuiApp {
             }
         }
         self.load_more(last_row);
+        if let Some(request) = request {
+            self.dispatch_row(ui.ctx(), request);
+        }
+    }
+
+    pub(super) fn dispatch_row(&mut self, ctx: &egui::Context, request: RowRequest) {
         match request {
-            Some(RowRequest::Action(action)) => {
-                let mut shell = PlatformGuiShell { ctx: ui.ctx() };
-                self.state.activate_selected_result(&mut shell, action);
-            }
-            Some(RowRequest::CopyName) => {
-                if let Some(index) = self.state.selected_result() {
-                    ui.ctx()
-                        .copy_text(self.state.search_results[index].name.clone());
+            RowRequest::Shelf => self.open_shelf(vec![]),
+            RowRequest::Changes(ChangeKind::Undo) => self.review_undo(),
+            RowRequest::Changes(ChangeKind::Finish | ChangeKind::Restore) => self.review_recovery(),
+            RowRequest::AddToShelf | RowRequest::Changes(_) | RowRequest::Locks => {
+                match self.active_scope() {
+                    Ok(paths) if !paths.is_empty() => match request {
+                        RowRequest::AddToShelf => self.open_shelf(paths),
+                        RowRequest::Changes(kind) => {
+                            self.start_changes(kind, paths.into_iter().map(|p| (p, None)).collect())
+                        }
+                        RowRequest::Locks if paths.len() == 1 => {
+                            self.show_locks(paths[0].clone(), None)
+                        }
+                        _ => self.state.last_action_issue = Some("Select one local file.".into()),
+                    },
+                    Err(error) => self.state.last_action_issue = Some(error.into()),
+                    _ => {
+                        self.state.last_action_issue =
+                            Some("Select one or more files first.".into())
+                    }
                 }
             }
-            Some(RowRequest::Copy) => {
-                let ctx = ui.ctx().clone();
-                self.copy_files(&ctx);
+            RowRequest::Action(action) => {
+                let mut shell = PlatformGuiShell { ctx };
+                self.state.activate_selected_result(&mut shell, action);
             }
-            Some(RowRequest::Recycle) => self.ask_to_recycle(),
-            Some(RowRequest::Pin) => {
+            RowRequest::CopyName => {
+                if let Some(index) = self.state.selected_result() {
+                    ctx.copy_text(self.state.search_results[index].name.clone());
+                }
+            }
+            RowRequest::Copy => self.copy_files(ctx),
+            RowRequest::Recycle => self.ask_to_recycle(),
+            RowRequest::Pin => {
                 if let Some(path) = self.state.selected_result_path().map(str::to_owned) {
                     self.toggle_pin(&path);
                 }
             }
-            Some(RowRequest::Preview) => {
+            RowRequest::Preview => {
                 if let Some(path) = self.state.selected_result_path().map(str::to_owned) {
-                    self.open_preview(ui.ctx(), &path);
+                    self.open_preview(ctx, &path);
                 }
             }
-            Some(RowRequest::Space) => {
+            RowRequest::Space => {
                 let path = self.state.selected_result_path().map(str::to_owned);
                 self.open_space(path);
             }
-            None => {}
         }
     }
 
@@ -916,7 +1009,11 @@ impl FFinderGuiApp {
         index: usize,
         request: &mut Option<RowRequest>,
     ) {
-        if self.state.result_generation.is_none() {
+        if self.state.result_generation.is_none()
+            || self.tools_open()
+            || self.preview.is_some()
+            || self.recycle.is_some()
+        {
             // Rows of the last query, shown only until the new ones arrive.
             return;
         }

@@ -4,6 +4,8 @@
 mod file_actions;
 #[cfg(windows)]
 mod installed_startup;
+#[cfg(windows)]
+mod locks;
 pub mod single_instance;
 pub mod startup_registry;
 pub mod tray;

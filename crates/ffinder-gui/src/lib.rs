@@ -6,23 +6,30 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
 mod activity;
+mod change_plan;
+pub use change_plan::*;
 mod duplicates;
 mod explorer;
 mod files;
 mod index_controls;
 mod layout_save;
+mod locks;
+pub use locks::{LockHolder, LockReport};
 mod navigation;
 mod preview;
 mod recent;
 mod reindex;
+mod rename;
 mod search_view;
 mod settings_view;
 mod setup;
+mod shelf;
 mod shortcut;
 mod space;
 mod space_map;
 mod startup;
 mod theme;
+mod tools;
 mod trends;
 mod updates;
 
@@ -39,6 +46,7 @@ use ffinder_ipc::{
     StatusResponse, VolumeFreshness, VolumeStatus,
 };
 use ffinder_query_engine::SortOrder;
+pub use ffinder_user_profile::FileStamp;
 use ffinder_user_profile::{
     Bookmark, GuiPanelPreference, GuiPreferences, GuiResultColumn, GuiResultColumnPreference,
     GuiSortColumnPreference, GuiSortPreference, SavedFilter, SortDirectionPreference, UserProfile,
@@ -2029,6 +2037,10 @@ impl BackgroundClient {
 }
 
 pub struct FFinderGuiApp {
+    palette: Option<tools::Palette>,
+    shelf: shelf::Shelf,
+    changes: rename::Changes,
+    locks: Option<locks::LockDialog>,
     state: FFinderGuiState,
     control: BackgroundClient,
     search: BackgroundClient,
@@ -2117,6 +2129,10 @@ impl FFinderGuiApp {
     ) -> Self {
         let observed_window_geometry = state.window_geometry();
         Self {
+            palette: None,
+            shelf: shelf::Shelf::default(),
+            changes: rename::Changes::default(),
+            locks: None,
             state,
             control: BackgroundClient::new(client.clone()),
             search: BackgroundClient::new(client.clone()),
@@ -2483,12 +2499,31 @@ impl eframe::App for FFinderGuiApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.guard_close(ctx);
         self.observe_window_geometry(ctx);
         self.render_frame(ctx);
     }
 }
 
 impl FFinderGuiApp {
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if self.file_operation_active() && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.report_exit_blocked();
+        }
+    }
+
+    /// A confirmed mutation owns the window until it reports an outcome.
+    pub fn file_operation_active(&self) -> bool {
+        self.changes.busy() || matches!(self.recycle, Some(actions::Recycle::Working(..)))
+    }
+
+    pub fn report_exit_blocked(&mut self) {
+        self.state.last_action_issue = Some(
+            "A file operation is running. Wait for it to finish or select Stop safely.".into(),
+        );
+    }
+
     fn render_frame(&mut self, ctx: &egui::Context) {
         self.receive_background();
         while let Ok((IpcRequest::Search(request), result)) = self.search.replies.try_recv() {
@@ -2534,12 +2569,17 @@ impl FFinderGuiApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         self.close_preview_with_keys(ctx);
+        self.tool_keys(ctx);
         match self.state.panel {
             GuiPanel::Search => self.render_search_screen(ctx),
             GuiPanel::Space if self.duplicates.is_some() => self.render_duplicates(ctx),
             GuiPanel::Space => self.render_space(ctx),
             panel => self.render_page(ctx, panel),
         }
+        self.drive_palette(ctx);
+        self.drive_shelf(ctx);
+        self.drive_changes(ctx);
+        self.drive_locks(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);

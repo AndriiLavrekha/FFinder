@@ -31,6 +31,10 @@ FFinder never did before.
 6. Copying puts both the files and their paths on the clipboard, so that a
    paste works in Explorer and in a text field.
 
+## 2026-12-29 amendment
+
+[ADR 0014](0014-local-file-tools.md) extends the safe file-action boundary to checked local inspection, saved collections, read-only lock lookup, confirmed rename, recovery, undo, copy and same-volume moves. Recycle Bin actions share the mutation guard. Drag still offers only copy or link. No permanent deletion or replacement of user destinations is allowed.
+
 ## Alternatives considered
 
 - **`SHFileOperationW`:** simpler, but can delete for good without telling the

@@ -120,6 +120,7 @@ impl FFinderGuiApp {
 
     /// At most a few short messages: connection, privacy, updates.
     pub(super) fn render_notices(&mut self, ui: &mut egui::Ui) {
+        self.show_recovery_notice(ui);
         self.render_pause_notice(ui);
         if let Some(banner) = self.state.connection_banner() {
             let color = ui.visuals().warn_fg_color;

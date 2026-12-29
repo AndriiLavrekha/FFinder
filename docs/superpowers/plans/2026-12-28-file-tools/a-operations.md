@@ -12,6 +12,26 @@
 
 Apply the [shared constraints](../2026-12-28-file-tools.md#global-constraints) and [tool contracts](../../specs/2026-12-28-file-tools-design.md#contracts-shared-by-the-tools). Paths below are relative to the repository. Tests run on disposable fixtures. New files are proposed. All checks are local.
 
+## Implementation checkpoint · 29 December 2026
+
+Milestone A is implemented on `release/0.4.0` and pushed as source. No tag, signature or release. The public release stays 0.7.0 and GitHub Actions stays disabled. The platform decision is in [ADR 0014](../../../adr/0014-local-file-tools.md).
+
+Causes of the four earlier failures:
+
+- Staging files were opened with `create_new` but without `write(true)`, which Rust refuses. The collision test had passed without reaching the collision.
+- NTFS name tunneling gave a renamed file the creation time of the name it took, so cycles and recovery failed their identity check. The reviewed creation time is now restored after each rename.
+
+Also changed: the Recycle Bin keeps only the shared change lock and protection of FFinder data. The added check had refused hard links, links, cloud files and file systems other than NTFS, which 0.7.0 accepted.
+
+| Local evidence | Result |
+| --- | --- |
+| `verify-rust.ps1` | Format, Clippy with warnings denied and workspace tests passed: 786 passed, 15 ignored. |
+| `test-release-packaging.ps1` and `git diff --check` | Passed. No installation or app launch. |
+| Recovery | Swap interrupted at 13 points, including completion bookkeeping, then finished with undo, or restored. Contents and creation times checked. |
+| Layout | Automated AccessKit checks of Tools, palette, shelf, lock and rename dialogs at 480 × 360 points and scales 1, 1.5 and 2. |
+
+Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored Recycle Bin and tray tests, and an independent review of the implementation. The task checkboxes below stay open until those are done.
+
 ### A1 · Tools, selection and keyboard routing
 
 **Change** [actions.rs](../../../../crates/ffinder-gui/src/actions.rs), [navigation.rs](../../../../crates/ffinder-gui/src/navigation.rs), [search_view.rs](../../../../crates/ffinder-gui/src/search_view.rs) and [lib.rs](../../../../crates/ffinder-gui/src/lib.rs). Add `crates/ffinder-gui/src/tools.rs` with local tests. Keep `Navigation::filters` and the saved-search dialog mutually exclusive with the palette. The existing `render_tools` already displays those dialogs.

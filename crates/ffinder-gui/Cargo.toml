@@ -19,6 +19,7 @@ ffinder-user-profile = { path = "../user-profile" }
 flate2 = "1"
 fs2 = "0.4"
 quick-xml = "0.38.4"
+regex = "1"
 semver = "1.0.28"
 wgpu = { version = "25", default-features = false, features = ["dx12", "wgsl"] }
 zip = { version = "7.3", default-features = false, features = ["deflate-flate2"] }

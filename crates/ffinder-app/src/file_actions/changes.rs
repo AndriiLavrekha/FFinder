@@ -1,0 +1,845 @@
+//! Preflight snapshots, explicit recovery and no-replace application.
+//! No lock or OS handle is held while a user reviews a plan.
+use super::{
+    TrustedStore,
+    checked::{self, Item},
+    copy,
+    recovery::{self, Entry, Record, Step},
+};
+use ffinder_gui::{ChangeInput, ChangeKind, ChangePlan, ChangeReport, ChangeRow, FileStamp};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES};
+
+const CHANGED: &str = "An item, parent folder or review changed. Preview again.";
+const OCCUPIED: &str = "The destination is occupied. Choose another name.";
+const LIMIT: &str = "Choose up to 1,000 items, 10,000 expanded entries and 64 directory levels.";
+
+fn running(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err("Cancelled.".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn parent(path: &Path) -> Result<&Path, String> {
+    path.parent().ok_or("Missing parent.".into())
+}
+fn directory(pins: &[File]) -> Result<FileStamp, String> {
+    let s = checked::stamp(pins.last().ok_or("Missing parent.")?)?;
+    // A sibling may be created while we hold a directory open.
+    Ok(FileStamp {
+        size: 0,
+        modified: 0,
+        ..s
+    })
+}
+fn verify(pins: &[File], expected: FileStamp) -> Result<(), String> {
+    if checked::same_object(directory(pins)?, expected) {
+        Ok(())
+    } else {
+        Err(CHANGED.into())
+    }
+}
+fn key(stamp: FileStamp) -> (u64, [u8; 16]) {
+    (stamp.volume, stamp.id)
+}
+fn row(e: &Entry) -> ChangeRow {
+    ChangeRow {
+        source: e.source.clone(),
+        destination: e.destination.clone(),
+        stamp: Some(e.stamp),
+        blocked: None,
+    }
+}
+
+fn checked_input(
+    input: &ChangeInput,
+    kind: ChangeKind,
+    root: bool,
+) -> Result<(Entry, Item), String> {
+    let from = Path::new(&input.source);
+    let to = Path::new(&input.destination);
+    checked::user_path(to, false)?;
+    let copying = kind == ChangeKind::Copy;
+    let item = checked::item(
+        from,
+        if copying { FILE_GENERIC_READ } else { DELETE },
+        false,
+    )?;
+    if input.expected.is_some_and(|s| s != item.stamp) {
+        return Err(CHANGED.into());
+    }
+    if item.stamp.directory {
+        if copying {
+            copy::check_directory_streams(&item.file)?;
+        }
+        if !copying {
+            return Err("Only files can be moved or renamed. Copy the folder instead.".into());
+        }
+    } else {
+        checked::unique(&item.file)?;
+        if copying {
+            copy::check_streams(&item.file)?;
+        }
+    }
+    let from_parent = directory(&item.parents)?;
+    let to_parent = if root {
+        let pins = checked::pin_directory(parent(to)?)?;
+        let target = directory(&pins)?;
+        if !copying && target.volume != item.stamp.volume {
+            return Err("Choose Copy to for a different volume.".into());
+        }
+        if kind == ChangeKind::Rename && parent(from)? != parent(to)? {
+            return Err("Rename cannot change the folder.".into());
+        }
+        if copying && checked::occupant(to)?.is_some() {
+            return Err(OCCUPIED.into());
+        }
+        Some(target)
+    } else {
+        None
+    };
+    if from == to {
+        return Err("The name is unchanged.".into());
+    }
+    Ok((
+        Entry {
+            source: input.source.clone(),
+            destination: input.destination.clone(),
+            stamp: item.stamp,
+            from_parent,
+            to_parent,
+        },
+        item,
+    ))
+}
+
+fn expand(
+    rec: &mut Record,
+    input: &ChangeInput,
+    depth: usize,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    running(cancel)?;
+    if depth > 64 || rec.entries.len() >= 10000 {
+        return Err(LIMIT.into());
+    }
+    let (entry, item) = checked_input(input, rec.kind, depth == 0)?;
+    rec.entries.push(entry);
+    if item.stamp.directory {
+        let mut children = Vec::new();
+        for child in fs::read_dir(&input.source).map_err(|e| e.to_string())? {
+            running(cancel)?;
+            if children.len() + rec.entries.len() >= 10000 {
+                return Err(LIMIT.into());
+            }
+            let child = child.map_err(|e| e.to_string())?;
+            let destination = Path::new(&input.destination).join(child.file_name());
+            children.push(ChangeInput {
+                source: checked::path_text(&child.path())?.into(),
+                destination: checked::path_text(&destination)?.into(),
+                expected: None,
+            });
+        }
+        children.sort_by(|a, b| a.source.cmp(&b.source));
+        for child in children {
+            expand(rec, &child, depth + 1, cancel)?;
+        }
+        if checked::stamp(&item.file)? != item.stamp {
+            return Err(CHANGED.into());
+        }
+    }
+    Ok(())
+}
+
+fn independent(inputs: &[ChangeInput]) -> Result<(), String> {
+    if inputs.is_empty() || inputs.len() > 1000 {
+        return Err(LIMIT.into());
+    }
+    let mut roots = HashSet::new();
+    for input in inputs {
+        checked::user_path(Path::new(&input.source), false)?;
+        checked::user_path(Path::new(&input.destination), false)?;
+        if !roots.insert(input.source.to_uppercase()) {
+            return Err("A source occurs twice.".into());
+        }
+    }
+    for input in inputs {
+        for path in [&input.source, &input.destination] {
+            if Path::new(path)
+                .ancestors()
+                .skip(1)
+                .any(|p| roots.contains(&p.to_string_lossy().to_uppercase()))
+            {
+                return Err(
+                    "Overlapping selections and destinations inside a source are unsafe.".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn distinct(rec: &Record) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut outputs = HashSet::new();
+    for e in &rec.entries {
+        if !ids.insert(key(e.stamp)) {
+            return Err("Select each file only once.".into());
+        }
+        if !outputs.insert(e.destination.to_uppercase()) {
+            return Err("Two outputs have the same name.".into());
+        }
+    }
+    Ok(())
+}
+
+struct Held {
+    item: Item,
+    target: Vec<File>,
+    current: String,
+}
+
+fn locate(rec: &Record, review: ChangeKind, cancel: &AtomicBool) -> Result<Vec<Held>, String> {
+    distinct(rec)?;
+    let wanted: HashSet<_> = rec.entries.iter().map(|e| key(e.stamp)).collect();
+    let recovery = matches!(review, ChangeKind::Finish | ChangeKind::Restore);
+    let restore = review == ChangeKind::Restore;
+    if rec.step == Step::Transfer && restore != rec.restoring {
+        return Err(
+            "File changes finished. Complete the original recovery choice to update the record."
+                .into(),
+        );
+    }
+    // Only recovery may meet a creation time that was not yet put back.
+    let matches =
+        |a: FileStamp, b: FileStamp| a == b || recovery && checked::same_but_created(a, b);
+    let mut result = Vec::new();
+    for (i, e) in rec.entries.iter().enumerate() {
+        running(cancel)?;
+        let from = Path::new(&e.source);
+        let to = Path::new(&e.destination);
+        let stage = rec.stage(i);
+        checked::user_path(&stage, true)?;
+        let old = checked::pin_directory(parent(from)?)?;
+        let target = checked::pin_directory(parent(to)?)?;
+        verify(&old, e.from_parent)?;
+        verify(&target, e.to_parent.ok_or(CHANGED)?)?;
+        if e.stamp.volume != e.from_parent.volume || e.stamp.volume != directory(&target)?.volume {
+            return Err(CHANGED.into());
+        }
+        let mut current = None;
+        for path in [from, stage.as_path(), to] {
+            let Some((actual, name)) = checked::occupant(path)? else {
+                continue;
+            };
+            if matches(actual, e.stamp) {
+                if name != e.source && name != e.destination && Path::new(&name) != stage {
+                    return Err(CHANGED.into());
+                }
+                if current.replace(name.clone()).is_some_and(|s| s != name) {
+                    return Err("Ambiguous names in recovery.".into());
+                }
+            } else if path == stage || !wanted.contains(&key(actual)) {
+                return Err(format!("{OCCUPIED} {}", path.display()));
+            }
+        }
+        let current = current.ok_or(CHANGED)?;
+        if !recovery && current != e.source {
+            return Err(CHANGED.into());
+        }
+        if rec.step == Step::Transfer && current != *goal(e, restore) {
+            return Err(CHANGED.into());
+        }
+        let item = checked::item(Path::new(&current), DELETE | FILE_WRITE_ATTRIBUTES, true)?;
+        if !matches(item.stamp, e.stamp) || item.stamp.directory {
+            return Err(CHANGED.into());
+        }
+        checked::unique(&item.file)?;
+        result.push(Held {
+            item,
+            target,
+            current,
+        });
+    }
+    Ok(result)
+}
+
+fn goal(e: &Entry, restore: bool) -> &String {
+    if restore { &e.source } else { &e.destination }
+}
+
+fn inverse(store: &TrustedStore, id: u128) -> Result<Record, String> {
+    let mut old = recovery::undo(store)?;
+    old.inverse_of = old.id;
+    old.id = id;
+    old.kind = ChangeKind::Undo;
+    old.step = Step::Prepared;
+    old.index = 0;
+    for e in &mut old.entries {
+        std::mem::swap(&mut e.source, &mut e.destination);
+        std::mem::swap(&mut e.from_parent, e.to_parent.as_mut().ok_or(CHANGED)?);
+    }
+    Ok(old)
+}
+
+fn new_batch(
+    id: u128,
+    kind: ChangeKind,
+    inputs: &[ChangeInput],
+    cancel: &AtomicBool,
+) -> Result<(Record, Vec<ChangeRow>), String> {
+    independent(inputs)?;
+    let mut rec = Record::new(id, kind);
+    let mut rows = Vec::new();
+    for input in inputs {
+        running(cancel)?;
+        let first = rec.entries.len();
+        match expand(&mut rec, input, 0, cancel) {
+            Ok(()) => rows.extend(rec.entries[first..].iter().map(row)),
+            Err(reason) => {
+                running(cancel)?;
+                rec.entries.truncate(first);
+                rows.push(ChangeRow {
+                    source: input.source.clone(),
+                    destination: input.destination.clone(),
+                    stamp: input.expected,
+                    blocked: Some(reason),
+                });
+            }
+        }
+    }
+    if rows.len() > 10000 {
+        return Err(LIMIT.into());
+    }
+    // An excluded or blocked participant still occupies its name. Recompute
+    // the dependency chain until no further rows are removed.
+    if kind != ChangeKind::Copy {
+        let mut occupied = HashMap::new();
+        for (index, r) in rows.iter_mut().enumerate() {
+            if r.blocked.is_some() {
+                continue;
+            }
+            let path = Path::new(&r.destination);
+            let _pins = checked::pin_directory(parent(path)?)?;
+            if let Some((s, _)) = checked::occupant(path)? {
+                occupied.insert(index, key(s));
+            }
+        }
+        loop {
+            let ready: HashSet<_> = rows
+                .iter()
+                .filter(|r| r.blocked.is_none())
+                .filter_map(|r| r.stamp.map(key))
+                .collect();
+            let mut changed = false;
+            for (&i, id) in &occupied {
+                if rows[i].blocked.is_none() && !ready.contains(id) {
+                    rows[i].blocked = Some(OCCUPIED.into());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    distinct(&rec)?;
+    Ok((rec, rows))
+}
+
+fn reviewed(rec: &Record, held: &[Held], restore: bool) -> Vec<ChangeRow> {
+    rec.entries
+        .iter()
+        .zip(held)
+        .map(|(e, h)| ChangeRow {
+            source: h.current.clone(),
+            destination: goal(e, restore).clone(),
+            ..row(e)
+        })
+        .collect()
+}
+
+pub(super) fn preview(
+    store: &TrustedStore,
+    kind: ChangeKind,
+    inputs: &[ChangeInput],
+    cancel: &AtomicBool,
+) -> Result<ChangePlan, String> {
+    running(cancel)?;
+    let id = recovery::id()?;
+    let (rec, rows) = match kind {
+        ChangeKind::Rename | ChangeKind::Move | ChangeKind::Copy => {
+            drop(recovery::lock_clear(store)?);
+            let (rec, rows) = new_batch(id, kind, inputs, cancel)?;
+            if rows.iter().any(|r| r.blocked.is_some()) {
+                return Ok(ChangePlan {
+                    id,
+                    kind,
+                    rows,
+                    snapshot: vec![],
+                });
+            }
+            if kind != ChangeKind::Copy {
+                locate(&rec, kind, cancel)?;
+            }
+            (rec, rows)
+        }
+        _ => {
+            let rec = {
+                let _guard = store.lock(recovery::LOCK)?;
+                if kind == ChangeKind::Undo {
+                    recovery::ensure_clear(store)?;
+                    inverse(store, id)?
+                } else {
+                    recovery::pending(store)?
+                }
+            };
+            let held = locate(&rec, kind, cancel)?;
+            let rows = reviewed(&rec, &held, kind == ChangeKind::Restore);
+            (rec, rows)
+        }
+    };
+    let snapshot = recovery::protect(&rec.encode()?, true)?;
+    Ok(ChangePlan {
+        id: rec.id,
+        kind,
+        rows,
+        snapshot,
+    })
+}
+
+pub(super) fn apply(
+    store: &TrustedStore,
+    plan: &ChangePlan,
+    cancel: &AtomicBool,
+) -> Result<ChangeReport, String> {
+    running(cancel)?;
+    let _guard = store.lock(recovery::LOCK)?;
+    if plan.rows.is_empty() || plan.rows.iter().any(|r| r.blocked.is_some()) {
+        return Err("Review the ready files again.".into());
+    }
+    let mut rec = Record::decode(&recovery::protect(&plan.snapshot, false)?)?;
+    if rec.id != plan.id {
+        return Err(CHANGED.into());
+    }
+    match plan.kind {
+        ChangeKind::Finish | ChangeKind::Restore => {
+            if rec != recovery::pending(store)? {
+                return Err(CHANGED.into());
+            }
+        }
+        _ => {
+            recovery::ensure_clear(store)?;
+            if plan.kind != rec.kind || rec.step != Step::Prepared {
+                return Err(CHANGED.into());
+            }
+            if plan.kind == ChangeKind::Undo && rec != inverse(store, rec.id)? {
+                return Err(CHANGED.into());
+            }
+        }
+    }
+    if rec.kind == ChangeKind::Copy {
+        let inputs: Vec<_> = rec
+            .entries
+            .iter()
+            .filter(|e| e.to_parent.is_some())
+            .map(|e| ChangeInput {
+                source: e.source.clone(),
+                destination: e.destination.clone(),
+                expected: Some(e.stamp),
+            })
+            .collect();
+        let (live, rows) = new_batch(rec.id, rec.kind, &inputs, cancel)?;
+        if live != rec || rows != plan.rows {
+            return Err(CHANGED.into());
+        }
+        return Ok(copy_batch(&rec, cancel));
+    }
+    let restore = plan.kind == ChangeKind::Restore;
+    let mut held = locate(&rec, plan.kind, cancel)?;
+    if reviewed(&rec, &held, restore) != plan.rows {
+        return Err(CHANGED.into());
+    }
+    running(cancel)?;
+    rec.restoring = restore;
+    if rec.step != Step::Transfer {
+        recovery::checkpoint(store, &mut rec, Step::Prepared, 0)?;
+    }
+    let result = run(store, &mut rec, &mut held, cancel);
+    let pending = result.is_err();
+    let rows = rec
+        .entries
+        .iter()
+        .zip(held)
+        .map(|(e, h)| ChangeRow {
+            destination: goal(e, restore).clone(),
+            blocked: pending.then(|| format!("Recovery needed. Last observed at {}", h.current)),
+            ..row(e)
+        })
+        .collect();
+    let message = match result {
+        Ok(()) => format!("Verified {} files.", rec.entries.len()),
+        Err(reason) => format!("{reason} Review recovery before making further changes."),
+    };
+    Ok(ChangeReport {
+        rows,
+        pending,
+        message,
+    })
+}
+
+fn run(
+    store: &TrustedStore,
+    rec: &mut Record,
+    held: &mut [Held],
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    // A stopped run can leave a moved file with a tunneled creation time.
+    for (h, e) in held.iter().zip(&rec.entries) {
+        checked::keep_created(&h.item.file, e.stamp)?;
+    }
+    for staging in [true, false] {
+        for (i, h) in held.iter_mut().enumerate() {
+            running(cancel)?;
+            let entry = &rec.entries[i];
+            let stage = rec.stage(i);
+            let goal = goal(entry, rec.restoring);
+            if &h.current == goal || staging && Path::new(&h.current) == stage {
+                continue;
+            }
+            let (intent, done, destination) = if staging {
+                (Step::StageIntent, Step::StageDone, stage)
+            } else {
+                (Step::FinalIntent, Step::FinalDone, goal.into())
+            };
+            recovery::checkpoint(store, rec, intent, i)?;
+            #[cfg(test)]
+            recovery::interrupt()?;
+            running(cancel)?;
+            let entry = &rec.entries[i];
+            let pins = checked::pin_directory(parent(&destination)?)?;
+            verify(
+                &pins,
+                if staging || rec.restoring {
+                    entry.from_parent
+                } else {
+                    entry.to_parent.ok_or(CHANGED)?
+                },
+            )?;
+            verify(&h.target, entry.to_parent.ok_or(CHANGED)?)?;
+            checked::exact(&h.item.file, Path::new(&h.current))?;
+            checked::unique(&h.item.file)?;
+            if checked::stamp(&h.item.file)? != entry.stamp {
+                return Err(CHANGED.into());
+            }
+            checked::publish(&h.item.file, &destination, false)?;
+            h.current = checked::path_text(&destination)?.into();
+            #[cfg(test)]
+            recovery::interrupt()?;
+            checked::keep_created(&h.item.file, entry.stamp)?;
+            checked::exact(&h.item.file, &destination)?;
+            if checked::stamp(&h.item.file)? != entry.stamp {
+                return Err(CHANGED.into());
+            }
+            recovery::checkpoint(store, rec, done, i)?;
+            #[cfg(test)]
+            recovery::interrupt()?;
+        }
+    }
+    recovery::complete(store, rec)
+}
+
+fn copy_batch(rec: &Record, cancel: &AtomicBool) -> ChangeReport {
+    let mut created = HashMap::<String, FileStamp>::new();
+    let mut rows: Vec<_> = rec
+        .entries
+        .iter()
+        .map(|e| ChangeRow {
+            blocked: Some("Not attempted.".into()),
+            ..row(e)
+        })
+        .collect();
+    let mut completed = 0;
+    let mut message = String::new();
+    for (i, e) in rec.entries.iter().enumerate() {
+        let result = (|| -> Result<(), String> {
+            running(cancel)?;
+            let target = Path::new(&e.destination);
+            let dir = parent(target)?;
+            let pins = checked::pin_directory(dir)?;
+            let expected = e
+                .to_parent
+                .or_else(|| created.get(dir.to_str()?).copied())
+                .ok_or(CHANGED)?;
+            verify(&pins, expected)?;
+            if checked::occupant(target)?.is_some() {
+                return Err(OCCUPIED.into());
+            }
+            let mut item = checked::item(Path::new(&e.source), FILE_GENERIC_READ, false)?;
+            verify(&item.parents, e.from_parent)?;
+            if item.stamp != e.stamp {
+                return Err(CHANGED.into());
+            }
+            running(cancel)?;
+            if item.stamp.directory {
+                let file = checked::create_directory(pins.last().ok_or(CHANGED)?, target)?;
+                created.insert(e.destination.clone(), checked::stamp(&file)?);
+            } else {
+                checked::unique(&item.file)?;
+                copy::copy_file(&mut item.file, item.stamp, target, cancel)?;
+            }
+            Ok(())
+        })();
+        if let Err(reason) = result {
+            rows[i].blocked = Some(reason.clone());
+            message = reason;
+            break;
+        }
+        rows[i].blocked = None;
+        completed += 1;
+    }
+    ChangeReport {
+        message: format!("Copied {completed} of {} entries. {message}", rows.len()),
+        rows,
+        pending: false,
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+    static NEVER: AtomicBool = AtomicBool::new(false);
+    pub(crate) const RUN: &AtomicBool = &NEVER;
+    pub(crate) fn pair(dir: &Path, a: &str, b: &str) -> ChangeInput {
+        ChangeInput {
+            source: dir.join(a).to_str().unwrap().into(),
+            destination: dir.join(b).to_str().unwrap().into(),
+            expected: None,
+        }
+    }
+
+    /// Distinct, old creation times. Without them NTFS name tunneling is
+    /// invisible whenever two fixtures were created within one clock tick.
+    pub(crate) fn born(path: &Path, n: u64) {
+        use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000 + n);
+        fs::OpenOptions::new()
+            .access_mode(windows_sys::Win32::Storage::FileSystem::FILE_WRITE_ATTRIBUTES)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_created(at))
+            .unwrap();
+    }
+    pub(crate) fn birth(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().created().unwrap()
+    }
+
+    #[test]
+    fn occupied_destination_is_never_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        let files = [pair(dir, "A", "B"), pair(dir, "C", "D")];
+        fs::write(&files[0].source, b"first").unwrap();
+        fs::write(&files[1].source, b"second").unwrap();
+        let plan = preview(&store, ChangeKind::Rename, &files, RUN).unwrap();
+        assert!(plan.rows.iter().all(|r| r.blocked.is_none()), "{plan:?}");
+        fs::write(&files[1].destination, b"other").unwrap();
+        assert!(apply(&store, &plan, RUN).is_err());
+        assert_eq!(fs::read(&files[0].source).unwrap(), b"first");
+        assert_eq!(fs::read(&files[1].source).unwrap(), b"second");
+        assert_eq!(fs::read(&files[1].destination).unwrap(), b"other");
+        assert!(!Path::new(&files[0].destination).exists());
+    }
+    #[test]
+    fn copy_never_leaves_a_partial_final_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        let files = [pair(dir, "A", "B")];
+        fs::write(&files[0].source, vec![4; 512 * 1024]).unwrap();
+        let plan = preview(&store, ChangeKind::Copy, &files, RUN).unwrap();
+        assert!(apply(&store, &plan, &AtomicBool::new(true)).is_err());
+        assert!(!dir.join("B").exists());
+        assert!(apply(&store, &plan, RUN).unwrap().rows[0].blocked.is_none());
+        assert_eq!(fs::read(dir.join("B")).unwrap(), vec![4; 512 * 1024]);
+    }
+
+    #[test]
+    fn cancelling_during_a_copy_removes_the_staged_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        let files = [pair(dir, "A", "B")];
+        let contents = vec![4; 64 * 1024 * 1024];
+        fs::write(&files[0].source, &contents).unwrap();
+        let plan = preview(&store, ChangeKind::Copy, &files, RUN).unwrap();
+        let (cancel, finished) = (AtomicBool::new(false), AtomicBool::new(false));
+        let report = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !finished.load(Ordering::Relaxed) {
+                    let staged = fs::read_dir(dir).unwrap().any(|e| {
+                        e.unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".ffinder-")
+                    });
+                    if staged {
+                        cancel.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+            let report = apply(&store, &plan, &cancel);
+            finished.store(true, Ordering::Relaxed);
+            report.unwrap()
+        });
+        assert_eq!(report.rows[0].blocked.as_deref(), Some("Copy stopped."));
+        // Only the source and the private store remain.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+        assert_eq!(fs::read(&files[0].source).unwrap(), contents);
+    }
+
+    #[test]
+    fn case_change_swap_and_cycle_recover() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        for (n, name) in ["A", "B", "C", "mixed"].into_iter().enumerate() {
+            fs::write(dir.join(name), name).unwrap();
+            born(&dir.join(name), n as u64);
+        }
+        let dates = || ["A", "B", "C", "mixed"].map(|name| birth(&dir.join(name)));
+        let original = dates();
+        let files = [
+            pair(dir, "A", "B"),
+            pair(dir, "B", "C"),
+            pair(dir, "C", "A"),
+            pair(dir, "mixed", "MIXED"),
+        ];
+        let plan = preview(&store, ChangeKind::Rename, &files, RUN).unwrap();
+        let report = apply(&store, &plan, RUN).unwrap();
+        assert!(!report.pending, "{report:?}");
+        assert_eq!(fs::read(dir.join("A")).unwrap(), b"C");
+        // Each creation date follows its content.
+        assert_eq!(
+            dates(),
+            [original[2], original[0], original[1], original[3]]
+        );
+        assert!(
+            fs::read_dir(dir)
+                .unwrap()
+                .any(|e| e.unwrap().file_name() == "MIXED")
+        );
+        drop(store);
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        let undo = preview(&store, ChangeKind::Undo, &[], RUN).unwrap();
+        recovery::FAIL_AT.set(2);
+        assert!(apply(&store, &undo, RUN).unwrap().pending);
+        let finish = preview(&store, ChangeKind::Finish, &[], RUN).unwrap();
+        assert!(!apply(&store, &finish, RUN).unwrap().pending);
+        assert!(!recovery::status(&store).unwrap().undo);
+        for name in ["A", "B", "C", "mixed"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes())
+        }
+        assert_eq!(dates(), original);
+    }
+
+    #[test]
+    fn copy_manifest_includes_empty_folders_and_rejects_late_children() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        fs::create_dir_all(dir.join(r"A\inner\empty")).unwrap();
+        fs::write(dir.join(r"A\inner\data"), b"contents").unwrap();
+        let inputs = [pair(dir, "A", "B")];
+        let plan = preview(&store, ChangeKind::Copy, &inputs, RUN).unwrap();
+        assert_eq!(plan.rows.len(), 4, "{:?}", plan.rows);
+        fs::write(dir.join(r"A\new"), b"more").unwrap();
+        assert!(apply(&store, &plan, RUN).is_err());
+        assert!(!dir.join("B").exists());
+        let plan = preview(&store, ChangeKind::Copy, &inputs, RUN).unwrap();
+        let report = apply(&store, &plan, RUN).unwrap();
+        assert!(
+            report.rows.iter().all(|r| r.blocked.is_none()),
+            "{report:?}"
+        );
+        assert!(dir.join(r"B\inner\empty").is_dir());
+        assert_eq!(fs::read(dir.join(r"B\inner\data")).unwrap(), b"contents");
+        assert!(preview(&store, ChangeKind::Copy, &[pair(dir, "A", r"A\child")], RUN).is_err());
+    }
+
+    #[test]
+    fn move_rechecks_parent_and_can_restore_after_a_second_interruption() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        fs::write(dir.join("A"), b"original").unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        let inputs = [pair(dir, "A", r"out\A")];
+        let plan = preview(&store, ChangeKind::Move, &inputs, RUN).unwrap();
+        fs::rename(dir.join("out"), dir.join("other")).unwrap();
+        fs::create_dir(dir.join("out")).unwrap();
+        assert!(apply(&store, &plan, RUN).is_err());
+        let plan = preview(&store, ChangeKind::Move, &inputs, RUN).unwrap();
+        recovery::FAIL_AT.set(5);
+        assert!(apply(&store, &plan, RUN).unwrap().pending);
+        let restore = preview(&store, ChangeKind::Restore, &[], RUN).unwrap();
+        recovery::FAIL_AT.set(2);
+        assert!(apply(&store, &restore, RUN).unwrap().pending);
+        let restore = preview(&store, ChangeKind::Restore, &[], RUN).unwrap();
+        assert!(!apply(&store, &restore, RUN).unwrap().pending);
+        assert!(!recovery::status(&store).unwrap().undo);
+        assert_eq!(fs::read(dir.join("A")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn hard_links_skipped_dependencies_and_changed_reviews_are_blocked() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        for name in ["A", "B", "C"] {
+            fs::write(dir.join(name), name).unwrap()
+        }
+        let chain = [pair(dir, "A", "B"), pair(dir, "B", "C")];
+        let plan = preview(&store, ChangeKind::Rename, &chain, RUN).unwrap();
+        assert!(plan.rows.iter().all(|r| r.blocked.is_some()));
+        let inputs = [pair(dir, "A", "D")];
+        let mut plan = preview(&store, ChangeKind::Rename, &inputs, RUN).unwrap();
+        plan.rows[0].destination = dir.join("E").display().to_string();
+        assert!(apply(&store, &plan, RUN).is_err());
+        fs::hard_link(dir.join("A"), dir.join("link")).unwrap();
+        assert!(
+            preview(&store, ChangeKind::Rename, &inputs, RUN)
+                .unwrap()
+                .rows[0]
+                .blocked
+                .is_some()
+        );
+        assert_eq!(fs::read(dir.join("A")).unwrap(), b"A");
+    }
+
+    #[test]
+    fn stale_confirmation_never_undoes_a_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        fs::write(dir.join("A"), b"1").unwrap();
+        let plan = preview(&store, ChangeKind::Rename, &[pair(dir, "A", "B")], RUN).unwrap();
+        assert!(!apply(&store, &plan, RUN).unwrap().pending);
+        let undo = preview(&store, ChangeKind::Undo, &[], RUN).unwrap();
+        fs::rename(dir.join("B"), dir.join("old")).unwrap();
+        fs::write(dir.join("B"), b"2").unwrap();
+        assert!(apply(&store, &undo, RUN).is_err());
+        assert_eq!(fs::read(dir.join("B")).unwrap(), b"2");
+        assert!(recovery::status(&store).unwrap().undo);
+    }
+}

@@ -209,7 +209,11 @@ impl Updates {
         }
         match installer.launch(version, show) {
             Ok(()) => self.exit = true,
-            Err(error) => self.notice = Some(error),
+            Err(error) => {
+                // Nothing was installed, so a later start tries again.
+                self.change(|saved| saved.attempted = None);
+                self.notice = Some(error);
+            }
         }
     }
 
@@ -487,7 +491,9 @@ impl FFinderGuiApp {
     pub(super) fn drive_updates(&mut self, ctx: &egui::Context) {
         self.updates.receive();
         self.updates.check_if_due(unix_time(), ctx);
-        self.updates.drive_install(self.hud_hidden, ctx);
+        if !self.file_operation_active() {
+            self.updates.drive_install(self.hud_hidden, ctx);
+        }
     }
 
     /// Lets this copy install releases. Reports the last installation.
@@ -803,6 +809,7 @@ mod tests {
     #[derive(Default)]
     struct FakeInstaller {
         fail: bool,
+        refuse_launch: bool,
         calls: Mutex<Vec<String>>,
     }
 
@@ -821,7 +828,11 @@ mod tests {
         fn launch(&self, version: &Version, show: bool) -> Result<(), String> {
             let call = format!("launch {version} show={show}");
             self.calls.lock().unwrap().push(call);
-            Ok(())
+            if self.refuse_launch {
+                Err("busy".into())
+            } else {
+                Ok(())
+            }
         }
         fn take_result(&self) -> Option<String> {
             None
@@ -846,6 +857,50 @@ mod tests {
             app.drive_install(hidden, &ctx);
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn an_active_change_defers_window_close_and_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut updates, installer) = installable(directory.path(), false);
+        updates.set_install(true);
+        updates.ready = Version::parse("1.1.0").ok();
+        let mut app = crate::FFinderGuiApp::with_state(
+            crate::StartupErrorClient {
+                error: crate::GuiServiceError::transport("offline"),
+            },
+            crate::FFinderGuiState::new(),
+        );
+        app.updates = updates;
+        app.hud_hidden = true;
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        app.recycle = Some(crate::actions::Recycle::Working(receiver, Vec::new()));
+
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let ctx = egui::Context::default();
+        let output = ctx.run(input, |ctx| {
+            app.guard_close(ctx);
+            app.drive_updates(ctx);
+        });
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+        assert!(installer.calls.lock().unwrap().is_empty());
+
+        app.recycle = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.drive_updates(ctx));
+        assert_eq!(
+            *installer.calls.lock().unwrap(),
+            ["launch 1.1.0 show=false"]
+        );
     }
 
     #[test]
@@ -883,6 +938,27 @@ mod tests {
         assert!(app.saved.install && app.newer().is_some());
         drive(&mut app, true);
         assert_eq!(installer.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_refused_launch_is_deferred_to_the_next_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _) = installable(directory.path(), false);
+        app.set_install(true);
+        let installer = Arc::new(FakeInstaller {
+            refuse_launch: true,
+            ..Default::default()
+        });
+        app.installer = Some(Arc::clone(&installer) as _);
+        drive(&mut app, true);
+        assert_eq!(installer.calls.lock().unwrap().len(), 2);
+        assert_eq!(app.notice.as_deref(), Some("busy"));
+        assert!(!app.exit);
+
+        let mut next = updates("http://127.0.0.1:9", directory.path());
+        next.installer = Some(Arc::clone(&installer) as _);
+        drive(&mut next, true);
+        assert_eq!(installer.calls.lock().unwrap().len(), 4);
     }
 
     #[test]

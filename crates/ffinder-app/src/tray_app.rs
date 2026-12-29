@@ -404,6 +404,11 @@ impl TrayHudApp {
                 run_elevated_helper("admin service start");
             }
             TrayAction::ExitTray => {
+                if self.gui.file_operation_active() || crate::file_actions::change_active() {
+                    self.gui.report_exit_blocked();
+                    self.execute(TrayAction::ShowHud, ctx);
+                    return;
+                }
                 self.exiting = true;
                 if let Some(shell) = self.shell.take() {
                     shell.shutdown();

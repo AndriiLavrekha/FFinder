@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod collections;
+pub use collections::FileStamp;
+
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};

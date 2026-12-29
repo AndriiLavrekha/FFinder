@@ -151,6 +151,7 @@ impl UpdateInstaller for Updater {
     }
 
     fn launch(&self, version: &Version, show: bool) -> Result<(), String> {
+        let _changes = crate::file_actions::update_guard()?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let helper = self.directory.join("helper");
         copy_program(&executable, &helper)
@@ -262,7 +263,8 @@ pub(crate) fn apply(version: &Version, show: bool) -> i32 {
             _ => std::thread::sleep(Duration::from_millis(200)),
         }
     };
-    let result = updater.install(version, &executable);
+    let result = crate::file_actions::update_guard()
+        .and_then(|_changes| updater.install(version, &executable));
     let message = match &result {
         Ok(()) => format!("FFinder was updated to {version}."),
         Err(error) => format!("The update to {version} failed. {error}"),

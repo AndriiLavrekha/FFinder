@@ -11,6 +11,48 @@ const NAMED_FILES: usize = 6;
 
 /// File actions that need the Windows shell. Paths use backslashes.
 pub trait FileActions: Send + Sync {
+    fn find_locks(&self, _path: &str, _expected: Option<FileStamp>) -> Result<LockReport, String> {
+        Err("Windows lock lookup is unavailable.".into())
+    }
+
+    fn switch_to_holder(&self, _holder: &LockHolder) -> Result<(), String> {
+        Err("Window activation is unavailable.".into())
+    }
+    fn preview_changes(
+        &self,
+        _kind: ChangeKind,
+        _inputs: &[ChangeInput],
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ChangePlan, String> {
+        Err("File changes are unavailable.".into())
+    }
+
+    fn apply_changes(
+        &self,
+        _plan: &ChangePlan,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ChangeReport, String> {
+        Err("File changes are unavailable.".into())
+    }
+
+    fn change_status(&self) -> Result<ChangeStatus, String> {
+        Err("File changes are unavailable.".into())
+    }
+
+    fn acknowledge_changes(&self, _expected_id: u128) -> Result<String, String> {
+        Err("Recovery is unavailable.".into())
+    }
+
+    fn inspect(&self, _path: &str) -> Result<FileStamp, String> {
+        Err("Local file inspection is unavailable.".into())
+    }
+
+    fn collections(
+        &self,
+        _edit: Option<ffinder_user_profile::collections::Edit>,
+    ) -> Result<ffinder_user_profile::collections::Catalog, String> {
+        Err("Saved collections are unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -92,12 +134,18 @@ impl FFinderGuiState {
             return;
         };
         let mut paths: BTreeSet<_> = self.selected_paths().into_iter().collect();
-        if !paths.remove(&path) {
+        if paths.remove(&path) {
+            self.selected_result = self
+                .search_results
+                .iter()
+                .position(|row| paths.contains(&row.path));
+            self.marked.anchor = self.selected_result_path().map(str::to_owned);
+        } else {
             paths.insert(path.clone());
+            self.selected_result = Some(index);
+            self.marked.anchor = Some(path);
         }
-        self.selected_result = (!paths.is_empty()).then_some(index);
         self.marked.paths = paths;
-        self.marked.anchor = Some(path);
     }
 
     /// Selects every row from the start of the range, as Shift with a click
@@ -212,6 +260,10 @@ impl FFinderGuiApp {
     pub(super) fn run_row_request(&mut self, ctx: &egui::Context, path: &str, request: RowRequest) {
         let mut shell = PlatformGuiShell { ctx };
         let outcome = match request {
+            RowRequest::Shelf
+            | RowRequest::AddToShelf
+            | RowRequest::Changes(_)
+            | RowRequest::Locks => return,
             RowRequest::Pin => {
                 self.toggle_pin(path);
                 Ok(())
@@ -384,8 +436,11 @@ mod tests {
         assert_eq!(selected(&state), [1, 2, 3]);
         state.toggle_result(2);
         assert_eq!(state.selected_paths(), ["C:/t/b", "C:/t/d"]);
+        // The highlight leaves an unmarked row, so Enter cannot open it.
+        assert_eq!(state.selected_result(), Some(1));
         state.select_next_result();
-        assert_eq!(selected(&state), [3]);
+        assert_eq!(selected(&state), [2]);
+        state.select_result(3);
         state.toggle_result(3);
         assert_eq!(state.selected_count(), 0);
         assert!(state.selected_paths().is_empty());

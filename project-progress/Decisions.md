@@ -1,9 +1,25 @@
 ---
 project: FFinder
-updated: 2026-07-06
+updated: 2026-12-28
 ---
 
 # Decisions
+
+## 2026-12-28 File tools proposal
+
+The user requested an independent review after the full design and plan exist and before implementation. The [proposed design](../docs/superpowers/specs/2026-12-28-file-tools-design.md) keeps the shared action palette in the interactive app and leaves the existing service responsible for metadata. The [milestones](../docs/superpowers/plans/2026-12-28-file-tools.md) describe sequencing, not scheduled releases.
+
+## 2026-12-26 Local verification only
+
+The user requested disabling GitHub CI for now. Both the CI and Release Artifacts workflows run automated checks, so Actions is off for the public FFinder repository. Keep the workflow files available for future reactivation. Continue testing locally.
+
+## 2026-12-26 Version 0.7.0
+
+The user approved one release with independent workstreams, separate opt-in histories for seven days of observed file changes and 30 days of size measurements, an optional Explorer command and user-reviewed cleanup. See [the design](../docs/superpowers/specs/2026-12-26-ffinder-0.7.0-design.md).
+
+## 2026-12-26 Windows startup
+
+Use the existing per-user sign-in registration from Settings. The installed copy keeps Windows Installer ownership, the portable copy uses its own command, and existing quiet startup stays quiet. See [ADR 0005](../docs/adr/0005-tray-session-and-shutdown-boundary.md#2026-12-26-windows-sign-in).
 
 ## 2026-06-30: Initialize Project Progress
 

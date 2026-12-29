@@ -19,6 +19,16 @@ This document must be reviewed before publishing any release artifact.
 - A missing root can lose visible rows until recovery. Failed traversals retain previous rows. A 20,000,000-entry limit per root, a 64-level depth limit or the aggregate 768 MiB estimated index budget can yield partial results. The budget does not cap temporary memory or total working set.
 - Live network-share and removable-drive behavior checks remain manual/deferred.
 
+## File tools
+
+These are in the source after 0.7.0 and in no release yet.
+
+- Bulk rename and Move to work on single files on local NTFS volumes. Folders can be copied, not moved. Move to stays on one volume.
+- While an interrupted change waits for a decision, further changes, the Recycle Bin and update installation are refused. Search keeps working.
+- An automatic update refused because of a running or interrupted change is tried again after the next start. If a change begins while the update helper is already running, the helper reports a failed update and that version needs installing from the window.
+- Lock lookup can miss a program. No result does not prove that a file is free.
+- Dragging from the shelf, Explorer paste, window switching, behaviour with a second Windows account and recovery after a real power loss have not been checked by hand.
+
 ## Security
 
 - ACL-aware search is not implemented.

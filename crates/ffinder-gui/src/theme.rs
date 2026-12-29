@@ -170,7 +170,7 @@ fn icons_loaded() -> egui::Id {
     egui::Id::new("ffinder_icons_loaded")
 }
 
-fn has_icons(ctx: &egui::Context) -> bool {
+pub(super) fn has_icons(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp(icons_loaded()).unwrap_or(false))
 }
 

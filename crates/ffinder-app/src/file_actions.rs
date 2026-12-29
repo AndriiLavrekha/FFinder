@@ -6,6 +6,13 @@
 //! `docs/adr/0013-reading-file-contents-on-request.md`. No handle or pointer
 //! leaves this module.
 
+mod changes;
+mod checked;
+mod collections;
+mod copy;
+mod recovery;
+use collections::TrustedStore;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -57,7 +64,64 @@ const MAX_PICTURE_SIDE: i32 = 4096;
 
 pub struct WindowsFileActions;
 
+pub(crate) fn update_guard() -> Result<std::fs::File, String> {
+    recovery::lock_clear(&TrustedStore::open()?)
+}
+
+pub(crate) fn change_active() -> bool {
+    TrustedStore::open()
+        .and_then(|store| store.lock(recovery::LOCK))
+        .is_err_and(|reason| reason.contains("busy"))
+}
+
 impl FileActions for WindowsFileActions {
+    fn preview_changes(
+        &self,
+        kind: ffinder_gui::ChangeKind,
+        inputs: &[ffinder_gui::ChangeInput],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ChangePlan, String> {
+        changes::preview(&TrustedStore::open()?, kind, inputs, cancel)
+    }
+
+    fn apply_changes(
+        &self,
+        plan: &ffinder_gui::ChangePlan,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ChangeReport, String> {
+        changes::apply(&TrustedStore::open()?, plan, cancel)
+    }
+
+    fn change_status(&self) -> Result<ffinder_gui::ChangeStatus, String> {
+        recovery::status(&TrustedStore::open()?)
+    }
+
+    fn acknowledge_changes(&self, expected_id: u128) -> Result<String, String> {
+        recovery::acknowledge(&TrustedStore::open()?, expected_id)
+    }
+
+    fn find_locks(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+    ) -> Result<ffinder_gui::LockReport, String> {
+        crate::locks::lookup(path, expected)
+    }
+
+    fn switch_to_holder(&self, holder: &ffinder_gui::LockHolder) -> Result<(), String> {
+        crate::locks::activate(holder)
+    }
+    fn inspect(&self, path: &str) -> Result<ffinder_gui::FileStamp, String> {
+        checked::item(std::path::Path::new(path), 0, false).map(|item| item.stamp)
+    }
+
+    fn collections(
+        &self,
+        edit: Option<ffinder_user_profile::collections::Edit>,
+    ) -> Result<ffinder_user_profile::collections::Catalog, String> {
+        collections::access(edit)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);
@@ -91,6 +155,13 @@ impl FileActions for WindowsFileActions {
     }
 
     fn recycle(&self, paths: &[String]) -> Result<(), String> {
+        let store = TrustedStore::open()?;
+        let _guard = recovery::lock_clear(&store)?;
+        // Shell recycling remains a path handoff with no reviewed identity to
+        // compare. Only keep FFinder's own data out of it.
+        for path in paths {
+            checked::unprotected(std::path::Path::new(path))?;
+        }
         // SAFETY: balanced below. The caller runs this on its own thread.
         let initialized = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
         check(initialized, "Cannot use the Recycle Bin")?;

@@ -189,22 +189,30 @@ pub(super) fn scan_cleanup(
     scope_root: &str,
     downloads_root: Option<&str>,
     project_roots: &[String],
-    exclusions: &[String],
+    root_exclusions: &[RootExclusions],
     today: chrono::NaiveDate,
     cancel: &AtomicBool,
 ) -> CleanupScan {
     let mut scan = CleanupScan::default();
-    let rules = match ffinder_folder_index::parse_exclusions(exclusions) {
-        Ok(r) => r,
-        Err(_) => {
-            scan.warnings
-                .push("Invalid exclusion rules; skipping cleanup scan.".into());
-            return scan;
+    let mut parsed_roots = Vec::new();
+    for group in root_exclusions {
+        match ffinder_folder_index::parse_exclusions(&group.rules) {
+            Ok(rules) => parsed_roots.push((windows_path(&group.root_path), rules)),
+            Err(_) => {
+                scan.warnings
+                    .push("Invalid exclusion rules; skipping cleanup scan.".into());
+                return scan;
+            }
         }
+    }
+    let is_excluded = |candidate: &str| {
+        let p = Path::new(candidate);
+        parsed_roots.iter().any(|(root_p, rules)| {
+            ffinder_folder_index::path_matches_exclusions(Path::new(root_p), p, rules)
+        })
     };
     let root_norm = windows_path(scope_root);
-    let root_path = Path::new(&root_norm);
-    let mut seen_ids = HashSet::<(u64, [u8; 16])>::new();
+    let mut seen_by_card = BTreeMap::<CleanupCard, HashSet<(u64, [u8; 16])>>::new();
     let mut stack = vec![(root_norm.clone(), 0usize)];
     let mut visited = 0usize;
     let mut reported_dirs = Vec::<String>::new();
@@ -222,7 +230,7 @@ pub(super) fn scan_cleanup(
             scan.warnings.push("Depth limit (64) reached.".into());
             continue;
         }
-        if ffinder_folder_index::path_matches_exclusions(root_path, Path::new(&dir), &rules) {
+        if is_excluded(&dir) {
             *scan
                 .unverified
                 .entry(CleanupCard::EmptyFolders)
@@ -271,13 +279,7 @@ pub(super) fn scan_cleanup(
                 break 'outer;
             }
             let child = format!("{}\\{name}", dir.trim_end_matches('\\'));
-            if is_protected_path(&child)
-                || ffinder_folder_index::path_matches_exclusions(
-                    root_path,
-                    Path::new(&child),
-                    &rules,
-                )
-            {
+            if is_protected_path(&child) || is_excluded(&child) {
                 continue;
             }
             let Ok(stamp) = host.inspect(&child) else {
@@ -318,7 +320,11 @@ pub(super) fn scan_cleanup(
                 match host.inspect_shortcut(&child, Some(stamp), cancel) {
                     Ok(ShortcutStatus::BrokenLocal { target }) => {
                         let id = (stamp.volume, stamp.id);
-                        if seen_ids.insert(id) {
+                        if seen_by_card
+                            .entry(CleanupCard::BrokenShortcuts)
+                            .or_default()
+                            .insert(id)
+                        {
                             *scan
                                 .category_bytes
                                 .entry(CleanupCard::BrokenShortcuts)
@@ -342,10 +348,13 @@ pub(super) fn scan_cleanup(
                 }
                 continue;
             }
-            let mut matched = false;
             if TEMP_EXTS.contains(&ext.as_str()) && stamp.size >= TEMP_MIN_BYTES {
                 let id = (stamp.volume, stamp.id);
-                if seen_ids.insert(id) {
+                if seen_by_card
+                    .entry(CleanupCard::LargeTemp)
+                    .or_default()
+                    .insert(id)
+                {
                     *scan
                         .category_bytes
                         .entry(CleanupCard::LargeTemp)
@@ -358,13 +367,16 @@ pub(super) fn scan_cleanup(
                     detail: format!("Temporary file ({})", size_text(stamp.size)),
                     selected: false,
                 });
-                matched = true;
             }
             if INSTALLER_EXTS.contains(&ext.as_str())
                 && is_older_than_days(stamp.modified, today, STALE_DAYS)
             {
                 let id = (stamp.volume, stamp.id);
-                if !matched && seen_ids.insert(id) {
+                if seen_by_card
+                    .entry(CleanupCard::OldInstallers)
+                    .or_default()
+                    .insert(id)
+                {
                     *scan
                         .category_bytes
                         .entry(CleanupCard::OldInstallers)
@@ -377,14 +389,17 @@ pub(super) fn scan_cleanup(
                     detail: format!("Installer older than 90 days ({})", size_text(stamp.size)),
                     selected: false,
                 });
-                matched = true;
             }
             if let Some(dl_root) = downloads_root.filter(|s| !s.trim().is_empty())
                 && is_under_root(&child, dl_root)
                 && is_older_than_days(stamp.modified, today, STALE_DAYS)
             {
                 let id = (stamp.volume, stamp.id);
-                if !matched && seen_ids.insert(id) {
+                if seen_by_card
+                    .entry(CleanupCard::OlderDownloads)
+                    .or_default()
+                    .insert(id)
+                {
                     *scan
                         .category_bytes
                         .entry(CleanupCard::OlderDownloads)
@@ -414,7 +429,7 @@ pub(super) fn recycle_single_cleanup_item(
     item: &CleanupItem,
     scope_root: &str,
     downloads_root: Option<&str>,
-    exclusions: &[String],
+    root_exclusions: &[RootExclusions],
     today: chrono::NaiveDate,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -424,17 +439,22 @@ pub(super) fn recycle_single_cleanup_item(
     if cancel.load(Ordering::Relaxed) {
         return Err("Cleanup cancelled.".into());
     }
+    if !is_under_root(&item.path, scope_root) {
+        return Err("Item is outside the reviewed cleanup folder.".into());
+    }
     if is_protected_path(&item.path) {
         return Err("Protected system or FFinder paths cannot be recycled.".into());
     }
-    let rules = ffinder_folder_index::parse_exclusions(exclusions)
-        .map_err(|_| "Invalid exclusion rules.".to_owned())?;
-    if ffinder_folder_index::path_matches_exclusions(
-        Path::new(&windows_path(scope_root)),
-        Path::new(&item.path),
-        &rules,
-    ) {
-        return Err("Item matches an active exclusion rule.".into());
+    for group in root_exclusions {
+        let rules = ffinder_folder_index::parse_exclusions(&group.rules)
+            .map_err(|_| "Invalid exclusion rules.".to_owned())?;
+        if ffinder_folder_index::path_matches_exclusions(
+            Path::new(&windows_path(&group.root_path)),
+            Path::new(&item.path),
+            &rules,
+        ) {
+            return Err("Item matches an active exclusion rule.".into());
+        }
     }
     let current = host
         .inspect(&item.path)
@@ -767,6 +787,16 @@ impl FFinderGuiApp {
             let scope_root = self.cleanup.scope_root.clone();
             let dl_root = (!self.cleanup.downloads_root.trim().is_empty())
                 .then(|| self.cleanup.downloads_root.trim().to_owned());
+            let covering: Vec<(String, String)> = self
+                .state
+                .folder_roots
+                .iter()
+                .filter(|r| {
+                    space::is_inside(&scope_root, &r.path) || space::is_inside(&r.path, &scope_root)
+                })
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect();
+            let factory = (!covering.is_empty()).then(|| self.client_factory.clone());
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
             let today = chrono::Local::now().date_naive();
@@ -774,6 +804,17 @@ impl FFinderGuiApp {
             if std::thread::Builder::new()
                 .name("cleanup-recycle".into())
                 .spawn(move || {
+                    let (exclusions, warnings) =
+                        rename::fetch_root_exclusions(factory, &covering, &flag);
+                    if !warnings.is_empty() {
+                        let _ = tx.send((
+                            0,
+                            Some(
+                                "Indexed exclusions could not be loaded; nothing was moved.".into(),
+                            ),
+                        ));
+                        return;
+                    }
                     let mut moved = 0usize;
                     let mut err = None;
                     for item in &items {
@@ -782,7 +823,7 @@ impl FFinderGuiApp {
                             item,
                             &scope_root,
                             dl_root.as_deref(),
-                            &[],
+                            &exclusions,
                             today,
                             &flag,
                         ) {
@@ -811,6 +852,16 @@ impl FFinderGuiApp {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect();
+            let covering: Vec<(String, String)> = self
+                .state
+                .folder_roots
+                .iter()
+                .filter(|r| {
+                    space::is_inside(&scope_root, &r.path) || space::is_inside(&r.path, &scope_root)
+                })
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect();
+            let factory = (!covering.is_empty()).then(|| self.client_factory.clone());
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
             let today = chrono::Local::now().date_naive();
@@ -818,15 +869,22 @@ impl FFinderGuiApp {
             if std::thread::Builder::new()
                 .name("cleanup-scan".into())
                 .spawn(move || {
-                    let scan = scan_cleanup(
-                        &*host,
-                        &scope_root,
-                        dl_root.as_deref(),
-                        &projects,
-                        &[],
-                        today,
-                        &flag,
-                    );
+                    let (exclusions, mut warnings) =
+                        rename::fetch_root_exclusions(factory, &covering, &flag);
+                    let mut scan = if !warnings.is_empty() {
+                        CleanupScan::default()
+                    } else {
+                        scan_cleanup(
+                            &*host,
+                            &scope_root,
+                            dl_root.as_deref(),
+                            &projects,
+                            &exclusions,
+                            today,
+                            &flag,
+                        )
+                    };
+                    scan.warnings.append(&mut warnings);
                     let _ = tx.send(scan);
                 })
                 .is_ok()

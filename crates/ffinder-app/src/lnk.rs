@@ -9,10 +9,13 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+const DRIVE_FIXED: u32 = 3;
 
 /// Classifies a passively extracted local target path without following links
-/// or triggering network/Explorer activity. Only a definitive local `NotFound`
-/// yields `BrokenLocal`.
+/// or triggering network/Explorer activity. Only a fixed local drive with no
+/// reparse ancestor and a definitive `NotFound` yields `BrokenLocal`.
 pub(crate) fn check_local_target(target: &str) -> ShortcutStatus {
     let path = Path::new(target);
     let b = target.as_bytes();
@@ -23,6 +26,41 @@ pub(crate) fn check_local_target(target: &str) -> ShortcutStatus {
         return ShortcutStatus::Unverifiable {
             reason: "Not a plain local drive path.".into(),
         };
+    }
+    let root_w: Vec<u16> = target[..3]
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: root_w is NUL-terminated. Only DRIVE_FIXED (3) is checked locally;
+    // network, removable, optical, unmounted, and unknown drives stay Unverifiable.
+    if unsafe { GetDriveTypeW(root_w.as_ptr()) } != DRIVE_FIXED {
+        return ShortcutStatus::Unverifiable {
+            reason: "Target is not on a fixed local drive.".into(),
+        };
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().len() <= 3 {
+            break;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if meta.file_attributes() & (0x400 | 0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+                        return ShortcutStatus::Unverifiable {
+                            reason: "Target ancestor is a link, offline, or placeholder.".into(),
+                        };
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                return ShortcutStatus::Unverifiable {
+                    reason: "Target ancestor could not be checked passively.".into(),
+                };
+            }
+        }
     }
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -200,6 +238,25 @@ mod tests {
         ));
         assert!(matches!(
             check_local_target(r"\\server\share\gone.txt"),
+            ShortcutStatus::Unverifiable { .. }
+        ));
+
+        // Junction ancestor is Unverifiable, never BrokenLocal.
+        let real_dir = dir.path().join("real");
+        let junc_dir = dir.path().join("junc");
+        std::fs::create_dir(&real_dir).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&junc_dir, &real_dir])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let under_junc = junc_dir
+            .join("missing.txt")
+            .to_string_lossy()
+            .replace('/', "\\");
+        assert!(matches!(
+            check_local_target(&under_junc),
             ShortcutStatus::Unverifiable { .. }
         ));
     }

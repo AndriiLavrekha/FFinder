@@ -29,6 +29,7 @@ mod settings_view;
 mod setup;
 mod shelf;
 mod shortcut;
+mod similar;
 mod space;
 mod space_map;
 mod startup;
@@ -39,7 +40,8 @@ mod trends;
 mod updates;
 
 pub use actions::{
-    DocumentExtraction, ExtractionStatus, FileActions, Picture, Seen, ShortcutStatus,
+    DocumentExtraction, ExtractionStatus, FileActions, ImageFingerprint, Picture, Seen,
+    ShortcutStatus,
 };
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
@@ -2176,6 +2178,7 @@ pub struct FFinderGuiApp {
     content: content::ContentState,
     compare: compare::CompareState,
     cleanup: cleanup::CleanupState,
+    similar: similar::SimilarState,
 }
 
 impl FFinderGuiApp {
@@ -2271,6 +2274,7 @@ impl FFinderGuiApp {
             content: content::ContentState::default(),
             compare: compare::CompareState::default(),
             cleanup: cleanup::CleanupState::default(),
+            similar: similar::SimilarState::default(),
         }
     }
 
@@ -2688,6 +2692,7 @@ impl FFinderGuiApp {
         self.drive_content(ctx);
         self.drive_compare(ctx);
         self.drive_cleanup(ctx);
+        self.drive_similar(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);

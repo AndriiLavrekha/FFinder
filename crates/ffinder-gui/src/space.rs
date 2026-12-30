@@ -647,6 +647,10 @@ impl FFinderGuiApp {
                 let root = self.space.folder.clone();
                 self.open_cleanup(root);
             }
+            if ui.button("Similar photos…").clicked() {
+                let root = self.space.folder.clone();
+                self.open_similar(root);
+            }
             for (drive, bytes) in &self.capacity.free {
                 if self
                     .space

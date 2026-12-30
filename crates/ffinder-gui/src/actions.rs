@@ -129,6 +129,16 @@ pub trait FileActions: Send + Sync {
     ) -> Result<ShortcutStatus, String> {
         Err("Shortcut inspection is unavailable.".into())
     }
+    /// Computes an orientation-corrected perceptual dHash and bounded
+    /// `<= 256x256` RGBA thumbnail inside the B3 Low-IL restricted worker.
+    fn fingerprint_image(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ImageFingerprint, String> {
+        Err("Isolated image fingerprinting is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -181,6 +191,16 @@ pub enum ShortcutStatus {
     BrokenLocal { target: String },
     /// Network/UNC, shell-ID-only, denied, offline, reparse, or malformed.
     Unverifiable { reason: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageFingerprint {
+    pub width: u32,
+    pub height: u32,
+    pub dhash: u64,
+    pub uniform: bool,
+    pub thumb_size: [usize; 2],
+    pub thumb_rgba: Vec<u8>,
 }
 
 pub struct Picture {

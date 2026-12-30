@@ -55,12 +55,17 @@ use zip::ZipArchive;
 pub const WORKER_ARG: &str = "extract-worker";
 pub const OPCODE_DOCUMENT: u8 = 1;
 pub const OPCODE_LNK: u8 = 2;
+pub const OPCODE_IMAGE_FINGERPRINT: u8 = 3;
 pub const MAX_LNK_BYTES: usize = 1024 * 1024;
+pub const MAX_IMAGE_INPUT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_IMAGE_DIM: u32 = 16_384;
+pub const MAX_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_THUMB_SIDE: u32 = 256;
 pub const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 pub const MAX_EXCERPT_BYTES: usize = 64 * 1024;
 pub const MAX_ENTRIES: usize = 4096;
-pub const MAX_FRAME_REQUEST_BYTES: usize = MAX_DOC_BYTES + 1024;
+pub const MAX_FRAME_REQUEST_BYTES: usize = MAX_IMAGE_INPUT_BYTES + 1024;
 pub const MAX_FRAME_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const WORKER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 pub const WORKER_DEADLINE: Duration = Duration::from_secs(5);
@@ -719,6 +724,18 @@ pub fn run_worker() -> i32 {
             }
             encode_lnk_response(parse_lnk_local_target(data))
         }
+        OPCODE_IMAGE_FINGERPRINT => {
+            let Some((len_bytes, data)) = cur.split_at_checked(4) else {
+                return 5;
+            };
+            let Ok(data_len) = len_bytes.try_into().map(u32::from_le_bytes) else {
+                return 5;
+            };
+            if data.len() != data_len as usize || data.len() > MAX_IMAGE_INPUT_BYTES {
+                return 5;
+            }
+            encode_image_response(fingerprint_image_bytes(data))
+        }
         _ => return 6,
     };
     if write_bounded_frame(&mut stdout, &response, MAX_FRAME_RESPONSE_BYTES).is_err() {
@@ -1288,6 +1305,245 @@ fn decode_lnk_response(frame: &[u8]) -> Option<Result<String, String>> {
     }
 }
 
+/// Passively extracts EXIF Orientation tag (`0x0112`) from a JPEG APP1 segment.
+/// Defaults to `1` (normal) if absent or unreadable.
+pub fn read_jpeg_exif_orientation(data: &[u8]) -> u16 {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return 1;
+    }
+    let mut pos = 2usize;
+    while pos + 4 <= data.len() {
+        if data[pos] != 0xFF {
+            break;
+        }
+        let marker = data[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > data.len() {
+            break;
+        }
+        let seg = &data[pos + 4..pos + 2 + seg_len];
+        if marker == 0xE1 && seg.starts_with(b"Exif\0\0") && seg.len() >= 14 {
+            let tiff = &seg[6..];
+            let le = match &tiff[0..2] {
+                b"II" => true,
+                b"MM" => false,
+                _ => return 1,
+            };
+            let r16 = |o: usize| -> Option<u16> {
+                let s: [u8; 2] = tiff.get(o..o + 2)?.try_into().ok()?;
+                Some(if le {
+                    u16::from_le_bytes(s)
+                } else {
+                    u16::from_be_bytes(s)
+                })
+            };
+            let r32 = |o: usize| -> Option<u32> {
+                let s: [u8; 4] = tiff.get(o..o + 4)?.try_into().ok()?;
+                Some(if le {
+                    u32::from_le_bytes(s)
+                } else {
+                    u32::from_be_bytes(s)
+                })
+            };
+            if r16(2) != Some(42) {
+                return 1;
+            }
+            let Some(ifd_off) = r32(4).map(|v| v as usize) else {
+                return 1;
+            };
+            let Some(count) = r16(ifd_off).map(usize::from) else {
+                return 1;
+            };
+            for i in 0..count.min(128) {
+                let entry = ifd_off + 2 + i * 12;
+                if r16(entry) == Some(0x0112) {
+                    let val = r16(entry + 8).unwrap_or(1);
+                    return if (1..=8).contains(&val) { val } else { 1 };
+                }
+            }
+            return 1;
+        }
+        pos += 2 + seg_len;
+    }
+    1
+}
+
+/// Decodes an untrusted image under strict `image::Limits`, applies passive
+/// EXIF orientation, computes a 9x8 horizontal dHash + uniformity flag, and
+/// produces a bounded `<= 256x256` RGBA thumbnail.
+pub fn fingerprint_image_bytes(data: &[u8]) -> Result<ffinder_gui::ImageFingerprint, &'static str> {
+    if data.is_empty() || data.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err("Image size is outside supported bounds.");
+    }
+    let orientation = read_jpeg_exif_orientation(data);
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|_| "Unrecognized image format.")?;
+    let Some(format) = reader.format() else {
+        return Err("Unrecognized image format.");
+    };
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Bmp
+            | image::ImageFormat::Gif
+    ) {
+        return Err("Unsupported image format.");
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
+    let img = reader
+        .decode()
+        .map_err(|_| "Could not decode image within safety limits.")?;
+    let oriented = match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    };
+    let width = oriented.width();
+    let height = oriented.height();
+    if width == 0 || height == 0 {
+        return Err("Image has zero dimensions.");
+    }
+    // 9x8 grayscale sample -> 64-bit horizontal brightness-difference hash.
+    let small = oriented
+        .resize_exact(9, 8, image::imageops::FilterType::Triangle)
+        .to_luma8();
+    let mut min_v = u8::MAX;
+    let mut max_v = u8::MIN;
+    let mut dhash = 0u64;
+    let mut bit = 0u32;
+    for y in 0..8 {
+        for x in 0..9 {
+            let p = small.get_pixel(x, y).0[0];
+            min_v = min_v.min(p);
+            max_v = max_v.max(p);
+        }
+        for x in 0..8 {
+            if small.get_pixel(x, y).0[0] > small.get_pixel(x + 1, y).0[0] {
+                dhash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    let uniform = max_v.saturating_sub(min_v) < 8;
+    let thumb = oriented
+        .thumbnail(MAX_THUMB_SIDE, MAX_THUMB_SIDE)
+        .to_rgba8();
+    let (tw, th) = (thumb.width() as usize, thumb.height() as usize);
+    let thumb_rgba = thumb.into_raw();
+    if tw > MAX_THUMB_SIDE as usize
+        || th > MAX_THUMB_SIDE as usize
+        || thumb_rgba.len() != tw * th * 4
+    {
+        return Err("Thumbnail dimensions exceeded bounds.");
+    }
+    Ok(ffinder_gui::ImageFingerprint {
+        width,
+        height,
+        dhash,
+        uniform,
+        thumb_size: [tw, th],
+        thumb_rgba,
+    })
+}
+
+fn encode_image_response(res: Result<ffinder_gui::ImageFingerprint, &'static str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match res {
+        Ok(fp) => {
+            out.push(0);
+            out.extend_from_slice(&fp.width.to_le_bytes());
+            out.extend_from_slice(&fp.height.to_le_bytes());
+            out.extend_from_slice(&fp.dhash.to_le_bytes());
+            out.push(u8::from(fp.uniform));
+            out.extend_from_slice(&(fp.thumb_size[0] as u32).to_le_bytes());
+            out.extend_from_slice(&(fp.thumb_size[1] as u32).to_le_bytes());
+            out.extend_from_slice(&(fp.thumb_rgba.len() as u32).to_le_bytes());
+            out.extend_from_slice(&fp.thumb_rgba);
+        }
+        Err(msg) => {
+            out.push(1);
+            encode_str(&mut out, msg);
+        }
+    }
+    out
+}
+
+fn decode_image_response(frame: &[u8]) -> Option<Result<ffinder_gui::ImageFingerprint, String>> {
+    let (&tag, mut cur) = frame.split_first()?;
+    if tag == 1 {
+        let msg = decode_str(&mut cur, 256)?;
+        return cur.is_empty().then_some(Err(msg));
+    }
+    if tag != 0 || cur.len() < 29 {
+        return None;
+    }
+    let read_u32 = |c: &mut &[u8]| -> Option<u32> {
+        let (b, rest) = c.split_at_checked(4)?;
+        *c = rest;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    let width = read_u32(&mut cur)?;
+    let height = read_u32(&mut cur)?;
+    let (dh_bytes, rest) = cur.split_at_checked(8)?;
+    cur = rest;
+    let dhash = u64::from_le_bytes(dh_bytes.try_into().ok()?);
+    let (&u_flag, rest) = cur.split_first()?;
+    cur = rest;
+    if u_flag > 1 {
+        return None;
+    }
+    let tw = read_u32(&mut cur)? as usize;
+    let th = read_u32(&mut cur)? as usize;
+    let raw_len = read_u32(&mut cur)? as usize;
+    if tw > MAX_THUMB_SIDE as usize
+        || th > MAX_THUMB_SIDE as usize
+        || raw_len != tw.checked_mul(th)?.checked_mul(4)?
+        || cur.len() != raw_len
+    {
+        return None;
+    }
+    Some(Ok(ffinder_gui::ImageFingerprint {
+        width,
+        height,
+        dhash,
+        uniform: u_flag == 1,
+        thumb_size: [tw, th],
+        thumb_rgba: cur.to_vec(),
+    }))
+}
+
+/// Runs isolated image fingerprinting inside the B3 Low-IL restricted worker.
+pub fn fingerprint_image_in_worker(
+    data: &[u8],
+    cancel: &AtomicBool,
+) -> Result<ffinder_gui::ImageFingerprint, String> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    let mut frame = Vec::with_capacity(5 + data.len());
+    frame.push(OPCODE_IMAGE_FINGERPRINT);
+    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    frame.extend_from_slice(data);
+    match run_restricted_worker(&exe, &frame, WORKER_DEADLINE, cancel) {
+        Ok(reply) => decode_image_response(&reply)
+            .unwrap_or_else(|| Err("Worker returned an invalid image payload.".into())),
+        Err((_, msg)) => Err(msg),
+    }
+}
+
 /// Runs passive `.lnk` parsing strictly inside the restricted `extract-worker`.
 pub fn parse_lnk_in_worker(
     data: &[u8],
@@ -1458,5 +1714,94 @@ mod tests {
         assert!(ok_odf.text.contains("outer"));
         assert!(ok_odf.text.contains("tail"));
         assert!(ok_odf.text.contains("cdata"));
+    }
+
+    #[test]
+    fn image_fingerprint_fixture_pack_checks_scale_uniform_and_corrupt() {
+        let make_png = |img: &image::RgbImage| -> Vec<u8> {
+            let mut out = Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        // High-contrast gradient pattern (200x100) and scaled copy (100x50).
+        let base = image::RgbImage::from_fn(200, 100, |x, y| {
+            let r = ((x * 255) / 200) as u8;
+            let g = ((y * 255) / 100) as u8;
+            let b = (((x ^ y) * 3) % 256) as u8;
+            image::Rgb([r, g, b])
+        });
+        let scaled = image::imageops::resize(&base, 100, 50, image::imageops::FilterType::Triangle);
+        let fp_base = fingerprint_image_bytes(&make_png(&base)).unwrap();
+        let fp_scaled = fingerprint_image_bytes(&make_png(&scaled)).unwrap();
+        assert!(!fp_base.uniform);
+        assert_eq!((fp_base.width, fp_base.height), (200, 100));
+        assert!(fp_base.thumb_size[0] <= 256 && fp_base.thumb_size[1] <= 256);
+        assert!((fp_base.dhash ^ fp_scaled.dhash).count_ones() <= 4);
+
+        // Flat solid image is marked uniform.
+        let flat = image::RgbImage::from_pixel(64, 64, image::Rgb([120, 120, 120]));
+        assert!(fingerprint_image_bytes(&make_png(&flat)).unwrap().uniform);
+
+        // Opposite gradient produces high Hamming distance.
+        let opposite = image::RgbImage::from_fn(200, 100, |x, y| {
+            let r = (255 - (x * 255) / 200) as u8;
+            let g = (255 - (y * 255) / 100) as u8;
+            image::Rgb([r, g, 0])
+        });
+        let fp_opp = fingerprint_image_bytes(&make_png(&opposite)).unwrap();
+        assert!((fp_base.dhash ^ fp_opp.dhash).count_ones() > 12);
+
+        // Recompressed JPEG copy matches the PNG within a tight Hamming distance.
+        let mut jpeg_copy = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(base.clone())
+            .write_to(&mut jpeg_copy, image::ImageFormat::Jpeg)
+            .unwrap();
+        let fp_jpeg = fingerprint_image_bytes(&jpeg_copy.into_inner()).unwrap();
+        assert!((fp_base.dhash ^ fp_jpeg.dhash).count_ones() <= 4);
+
+        // Resized screenshot / low-detail panel stays marked uniform or distinct.
+        let screenshot = image::RgbImage::from_fn(320, 200, |x, y| {
+            if (20..300).contains(&x) && (20..40).contains(&y) {
+                image::Rgb([40, 40, 40])
+            } else {
+                image::Rgb([245, 245, 245])
+            }
+        });
+        let shot_small =
+            image::imageops::resize(&screenshot, 160, 100, image::imageops::FilterType::Triangle);
+        let fp_shot = fingerprint_image_bytes(&make_png(&screenshot)).unwrap();
+        let fp_shot_small = fingerprint_image_bytes(&make_png(&shot_small)).unwrap();
+        assert!((fp_shot.dhash ^ fp_shot_small.dhash).count_ones() <= 4);
+
+        // Corrupt bytes fail closed.
+        assert!(fingerprint_image_bytes(b"not an image").is_err());
+
+        // EXIF Orientation=6 tag inside a real JPEG rotates dimensions back to upright.
+        let rotated_pixels = image::DynamicImage::ImageRgb8(base.clone()).rotate270();
+        let mut rot_jpeg = Cursor::new(Vec::new());
+        rotated_pixels
+            .write_to(&mut rot_jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let raw_rot = rot_jpeg.into_inner();
+        let mut app1 = vec![0xFF, 0xE1, 0x00, 0x22];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(b"II");
+        app1.extend_from_slice(&42u16.to_le_bytes());
+        app1.extend_from_slice(&8u32.to_le_bytes());
+        app1.extend_from_slice(&1u16.to_le_bytes());
+        app1.extend_from_slice(&0x0112u16.to_le_bytes());
+        app1.extend_from_slice(&3u16.to_le_bytes());
+        app1.extend_from_slice(&1u32.to_le_bytes());
+        app1.extend_from_slice(&6u16.to_le_bytes());
+        app1.extend_from_slice(&0u16.to_le_bytes());
+        app1.extend_from_slice(&0u32.to_le_bytes());
+        let mut exif_rot_jpeg = Vec::with_capacity(raw_rot.len() + app1.len());
+        exif_rot_jpeg.extend_from_slice(&raw_rot[..2]);
+        exif_rot_jpeg.extend_from_slice(&app1);
+        exif_rot_jpeg.extend_from_slice(&raw_rot[2..]);
+        assert_eq!(read_jpeg_exif_orientation(&exif_rot_jpeg), 6);
+        let fp_rot = fingerprint_image_bytes(&exif_rot_jpeg).unwrap();
+        assert_eq!((fp_rot.width, fp_rot.height), (200, 100));
+        assert!((fp_base.dhash ^ fp_rot.dhash).count_ones() <= 4);
     }
 }

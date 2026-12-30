@@ -397,7 +397,7 @@ impl Session {
     }
 }
 
-fn fetch_root_exclusions(
+pub(super) fn fetch_root_exclusions(
     client_factory: Option<ClientFactory>,
     covering: &[(String, String)],
     cancel: &AtomicBool,

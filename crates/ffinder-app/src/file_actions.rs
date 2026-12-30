@@ -269,6 +269,41 @@ impl FileActions for WindowsFileActions {
         crate::lnk::inspect_shortcut(path, expected, cancel)
     }
 
+    fn fingerprint_image(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ImageFingerprint, String> {
+        use std::io::Read;
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)?;
+        if item.stamp.directory {
+            return Err("Folders are not images.".into());
+        }
+        if let Some(exp) = expected
+            && (!checked::same_object(item.stamp, exp) || item.stamp.modified != exp.modified)
+        {
+            return Err("Image changed before fingerprinting.".into());
+        }
+        if item.stamp.size > crate::extract::MAX_IMAGE_INPUT_BYTES as u64 {
+            return Err("Image exceeds the 32 MiB limit.".into());
+        }
+        let mut data = Vec::new();
+        (&item.file)
+            .take(crate::extract::MAX_IMAGE_INPUT_BYTES as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "Could not read image.".to_owned())?;
+        if data.len() > crate::extract::MAX_IMAGE_INPUT_BYTES {
+            return Err("Image exceeds the 32 MiB limit.".into());
+        }
+        let after = checked::stamp(&item.file)?;
+        if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
+            return Err("Image changed while being read.".into());
+        }
+        crate::extract::fingerprint_image_in_worker(&data, cancel)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

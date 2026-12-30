@@ -29,6 +29,12 @@ const SECURITY: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 const UNSAFE_STORE: &str =
     "Cannot verify private local storage. Check the directory and its permissions.";
 
+pub(super) fn access_tags(
+    edit: Option<ffinder_user_profile::tags::TagEdit>,
+) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
+    TrustedStore::open()?.tags(edit)
+}
+
 pub(super) fn access(edit: Option<Edit>) -> Result<Catalog, String> {
     TrustedStore::open()?.collections(edit)
 }
@@ -350,6 +356,25 @@ impl TrustedStore {
             return Err(reason);
         }
         Ok(())
+    }
+
+    fn tags(
+        &self,
+        edit: Option<ffinder_user_profile::tags::TagEdit>,
+    ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
+        let _guard = self.lock("tags.lock")?;
+        let catalog = self
+            .read("tags")?
+            .as_deref()
+            .map(ffinder_user_profile::tags::TagCatalog::decode)
+            .transpose()?
+            .unwrap_or_default();
+        let Some(edit) = edit else {
+            return Ok(catalog);
+        };
+        let updated = catalog.apply(edit, guid()?)?;
+        self.write("tags", &updated.encode()?)?;
+        Ok(updated)
     }
 
     fn collections(&self, edit: Option<Edit>) -> Result<Catalog, String> {

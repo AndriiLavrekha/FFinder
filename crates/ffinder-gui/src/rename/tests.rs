@@ -103,7 +103,7 @@ fn edits_invalidate_consent_and_double_activation_cannot_repeat_an_apply() {
     s.set_stage(Stage::Review(plan.clone()));
     s.dispatch(Action::Apply, host.clone());
     s.dispatch(Action::Apply, host.clone());
-    assert!(matches!(receive(&mut s), Reply::Report(_)));
+    assert!(matches!(receive(&mut s), Reply::Report(_, _)));
     s.dispatch(Action::Apply, host.clone());
     assert!(s.job.is_none());
     assert_eq!(*host.applied.lock().unwrap(), [plan]);

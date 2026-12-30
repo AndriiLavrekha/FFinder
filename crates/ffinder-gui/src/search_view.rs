@@ -196,6 +196,7 @@ pub(super) enum RowRequest {
     AddToShelf,
     Changes(ChangeKind),
     Locks,
+    Tags,
     Pin,
     Action(GuiResultAction),
     Copy,
@@ -252,6 +253,7 @@ pub(super) const ROW_ACTIONS: &[(&str, &str, &str, RowRequest)] = &[
         RowRequest::Changes(ChangeKind::Finish),
     ),
     (icon::HELP, "What's using this file?", "", RowRequest::Locks),
+    (icon::FILE, "Tags…", "", RowRequest::Tags),
     (
         icon::OPEN,
         "Open",
@@ -295,6 +297,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Changes(ChangeKind::Copy) => menu.result && menu.files,
             RowRequest::Changes(_) => menu.result && menu.files && (!menu.folder || menu.several),
             RowRequest::Locks => menu.result && menu.files && !menu.folder && !menu.several,
+            RowRequest::Tags => menu.files,
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
@@ -470,6 +473,7 @@ impl FFinderGuiApp {
     /// The text in the box changed. Search again when typing pauses.
     fn query_edited(&mut self, now: f64) {
         self.select_first = false;
+        self.set_active_smart_folder(None);
         self.cancel_active_search();
         self.keep_previous_rows();
         self.state.clear_results();
@@ -634,6 +638,9 @@ impl FFinderGuiApp {
 
     /// A corrected typo, or a filter that the words may stand for.
     fn render_hints(&mut self, ui: &mut egui::Ui) {
+        if self.render_local_hints(ui) {
+            return;
+        }
         if let Some(words) = &self.state.corrected {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Nothing matches your words. Showing results for").weak());
@@ -953,6 +960,10 @@ impl FFinderGuiApp {
             RowRequest::Space => {
                 let path = self.state.selected_result_path().map(str::to_owned);
                 self.open_space(path);
+            }
+            RowRequest::Tags => {
+                let paths = self.active_scope().unwrap_or_default();
+                self.open_tags(paths);
             }
         }
     }

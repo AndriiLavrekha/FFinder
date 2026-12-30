@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod collections;
+pub mod tags;
 pub use collections::FileStamp;
 
 use std::error::Error;

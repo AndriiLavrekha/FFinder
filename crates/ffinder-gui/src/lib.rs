@@ -29,6 +29,7 @@ mod shortcut;
 mod space;
 mod space_map;
 mod startup;
+mod tags;
 mod theme;
 mod tools;
 mod trends;
@@ -2166,6 +2167,7 @@ pub struct FFinderGuiApp {
     navigation: navigation::Navigation,
     file_actions: Option<Arc<dyn FileActions>>,
     recycle: Option<actions::Recycle>,
+    tags: tags::TagState,
 }
 
 impl FFinderGuiApp {
@@ -2257,6 +2259,7 @@ impl FFinderGuiApp {
             navigation: navigation::Navigation::default(),
             file_actions: None,
             recycle: None,
+            tags: tags::TagState::default(),
         }
     }
 
@@ -2348,6 +2351,7 @@ impl FFinderGuiApp {
 
     fn cancel_active_search(&mut self) {
         self.pending_search = None;
+        self.cancel_tag_search();
         if let Some(cancellation_id) = self.state.active_cancellation_id.take() {
             if let Some(stage) = self.search_stage.as_ref().cloned()
                 && stage.swap(CANCELLED, Ordering::AcqRel) == DISPATCHED
@@ -2669,6 +2673,7 @@ impl FFinderGuiApp {
         self.drive_shelf(ctx);
         self.drive_changes(ctx);
         self.drive_locks(ctx);
+        self.drive_tags(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
@@ -2729,11 +2734,33 @@ impl FFinderGuiApp {
 
     fn submit_search(&mut self, offset: usize) {
         self.cancel_active_search();
-        if let Some(issue) = self.state.local_query_guard() {
-            self.pending_search = None;
-            self.state.clear_results();
-            self.state.search_issue = Some(issue);
-            return;
+        match ffinder_query_engine::split_client_query(&self.state.search_text) {
+            ffinder_query_engine::ClientQuerySplit::Ordinary => {}
+            ffinder_query_engine::ClientQuerySplit::Incomplete(diag)
+            | ffinder_query_engine::ClientQuerySplit::Diagnostic(diag) => {
+                self.pending_search = None;
+                self.state.clear_results();
+                self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                    message: diag.message,
+                });
+                return;
+            }
+            ffinder_query_engine::ClientQuerySplit::Local(local) => {
+                if local.content.is_none() && !local.tags.is_empty() {
+                    self.pending_search = None;
+                    if offset == 0 {
+                        self.state.clear_results();
+                    }
+                    self.start_tag_search(local);
+                    return;
+                }
+                self.pending_search = None;
+                self.state.clear_results();
+                self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                    message: "Local content: filters are not sent to the indexing service. Use the local Content tool.".into(),
+                });
+                return;
+            }
         }
         if self.state.search_text.trim().is_empty()
             && self.state.folder_roots.is_empty()

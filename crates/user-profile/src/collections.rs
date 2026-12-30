@@ -246,7 +246,7 @@ pub fn validate_file_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_path(path: &str) -> bool {
+pub(crate) fn valid_path(path: &str) -> bool {
     let b = path.as_bytes();
     path.len() <= MAX_PATH
         && path.encode_utf16().count() < 32_767

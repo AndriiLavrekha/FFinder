@@ -119,7 +119,7 @@ enum Reply {
     Files(Draft),
     Names(Preview),
     Review(ChangePlan),
-    Report(ChangeReport),
+    Report(ChangeReport, Vec<(String, FileStamp)>),
     Recovery(ChangeStatus),
     Exported(String),
 }
@@ -350,7 +350,21 @@ impl Session {
                     return;
                 };
                 self.run(Task::Apply, move |cancel| {
-                    host.apply_changes(&plan, cancel).map(Reply::Report)
+                    let pre_snapshot = if plan.kind != ChangeKind::Copy {
+                        let items: Vec<(String, FileStamp)> = plan
+                            .rows
+                            .iter()
+                            .filter_map(|row| Some((row.source.clone(), row.stamp?)))
+                            .collect();
+                        host.tags(None)
+                            .ok()
+                            .map(|cat| cat.snapshot_for_paths(&items))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    host.apply_changes(&plan, cancel)
+                        .map(|report| Reply::Report(report, pre_snapshot))
                 });
             }
             Action::Recover => {
@@ -536,9 +550,9 @@ impl FFinderGuiApp {
                     self.changes.pending = false;
                     session.set_stage(Stage::Message(message));
                 }
-                Ok(Reply::Report(report)) => {
+                Ok(Reply::Report(report, pre_snapshot)) => {
                     self.changes.pending = report.pending;
-                    self.refresh_changes(session.draft.kind, &report);
+                    self.refresh_changes(session.draft.kind, &report, pre_snapshot);
                     session.set_stage(Stage::Result(report));
                 }
                 Err(reason) => {
@@ -586,7 +600,12 @@ impl FFinderGuiApp {
         self.changes.session = Some(session);
     }
 
-    fn refresh_changes(&mut self, kind: ChangeKind, report: &ChangeReport) {
+    fn refresh_changes(
+        &mut self,
+        kind: ChangeKind,
+        report: &ChangeReport,
+        pre_snapshot: Vec<(String, FileStamp)>,
+    ) {
         let mut changed = Vec::new();
         let mut remap = Vec::new();
         for row in &report.rows {
@@ -604,6 +623,7 @@ impl FFinderGuiApp {
         }
         if !remap.is_empty() {
             self.shelf.remap(&remap);
+            self.remap_tags_after_changes(&remap, pre_snapshot);
         }
         if !changed.is_empty() || report.pending {
             self.state.marked.clear();

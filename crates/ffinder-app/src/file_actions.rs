@@ -144,6 +144,13 @@ impl FileActions for WindowsFileActions {
         collections::access(edit)
     }
 
+    fn tags(
+        &self,
+        edit: Option<ffinder_user_profile::tags::TagEdit>,
+    ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
+        collections::access_tags(edit)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

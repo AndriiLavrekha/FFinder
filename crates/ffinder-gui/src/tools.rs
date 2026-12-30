@@ -3,9 +3,16 @@ use super::search_view::{ROW_ACTIONS, RowRequest};
 use super::theme::{self, icon};
 use super::*;
 
+type QueryScopeJob = (
+    RowRequest,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::mpsc::Receiver<Result<Vec<String>, String>>,
+);
+
 pub(super) struct Palette {
     paths: Vec<String>,
     shelf_items: Vec<(String, Option<FileStamp>)>,
+    current_query: String,
     warning: Option<&'static str>,
     generation: Option<SnapshotGeneration>,
     folder: bool,
@@ -17,6 +24,7 @@ pub(super) struct Palette {
     scope_picker: Option<RowRequest>,
     folder_input: String,
     scope_issue: Option<String>,
+    query_scope_job: Option<QueryScopeJob>,
 }
 
 enum PaletteOutcome {
@@ -24,6 +32,7 @@ enum PaletteOutcome {
     Action(RowRequest),
     UseShelf(RowRequest, Vec<(String, Option<FileStamp>)>),
     UseFolder(RowRequest, String),
+    UseQuery(RowRequest),
 }
 
 impl Palette {
@@ -51,10 +60,24 @@ impl Palette {
         matches!(action, RowRequest::Changes(ChangeKind::Copy))
     }
 
+    fn can_use_current_query(&self, action: RowRequest) -> bool {
+        !self.current_query.trim().is_empty()
+            && matches!(
+                action,
+                RowRequest::Changes(ChangeKind::Copy | ChangeKind::Rename | ChangeKind::Move)
+            )
+            && matches!(
+                ffinder_query_engine::split_client_query(&self.current_query),
+                ffinder_query_engine::ClientQuerySplit::Ordinary
+            )
+    }
+
     fn needs_scope_picker(&self, action: RowRequest) -> bool {
         self.paths.is_empty()
             && self.warning.is_none()
-            && (self.can_use_shelf(action) || self.can_choose_folder(action))
+            && (self.can_use_shelf(action)
+                || self.can_choose_folder(action)
+                || self.can_use_current_query(action))
     }
 
     pub(super) fn open_scope_picker(&mut self, action: RowRequest) {
@@ -106,7 +129,7 @@ impl Palette {
         let n = self.paths.len();
         if matches!(
             action,
-            Shelf | Changes(ChangeKind::Undo | ChangeKind::Finish)
+            Shelf | Tags | Changes(ChangeKind::Undo | ChangeKind::Finish)
         ) {
             return (!shell).then_some("Needs Windows file actions");
         }
@@ -120,7 +143,10 @@ impl Palette {
             if matches!(action, Changes(_) | Locks) && !shell {
                 return Some("Needs Windows file actions");
             }
-            if self.can_use_shelf(action) || self.can_choose_folder(action) {
+            if self.can_use_shelf(action)
+                || self.can_choose_folder(action)
+                || self.can_use_current_query(action)
+            {
                 return None;
             }
             return Some("Select a result first");
@@ -194,6 +220,21 @@ impl Palette {
                                     target_action,
                                     self.shelf_items.clone(),
                                 );
+                            }
+                        }
+                        if self.can_use_current_query(target_action) {
+                            let busy = self.query_scope_job.is_some();
+                            let label = if busy {
+                                "Collecting current query…"
+                            } else {
+                                "Use current query"
+                            };
+                            let button = accessible(
+                                ui.add_enabled(!busy, egui::Button::new(label)),
+                                "Use current query",
+                            );
+                            if button.clicked() {
+                                outcome = PaletteOutcome::UseQuery(target_action);
                             }
                         }
                         if self.can_choose_folder(target_action) {
@@ -399,6 +440,7 @@ impl FFinderGuiApp {
         self.palette = Some(Palette {
             paths,
             shelf_items: self.shelf.current_items(),
+            current_query: self.state.search_text.clone(),
             warning,
             folder,
             generation: self.state.result_generation,
@@ -410,6 +452,7 @@ impl FFinderGuiApp {
             scope_picker: None,
             folder_input: String::new(),
             scope_issue: None,
+            query_scope_job: None,
         });
     }
 
@@ -444,7 +487,37 @@ impl FFinderGuiApp {
         let Some(mut palette) = self.palette.take() else {
             return;
         };
+        let mut collected_done = None;
+        if let Some((req, _, rx)) = &palette.query_scope_job {
+            match rx.try_recv() {
+                Ok(Ok(paths)) => collected_done = Some(Ok((*req, paths))),
+                Ok(Err(err)) => collected_done = Some(Err(err)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    collected_done = Some(Err("Query collection stopped.".into()));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                }
+            }
+        }
+        if let Some(done) = collected_done {
+            palette.query_scope_job = None;
+            match done {
+                Ok((req, paths)) => {
+                    if let RowRequest::Changes(kind) = req {
+                        self.start_changes(kind, paths.into_iter().map(|p| (p, None)).collect());
+                        return;
+                    }
+                }
+                Err(err) => {
+                    palette.scope_issue = Some(err);
+                }
+            }
+        }
         let (outcome, closed) = palette.render(ctx, self.file_actions.is_some());
+        if closed && let Some((_, cancel, _)) = palette.query_scope_job.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         match outcome {
             PaletteOutcome::UseShelf(request, items) => match request {
                 RowRequest::Changes(kind) => self.start_changes(kind, items),
@@ -458,10 +531,48 @@ impl FFinderGuiApp {
                     self.start_changes(ChangeKind::Copy, vec![(folder, None)]);
                 }
             }
+            PaletteOutcome::UseQuery(request) => {
+                let query = palette.current_query.clone();
+                let sort = self.state.sort();
+                let preferred = if sort.is_none() {
+                    self.state.recent.preferred()
+                } else {
+                    Vec::new()
+                };
+                let roots = self.state.folder_roots.clone();
+                let factory = self.client_factory.clone();
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let flag = cancel.clone();
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let today = chrono::Local::now().date_naive();
+                match std::thread::Builder::new()
+                    .name("query-scope".into())
+                    .spawn(move || {
+                        let mut client = factory();
+                        let res = collect_write_authorized_query(
+                            &mut *client,
+                            &query,
+                            sort,
+                            preferred,
+                            roots,
+                            &flag,
+                            today,
+                        );
+                        let _ = tx.send(res);
+                    }) {
+                    Ok(_) => palette.query_scope_job = Some((request, cancel, rx)),
+                    Err(e) => palette.scope_issue = Some(e.to_string()),
+                }
+                self.palette = Some(palette);
+                ctx.request_repaint();
+                return;
+            }
             PaletteOutcome::Action(request) => {
                 if !matches!(
                     request,
-                    RowRequest::Shelf | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish)
+                    RowRequest::Shelf
+                        | RowRequest::Tags
+                        | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish)
                 ) && !palette.paths.is_empty()
                     && (palette.generation != self.state.result_generation
                         || self.active_scope().as_ref().ok() != Some(&palette.paths))
@@ -501,6 +612,58 @@ impl FFinderGuiApp {
         }
         ctx.request_repaint();
     }
+}
+
+pub(super) fn collect_write_authorized_query(
+    client: &mut (impl GuiIpcClient + ?Sized),
+    query: &str,
+    sort: Option<(ffinder_query_engine::SortField, SortDirection)>,
+    preferred: Vec<String>,
+    roots: Vec<FolderRootStatus>,
+    cancel: &std::sync::atomic::AtomicBool,
+    today: chrono::NaiveDate,
+) -> Result<Vec<String>, String> {
+    let freeze = candidates::freeze_request(query, query, sort, preferred, None, roots, 0, today)
+        .map_err(|e| format!("{e:?}"))?;
+    let report = candidates::collect_candidates(client, &freeze, cancel, |_| {})
+        .map_err(|e| format!("{e:?}"))?;
+    if !report.can_authorize_whole_query_write() {
+        if report.needs_correction_consent {
+            return Err(
+                "Current query suggested spelling corrections and cannot authorize bulk changes."
+                    .into(),
+            );
+        }
+        if report.uncertain_continuity {
+            return Err(
+                "Service continuity could not be verified. Select items explicitly instead.".into(),
+            );
+        }
+        if report.partial {
+            return Err(
+                "Current query exceeded the candidate safety cap. Narrow the query or select items."
+                    .into(),
+            );
+        }
+        return Err(
+            "Current query coverage is incomplete or stale. Select items explicitly instead."
+                .into(),
+        );
+    }
+    if report.rows.is_empty() {
+        return Err("Current query matched no files.".into());
+    }
+    if report.rows.len() > 1_000 {
+        return Err(format!(
+            "Current query matched {} items; narrow it to at most 1,000 items.",
+            report.rows.len()
+        ));
+    }
+    Ok(report
+        .rows
+        .into_iter()
+        .map(|r| r.path().to_owned())
+        .collect())
 }
 
 #[cfg(test)]
@@ -833,5 +996,87 @@ mod tests {
             // Without shelf or folder capability, Recycle stays disabled.
             assert!(palette.disabled(RowRequest::Recycle, true).is_some());
         }
+    }
+
+    #[test]
+    fn partial_or_uncertain_current_query_cannot_authorize_write() {
+        struct UntrackedClient;
+        impl GuiIpcClient for UntrackedClient {
+            fn send(&mut self, _: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+                Ok(IpcResponse::Search {
+                    generation: SnapshotGeneration::new(1),
+                    rows: vec![ffinder_query_engine::SearchResultRow::new(
+                        ffinder_core_model::ItemId::new(1),
+                        r"C:\d\a.txt",
+                    )],
+                    next_offset: None,
+                    corrected: None,
+                })
+            }
+        }
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let err = collect_write_authorized_query(
+            &mut UntrackedClient,
+            "ext:txt",
+            None,
+            Vec::new(),
+            Vec::new(),
+            &std::sync::atomic::AtomicBool::new(false),
+            today,
+        )
+        .unwrap_err();
+        assert!(err.contains("continuity"), "{err}");
+
+        struct OverCapClient;
+        impl GuiIpcClient for OverCapClient {
+            fn send(&mut self, r: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+                self.send_tracked(r).map(|(resp, _)| resp)
+            }
+            fn send_tracked(
+                &mut self,
+                req: IpcRequest,
+            ) -> Result<(IpcResponse, Option<ffinder_ipc::ServerIdentity>), GuiServiceError>
+            {
+                let IpcRequest::Search(s) = req else {
+                    return Err(GuiServiceError::transport("unexpected"));
+                };
+                let (count, next) = match s.page.offset {
+                    0 => (600, Some(600)),
+                    600 => (401, None),
+                    _ => panic!(),
+                };
+                let rows = (s.page.offset..s.page.offset + count)
+                    .map(|i| {
+                        ffinder_query_engine::SearchResultRow::new(
+                            ffinder_core_model::ItemId::new(i as u64 + 1),
+                            format!(r"C:\d\f{i:04}.txt"),
+                        )
+                    })
+                    .collect();
+                Ok((
+                    IpcResponse::Search {
+                        generation: SnapshotGeneration::new(1),
+                        rows,
+                        next_offset: next,
+                        corrected: None,
+                    },
+                    Some(ffinder_ipc::ServerIdentity {
+                        pid: 1,
+                        start_time: 10,
+                    }),
+                ))
+            }
+        }
+        let err = collect_write_authorized_query(
+            &mut OverCapClient,
+            "ext:txt",
+            None,
+            Vec::new(),
+            Vec::new(),
+            &std::sync::atomic::AtomicBool::new(false),
+            today,
+        )
+        .unwrap_err();
+        assert!(err.contains("1,000"), "{err}");
     }
 }

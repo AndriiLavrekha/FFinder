@@ -7,6 +7,7 @@ struct Tab {
     query: String,
     sort: Option<(GuiSortColumn, SortDirection)>,
     search_sort: Option<(GuiSortColumn, SortDirection)>,
+    smart_folder_id: Option<u64>,
 }
 enum TabAction {
     New,
@@ -18,6 +19,7 @@ enum TabAction {
 pub(super) struct Navigation {
     tabs: Vec<Tab>,
     current: usize,
+    current_smart_folder: Option<u64>,
     filters: Option<Filters>,
     saved: bool,
     name: String,
@@ -205,6 +207,7 @@ impl FFinderGuiApp {
             query: std::mem::take(&mut self.state.search_text),
             sort: self.state.sort,
             search_sort: self.state.search_sort,
+            smart_folder_id: nav.current_smart_folder.take(),
         };
         match action {
             TabAction::New => {
@@ -230,6 +233,16 @@ impl FFinderGuiApp {
         self.state.search_text = next.query;
         self.state.sort = next.sort;
         self.state.search_sort = next.search_sort;
+        self.navigation.current_smart_folder = next.smart_folder_id;
+        if let Some(sf_id) = next.smart_folder_id {
+            match self.render_saved_tag_folder(sf_id) {
+                Ok(rendered) => self.state.search_text = rendered,
+                Err(msg) => {
+                    self.state.search_issue = Some(GuiSearchIssue::InvalidQuery { message: msg });
+                    return;
+                }
+            }
+        }
         self.state.search_focus_requested = true;
         self.select_query = true;
         if self.state.has_query() {
@@ -312,6 +325,15 @@ impl FFinderGuiApp {
         }
     }
 
+    pub(super) fn set_active_smart_folder(&mut self, id: Option<u64>) {
+        self.navigation.current_smart_folder = id;
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_smart_folder(&self) -> Option<u64> {
+        self.navigation.current_smart_folder
+    }
+
     pub(super) fn tools_open(&self) -> bool {
         self.navigation.filters.is_some()
             || self.navigation.saved
@@ -319,6 +341,7 @@ impl FFinderGuiApp {
             || self.shelf.is_open()
             || self.changes.is_open()
             || self.locks.is_some()
+            || self.tags.is_open()
     }
 
     pub(super) fn toggle_pin(&mut self, path: &str) {
@@ -588,5 +611,51 @@ mod tests {
         app.state.load_profile();
         assert_eq!(app.state.bookmarks[0].path, r"D:\backup\log.txt");
         assert!(app.state.saved_filters.is_empty());
+    }
+
+    #[test]
+    fn tagged_smart_folder_retains_id_across_tab_switch() {
+        let mut app = app();
+        let cat = ffinder_user_profile::tags::TagCatalog::default();
+        let create = cat.edit(ffinder_user_profile::tags::TagAction::CreateTag {
+            name: "Work".into(),
+            color: None,
+        });
+        let cat = cat.apply(create, 1).unwrap();
+        let tid = cat.tags[0].id;
+        let save = cat.edit(ffinder_user_profile::tags::TagAction::SaveSmartFolder {
+            name: "Work PDFs".into(),
+            segments: vec![
+                ffinder_user_profile::tags::SmartSegment::TagId(tid),
+                ffinder_user_profile::tags::SmartSegment::Metadata("ext:pdf".into()),
+            ],
+        });
+        let cat = cat.apply(save, 1).unwrap();
+        let sf_id = cat.smart_folders[0].id;
+        app.set_tag_catalog_for_test(cat.clone());
+        app.set_active_smart_folder(Some(sf_id));
+        app.state.search_text = "tag:Work ext:pdf".into();
+        app.change_tab(TabAction::New);
+        assert_eq!(app.active_smart_folder(), None);
+        // Rename the underlying tag while on another tab.
+        let rename = cat.edit(ffinder_user_profile::tags::TagAction::RenameTag {
+            tag_id: tid,
+            name: "Client Work".into(),
+        });
+        let renamed = cat.apply(rename, 1).unwrap();
+        app.set_tag_catalog_for_test(renamed.clone());
+        app.change_tab(TabAction::Select(0));
+        assert_eq!(app.active_smart_folder(), Some(sf_id));
+        assert_eq!(app.state.search_text, r#"tag:"Client Work" ext:pdf"#);
+        // Delete tag and switch away + back: evaluation is blocked.
+        let del = renamed.edit(ffinder_user_profile::tags::TagAction::DeleteTag { tag_id: tid });
+        let deleted = renamed.apply(del, 1).unwrap();
+        app.set_tag_catalog_for_test(deleted);
+        app.change_tab(TabAction::Select(1));
+        app.change_tab(TabAction::Select(0));
+        assert!(matches!(
+            app.state.search_issue,
+            Some(GuiSearchIssue::InvalidQuery { .. })
+        ));
     }
 }

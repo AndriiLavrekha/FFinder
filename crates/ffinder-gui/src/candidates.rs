@@ -39,7 +39,6 @@ pub(super) struct CandidateFreeze {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CandidateError {
-    LocalPending(&'static str),
     Invalid(String),
     Cancelled,
     Inconsistent(String),
@@ -79,6 +78,7 @@ pub(super) fn query_has_local_clause(query: &str) -> bool {
 
 /// Returns `Some(local)` only when `query` is a valid local query containing
 /// at least one `tag:` or `content:` clause.
+#[allow(dead_code)]
 pub(super) fn parse_local_query(query: &str) -> Option<LocalQuery> {
     match split_client_query(query) {
         ClientQuerySplit::Local(local) => Some(local),
@@ -89,6 +89,7 @@ pub(super) fn parse_local_query(query: &str) -> Option<LocalQuery> {
 /// Builds a frozen request snapshot from `metadata_query`, rewriting relative
 /// dates to inclusive ranges for `today` and trimming `preferred` once before
 /// starting if the encoded IPC envelope would exceed 64 KiB.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn freeze_request(
     original_query: &str,
     metadata_query: &str,

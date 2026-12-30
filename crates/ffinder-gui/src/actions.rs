@@ -60,6 +60,12 @@ pub trait FileActions: Send + Sync {
     ) -> Result<ffinder_user_profile::collections::Catalog, String> {
         Err("Saved collections are unavailable.".into())
     }
+    fn tags(
+        &self,
+        _edit: Option<ffinder_user_profile::tags::TagEdit>,
+    ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
+        Err("Tag storage is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -328,6 +334,10 @@ impl FFinderGuiApp {
             }
             RowRequest::Space => {
                 self.open_space(Some(path.to_owned()));
+                Ok(())
+            }
+            RowRequest::Tags => {
+                self.open_tags(vec![path.to_owned()]);
                 Ok(())
             }
         };

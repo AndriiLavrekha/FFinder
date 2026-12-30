@@ -200,6 +200,7 @@ pub(super) enum RowRequest {
     Content,
     Compare,
     Archives,
+    Convert,
     Pin,
     Action(GuiResultAction),
     Copy,
@@ -265,6 +266,7 @@ pub(super) const ROW_ACTIONS: &[(&str, &str, &str, RowRequest)] = &[
     ),
     (icon::COPY, "Compare…", "", RowRequest::Compare),
     (icon::FOLDER, "Inspect archive…", "", RowRequest::Archives),
+    (icon::FILE, "Convert images / PDF…", "", RowRequest::Convert),
     (
         icon::OPEN,
         "Open",
@@ -312,6 +314,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Content => menu.files,
             RowRequest::Compare => menu.files,
             RowRequest::Archives => menu.files && !menu.folder,
+            RowRequest::Convert => menu.files && !menu.folder,
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
@@ -990,6 +993,10 @@ impl FFinderGuiApp {
             RowRequest::Archives => {
                 let paths = self.active_scope().unwrap_or_default();
                 self.open_archives(paths);
+            }
+            RowRequest::Convert => {
+                let paths = self.active_scope().unwrap_or_default();
+                self.open_conversion(paths);
             }
         }
     }

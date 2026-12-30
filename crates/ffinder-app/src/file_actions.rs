@@ -8,7 +8,7 @@
 
 mod changes;
 pub(crate) mod checked;
-mod collections;
+pub(crate) mod collections;
 mod copy;
 mod recovery;
 use collections::TrustedStore;
@@ -404,6 +404,53 @@ impl FileActions for WindowsFileActions {
             expanded_budget,
             cancel,
         )
+    }
+
+    fn convert_images(
+        &self,
+        preset: ffinder_gui::ConversionKind,
+        inputs: &[String],
+        destinations: &[String],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ConversionSummary, String> {
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+        let p = match preset {
+            ffinder_gui::ConversionKind::PngToJpeg { quality, matte } => {
+                crate::providers::BuiltinPreset::PngToJpeg { quality, matte }
+            }
+            ffinder_gui::ConversionKind::PngToWebp => crate::providers::BuiltinPreset::PngToWebp,
+            ffinder_gui::ConversionKind::JpegToPng => crate::providers::BuiltinPreset::JpegToPng,
+            ffinder_gui::ConversionKind::JpegToWebp => crate::providers::BuiltinPreset::JpegToWebp,
+            ffinder_gui::ConversionKind::ImagesToPdf => {
+                crate::providers::BuiltinPreset::ImagesToPdf
+            }
+        };
+        let res = crate::providers::convert_images_builtin_with_exe(
+            &exe,
+            p,
+            inputs,
+            destinations,
+            cancel,
+        )?;
+        Ok(ffinder_gui::ConversionSummary {
+            completed: res.completed,
+            failed: res.failed,
+            cancelled: res.cancelled,
+        })
+    }
+
+    fn images_to_pdf(
+        &self,
+        ordered_inputs: &[String],
+        destination: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+        crate::providers::images_to_pdf_builtin_with_exe(&exe, ordered_inputs, destination, cancel)
+    }
+
+    fn provider_store(&self) -> Result<ffinder_user_profile::providers::ProviderStore, String> {
+        collections::access_providers(None)
     }
 
     fn copy(&self, paths: &[String]) -> Result<(), String> {

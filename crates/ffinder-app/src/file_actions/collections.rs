@@ -29,6 +29,24 @@ const SECURITY: u32 = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
 const UNSAFE_STORE: &str =
     "Cannot verify private local storage. Check the directory and its permissions.";
 
+pub(crate) fn access_providers(
+    edit: Option<ffinder_user_profile::providers::ProviderStore>,
+) -> Result<ffinder_user_profile::providers::ProviderStore, String> {
+    TrustedStore::open()?.providers(edit)
+}
+
+pub(crate) fn access_launcher(
+    edit: Option<ffinder_user_profile::launcher::ShortcutMode>,
+) -> Result<
+    (
+        ffinder_user_profile::launcher::ShortcutMode,
+        Option<&'static str>,
+    ),
+    String,
+> {
+    TrustedStore::open()?.launcher_mode(edit)
+}
+
 pub(super) fn access_tags(
     edit: Option<ffinder_user_profile::tags::TagEdit>,
 ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
@@ -133,7 +151,7 @@ impl Descriptor {
     }
 }
 
-pub(super) struct TrustedStore {
+pub(crate) struct TrustedStore {
     directory: PathBuf,
     _pins: Vec<File>,
     security: Descriptor,
@@ -168,7 +186,7 @@ thread_local! {
 }
 
 impl TrustedStore {
-    pub(super) fn open() -> Result<Self, String> {
+    pub(crate) fn open() -> Result<Self, String> {
         let local = dirs::data_local_dir().ok_or(UNSAFE_STORE)?;
         let home = dirs::home_dir().ok_or(UNSAFE_STORE)?;
         if !local
@@ -187,7 +205,7 @@ impl TrustedStore {
         Self::at(&root.join("Tools"))
     }
 
-    pub(super) fn at(dir: &Path) -> Result<Self, String> {
+    pub(crate) fn at(dir: &Path) -> Result<Self, String> {
         let _parents = checked::pin_directory(dir.parent().ok_or(UNSAFE_STORE)?)?;
         let security = Descriptor::private()?;
         let expected = security.formatted()?;
@@ -356,6 +374,55 @@ impl TrustedStore {
             return Err(reason);
         }
         Ok(())
+    }
+
+    pub(crate) fn providers(
+        &self,
+        edit: Option<ffinder_user_profile::providers::ProviderStore>,
+    ) -> Result<ffinder_user_profile::providers::ProviderStore, String> {
+        let _guard = self.lock("providers.lock")?;
+        let store = self
+            .read("providers")?
+            .as_deref()
+            .map(ffinder_user_profile::providers::ProviderStore::decode)
+            .transpose()?
+            .unwrap_or_default();
+        let Some(next) = edit else {
+            return Ok(store);
+        };
+        let encoded = next.encode()?;
+        self.write("providers", &encoded)?;
+        Ok(next)
+    }
+
+    pub(crate) fn launcher_mode(
+        &self,
+        edit: Option<ffinder_user_profile::launcher::ShortcutMode>,
+    ) -> Result<
+        (
+            ffinder_user_profile::launcher::ShortcutMode,
+            Option<&'static str>,
+        ),
+        String,
+    > {
+        use ffinder_user_profile::launcher::ShortcutMode;
+        let _guard = self.lock("launcher.lock")?;
+        if let Some(mode) = edit {
+            self.write("launcher", &mode.encode())?;
+            return Ok((mode, None));
+        }
+        match self.read("launcher")? {
+            None => Ok((ShortcutMode::FullSearch, None)),
+            Some(bytes) => match ShortcutMode::decode(&bytes) {
+                Ok(mode) => Ok((mode, None)),
+                Err(_) => Ok((
+                    ShortcutMode::FullSearch,
+                    Some(
+                        "Launcher mode file is unreadable or from a newer version; using full search.",
+                    ),
+                )),
+            },
+        }
     }
 
     fn tags(

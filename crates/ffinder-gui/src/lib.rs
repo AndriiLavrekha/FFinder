@@ -13,6 +13,7 @@ pub use change_plan::*;
 mod cleanup;
 mod compare;
 mod content;
+mod conversion;
 mod duplicates;
 mod explorer;
 mod files;
@@ -41,8 +42,9 @@ mod trends;
 mod updates;
 
 pub use actions::{
-    ArchiveIntegrityReport, ArchiveListing, ArchiveMember, DocumentExtraction, ExtractionStatus,
-    FileActions, ImageFingerprint, IntegrityStatus, Picture, Seen, ShortcutStatus,
+    ArchiveIntegrityReport, ArchiveListing, ArchiveMember, ConversionKind, ConversionSummary,
+    DocumentExtraction, ExtractionStatus, FileActions, ImageFingerprint, IntegrityStatus, Picture,
+    Seen, ShortcutStatus,
 };
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
@@ -2181,6 +2183,7 @@ pub struct FFinderGuiApp {
     cleanup: cleanup::CleanupState,
     similar: similar::SimilarState,
     archives: archives::ArchiveState,
+    conversion: conversion::ConversionState,
 }
 
 impl FFinderGuiApp {
@@ -2278,6 +2281,7 @@ impl FFinderGuiApp {
             cleanup: cleanup::CleanupState::default(),
             similar: similar::SimilarState::default(),
             archives: archives::ArchiveState::default(),
+            conversion: conversion::ConversionState::default(),
         }
     }
 
@@ -2697,6 +2701,7 @@ impl FFinderGuiApp {
         self.drive_cleanup(ctx);
         self.drive_similar(ctx);
         self.drive_archives(ctx);
+        self.drive_conversion(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);

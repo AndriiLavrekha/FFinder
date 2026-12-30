@@ -12,6 +12,8 @@ mod installed_startup;
 pub mod lnk;
 #[cfg(windows)]
 mod locks;
+#[cfg(windows)]
+pub mod providers;
 pub mod single_instance;
 pub mod startup_registry;
 pub mod tray;

@@ -508,9 +508,10 @@ fn create_file_relative_inner(parent: &File, path: &Path, stage: bool) -> Result
     let mut status = IO_STATUS_BLOCK::default();
     let mut raw = null_mut();
     let (access, share) = if stage {
+        // Keep FILE_SHARE_DELETE omitted so nothing can unlink/replace the staging file.
         (
             DELETE | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
         )
     } else {
         // Share write only with our own handle-relative :Zone.Identifier:$DATA write;
@@ -718,7 +719,7 @@ pub(crate) fn write_zone_identifier(file: &File, zone: &[u8]) -> Result<(), Stri
             &mut status,
             null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OVERWRITE_IF,
             FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
             null(),

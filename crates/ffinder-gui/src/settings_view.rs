@@ -188,6 +188,14 @@ impl FFinderGuiApp {
         if self.shortcut_support != shortcut::Support::None {
             theme::card(ui, "Keyboard shortcut", |ui| self.render_shortcut(ui));
         }
+        if self.file_actions.is_some() {
+            theme::card(ui, "Conversion and external providers", |ui| {
+                theme::muted(
+                    ui,
+                    "Built-in still-image conversions (PNG, JPEG, WebP) and image-to-PDF run in the isolated Low-IL worker. Optional external providers (FFmpeg, ImageMagick, WinMerge, 7-Zip) are disabled and hidden until installed, explicitly approved, and able to satisfy full confinement.",
+                );
+            });
+        }
         theme::card(ui, "Result columns", |ui| {
             theme::muted(
                 ui,

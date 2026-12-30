@@ -62,6 +62,11 @@ pub const OPCODE_IMAGE_FINGERPRINT: u8 = 3;
 pub const OPCODE_ZIP_INSPECT: u8 = 4;
 pub const OPCODE_ZIP_VERIFY: u8 = 5;
 pub const OPCODE_ZIP_EXTRACT_MEMBER: u8 = 6;
+pub const OPCODE_IMAGE_CONVERT: u8 = 7;
+pub const OPCODE_IMAGES_TO_PDF: u8 = 8;
+pub const OPCODE_PDF_VERIFY: u8 = 9;
+pub const MAX_PDF_INPUT_IMAGES: usize = 64;
+pub const MAX_PDF_BATCH_BYTES: usize = 24 * 1024 * 1024;
 pub const FRAME_READ_REQ: u8 = 1;
 pub const FRAME_RESULT: u8 = 2;
 pub const FRAME_PROGRESS: u8 = 3;
@@ -94,7 +99,7 @@ const JOB_OBJECT_UILIMIT_ALL: u32 = JOB_OBJECT_UILIMIT_DESKTOP
     | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
 const OLE2_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
 
-fn wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
         .encode_wide()
         .chain(std::iter::once(0))
@@ -887,6 +892,77 @@ pub fn run_worker() -> i32 {
             }
             return 0;
         }
+        OPCODE_IMAGE_CONVERT => {
+            let Some((&fmt_b, rest)) = cur.split_first() else {
+                return 5;
+            };
+            let Some((&quality, rest)) = rest.split_first() else {
+                return 5;
+            };
+            let Some((matte_b, rest)) = rest.split_at_checked(3) else {
+                return 5;
+            };
+            let Some((len_b, data)) = rest.split_at_checked(4) else {
+                return 5;
+            };
+            let data_len = u32::from_le_bytes(len_b.try_into().unwrap()) as usize;
+            if data.len() != data_len || data.len() > MAX_IMAGE_INPUT_BYTES {
+                return 5;
+            }
+            let matte = [matte_b[0], matte_b[1], matte_b[2]];
+            encode_bytes_result(convert_image_bytes(data, fmt_b, quality, matte))
+        }
+        OPCODE_IMAGES_TO_PDF => {
+            let Some((cnt_b, mut rest)) = cur.split_at_checked(4) else {
+                return 5;
+            };
+            let count = u32::from_le_bytes(cnt_b.try_into().unwrap()) as usize;
+            if count == 0 || count > MAX_PDF_INPUT_IMAGES {
+                return 5;
+            }
+            let mut images = Vec::with_capacity(count);
+            let mut total = 0usize;
+            for _ in 0..count {
+                let Some((len_b, tail)) = rest.split_at_checked(4) else {
+                    return 5;
+                };
+                let len = u32::from_le_bytes(len_b.try_into().unwrap()) as usize;
+                let Some((img, tail)) = tail.split_at_checked(len) else {
+                    return 5;
+                };
+                total = total.saturating_add(len);
+                if total > MAX_PDF_BATCH_BYTES {
+                    return 5;
+                }
+                images.push(img);
+                rest = tail;
+            }
+            if !rest.is_empty() {
+                return 5;
+            }
+            encode_bytes_result(build_images_pdf_bytes(&images))
+        }
+        OPCODE_PDF_VERIFY => {
+            let Some((pages_b, rest)) = cur.split_at_checked(4) else {
+                return 5;
+            };
+            let expected_pages = u32::from_le_bytes(pages_b.try_into().unwrap()) as usize;
+            let Some((len_b, data)) = rest.split_at_checked(4) else {
+                return 5;
+            };
+            let len = u32::from_le_bytes(len_b.try_into().unwrap()) as usize;
+            if data.len() != len || data.len() > MAX_FRAME_RESPONSE_BYTES {
+                return 5;
+            }
+            match verify_pdf_bytes(data, expected_pages) {
+                Ok(()) => vec![0],
+                Err(msg) => {
+                    let mut out = vec![1];
+                    encode_str(&mut out, msg);
+                    out
+                }
+            }
+        }
         _ => return 6,
     };
     if write_bounded_frame(&mut stdout, &response, MAX_FRAME_RESPONSE_BYTES).is_err() {
@@ -895,13 +971,13 @@ pub fn run_worker() -> i32 {
     0
 }
 
-struct AttrList {
+pub(crate) struct AttrList {
     buffer: Vec<u64>,
     initialized: bool,
 }
 
 impl AttrList {
-    fn new_handle_list(handles: &[HANDLE]) -> Result<Self, String> {
+    pub(crate) fn new_handle_list(handles: &[HANDLE]) -> Result<Self, String> {
         let mut size = 0usize;
         // SAFETY: first call queries the required byte size.
         unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
@@ -938,7 +1014,7 @@ impl AttrList {
         Ok(list)
     }
 
-    fn as_ptr(&mut self) -> *mut std::ffi::c_void {
+    pub(crate) fn as_ptr(&mut self) -> *mut std::ffi::c_void {
         self.buffer.as_mut_ptr().cast()
     }
 }
@@ -952,7 +1028,7 @@ impl Drop for AttrList {
     }
 }
 
-fn create_pipe_pair() -> Result<(OwnedHandle, OwnedHandle), String> {
+pub(crate) fn create_pipe_pair() -> Result<(OwnedHandle, OwnedHandle), String> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: null_mut(),
@@ -973,7 +1049,7 @@ fn create_pipe_pair() -> Result<(OwnedHandle, OwnedHandle), String> {
     })
 }
 
-fn create_worker_job() -> Result<OwnedHandle, String> {
+pub(crate) fn create_worker_job() -> Result<OwnedHandle, String> {
     // SAFETY: anonymous job object with default security.
     let job = unsafe { CreateJobObjectW(null(), null()) };
     if job.is_null() {
@@ -1036,7 +1112,7 @@ impl Drop for LocalSid {
     }
 }
 
-fn create_restricted_token() -> Result<OwnedHandle, String> {
+pub(crate) fn create_restricted_token() -> Result<OwnedHandle, String> {
     let mut current: HANDLE = null_mut();
     // SAFETY: GetCurrentProcess returns pseudo-handle, current is valid output.
     if unsafe {
@@ -1105,7 +1181,7 @@ fn create_restricted_token() -> Result<OwnedHandle, String> {
     Ok(restricted)
 }
 
-fn minimal_env_block() -> (Vec<u16>, Vec<u16>) {
+pub(crate) fn minimal_env_block() -> (Vec<u16>, Vec<u16>) {
     let sys_root = std::env::var("SystemRoot")
         .or_else(|_| std::env::var("WINDIR"))
         .unwrap_or_else(|_| r"C:\Windows".into());
@@ -1685,21 +1761,372 @@ fn decode_image_response(frame: &[u8]) -> Option<Result<ffinder_gui::ImageFinger
     }))
 }
 
+/// Pure passive `.lnk` check for D4 quick launcher: rejects shortcuts with
+/// command-line arguments (`HasArguments`), elevation (`RunAsUser`), or any
+/// non-local/unverifiable `LinkInfo` target.
+pub fn parse_lnk_for_launch(data: &[u8]) -> Result<String, &'static str> {
+    if data.len() < 76 || data.len() > MAX_LNK_BYTES {
+        return Err("Shortcut file size is outside supported bounds.");
+    }
+    let flags = u32::from_le_bytes(data[20..24].try_into().unwrap());
+    // HasArguments (0x20) or RunAsUser (0x2000) are forbidden for launcher targets.
+    if (flags & 0x20) != 0 {
+        return Err("Shortcuts with command-line arguments are excluded.");
+    }
+    if (flags & 0x2000) != 0 {
+        return Err("Elevated shortcuts are excluded.");
+    }
+    match parse_lnk_local_target(data) {
+        LnkTarget::Local(path) => Ok(path),
+        LnkTarget::Unverifiable(reason) => Err(reason),
+    }
+}
+
+fn encode_bytes_result(res: Result<Vec<u8>, &'static str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match res {
+        Ok(bytes) => {
+            out.push(0);
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&bytes);
+        }
+        Err(msg) => {
+            out.push(1);
+            encode_str(&mut out, msg);
+        }
+    }
+    out
+}
+
+fn decode_bytes_result(frame: &[u8]) -> Option<Result<Vec<u8>, String>> {
+    let (&tag, mut cur) = frame.split_first()?;
+    if tag == 1 {
+        let msg = decode_str(&mut cur, 256)?;
+        return cur.is_empty().then_some(Err(msg));
+    }
+    if tag != 0 {
+        return None;
+    }
+    let (len_b, rest) = cur.split_at_checked(4)?;
+    let len = u32::from_le_bytes(len_b.try_into().ok()?) as usize;
+    if len > MAX_FRAME_RESPONSE_BYTES || rest.len() != len {
+        return None;
+    }
+    Some(Ok(rest.to_vec()))
+}
+
+fn decode_bounded_image(data: &[u8]) -> Result<image::DynamicImage, &'static str> {
+    if data.is_empty() || data.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err("Image size is outside supported bounds.");
+    }
+    let orientation = read_jpeg_exif_orientation(data);
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|_| "Unrecognized image format.")?;
+    let Some(format) = reader.format() else {
+        return Err("Unrecognized image format.");
+    };
+    if !matches!(
+        format,
+        image::ImageFormat::Png
+            | image::ImageFormat::Jpeg
+            | image::ImageFormat::WebP
+            | image::ImageFormat::Bmp
+            | image::ImageFormat::Gif
+    ) {
+        return Err("Unsupported image format.");
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
+    let img = reader
+        .decode()
+        .map_err(|_| "Could not decode image within safety limits.")?;
+    Ok(match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
+    })
+}
+
+/// Isolated still-image conversion (`0 = JPEG`, `1 = PNG`, `2 = WebP`).
+/// Composites alpha onto `matte` RGB when writing JPEG.
+pub fn convert_image_bytes(
+    data: &[u8],
+    target_fmt: u8,
+    quality: u8,
+    matte: [u8; 3],
+) -> Result<Vec<u8>, &'static str> {
+    let img = decode_bounded_image(data)?;
+    let mut out = Vec::new();
+    match target_fmt {
+        0 => {
+            let rgba = img.to_rgba8();
+            let (w, h) = (rgba.width(), rgba.height());
+            let mut rgb = image::RgbImage::new(w, h);
+            for (x, y, px) in rgba.enumerate_pixels() {
+                let a = u16::from(px[3]);
+                let inv = 255 - a;
+                let blend = |fg: u8, bg: u8| -> u8 {
+                    ((u16::from(fg) * a + u16::from(bg) * inv + 127) / 255) as u8
+                };
+                rgb.put_pixel(
+                    x,
+                    y,
+                    image::Rgb([
+                        blend(px[0], matte[0]),
+                        blend(px[1], matte[1]),
+                        blend(px[2], matte[2]),
+                    ]),
+                );
+            }
+            let q = quality.clamp(1, 100);
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
+            enc.encode_image(&rgb)
+                .map_err(|_| "Could not encode JPEG image.")?;
+        }
+        1 => {
+            let mut cur = Cursor::new(&mut out);
+            img.write_to(&mut cur, image::ImageFormat::Png)
+                .map_err(|_| "Could not encode PNG image.")?;
+        }
+        2 => {
+            let mut cur = Cursor::new(&mut out);
+            img.write_to(&mut cur, image::ImageFormat::WebP)
+                .map_err(|_| "Could not encode WebP image.")?;
+        }
+        _ => return Err("Unsupported target image format."),
+    }
+    if out.len() > MAX_FRAME_RESPONSE_BYTES {
+        return Err("Converted image exceeds the 8 MiB worker output cap.");
+    }
+    Ok(out)
+}
+
+/// Bounded pure PDF 1.4 writer embedding 1..=64 images in exact order as JPEG
+/// `/DCTDecode` XObjects. Fails completely if any single image fails to decode.
+pub fn build_images_pdf_bytes(images: &[&[u8]]) -> Result<Vec<u8>, &'static str> {
+    if images.is_empty() || images.len() > MAX_PDF_INPUT_IMAGES {
+        return Err("Select 1 to 64 images for PDF creation.");
+    }
+    let mut encoded_pages = Vec::with_capacity(images.len());
+    for raw in images {
+        let img = decode_bounded_image(raw)?;
+        let (w, h) = (img.width(), img.height());
+        if w == 0 || h == 0 {
+            return Err("Image has zero dimensions.");
+        }
+        let rgb = img.to_rgb8();
+        let mut jpeg = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88);
+        enc.encode_image(&rgb)
+            .map_err(|_| "Could not encode image page for PDF.")?;
+        encoded_pages.push((w, h, jpeg));
+    }
+    // Object numbering: 1 = Catalog, 2 = Pages, then per page i: (3+3i Page, 4+3i Content, 5+3i Image).
+    let n = encoded_pages.len();
+    let mut pdf = Vec::new();
+    let mut offsets = vec![0usize; 3 + 3 * n];
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    offsets[1] = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[2] = pdf.len();
+    let kids: String = (0..n)
+        .map(|i| format!("{} 0 R", 3 + 3 * i))
+        .collect::<Vec<_>>()
+        .join(" ");
+    pdf.extend_from_slice(
+        format!("2 0 obj\n<< /Type /Pages /Kids [ {kids} ] /Count {n} >>\nendobj\n").as_bytes(),
+    );
+    for (i, (w, h, jpeg)) in encoded_pages.iter().enumerate() {
+        let page_id = 3 + 3 * i;
+        let content_id = 4 + 3 * i;
+        let img_id = 5 + 3 * i;
+        // Scale image proportionally to fit A4 (595 x 842 pt) with 24 pt margins.
+        let max_w = 547.0f64;
+        let max_h = 794.0f64;
+        let scale = (max_w / f64::from(*w)).min(max_h / f64::from(*h));
+        let draw_w = f64::from(*w) * scale;
+        let draw_h = f64::from(*h) * scale;
+        let dx = (595.0 - draw_w) * 0.5;
+        let dy = (842.0 - draw_h) * 0.5;
+        offsets[page_id] = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 {img_id} 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+            )
+            .as_bytes(),
+        );
+        let content = format!("q {draw_w:.2} 0 0 {draw_h:.2} {dx:.2} {dy:.2} cm /Im0 Do Q\n");
+        offsets[content_id] = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "{content_id} 0 obj\n<< /Length {} >>\nstream\n{content}endstream\nendobj\n",
+                content.len()
+            )
+            .as_bytes(),
+        );
+        offsets[img_id] = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "{img_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                jpeg.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(jpeg);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for off in offsets.iter().skip(1) {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            offsets.len()
+        )
+        .as_bytes(),
+    );
+    if pdf.len() > MAX_FRAME_RESPONSE_BYTES {
+        return Err("Generated PDF exceeds the 8 MiB worker output cap.");
+    }
+    Ok(pdf)
+}
+
+/// Independent structural PDF 1.4 verifier run inside the Low-IL worker.
+pub fn verify_pdf_bytes(data: &[u8], expected_pages: usize) -> Result<(), &'static str> {
+    if !data.starts_with(b"%PDF-1.4") || !data.trim_ascii_end().ends_with(b"%%EOF") {
+        return Err("Invalid PDF header or missing EOF marker.");
+    }
+    if find_bytes(data, b"/Encrypt").is_some() {
+        return Err("Unexpected encrypted PDF output.");
+    }
+    let count_marker = format!("/Count {expected_pages}");
+    if find_bytes(data, count_marker.as_bytes()).is_none() {
+        return Err("PDF page count metadata does not match expected page count.");
+    }
+    let mut pages_found = 0usize;
+    let mut rest = data;
+    while let Some(pos) = find_bytes(rest, b"/Type /Page") {
+        let after = rest.get(pos + 11).copied().unwrap_or(b' ');
+        if after != b's' {
+            pages_found += 1;
+        }
+        rest = &rest[pos + 11..];
+    }
+    if pages_found != expected_pages {
+        return Err("PDF page object count does not match expected page count.");
+    }
+    Ok(())
+}
+
+/// Runs isolated still-image conversion inside the B3 Low-IL worker.
+pub fn convert_image_in_worker_with_exe(
+    exe: &Path,
+    data: &[u8],
+    target_fmt: u8,
+    quality: u8,
+    matte: [u8; 3],
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let mut req = Vec::with_capacity(10 + data.len());
+    req.push(OPCODE_IMAGE_CONVERT);
+    req.push(target_fmt);
+    req.push(quality);
+    req.extend_from_slice(&matte);
+    req.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    req.extend_from_slice(data);
+    match run_restricted_worker(exe, &req, Duration::from_secs(15), cancel) {
+        Ok(reply) => decode_bytes_result(&reply)
+            .unwrap_or_else(|| Err("Worker returned an invalid conversion payload.".into())),
+        Err((_, msg)) => Err(msg),
+    }
+}
+
+/// Runs isolated multi-image PDF generation inside the B3 Low-IL worker.
+pub fn images_to_pdf_in_worker_with_exe(
+    exe: &Path,
+    images: &[Vec<u8>],
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    if images.is_empty() || images.len() > MAX_PDF_INPUT_IMAGES {
+        return Err("Select 1 to 64 images for PDF creation.".into());
+    }
+    let total: usize = images.iter().map(Vec::len).sum();
+    if total > MAX_PDF_BATCH_BYTES {
+        return Err("Combined image batch exceeds the 24 MiB PDF limit.".into());
+    }
+    let mut req = Vec::with_capacity(5 + images.len() * 4 + total);
+    req.push(OPCODE_IMAGES_TO_PDF);
+    req.extend_from_slice(&(images.len() as u32).to_le_bytes());
+    for img in images {
+        req.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        req.extend_from_slice(img);
+    }
+    match run_restricted_worker(exe, &req, Duration::from_secs(30), cancel) {
+        Ok(reply) => decode_bytes_result(&reply)
+            .unwrap_or_else(|| Err("Worker returned an invalid PDF payload.".into())),
+        Err((_, msg)) => Err(msg),
+    }
+}
+
+/// Independently verifies generated PDF bytes in a fresh Low-IL worker call.
+pub fn verify_pdf_in_worker_with_exe(
+    exe: &Path,
+    data: &[u8],
+    expected_pages: usize,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut req = Vec::with_capacity(9 + data.len());
+    req.push(OPCODE_PDF_VERIFY);
+    req.extend_from_slice(&(expected_pages as u32).to_le_bytes());
+    req.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    req.extend_from_slice(data);
+    match run_restricted_worker(exe, &req, WORKER_DEADLINE, cancel) {
+        Ok(reply) => match reply.split_first() {
+            Some((0, [])) => Ok(()),
+            Some((1, mut cur)) => {
+                Err(decode_str(&mut cur, 256).unwrap_or_else(|| "PDF verification failed.".into()))
+            }
+            _ => Err("Worker returned an invalid PDF verification response.".into()),
+        },
+        Err((_, msg)) => Err(msg),
+    }
+}
+
+/// Runs isolated image fingerprinting using an explicit worker executable path.
+pub fn fingerprint_image_in_worker_with_exe(
+    exe: &Path,
+    data: &[u8],
+    cancel: &AtomicBool,
+) -> Result<ffinder_gui::ImageFingerprint, String> {
+    let mut frame = Vec::with_capacity(5 + data.len());
+    frame.push(OPCODE_IMAGE_FINGERPRINT);
+    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    frame.extend_from_slice(data);
+    match run_restricted_worker(exe, &frame, WORKER_DEADLINE, cancel) {
+        Ok(reply) => decode_image_response(&reply)
+            .unwrap_or_else(|| Err("Worker returned an invalid image payload.".into())),
+        Err((_, msg)) => Err(msg),
+    }
+}
+
 /// Runs isolated image fingerprinting inside the B3 Low-IL restricted worker.
 pub fn fingerprint_image_in_worker(
     data: &[u8],
     cancel: &AtomicBool,
 ) -> Result<ffinder_gui::ImageFingerprint, String> {
     let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
-    let mut frame = Vec::with_capacity(5 + data.len());
-    frame.push(OPCODE_IMAGE_FINGERPRINT);
-    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    frame.extend_from_slice(data);
-    match run_restricted_worker(&exe, &frame, WORKER_DEADLINE, cancel) {
-        Ok(reply) => decode_image_response(&reply)
-            .unwrap_or_else(|| Err("Worker returned an invalid image payload.".into())),
-        Err((_, msg)) => Err(msg),
-    }
+    fingerprint_image_in_worker_with_exe(&exe, data, cancel)
 }
 
 /// Runs passive `.lnk` parsing strictly inside the restricted `extract-worker`.

@@ -134,6 +134,7 @@ impl Palette {
                 | Content
                 | Compare
                 | Archives
+                | Convert
                 | Changes(ChangeKind::Undo | ChangeKind::Finish)
         ) {
             return (!shell).then_some("Needs Windows file actions");
@@ -160,7 +161,7 @@ impl Palette {
             Copy | Recycle | AddToShelf | Changes(_) | Locks if !shell => {
                 Some("Needs Windows file actions")
             }
-            Archives if self.folder => Some("Select archive files"),
+            Archives | Convert if self.folder => Some("Select files"),
             Action(GuiResultAction::Open) if n > 20 => Some("Select at most 20 files"),
             Pin | CopyName | Action(GuiResultAction::OpenContainingFolder) if n > 1 => {
                 Some("Select one result")

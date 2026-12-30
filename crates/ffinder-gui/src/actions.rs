@@ -185,6 +185,32 @@ pub trait FileActions: Send + Sync {
     ) -> Result<(), String> {
         Err("Archive extraction is unavailable.".into())
     }
+    /// Runs built-in isolated still-image conversions (`png_to_jpeg`,
+    /// `png_to_webp`, `jpeg_to_png`, `jpeg_to_webp`) with independent
+    /// post-conversion verification and `:Zone.Identifier` propagation.
+    fn convert_images(
+        &self,
+        _preset: ConversionKind,
+        _inputs: &[String],
+        _destinations: &[String],
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ConversionSummary, String> {
+        Err("Built-in image conversion is unavailable.".into())
+    }
+    /// Builds one bounded PDF 1.4 from an ordered image set inside the Low-IL
+    /// worker with independent verification and zero partial output on failure.
+    fn images_to_pdf(
+        &self,
+        _ordered_inputs: &[String],
+        _destination: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        Err("Built-in PDF creation is unavailable.".into())
+    }
+    /// Reads optional external provider approval store (`FFPRV\0\x01`).
+    fn provider_store(&self) -> Result<ffinder_user_profile::providers::ProviderStore, String> {
+        Err("Provider settings are unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -276,6 +302,22 @@ pub enum IntegrityStatus {
     Verified,
     Failed,
     Incomplete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConversionKind {
+    PngToJpeg { quality: u8, matte: [u8; 3] },
+    PngToWebp,
+    JpegToPng,
+    JpegToWebp,
+    ImagesToPdf,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConversionSummary {
+    pub completed: Vec<String>,
+    pub failed: Vec<(String, String)>,
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -551,6 +593,10 @@ impl FFinderGuiApp {
             }
             RowRequest::Archives => {
                 self.open_archives(vec![path.to_owned()]);
+                Ok(())
+            }
+            RowRequest::Convert => {
+                self.open_conversion(vec![path.to_owned()]);
                 Ok(())
             }
         };

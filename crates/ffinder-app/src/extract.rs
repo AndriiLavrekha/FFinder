@@ -54,6 +54,8 @@ use zip::ZipArchive;
 
 pub const WORKER_ARG: &str = "extract-worker";
 pub const OPCODE_DOCUMENT: u8 = 1;
+pub const OPCODE_LNK: u8 = 2;
+pub const MAX_LNK_BYTES: usize = 1024 * 1024;
 pub const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 pub const MAX_EXCERPT_BYTES: usize = 64 * 1024;
@@ -705,6 +707,18 @@ pub fn run_worker() -> i32 {
             }
             encode_document_response(&extract_bytes(&ext, data))
         }
+        OPCODE_LNK => {
+            let Some((len_bytes, data)) = cur.split_at_checked(4) else {
+                return 5;
+            };
+            let Ok(data_len) = len_bytes.try_into().map(u32::from_le_bytes) else {
+                return 5;
+            };
+            if data.len() != data_len as usize || data.len() > MAX_LNK_BYTES {
+                return 5;
+            }
+            encode_lnk_response(parse_lnk_local_target(data))
+        }
         _ => return 6,
     };
     if write_bounded_frame(&mut stdout, &response, MAX_FRAME_RESPONSE_BYTES).is_err() {
@@ -1132,6 +1146,162 @@ pub fn run_restricted_worker(
             ExtractionStatus::Malformed,
             "Worker reader stopped unexpectedly.".into(),
         )),
+    }
+}
+
+/// Result of passive MS-SHLLINK parsing inside the restricted worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LnkTarget {
+    Local(String),
+    Unverifiable(&'static str),
+}
+
+/// Pure safe passive MS-SHLLINK parser (zero COM, network, or icon loading).
+/// Extracts a local drive target path from `LinkInfo` only; network/UNC,
+/// shell-ID-only, relative-only, or malformed shortcuts yield `Unverifiable`.
+pub fn parse_lnk_local_target(data: &[u8]) -> LnkTarget {
+    const CLSID_SHELL_LINK: [u8; 16] = [
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x46,
+    ];
+    if data.len() < 76 || data.len() > MAX_LNK_BYTES {
+        return LnkTarget::Unverifiable("Shortcut file size is outside supported bounds.");
+    }
+    if u32::from_le_bytes(data[0..4].try_into().unwrap()) != 0x4C || data[4..20] != CLSID_SHELL_LINK
+    {
+        return LnkTarget::Unverifiable("Not a valid Windows shortcut header.");
+    }
+    let flags = u32::from_le_bytes(data[20..24].try_into().unwrap());
+    let mut cursor = 76usize;
+    if (flags & 0x01) != 0 {
+        let Some(len_bytes) = data.get(cursor..cursor + 2) else {
+            return LnkTarget::Unverifiable("Truncated shortcut target ID list.");
+        };
+        let id_len = u16::from_le_bytes([len_bytes[0], len_bytes[1]]) as usize;
+        let Some(next) = cursor.checked_add(2).and_then(|v| v.checked_add(id_len)) else {
+            return LnkTarget::Unverifiable("Shortcut target ID list overflows.");
+        };
+        if next > data.len() {
+            return LnkTarget::Unverifiable("Truncated shortcut target ID list.");
+        }
+        cursor = next;
+    }
+    if (flags & 0x02) == 0 {
+        return LnkTarget::Unverifiable("Shortcut has no local LinkInfo target.");
+    }
+    let Some(info_hdr) = data.get(cursor..cursor + 28) else {
+        return LnkTarget::Unverifiable("Truncated shortcut LinkInfo header.");
+    };
+    let info_size = u32::from_le_bytes(info_hdr[0..4].try_into().unwrap()) as usize;
+    let hdr_size = u32::from_le_bytes(info_hdr[4..8].try_into().unwrap()) as usize;
+    let info_flags = u32::from_le_bytes(info_hdr[8..12].try_into().unwrap());
+    if info_size < 28 || hdr_size < 28 || hdr_size > info_size {
+        return LnkTarget::Unverifiable("Invalid shortcut LinkInfo dimensions.");
+    }
+    let Some(info) = data.get(cursor..cursor.saturating_add(info_size)) else {
+        return LnkTarget::Unverifiable("Truncated shortcut LinkInfo block.");
+    };
+    // Reject network shares / common network relative links passively.
+    if (info_flags & 0x01) == 0 || (info_flags & 0x02) != 0 {
+        return LnkTarget::Unverifiable("Shortcut points to a network or non-local target.");
+    }
+    let read_c_ascii = |offset: usize| -> Option<String> {
+        let slice = info.get(offset..)?;
+        let end = slice.iter().position(|&b| b == 0)?;
+        let bytes = &slice[..end];
+        if !bytes.is_ascii() {
+            return None;
+        }
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    };
+    let read_c_utf16 = |offset: usize| -> Option<String> {
+        let slice = info.get(offset..)?;
+        let mut units = Vec::new();
+        for pair in slice.chunks_exact(2) {
+            let u = u16::from_le_bytes([pair[0], pair[1]]);
+            if u == 0 {
+                return String::from_utf16(&units).ok();
+            }
+            units.push(u);
+        }
+        None
+    };
+    let (base, suffix) = if hdr_size >= 0x24 && info.len() >= 36 {
+        let base_off = u32::from_le_bytes(info[28..32].try_into().unwrap()) as usize;
+        let suf_off = u32::from_le_bytes(info[32..36].try_into().unwrap()) as usize;
+        let (Some(b), Some(s)) = (read_c_utf16(base_off), read_c_utf16(suf_off)) else {
+            return LnkTarget::Unverifiable("Invalid Unicode path in shortcut LinkInfo.");
+        };
+        (b, s)
+    } else {
+        let base_off = u32::from_le_bytes(info[16..20].try_into().unwrap()) as usize;
+        let suf_off = u32::from_le_bytes(info[24..28].try_into().unwrap()) as usize;
+        let (Some(b), Some(s)) = (read_c_ascii(base_off), read_c_ascii(suf_off)) else {
+            return LnkTarget::Unverifiable("Non-ASCII or truncated ANSI path in shortcut.");
+        };
+        (b, s)
+    };
+    let combined = if suffix.is_empty() {
+        base
+    } else if base.ends_with('\\') {
+        format!("{base}{suffix}")
+    } else {
+        format!("{base}\\{suffix}")
+    };
+    let b = combined.as_bytes();
+    if combined.is_empty()
+        || combined.len() > 32_767
+        || !b.first().is_some_and(u8::is_ascii_alphabetic)
+        || b.get(1..3) != Some(b":\\")
+        || combined.chars().any(|c| c.is_control() || c == '"')
+    {
+        return LnkTarget::Unverifiable("Shortcut target is not a plain local drive path.");
+    }
+    LnkTarget::Local(combined)
+}
+
+fn encode_lnk_response(target: LnkTarget) -> Vec<u8> {
+    let mut out = Vec::new();
+    match target {
+        LnkTarget::Local(path) => {
+            out.push(0);
+            encode_str(&mut out, &path);
+        }
+        LnkTarget::Unverifiable(reason) => {
+            out.push(1);
+            encode_str(&mut out, reason);
+        }
+    }
+    out
+}
+
+fn decode_lnk_response(frame: &[u8]) -> Option<Result<String, String>> {
+    let (&tag, mut cur) = frame.split_first()?;
+    let text = decode_str(&mut cur, 32_767)?;
+    if !cur.is_empty() {
+        return None;
+    }
+    match tag {
+        0 => Some(Ok(text)),
+        1 => Some(Err(text)),
+        _ => None,
+    }
+}
+
+/// Runs passive `.lnk` parsing strictly inside the restricted `extract-worker`.
+pub fn parse_lnk_in_worker(
+    data: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Result<String, String>, String> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    let mut frame = Vec::with_capacity(5 + data.len());
+    frame.push(OPCODE_LNK);
+    frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    frame.extend_from_slice(data);
+    match run_restricted_worker(&exe, &frame, WORKER_DEADLINE, cancel) {
+        Ok(reply) => Ok(decode_lnk_response(&reply)
+            .unwrap_or_else(|| Err("Worker returned an invalid shortcut payload.".into()))),
+        Err((_, msg)) => Ok(Err(msg)),
     }
 }
 

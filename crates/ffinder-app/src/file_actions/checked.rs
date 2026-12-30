@@ -26,7 +26,7 @@ const UNSAFE_ATTRIBUTES: u32 = FILE_ATTRIBUTE_REPARSE_POINT
     | FILE_ATTRIBUTE_UNPINNED
     | FILE_ATTRIBUTE_DEVICE;
 
-pub(super) fn path_text(path: &Path) -> Result<&str, String> {
+pub(crate) fn path_text(path: &Path) -> Result<&str, String> {
     let s = path.to_str().ok_or("Unsupported Unicode in path.")?;
     if !s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         || s.as_bytes().get(1..3) != Some(b":\\")
@@ -42,7 +42,7 @@ pub(super) fn path_text(path: &Path) -> Result<&str, String> {
     Ok(s)
 }
 
-pub(super) fn user_path(path: &Path, stage: bool) -> Result<(), String> {
+pub(crate) fn user_path(path: &Path, stage: bool) -> Result<(), String> {
     let s = path_text(path)?;
     let temporary = path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
         s.to_ascii_lowercase()
@@ -124,7 +124,7 @@ pub(super) fn unchanged(items: &[(String, Seen)]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn stamp(file: &File) -> Result<FileStamp, String> {
+pub(crate) fn stamp(file: &File) -> Result<FileStamp, String> {
     let m = file.metadata().map_err(|e| e.to_string())?;
     if m.file_attributes() & UNSAFE_ATTRIBUTES != 0 || !(m.is_dir() || m.is_file()) {
         return Err("Links, offline files and placeholders are unsupported.".into());
@@ -145,7 +145,7 @@ pub(super) fn stamp(file: &File) -> Result<FileStamp, String> {
     })
 }
 
-pub(super) fn same_object(a: FileStamp, b: FileStamp) -> bool {
+pub(crate) fn same_object(a: FileStamp, b: FileStamp) -> bool {
     a.volume == b.volume && a.id == b.id && a.created == b.created && a.directory == b.directory
 }
 
@@ -245,13 +245,13 @@ fn open(path: &Path, access: u32, share: u32) -> io::Result<File> {
         .open(path)
 }
 
-pub(super) struct Item {
+pub(crate) struct Item {
     pub file: File,
     pub stamp: FileStamp,
     pub parents: Vec<File>,
 }
 
-pub(super) fn item(path: &Path, access: u32, stage: bool) -> Result<Item, String> {
+pub(crate) fn item(path: &Path, access: u32, stage: bool) -> Result<Item, String> {
     user_path(path, stage)?;
     let parents = pin_directory(path.parent().ok_or("Missing parent.")?)?;
     let share = if access == 0 {
@@ -288,7 +288,7 @@ pub(super) fn unique(file: &File) -> Result<(), String> {
 }
 
 /// Call with a pinned parent. Only the private record store permits replacement.
-pub(super) fn publish(file: &File, destination: &Path, replace: bool) -> Result<(), String> {
+pub(crate) fn publish(file: &File, destination: &Path, replace: bool) -> Result<(), String> {
     path_text(destination)?;
     let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
     // The UTF-16 limit above bounds this addition. Allocate an aligned block
@@ -320,7 +320,7 @@ pub(super) fn publish(file: &File, destination: &Path, replace: bool) -> Result<
 }
 
 /// Caller pins the parent. Missing leaf is the only negative answer accepted.
-pub(super) fn occupant(path: &Path) -> Result<Option<(FileStamp, String)>, String> {
+pub(crate) fn occupant(path: &Path) -> Result<Option<(FileStamp, String)>, String> {
     let file = match open(
         path,
         FILE_READ_ATTRIBUTES,

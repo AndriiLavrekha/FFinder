@@ -7,7 +7,7 @@
 //! leaves this module.
 
 mod changes;
-mod checked;
+pub(crate) mod checked;
 mod collections;
 mod copy;
 mod recovery;
@@ -258,6 +258,15 @@ impl FileActions for WindowsFileActions {
         // Hold the pinned directory handle until listing completes.
         drop(item);
         Ok(names)
+    }
+
+    fn inspect_shortcut(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ShortcutStatus, String> {
+        crate::lnk::inspect_shortcut(path, expected, cancel)
     }
 
     fn copy(&self, paths: &[String]) -> Result<(), String> {

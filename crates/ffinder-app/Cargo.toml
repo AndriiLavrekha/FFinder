@@ -21,8 +21,10 @@ ffinder-folder-index = { path = "../folder-index" }
 ffinder-gui = { path = "../ffinder-gui" }
 ffinder-user-profile = { path = "../user-profile" }
 ffinder-ipc = { path = "../ipc" }
+crc32fast = "1.5.0"
 ffinder-service-host = { path = "../ffinder-service-host" }
 flate2 = "1"
+image = { version = "0.25.9", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 quick-xml = "0.38.4"
 semver = "1.0.28"
 zip = { version = "7.3", default-features = false, features = ["deflate-flate2"] }

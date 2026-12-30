@@ -7,6 +7,8 @@ mod file_actions;
 #[cfg(windows)]
 mod installed_startup;
 #[cfg(windows)]
+pub mod lnk;
+#[cfg(windows)]
 mod locks;
 pub mod single_instance;
 pub mod startup_registry;

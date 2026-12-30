@@ -643,6 +643,10 @@ impl FFinderGuiApp {
                     }
                 }
             });
+            if ui.button("Cleanup suggestions…").clicked() {
+                let root = self.space.folder.clone();
+                self.open_cleanup(root);
+            }
             for (drive, bytes) in &self.capacity.free {
                 if self
                     .space

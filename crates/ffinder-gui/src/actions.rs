@@ -119,6 +119,16 @@ pub trait FileActions: Send + Sync {
         }
         Ok(names)
     }
+    /// Passively inspects a local `.lnk` shortcut inside the restricted worker
+    /// without COM resolution, network access, or icon loading.
+    fn inspect_shortcut(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ShortcutStatus, String> {
+        Err("Shortcut inspection is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -161,6 +171,16 @@ pub struct DocumentExtraction {
     pub excerpt_truncated: bool,
     pub text: String,
     pub detail: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ShortcutStatus {
+    /// Local target path definitively exists (no link resolution performed).
+    ValidLocal { target: String },
+    /// Local drive target definitively does not exist (`NotFound`).
+    BrokenLocal { target: String },
+    /// Network/UNC, shell-ID-only, denied, offline, reparse, or malformed.
+    Unverifiable { reason: String },
 }
 
 pub struct Picture {

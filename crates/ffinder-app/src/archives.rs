@@ -166,15 +166,16 @@ impl ParsedArchive {
 
 fn is_symlink_or_special_attrs(version_made_by: u16, external_attrs: u32) -> bool {
     let made_os = version_made_by >> 8;
-    // Unix file mode occupies the top 16 bits of external attributes when made on Unix (3).
-    if made_os == 3 {
+    // Flag POSIX special/symlink file modes for Unix-family producers (Linux 3,
+    // macOS/Darwin 19, BSD, etc. — anything other than DOS/OS2/NTFS/VFAT).
+    if !matches!(made_os, 0 | 6 | 10 | 14) {
         let mode = (external_attrs >> 16) & 0o170_000;
         if mode != 0 && mode != 0o100_000 && mode != 0o040_000 {
             return true;
         }
     }
     // Windows FILE_ATTRIBUTE_REPARSE_POINT (0x400) or DEVICE (0x40).
-    if (made_os == 0 || made_os == 10 || made_os == 14) && (external_attrs & 0x440) != 0 {
+    if matches!(made_os, 0 | 6 | 10 | 14) && (external_attrs & 0x440) != 0 {
         return true;
     }
     false
@@ -204,7 +205,7 @@ pub fn parse_zip(reader: &mut impl ReadRange, read_only: bool) -> Result<ParsedA
     if file_len >= MAX_RAW_ARCHIVE_BYTES {
         return Err("ZIP archives 4 GiB or larger (ZIP64) are unsupported.".into());
     }
-    let scan_len = file_len.min(MAX_EOCD_SCAN) as usize;
+    let scan_len = file_len.min(MAX_EOCD_SCAN + 20) as usize;
     let scan_start = file_len - scan_len as u64;
     let tail = read_exact_range(reader, scan_start, scan_len)?;
     let Some(rel) = tail.windows(4).rposition(|w| w == b"PK\x05\x06") else {
@@ -509,9 +510,14 @@ pub fn stream_member<R: ReadRange>(
     let mut buf = [0u8; 64 * 1024];
     let mut decode = |mut src: Box<dyn Read + '_>| -> Result<(), String> {
         loop {
-            let n = src
-                .read(&mut buf)
-                .map_err(|_| "Corrupt or truncated compressed member stream.".to_owned())?;
+            let n = src.read(&mut buf).map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("budget") {
+                    msg
+                } else {
+                    "Corrupt or truncated compressed member stream.".to_owned()
+                }
+            })?;
             if n == 0 {
                 break;
             }
@@ -673,8 +679,8 @@ pub fn validate_write_plan(members: &[MemberSpec]) -> Result<Vec<ValidatedMember
         return Err("Archive write plan exceeds the 4,096-entry limit.".into());
     }
     let mut seen_ordinals = BTreeSet::new();
-    // Map folded relative path -> is_dir (true for directory, false for file).
-    let mut occupied = BTreeMap::<String, bool>::new();
+    // Map folded relative path -> (is_dir, explicit_marker).
+    let mut occupied = BTreeMap::<String, (bool, bool)>::new();
     let mut validated = Vec::with_capacity(members.len());
     for m in members {
         if !seen_ordinals.insert(m.ordinal) {
@@ -733,18 +739,22 @@ pub fn validate_write_plan(members: &[MemberSpec]) -> Result<Vec<ValidatedMember
             let is_last = idx + 1 == parts.len();
             if !is_last {
                 match occupied.get(&prefix_folded) {
-                    Some(false) => {
+                    Some((false, _)) => {
                         return Err(
                             "Archive member path conflicts with a file of the same name.".into(),
                         );
                     }
-                    Some(true) => {}
+                    Some((true, _)) => {}
                     None => {
-                        occupied.insert(prefix_folded.clone(), true);
+                        occupied.insert(prefix_folded.clone(), (true, false));
                     }
                 }
             } else {
                 match occupied.get(&prefix_folded) {
+                    Some((true, false)) if m.is_dir => {
+                        // Explicit directory marker appearing after a child member is allowed once.
+                        occupied.insert(prefix_folded.clone(), (true, true));
+                    }
                     Some(_) => {
                         return Err(
                             "Archive contains duplicate, case-colliding, or conflicting member paths."
@@ -752,7 +762,7 @@ pub fn validate_write_plan(members: &[MemberSpec]) -> Result<Vec<ValidatedMember
                         );
                     }
                     None => {
-                        occupied.insert(prefix_folded.clone(), m.is_dir);
+                        occupied.insert(prefix_folded.clone(), (m.is_dir, true));
                     }
                 }
             }
@@ -801,10 +811,24 @@ pub fn create_archive_local(
     }
     let started = Instant::now();
     let dest_path = std::path::Path::new(destination);
-    checked::user_path(dest_path, false)?;
+    if dest_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+    {
+        return Err("JAR archives are read-only in FFinder.".into());
+    }
+    checked::user_path(dest_path, false)
+        .map_err(|_| "Destination path is invalid or protected.")?;
     let dest_parent = dest_path.parent().ok_or("Missing destination folder.")?;
-    let _parent_pins = checked::pin_directory(dest_parent)?;
-    if checked::occupant(dest_path)?.is_some() {
+    let parent_pins = checked::pin_directory(dest_parent)
+        .map_err(|_| "Destination folder could not be verified.")?;
+    let parent_handle = parent_pins
+        .last()
+        .ok_or("Could not pin destination parent folder.")?;
+    if checked::occupant(dest_path)
+        .map_err(|_| "Destination path could not be checked safely.")?
+        .is_some()
+    {
         return Err("Destination archive already exists; FFinder never overwrites files.".into());
     }
     let specs: Vec<MemberSpec> = sources
@@ -830,7 +854,8 @@ pub fn create_archive_local(
         if vm.is_dir {
             continue;
         }
-        let meta_item = checked::item(std::path::Path::new(src), GENERIC_READ, false)?;
+        let meta_item = checked::item(std::path::Path::new(src), GENERIC_READ, false)
+            .map_err(|_| "A selected source file could not be opened safely.".to_owned())?;
         if meta_item.stamp.directory {
             return Err(
                 "Pass explicit member files rather than raw directories when creating archives."
@@ -846,15 +871,7 @@ pub fn create_archive_local(
     }
 
     let tmp_path = dest_parent.join(random_stage_name());
-    let mut tmp_file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|_| "Could not create temporary staging archive.".to_owned())?;
-    let remove_tmp = |path: &std::path::Path| {
-        let _ = std::fs::remove_file(path);
-    };
+    let mut tmp_file = checked::create_stage_file_relative(parent_handle, &tmp_path)?;
 
     let write_res: Result<Vec<(String, u64, u32)>, String> = (|| {
         let mut expected_manifest = Vec::with_capacity(sources.len());
@@ -928,8 +945,7 @@ pub fn create_archive_local(
     let expected_manifest = match write_res {
         Ok(m) => m,
         Err(err) => {
-            drop(tmp_file);
-            remove_tmp(&tmp_path);
+            let _ = checked::delete_by_handle(&tmp_file);
             return Err(err);
         }
     };
@@ -960,8 +976,7 @@ pub fn create_archive_local(
     let tmp_len = match tmp_file.metadata() {
         Ok(m) => m.len(),
         Err(_) => {
-            drop(tmp_file);
-            remove_tmp(&tmp_path);
+            let _ = checked::delete_by_handle(&tmp_file);
             return Err("Could not inspect written staging archive.".into());
         }
     };
@@ -990,30 +1005,13 @@ pub fn create_archive_local(
         Ok(())
     })();
     if let Err(err) = verify_res {
-        drop(tmp_file);
-        remove_tmp(&tmp_path);
+        let _ = checked::delete_by_handle(&tmp_file);
         return Err(err);
     }
-    // Reopen with DELETE access solely to perform pinned atomic no-replace rename.
-    drop(tmp_file);
-    let rename_handle = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        };
-        std::fs::OpenOptions::new()
-            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&tmp_path)
-            .map_err(|_| {
-                remove_tmp(&tmp_path);
-                "Could not prepare staging archive for publication.".to_owned()
-            })?
-    };
-    if let Err(err) = checked::publish(&rename_handle, dest_path, false) {
-        drop(rename_handle);
-        remove_tmp(&tmp_path);
-        return Err(err);
+    // Publish using the exact still-open verified staging handle (never drop/reopen).
+    if checked::publish(&tmp_file, dest_path, false).is_err() {
+        let _ = checked::delete_by_handle(&tmp_file);
+        return Err("Could not publish the verified archive without overwriting.".into());
     }
     Ok(())
 }
@@ -1025,7 +1023,24 @@ pub fn verify_staging_tree_manifest(
     expected_files: &std::collections::BTreeMap<String, u64>,
     expected_dirs: &std::collections::BTreeSet<String>,
 ) -> Result<(), String> {
+    verify_staging_tree_manifest_checked(stage_root, expected_files, expected_dirs, None)
+}
+
+type OwnedStamps<'a> = &'a [(String, ffinder_gui::FileStamp)];
+
+/// Manifest verification with optional live object-identity and link-count checks.
+pub fn verify_staging_tree_manifest_checked(
+    stage_root: &std::path::Path,
+    expected_files: &std::collections::BTreeMap<String, u64>,
+    expected_dirs: &std::collections::BTreeSet<String>,
+    owned: Option<(OwnedStamps<'_>, OwnedStamps<'_>)>,
+) -> Result<(), String> {
+    use crate::file_actions::checked;
     use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+    };
     let mut found_files = std::collections::BTreeMap::<String, u64>::new();
     let mut found_dirs = std::collections::BTreeSet::<String>::new();
     let mut stack = vec![(stage_root.to_path_buf(), String::new())];
@@ -1052,9 +1067,46 @@ pub fn verify_staging_tree_manifest(
                 format!("{rel_prefix}/{leaf}")
             };
             if meta.is_dir() {
+                if let Some((_, dirs)) = owned {
+                    let (_, st) = checked::inspect_staged_entry(&path)
+                        .map_err(|_| "Could not verify staged directory identity.".to_owned())?;
+                    let folded = ffinder_gui::fold_name(&rel);
+                    let ok = dirs.iter().any(|(r, expected_st)| {
+                        ffinder_gui::fold_name(r) == folded
+                            && checked::same_object(st, *expected_st)
+                    });
+                    if !ok {
+                        return Err("Staged directory identity changed before publication.".into());
+                    }
+                }
                 found_dirs.insert(rel.clone());
                 stack.push((path, rel));
             } else if meta.is_file() {
+                if let Some((files, _)) = owned {
+                    let (f, st) = checked::inspect_staged_entry(&path)
+                        .map_err(|_| "Could not verify staged file identity.".to_owned())?;
+                    let mut info = FILE_STANDARD_INFO::default();
+                    // SAFETY: info buffer matches FileStandardInfo size for open live handle.
+                    let ok_links = unsafe {
+                        GetFileInformationByHandleEx(
+                            f.as_raw_handle(),
+                            FileStandardInfo,
+                            (&raw mut info).cast(),
+                            size_of::<FILE_STANDARD_INFO>() as u32,
+                        )
+                    };
+                    if ok_links == 0 || info.NumberOfLinks != 1 || info.DeletePending {
+                        return Err("Staged file has unexpected links or pending delete.".into());
+                    }
+                    let folded = ffinder_gui::fold_name(&rel);
+                    let ok = files.iter().any(|(r, expected_st)| {
+                        ffinder_gui::fold_name(r) == folded
+                            && checked::same_object(st, *expected_st)
+                    });
+                    if !ok {
+                        return Err("Staged file identity changed before publication.".into());
+                    }
+                }
                 found_files.insert(rel, meta.len());
             } else {
                 return Err("Unexpected non-regular entry found in staged extraction tree.".into());
@@ -1067,9 +1119,10 @@ pub fn verify_staging_tree_manifest(
     Ok(())
 }
 
-/// Ownership-checked cleanup for private staging trees. Never calls
-/// `remove_dir_all`. If the staging root was substituted or contains unexpected
-/// foreign entries, preserves it and exposes its location for manual recovery.
+/// Ownership-checked cleanup for private staging trees using live-handle
+/// `FileDispositionInfo` (never drops between check and unlink, never calls
+/// `remove_dir_all`). If the staging root was substituted or contains foreign
+/// entries, preserves it and exposes its location for manual recovery.
 pub fn safe_cleanup_staging_tree(
     stage_root: &std::path::Path,
     expected_root_stamp: ffinder_gui::FileStamp,
@@ -1083,41 +1136,21 @@ pub fn safe_cleanup_staging_tree(
             stage_root.display()
         )
     };
-    let root_item = checked::item(stage_root, 0, true).map_err(|_| recovery_err())?;
-    if !checked::same_object(root_item.stamp, expected_root_stamp) {
-        return Err(recovery_err());
-    }
-    drop(root_item);
+    let _root_check = checked::open_owned_for_delete(stage_root, expected_root_stamp, true)
+        .map_err(|_| recovery_err())?;
     for (rel, exp_stamp) in owned_files.iter().rev() {
         let target = stage_root.join(rel.replace('/', "\\"));
-        match checked::item(&target, 0, true) {
-            Ok(it) if !it.stamp.directory && checked::same_object(it.stamp, *exp_stamp) => {
-                drop(it);
-                if std::fs::remove_file(&target).is_err() {
-                    return Err(recovery_err());
-                }
-            }
-            _ => return Err(recovery_err()),
-        }
+        let h = checked::open_owned_for_delete(&target, *exp_stamp, false)
+            .map_err(|_| recovery_err())?;
+        checked::delete_by_handle(&h).map_err(|_| recovery_err())?;
     }
     for (rel, exp_stamp) in owned_dirs.iter().rev() {
         let target = stage_root.join(rel.replace('/', "\\"));
-        match checked::item(&target, 0, true) {
-            Ok(it) if it.stamp.directory && checked::same_object(it.stamp, *exp_stamp) => {
-                drop(it);
-                if std::fs::remove_dir(&target).is_err() {
-                    return Err(recovery_err());
-                }
-            }
-            _ => return Err(recovery_err()),
-        }
+        let h = checked::open_owned_for_delete(&target, *exp_stamp, true)
+            .map_err(|_| recovery_err())?;
+        checked::delete_by_handle(&h).map_err(|_| recovery_err())?;
     }
-    let root_recheck = checked::item(stage_root, 0, true).map_err(|_| recovery_err())?;
-    if !checked::same_object(root_recheck.stamp, expected_root_stamp) {
-        return Err(recovery_err());
-    }
-    drop(root_recheck);
-    std::fs::remove_dir(stage_root).map_err(|_| recovery_err())
+    checked::delete_by_handle(&_root_check).map_err(|_| recovery_err())
 }
 
 /// Safe reviewed extraction using the current executable as the Low-IL worker.
@@ -1169,17 +1202,23 @@ pub fn extract_archive_local_with_exe(
         return Err("JAR archives are read-only in FFinder.".into());
     }
     let dest_path = std::path::Path::new(destination);
-    checked::user_path(dest_path, false)?;
+    checked::user_path(dest_path, false)
+        .map_err(|_| "Destination path is invalid or protected.")?;
     let dest_parent = dest_path.parent().ok_or("Missing destination folder.")?;
-    let parent_pins = checked::pin_directory(dest_parent)?;
+    let parent_pins = checked::pin_directory(dest_parent)
+        .map_err(|_| "Destination folder could not be verified.")?;
     let parent_handle = parent_pins
         .last()
         .ok_or("Could not pin destination parent folder.")?;
-    if checked::occupant(dest_path)?.is_some() {
+    if checked::occupant(dest_path)
+        .map_err(|_| "Destination path could not be checked safely.")?
+        .is_some()
+    {
         return Err("Destination folder already exists; FFinder never overwrites folders.".into());
     }
 
-    let mut container = checked::item(archive_ref, GENERIC_READ, false)?;
+    let mut container = checked::item(archive_ref, GENERIC_READ, false)
+        .map_err(|_| "Could not open archive safely.".to_owned())?;
     if container.stamp.directory {
         return Err("Folders cannot be extracted as archives.".into());
     }
@@ -1188,8 +1227,8 @@ pub fn extract_archive_local_with_exe(
     {
         return Err("Archive changed before extraction began.".into());
     }
-    // Capture :Zone.Identifier origin restrictions before extracting anything.
-    let zone = checked::read_zone_identifier(archive_ref)?;
+    // Capture :Zone.Identifier:$DATA relative to the open verified handle.
+    let zone = checked::read_zone_identifier(&container.file)?;
 
     let listing = crate::extract::inspect_archive_file_with_exe(
         worker_exe,
@@ -1232,37 +1271,43 @@ pub fn extract_archive_local_with_exe(
     let stage_root_stamp = checked::stamp(&stage_dir_handle)?;
     let mut owned_dirs: Vec<(String, ffinder_gui::FileStamp)> = Vec::new();
     let mut owned_files: Vec<(String, ffinder_gui::FileStamp)> = Vec::new();
-    let mut dir_handles: BTreeMap<String, std::fs::File> = BTreeMap::new();
+    let mut dir_handles: BTreeMap<String, (String, std::fs::File)> = BTreeMap::new();
     let mut expected_dirs = BTreeSet::new();
     let mut expected_files = BTreeMap::new();
 
     let stage_res: Result<(), String> = (|| {
         let ensure_dir = |components: &[String],
-                          dir_handles: &mut BTreeMap<String, std::fs::File>,
+                          dir_handles: &mut BTreeMap<String, (String, std::fs::File)>,
                           owned_dirs: &mut Vec<(String, ffinder_gui::FileStamp)>,
                           expected_dirs: &mut BTreeSet<String>|
          -> Result<(), String> {
             let mut rel = String::new();
             let mut cur_path = stage_path.clone();
             for comp in components {
+                let parent_key = ffinder_gui::fold_name(&rel);
                 let parent_ref = if rel.is_empty() {
                     &stage_dir_handle
                 } else {
-                    dir_handles
-                        .get(&rel)
+                    &dir_handles
+                        .get(&parent_key)
                         .ok_or("Internal staging directory handle missing.")?
+                        .1
                 };
                 if !rel.is_empty() {
                     rel.push('/');
                 }
-                rel.push_str(comp);
-                cur_path.push(comp);
-                if !dir_handles.contains_key(&rel) {
+                let next_folded = ffinder_gui::fold_name(&format!("{rel}{comp}"));
+                if let Some((canon_rel, _)) = dir_handles.get(&next_folded) {
+                    rel = canon_rel.clone();
+                    cur_path = stage_path.join(canon_rel.replace('/', "\\"));
+                } else {
+                    rel.push_str(comp);
+                    cur_path.push(comp);
                     let h = checked::create_directory(parent_ref, &cur_path)?;
                     let st = checked::stamp(&h)?;
                     owned_dirs.push((rel.clone(), st));
                     expected_dirs.insert(rel.clone());
-                    dir_handles.insert(rel.clone(), h);
+                    dir_handles.insert(next_folded, (rel.clone(), h));
                 }
             }
             Ok(())
@@ -1293,38 +1338,54 @@ pub fn extract_archive_local_with_exe(
                     &mut expected_dirs,
                 )?;
             }
-            let parent_rel = parent_comps.join("/");
-            let parent_ref = if parent_rel.is_empty() {
-                &stage_dir_handle
+            let parent_key = ffinder_gui::fold_name(&parent_comps.join("/"));
+            let (canon_parent_rel, parent_ref) = if parent_comps.is_empty() {
+                (String::new(), &stage_dir_handle)
             } else {
-                dir_handles
-                    .get(&parent_rel)
-                    .ok_or("Missing pinned parent folder during extraction.")?
+                let (c, f) = dir_handles
+                    .get(&parent_key)
+                    .ok_or("Missing pinned parent folder during extraction.")?;
+                (c.clone(), f)
             };
-            let full_rel = vm.components.join("/");
-            let out_path = if parent_rel.is_empty() {
+            let full_rel = if canon_parent_rel.is_empty() {
+                file_leaf.clone()
+            } else {
+                format!("{canon_parent_rel}/{file_leaf}")
+            };
+            let out_path = if canon_parent_rel.is_empty() {
                 stage_path.join(file_leaf)
             } else {
                 stage_path
-                    .join(parent_rel.replace('/', "\\"))
+                    .join(canon_parent_rel.replace('/', "\\"))
                     .join(file_leaf)
             };
             let mut out_file = checked::create_file_relative(parent_ref, &out_path)?;
             let out_stamp = checked::stamp(&out_file)?;
             owned_files.push((full_rel.clone(), out_stamp));
-            let (_, _, written, _) = crate::extract::extract_archive_member_with_exe(
-                worker_exe,
-                &mut container.file,
-                container.stamp.size,
-                vm.ordinal,
-                budget,
-                cancel,
-                |chunk| {
-                    out_file.write_all(chunk).map_err(|_| {
-                        "Could not write extracted member (disk may be full).".to_owned()
-                    })
-                },
-            )?;
+            let reviewed = listing
+                .members
+                .get(vm.ordinal as usize)
+                .ok_or("Selected archive member ordinal vanished.")?;
+            let (exp_sz, exp_crc, written, act_crc) =
+                crate::extract::extract_archive_member_with_exe(
+                    worker_exe,
+                    &mut container.file,
+                    container.stamp.size,
+                    vm.ordinal,
+                    budget,
+                    cancel,
+                    |chunk| {
+                        out_file.write_all(chunk).map_err(|_| {
+                            "Could not write extracted member (disk may be full).".to_owned()
+                        })
+                    },
+                )?;
+            if exp_sz != reviewed.uncompressed_size
+                || exp_crc != reviewed.crc32
+                || act_crc != reviewed.crc32
+            {
+                return Err("Extracted member disagreed with reviewed archive inspection.".into());
+            }
             out_file
                 .flush()
                 .map_err(|_| "Could not flush extracted member (disk may be full).".to_owned())?;
@@ -1339,7 +1400,12 @@ pub fn extract_archive_local_with_exe(
         }
         // Drop all child dir handles so NTFS allows renaming stage_dir_handle.
         dir_handles.clear();
-        verify_staging_tree_manifest(&stage_path, &expected_files, &expected_dirs)?;
+        verify_staging_tree_manifest_checked(
+            &stage_path,
+            &expected_files,
+            &expected_dirs,
+            Some((&owned_files, &owned_dirs)),
+        )?;
         let after = checked::stamp(&container.file)?;
         if !checked::same_object(container.stamp, after)
             || container.stamp.modified != after.modified

@@ -212,7 +212,8 @@ impl FileActions for WindowsFileActions {
         expected: Option<ffinder_gui::FileStamp>,
     ) -> Result<(std::fs::File, ffinder_gui::FileStamp), String> {
         use windows_sys::Win32::Foundation::GENERIC_READ;
-        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)?;
+        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)
+            .map_err(|_| "Could not open image safely.".to_owned())?;
         if item.stamp.directory {
             return Err("Folders cannot be scanned as files.".into());
         }
@@ -277,7 +278,8 @@ impl FileActions for WindowsFileActions {
     ) -> Result<ffinder_gui::ImageFingerprint, String> {
         use std::io::Read;
         use windows_sys::Win32::Foundation::GENERIC_READ;
-        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)?;
+        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)
+            .map_err(|_| "Could not open image safely.".to_owned())?;
         if item.stamp.directory {
             return Err("Folders are not images.".into());
         }
@@ -312,7 +314,8 @@ impl FileActions for WindowsFileActions {
     ) -> Result<ffinder_gui::ArchiveListing, String> {
         use windows_sys::Win32::Foundation::GENERIC_READ;
         let path_ref = std::path::Path::new(path);
-        let mut item = checked::item(path_ref, GENERIC_READ, false)?;
+        let mut item = checked::item(path_ref, GENERIC_READ, false)
+            .map_err(|_| "Could not open archive safely.".to_owned())?;
         if item.stamp.directory {
             return Err("Folders cannot be inspected as archives.".into());
         }
@@ -347,7 +350,8 @@ impl FileActions for WindowsFileActions {
     ) -> Result<ffinder_gui::ArchiveIntegrityReport, String> {
         use windows_sys::Win32::Foundation::GENERIC_READ;
         let path_ref = std::path::Path::new(path);
-        let mut item = checked::item(path_ref, GENERIC_READ, false)?;
+        let mut item = checked::item(path_ref, GENERIC_READ, false)
+            .map_err(|_| "Could not open archive safely.".to_owned())?;
         if item.stamp.directory {
             return Err("Folders cannot be verified as archives.".into());
         }

@@ -1421,7 +1421,14 @@ pub fn parse_lnk_local_target(data: &[u8]) -> LnkTarget {
         || combined.len() > 32_767
         || !b.first().is_some_and(u8::is_ascii_alphabetic)
         || b.get(1..3) != Some(b":\\")
-        || combined.chars().any(|c| c.is_control() || c == '"')
+        || combined.chars().any(|c| {
+            c.is_control()
+                || c == '"'
+                || matches!(
+                    c as u32,
+                    0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069
+                )
+        })
     {
         return LnkTarget::Unverifiable("Shortcut target is not a plain local drive path.");
     }
@@ -1902,12 +1909,15 @@ fn decode_archive_listing_response(frame: &[u8]) -> Option<Result<ArchiveListing
         warnings.push(decode_str(&mut cur, 512)?);
     }
     let member_count = read_u32(&mut cur)? as usize;
-    if member_count > MAX_ENTRIES {
+    if member_count > MAX_ENTRIES || member_count != entry_count {
         return None;
     }
     let mut members = Vec::with_capacity(member_count);
-    for _ in 0..member_count {
+    for idx in 0..member_count {
         let ordinal = read_u32(&mut cur)?;
+        if ordinal != idx as u32 {
+            return None;
+        }
         let name = decode_str(&mut cur, crate::archives::MAX_MEMBER_NAME_BYTES)?;
         let compressed_size = read_u64(&mut cur)?;
         let uncompressed_size = read_u64(&mut cur)?;
@@ -2004,12 +2014,14 @@ fn decode_integrity_response(frame: &[u8]) -> Option<ArchiveIntegrityReport> {
 /// Runs a streaming read-range session inside the B3 Low-IL restricted worker.
 /// Host retains the verified handle and enforces read bounds, raw byte budget,
 /// job deadline, per-member deadline, stall watchdog, and cancellation.
+#[allow(clippy::too_many_arguments)]
 pub fn run_streaming_worker(
     exe: &Path,
     file: &mut std::fs::File,
     file_len: u64,
     initial_frame: &[u8],
     job_deadline: Duration,
+    max_progress_resets: usize,
     cancel: &AtomicBool,
     mut on_chunk: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
@@ -2177,15 +2189,13 @@ pub fn run_streaming_worker(
         let mut writer = std::fs::File::from(parent_in);
         let mut reader = std::fs::File::from(parent_out);
         let mut raw_budget_used = 0u64;
+        let mut progress_resets_used = 0usize;
         let run_res: Result<Vec<u8>, String> = (|| {
             write_bounded_frame(&mut writer, initial_frame, MAX_FRAME_REQUEST_BYTES)
                 .map_err(|_| "Could not send request to archive worker.".to_owned())?;
             loop {
                 let frame = read_bounded_frame(&mut reader, MAX_FRAME_RESPONSE_BYTES)
                     .map_err(|_| "Archive worker closed without completing.".to_owned())?;
-                if let Ok(mut t) = last_activity.lock() {
-                    *t = Instant::now();
-                }
                 let (&kind, payload) = frame
                     .split_first()
                     .ok_or("Empty frame received from archive worker.")?;
@@ -2196,8 +2206,8 @@ pub fn run_streaming_worker(
                         }
                         let offset = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                         let len = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
-                        if len > crate::archives::MAX_READ_CHUNK {
-                            return Err("Archive worker read chunk exceeded limit.".into());
+                        if len == 0 || len > crate::archives::MAX_READ_CHUNK {
+                            return Err("Archive worker read chunk outside allowed bounds.".into());
                         }
                         let end = offset
                             .checked_add(len as u64)
@@ -2208,6 +2218,9 @@ pub fn run_streaming_worker(
                         raw_budget_used = raw_budget_used.saturating_add(len as u64);
                         if raw_budget_used > crate::archives::MAX_JOB_RAW_BYTES {
                             return Err("Raw archive read budget (8 GiB) exceeded.".into());
+                        }
+                        if let Ok(mut t) = last_activity.lock() {
+                            *t = Instant::now();
                         }
                         let mut reply = vec![0u8; 1 + len];
                         reply[0] = 0;
@@ -2222,13 +2235,25 @@ pub fn run_streaming_worker(
                         .map_err(|_| "Archive worker stopped accepting read data.".to_owned())?;
                     }
                     FRAME_PROGRESS => {
-                        if payload == [1]
-                            && let Ok(mut t) = member_started.lock()
-                        {
-                            *t = Instant::now();
+                        if payload != [1] || progress_resets_used >= max_progress_resets {
+                            return Err("Unexpected progress frame from archive worker.".into());
+                        }
+                        progress_resets_used += 1;
+                        let now = Instant::now();
+                        if let Ok(mut t) = member_started.lock() {
+                            *t = now;
+                        }
+                        if let Ok(mut t) = last_activity.lock() {
+                            *t = now;
                         }
                     }
                     FRAME_DATA_CHUNK => {
+                        if payload.is_empty() {
+                            return Err("Empty data chunk received from archive worker.".into());
+                        }
+                        if let Ok(mut t) = last_activity.lock() {
+                            *t = Instant::now();
+                        }
                         on_chunk(payload)?;
                     }
                     FRAME_RESULT => return Ok(payload.to_vec()),
@@ -2285,9 +2310,16 @@ pub fn inspect_archive_file_with_exe(
     req.push(OPCODE_ZIP_INSPECT);
     req.extend_from_slice(&file_len.to_le_bytes());
     req.push(u8::from(read_only));
-    let payload = run_streaming_worker(exe, file, file_len, &req, ZIP_CD_DEADLINE, cancel, |_| {
-        Err("Unexpected data frame during archive inspection.".into())
-    })?;
+    let payload = run_streaming_worker(
+        exe,
+        file,
+        file_len,
+        &req,
+        ZIP_CD_DEADLINE,
+        0,
+        cancel,
+        |_| Err("Unexpected data frame during archive inspection.".into()),
+    )?;
     decode_archive_listing_response(&payload)
         .unwrap_or_else(|| Err("Worker returned an invalid archive listing payload.".into()))
 }
@@ -2336,10 +2368,21 @@ pub fn verify_archive_file_with_exe(
     for &o in ordinals {
         req.extend_from_slice(&o.to_le_bytes());
     }
-    let payload =
-        run_streaming_worker(exe, file, file_len, &req, ZIP_JOB_DEADLINE, cancel, |_| {
-            Err("Unexpected data frame during archive integrity test.".into())
-        })?;
+    let max_progress = if ordinals.is_empty() {
+        MAX_ENTRIES
+    } else {
+        ordinals.len()
+    };
+    let payload = run_streaming_worker(
+        exe,
+        file,
+        file_len,
+        &req,
+        ZIP_JOB_DEADLINE,
+        max_progress,
+        cancel,
+        |_| Err("Unexpected data frame during archive integrity test.".into()),
+    )?;
     decode_integrity_response(&payload)
         .ok_or_else(|| "Worker returned an invalid integrity report payload.".to_owned())
 }
@@ -2368,6 +2411,7 @@ pub fn extract_archive_member_with_exe(
         file_len,
         &req,
         ZIP_JOB_DEADLINE,
+        1,
         cancel,
         |chunk| {
             host_bytes = host_bytes

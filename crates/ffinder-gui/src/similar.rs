@@ -120,8 +120,30 @@ pub(super) struct SimilarScan {
     pub warnings: Vec<String>,
 }
 
-fn scan_similar_photos(host: &dyn FileActions, folder: &str, cancel: &AtomicBool) -> SimilarScan {
+fn scan_similar_photos(
+    host: &dyn FileActions,
+    folder: &str,
+    root_exclusions: &[RootExclusions],
+    cancel: &AtomicBool,
+) -> SimilarScan {
     let mut out = SimilarScan::default();
+    let mut parsed_roots = Vec::new();
+    for group in root_exclusions {
+        match ffinder_folder_index::parse_exclusions(&group.rules) {
+            Ok(rules) => parsed_roots.push((windows_path(&group.root_path), rules)),
+            Err(_) => {
+                out.warnings
+                    .push("Invalid exclusion rules; skipping photo scan.".into());
+                return out;
+            }
+        }
+    }
+    let is_excluded = |candidate: &str| {
+        let p = Path::new(candidate);
+        parsed_roots.iter().any(|(root_p, rules)| {
+            ffinder_folder_index::path_matches_exclusions(Path::new(root_p), p, rules)
+        })
+    };
     let mut seen_ids = HashSet::<(u64, [u8; 16])>::new();
     let mut stack = vec![windows_path(folder)];
     let mut candidates = Vec::new();
@@ -129,6 +151,9 @@ fn scan_similar_photos(host: &dyn FileActions, folder: &str, cancel: &AtomicBool
         if cancel.load(Ordering::Relaxed) {
             out.warnings.push("Similar photo scan cancelled.".into());
             return out;
+        }
+        if crate::cleanup::is_protected_path(&dir) || is_excluded(&dir) {
+            continue;
         }
         let Ok(names) = host.list_verified_dir(&dir, None) else {
             out.skipped_errors += 1;
@@ -142,6 +167,9 @@ fn scan_similar_photos(host: &dyn FileActions, folder: &str, cancel: &AtomicBool
                 break;
             }
             let path = format!("{}\\{name}", dir.trim_end_matches('\\'));
+            if crate::cleanup::is_protected_path(&path) || is_excluded(&path) {
+                continue;
+            }
             let Ok(stamp) = host.inspect(&path) else {
                 out.skipped_errors += 1;
                 continue;
@@ -236,6 +264,7 @@ pub(super) fn recycle_selected_from_group(
     host: &dyn FileActions,
     entries: &[PhotoEntry],
     group: &SimilarGroup,
+    root_exclusions: &[RootExclusions],
     cancel: &AtomicBool,
 ) -> Result<usize, String> {
     let selected: Vec<&PhotoEntry> = group
@@ -249,6 +278,22 @@ pub(super) fn recycle_selected_from_group(
     }
     if selected.len() >= group.member_indices.len() {
         return Err("Keep at least one unselected photo in each group.".into());
+    }
+    for e in &selected {
+        if crate::cleanup::is_protected_path(&e.path) {
+            return Err("Protected system or FFinder paths cannot be recycled.".into());
+        }
+        for group_ex in root_exclusions {
+            let rules = ffinder_folder_index::parse_exclusions(&group_ex.rules)
+                .map_err(|_| "Invalid exclusion rules.".to_owned())?;
+            if ffinder_folder_index::path_matches_exclusions(
+                Path::new(&windows_path(&group_ex.root_path)),
+                Path::new(&e.path),
+                &rules,
+            ) {
+                return Err("Selected photo matches an active exclusion rule.".into());
+            }
+        }
     }
     let mut moved = 0usize;
     let mut moved_paths = HashSet::<String>::new();
@@ -282,9 +327,7 @@ pub(super) fn recycle_selected_from_group(
         if remaining_keepers == 0 {
             return Err("Keep at least one unselected photo in each group.".into());
         }
-        let seen = host
-            .seen(&entry.path)
-            .map_err(|_| "Could not verify photo identity.".to_owned())?;
+        let seen = Some((entry.stamp.volume, entry.stamp.id, entry.stamp.directory));
         host.recycle(&[(entry.path.clone(), seen)])?;
         moved_paths.insert(entry.path.clone());
         moved += 1;
@@ -585,13 +628,18 @@ impl FFinderGuiApp {
                                         ui.image((tex.id(), egui::vec2(72.0, 72.0)));
                                     }
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(&mut entry.selected, "");
+                                        ui.add_enabled(!busy, egui::Checkbox::new(&mut entry.selected, ""));
                                         ui.weak(format!("{}×{}", entry.width, entry.height));
                                         if idx == group.best_resolution_idx {
                                             ui.weak("(best)");
                                         }
                                     });
-                                    ui.add(egui::Label::new(&entry.path).wrap());
+                                    ui.add(
+                                        egui::Label::new(crate::archives::escape_member_display(
+                                            &entry.path,
+                                        ))
+                                        .wrap(),
+                                    );
                                 });
                             }
                         });
@@ -608,6 +656,17 @@ impl FFinderGuiApp {
             && let Some(group) = self.similar.groups.get(g_idx).cloned()
         {
             let entries = self.similar.entries.clone();
+            let folder = self.similar.folder.clone();
+            let covering: Vec<(String, String)> = self
+                .state
+                .folder_roots
+                .iter()
+                .filter(|r| {
+                    space::is_inside(&folder, &r.path) || space::is_inside(&r.path, &folder)
+                })
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect();
+            let factory = (!covering.is_empty()).then(|| self.client_factory.clone());
             let gen_id = self.similar.generation;
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
@@ -615,7 +674,13 @@ impl FFinderGuiApp {
             if std::thread::Builder::new()
                 .name("similar-recycle".into())
                 .spawn(move || {
-                    let res = recycle_selected_from_group(&*host, &entries, &group, &flag);
+                    let (exclusions, warnings) =
+                        rename::fetch_root_exclusions(factory, &covering, &flag);
+                    let res = if !warnings.is_empty() {
+                        Err("Indexed exclusions could not be loaded; nothing was moved.".into())
+                    } else {
+                        recycle_selected_from_group(&*host, &entries, &group, &exclusions, &flag)
+                    };
                     let _ = tx.send(res);
                 })
                 .is_ok()
@@ -625,6 +690,16 @@ impl FFinderGuiApp {
         }
         if start && let Some(host) = self.file_actions.clone() {
             let folder = self.similar.folder.clone();
+            let covering: Vec<(String, String)> = self
+                .state
+                .folder_roots
+                .iter()
+                .filter(|r| {
+                    space::is_inside(&folder, &r.path) || space::is_inside(&r.path, &folder)
+                })
+                .map(|r| (r.id.clone(), r.path.clone()))
+                .collect();
+            let factory = (!covering.is_empty()).then(|| self.client_factory.clone());
             self.similar.clear_all();
             let gen_id = self.similar.generation;
             let cancel = Arc::new(AtomicBool::new(false));
@@ -633,7 +708,14 @@ impl FFinderGuiApp {
             if std::thread::Builder::new()
                 .name("similar-scan".into())
                 .spawn(move || {
-                    let scan = scan_similar_photos(&*host, &folder, &flag);
+                    let (exclusions, mut warnings) =
+                        rename::fetch_root_exclusions(factory, &covering, &flag);
+                    let mut scan = if !warnings.is_empty() {
+                        SimilarScan::default()
+                    } else {
+                        scan_similar_photos(&*host, &folder, &exclusions, &flag)
+                    };
+                    scan.warnings.append(&mut warnings);
                     let _ = tx.send(scan);
                 })
                 .is_ok()
@@ -758,12 +840,12 @@ mod tests {
         entries[0].selected = true;
         entries[1].selected = true;
         assert!(
-            recycle_selected_from_group(&host, &entries, &groups[0], &AtomicBool::new(false))
+            recycle_selected_from_group(&host, &entries, &groups[0], &[], &AtomicBool::new(false))
                 .is_err()
         );
         entries[0].selected = false;
         assert_eq!(
-            recycle_selected_from_group(&host, &entries, &groups[0], &AtomicBool::new(false))
+            recycle_selected_from_group(&host, &entries, &groups[0], &[], &AtomicBool::new(false))
                 .unwrap(),
             1
         );
@@ -843,13 +925,13 @@ mod tests {
                 None
             }
         }
-        let scan = scan_similar_photos(&ScanHost, r"C:\pics", &AtomicBool::new(false));
+        let scan = scan_similar_photos(&ScanHost, r"C:\pics", &[], &AtomicBool::new(false));
         assert_eq!(scan.entries.len(), 1);
         assert_eq!(scan.skipped_dups, 1);
         assert_eq!(scan.skipped_errors, 2); // missing + corrupt
         assert_eq!(scan.thumbs.len(), 1);
         let cancelled = AtomicBool::new(true);
-        let aborted = scan_similar_photos(&ScanHost, r"C:\pics", &cancelled);
+        let aborted = scan_similar_photos(&ScanHost, r"C:\pics", &[], &cancelled);
         assert!(aborted.entries.is_empty());
         assert!(!aborted.warnings.is_empty());
     }

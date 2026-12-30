@@ -310,30 +310,32 @@ impl FFinderGuiApp {
                     let busy = self.archives.inspect_job.is_some()
                         || self.archives.verify_job.is_some()
                         || self.archives.write_job.is_some();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Find member names");
-                        accessible(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.archives.filter)
-                                    .hint_text("Literal substring")
-                                    .desired_width(180.0),
-                            ),
-                            "Find member names",
-                        );
-                        if ui
-                            .add_enabled(
-                                !busy && !self.archives.containers.is_empty(),
-                                egui::Button::new("Inspect / Search"),
-                            )
-                            .clicked()
-                        {
-                            run_inspect = true;
-                        }
-                        if busy && ui.button("Cancel").clicked() {
-                            self.archives.cancel_jobs();
-                            self.archives.notice = Some("Archive operation cancelled.".into());
-                        }
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Find member names");
+                            accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.archives.filter)
+                                        .hint_text("Literal substring")
+                                        .desired_width(180.0),
+                                ),
+                                "Find member names",
+                            );
+                            if ui
+                                .add_enabled(
+                                    !self.archives.containers.is_empty(),
+                                    egui::Button::new("Inspect / Search"),
+                                )
+                                .clicked()
+                            {
+                                run_inspect = true;
+                            }
+                        });
                     });
+                    if busy && ui.button("Cancel").clicked() {
+                        self.archives.cancel_jobs();
+                        self.archives.notice = Some("Archive operation cancelled.".into());
+                    }
                     if busy {
                         ui.spinner();
                     }
@@ -357,36 +359,41 @@ impl FFinderGuiApp {
                     }
                     if !self.archives.containers.is_empty() {
                         ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("New archive destination");
-                            accessible(
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.archives.create_dest)
-                                        .hint_text(r"C:\Out\bundle.zip")
-                                        .desired_width(190.0),
-                                ),
-                                "New archive destination",
-                            );
-                            if ui
-                                .add_enabled(
-                                    !busy && !self.archives.create_dest.trim().is_empty(),
-                                    egui::Button::new("Create ZIP…"),
-                                )
-                                .clicked()
-                            {
-                                run_create = true;
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Extract to new folder");
-                            accessible(
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.archives.extract_dest)
-                                        .hint_text(r"C:\Out\unpacked")
-                                        .desired_width(190.0),
-                                ),
-                                "Extract to new folder",
-                            );
+                        ui.add_enabled_ui(!busy, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("New archive destination");
+                                accessible(
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.archives.create_dest)
+                                            .hint_text(r"C:\Out\bundle.zip")
+                                            .desired_width(190.0),
+                                    ),
+                                    "New archive destination",
+                                );
+                                let dest_is_jar = Path::new(self.archives.create_dest.trim())
+                                    .extension()
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+                                if ui
+                                    .add_enabled(
+                                        !self.archives.create_dest.trim().is_empty() && !dest_is_jar,
+                                        egui::Button::new("Create ZIP…"),
+                                    )
+                                    .clicked()
+                                {
+                                    run_create = true;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Extract to new folder");
+                                accessible(
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.archives.extract_dest)
+                                            .hint_text(r"C:\Out\unpacked")
+                                            .desired_width(190.0),
+                                    ),
+                                    "Extract to new folder",
+                                );
+                            });
                         });
                     }
                     if let Some((path, report)) = &self.archives.verify_report {
@@ -414,7 +421,10 @@ impl FFinderGuiApp {
                         for (p, err) in &res.container_errors {
                             ui.colored_label(
                                 ui.visuals().error_fg_color,
-                                format!("{}: {err}", display_name_from_path(p)),
+                                format!(
+                                    "{}: {err}",
+                                    escape_member_display(&display_name_from_path(p))
+                                ),
                             );
                         }
                         if res.hits.is_empty() {
@@ -425,8 +435,18 @@ impl FFinderGuiApp {
                                 res.hits.len(),
                                 res.containers_inspected
                             ));
+                            let all_supported =
+                                res.hits.iter().all(|h| h.unsupported_reason.is_none());
+                            if res.hits.len() > 200 {
+                                ui.weak(format!(
+                                    "Showing first 200 of {} matching members. Narrow the filter to review before extracting.",
+                                    res.hits.len()
+                                ));
+                            }
                             if res.containers_inspected == 1
                                 && !res.hits.iter().any(|h| h.read_only)
+                                && all_supported
+                                && res.hits.len() <= 200
                                 && !self.archives.extract_dest.trim().is_empty()
                                 && !busy
                                 && ui.button("Extract listed members").clicked()
@@ -443,7 +463,9 @@ impl FFinderGuiApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.weak(format!("#{}", hit.id.ordinal));
                                     ui.label(&hit.display_name);
-                                    ui.weak(display_name_from_path(&hit.container_path));
+                                    ui.weak(escape_member_display(&display_name_from_path(
+                                        &hit.container_path,
+                                    )));
                                     ui.weak(if hit.is_dir {
                                         "Folder".to_owned()
                                     } else {

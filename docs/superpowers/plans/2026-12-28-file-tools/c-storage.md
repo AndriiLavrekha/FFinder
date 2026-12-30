@@ -69,3 +69,10 @@ cargo test -p ffinder-app --test archive_safety
 ```
 
 The archive integration target is created in C4. Run only the first two commands for C1–C3. Verify with the [local release checks](../2026-12-28-file-tools.md#release-and-safety-gates) and the existing duplicate fixture suite. Record maximum resident thumbnail bytes, partial-results wording, archive limits and exact unsupported formats. Rollback keeps preview, duplicate comparison and original review searches available, hides new writes and retains unresolved recovery records.
+
+## 0.8.0 recorded measurements and limits (2026-12-30)
+
+- **Similar photos thumbnail cap**: 32 cached thumbnails of at most `256 × 256` RGBA = **8 MiB** (`8,388,608` bytes) maximum resident thumbnail pixel data, evicted in favor of grouped members and cleared on close, rescan, or recycle.
+- **Partial-results wording**: cleanup reports per-card deduplicated estimates and **Unverified** counts (no combined cross-card total); similar photos label scores as estimates, never certainty; archive search reports incomplete coverage at the 4,096-entry job limit and lists **Showing first 200 of N** when truncated; integrity testing reports **Verified**, **Failed**, or **Incomplete** with counts and states that unsigned checksums do not prove authenticity.
+- **Streaming ZIP limits and deadlines (ADR 0016)**: `< 4 GiB` raw archive, `16 MiB` central directory, `4,096` entries/job, `64` nesting depth, `4 GiB` expanded / `8 GiB` raw read budgets/job, `128 MiB` Job Object worker memory, `10 s` CD parse, `30 s`/member, `120 s`/job or creation, `5 s` stall watchdog.
+- **Unsupported archive formats**: split/multi-disk ZIP, encrypted ZIP, ZIP64, trailing-data ZIP, non-Stored/Deflate compression methods, ambiguous non-UTF-8 names, symlinks/special entries, header-mismatched/overlapping archives, JAR writes (read-only), `.7z`, `.rar`, `.tar`, and recursive nested archives.

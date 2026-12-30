@@ -5,6 +5,14 @@ updated: 2026-12-30
 
 # Session Log
 
+## 2026-12-30 - Milestone C (C1, C2, C3, C4)
+
+- Pre-C + C1 (`6f76e0a`): Added ADR 0016, ADR 0013 amendment, `crc32fast = "1.5.0"` and minimal-feature `image = "0.25.9"`, passive `.lnk` worker parser (`OPCODE_LNK = 2`, `lnk.rs`), and six-card cleanup suggestions (`cleanup.rs`, Reveal-only empty/build dirs, single-file Recycle Bin).
+- C2 + C1 hardening (`3165720`): Added `DRIVE_FIXED`-only + reparse-ancestor checks in `lnk.rs`, per-card hard-link dedup and active exclusion loading in `cleanup.rs`, and `similar.rs` (`OPCODE_IMAGE_FINGERPRINT = 3`, EXIF orientation, 9×8 dHash, non-chaining frozen representative grouping, `<= 32` cached thumbnails = `8 MiB`, background recycle job, per-item keeper revalidation, expanded fixture pack).
+- C3 (`175e755`): Added `run_streaming_worker` (`OPCODE_ZIP_INSPECT = 4`, `OPCODE_ZIP_VERIFY = 5`, Low-IL + Job Object + watchdog deadlines), strict `ReadRange` single-disk ZIP/JAR parser and streaming `crc32fast` verifier (`archives.rs`), and GUI inspector / member-name search with BiDi/control escaping and `(FileStamp, ordinal)` row identity.
+- C4 (`7822219`): Added `OPCODE_ZIP_EXTRACT_MEMBER = 6`, host-owned write-plan validator, reviewed ZIP creation (`120 s` deadline, manifest + CRC32 verification), safe extraction with handle-relative `:Zone.Identifier:$DATA` propagation, identity-verified manifest check, atomic no-replace publish, ownership-checked cleanup, and `tests/archive_safety.rs`.
+- Independent review (`694f32e3-909d-4616-8819-5de91df32780`): Reported 0 Critical, 2 High, 7 Medium, 9 Low. Fixed H1 (handle-relative `read_zone_identifier`), H2 (pinned-parent `create_stage_file_relative` + `delete_by_handle`, zero drop/reopen), M1 (handle-based `safe_cleanup_staging_tree`), M2 (live identity + `NumberOfLinks == 1` in `verify_staging_tree_manifest_checked`), M3 (pass reviewed `FileStamp` identity directly to `recycle`), M4 (bound `FRAME_PROGRESS` and reject empty chunks/zero reads in `run_streaming_worker`), M5 (Darwin/Unix non-DOS `version_made_by` symlink check), M6 (`similar.rs` active exclusions + `is_protected_path`), M7 (sanitized Milestone C error messages), and L2–L9.
+
 ## 2026-12-30 - Milestone B (B1, B2, B3, B4)
 
 - Pre-B: Added ADR 0015, updated `docs/16_unsafe_code_policy.md` and ADR 0013, and added the 0.8.0 B3 promotion plan.

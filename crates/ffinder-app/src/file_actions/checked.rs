@@ -459,6 +459,17 @@ fn create_directory_with_access(
 /// Create a regular file exclusively relative to an already-pinned parent
 /// directory handle (never following reparse points and never reopening by name).
 pub(crate) fn create_file_relative(parent: &File, path: &Path) -> Result<File, String> {
+    create_file_relative_inner(parent, path, false)
+}
+
+/// Create a private staging file exclusively relative to a pinned parent with
+/// `DELETE` access and no write/delete sharing so it is never dropped and
+/// reopened before atomic no-replace publication or handle-based cleanup.
+pub(crate) fn create_stage_file_relative(parent: &File, path: &Path) -> Result<File, String> {
+    create_file_relative_inner(parent, path, true)
+}
+
+fn create_file_relative_inner(parent: &File, path: &Path, stage: bool) -> Result<File, String> {
     use std::{
         os::windows::io::FromRawHandle,
         ptr::{null, null_mut},
@@ -496,16 +507,29 @@ pub(crate) fn create_file_relative(parent: &File, path: &Path) -> Result<File, S
     };
     let mut status = IO_STATUS_BLOCK::default();
     let mut raw = null_mut();
+    let (access, share) = if stage {
+        (
+            DELETE | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ,
+        )
+    } else {
+        // Share write only with our own handle-relative :Zone.Identifier:$DATA write;
+        // FILE_SHARE_DELETE stays omitted so the staged file cannot be unlinked/replaced.
+        (
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )
+    };
     // SAFETY: buffers and pinned parent remain live through synchronous call.
     let result = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            access,
             &attrs,
             &mut status,
             null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            share,
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             null(),
@@ -523,43 +547,119 @@ pub(crate) fn create_file_relative(parent: &File, path: &Path) -> Result<File, S
     Ok(file)
 }
 
-/// Reads the NTFS `:Zone.Identifier` alternate data stream from `archive_path`.
-/// Returns `Ok(None)` only when the stream is absent (`ERROR_FILE_NOT_FOUND` or
-/// `ERROR_PATH_NOT_FOUND`); any other error fails closed.
-pub(crate) fn read_zone_identifier(archive_path: &Path) -> Result<Option<Vec<u8>>, String> {
-    use std::io::Read;
-    use std::os::windows::io::FromRawHandle;
-    use windows_sys::Win32::Foundation::{GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE};
-    const MAX_ZONE_BYTES: usize = 64 * 1024;
-    let s = path_text(archive_path)?;
-    let ads_name: Vec<u16> = format!("{s}:Zone.Identifier")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    // SAFETY: NUL-terminated ADS path on a validated local file.
-    let raw = unsafe {
-        CreateFileW(
-            ads_name.as_ptr(),
-            GENERIC_READ,
-            FILE_SHARE_READ,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
-            std::ptr::null_mut(),
+/// Opens a staged child entry solely to read its live attributes, `FileStamp`,
+/// and link count without re-pinning an already-held `DELETE`-access staging root.
+pub(crate) fn inspect_staged_entry(path: &Path) -> Result<(File, FileStamp), String> {
+    let file = open(
+        path,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .map_err(|_| "Could not open staged entry for verification.".to_owned())?;
+    let st = stamp(&file)?;
+    Ok((file, st))
+}
+
+/// Opens an owned staged file/directory with `DELETE` access and no
+/// write/delete sharing, verifying `same_object` and type on the live handle.
+pub(crate) fn open_owned_for_delete(
+    path: &Path,
+    expected: FileStamp,
+    is_dir: bool,
+) -> Result<File, String> {
+    let file = open(path, DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ)
+        .map_err(|_| "Could not open staged entry safely for cleanup.".to_owned())?;
+    let current = stamp(&file)?;
+    if current.directory != is_dir || !same_object(current, expected) {
+        return Err("Staged entry identity changed before cleanup.".into());
+    }
+    Ok(file)
+}
+
+/// Marks a still-open handle for deletion without reopening by path.
+pub(crate) fn delete_by_handle(file: &File) -> Result<(), String> {
+    #[repr(C)]
+    struct FileDispositionInfo {
+        delete_file: u8,
+    }
+    let info = FileDispositionInfo { delete_file: 1 };
+    // SAFETY: valid owned handle and properly sized FileDispositionInfo buffer.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FileDispositionInfo>() as u32,
         )
     };
-    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
-        // SAFETY: immediate error query after failed CreateFileW.
-        let code = unsafe { GetLastError() };
-        return match code {
-            2 | 3 => Ok(None),
-            _ => Err("Archive origin metadata could not be read safely.".into()),
-        };
+    if ok == 0 {
+        return Err("Could not remove owned staged entry.".into());
     }
-    // SAFETY: owned handle from successful CreateFileW.
-    let mut file = unsafe { File::from_raw_handle(raw) };
+    Ok(())
+}
+
+/// Reads the NTFS `:Zone.Identifier:$DATA` alternate data stream relative to an
+/// already-open verified file handle (never reopens by path or hits MAX_PATH).
+/// Returns `Ok(None)` only when the stream is absent (`STATUS_OBJECT_NAME_NOT_FOUND`).
+pub(crate) fn read_zone_identifier(file: &File) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    use std::os::windows::io::FromRawHandle;
+    use std::ptr::{null, null_mut};
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile},
+        },
+        Win32::{Foundation::UNICODE_STRING, System::IO::IO_STATUS_BLOCK},
+    };
+    const MAX_ZONE_BYTES: usize = 64 * 1024;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_READ_DATA: u32 = 0x0000_0001;
+    const FILE_READ_EA: u32 = 0x0000_0008;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    let mut stream_name: Vec<u16> = ":Zone.Identifier:$DATA".encode_utf16().collect();
+    let bytes = (stream_name.len() * 2) as u16;
+    let mut name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: stream_name.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: file.as_raw_handle(),
+        ObjectName: &mut name,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        ..Default::default()
+    };
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut raw = null_mut();
+    // SAFETY: stream opened relative to borrowed open regular file handle.
+    let result = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &attrs,
+            &mut status,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if result == STATUS_OBJECT_NAME_NOT_FOUND {
+        return Ok(None);
+    }
+    if result != 0 || raw.is_null() {
+        return Err("Archive origin metadata could not be read safely.".into());
+    }
+    // SAFETY: owned handle from successful NtCreateFile.
+    let mut stream = unsafe { File::from_raw_handle(raw) };
     let mut data = Vec::new();
-    (&mut file)
+    (&mut stream)
         .take(MAX_ZONE_BYTES as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| "Archive origin metadata could not be read safely.".to_owned())?;

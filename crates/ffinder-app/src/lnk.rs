@@ -47,7 +47,10 @@ pub(crate) fn check_local_target(target: &str) -> ShortcutStatus {
                 #[cfg(windows)]
                 {
                     use std::os::windows::fs::MetadataExt;
-                    if meta.file_attributes() & (0x400 | 0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+                    if meta.file_attributes()
+                        & (0x400 | 0x1000 | 0x4_0000 | 0x40_0000 | 0x10_0000 | 0x40)
+                        != 0
+                    {
                         return ShortcutStatus::Unverifiable {
                             reason: "Target ancestor is a link, offline, or placeholder.".into(),
                         };
@@ -68,7 +71,10 @@ pub(crate) fn check_local_target(target: &str) -> ShortcutStatus {
             {
                 use std::os::windows::fs::MetadataExt;
                 // Reparse points, offline files, and placeholders are not proved broken or valid.
-                if meta.file_attributes() & (0x400 | 0x1000 | 0x4_0000 | 0x40_0000) != 0 {
+                if meta.file_attributes()
+                    & (0x400 | 0x1000 | 0x4_0000 | 0x40_0000 | 0x10_0000 | 0x40)
+                    != 0
+                {
                     return ShortcutStatus::Unverifiable {
                         reason: "Target is a link, offline file, or placeholder.".into(),
                     };
@@ -95,7 +101,8 @@ pub(crate) fn inspect_shortcut(
     cancel: &AtomicBool,
 ) -> Result<ShortcutStatus, String> {
     let path_ref = Path::new(path);
-    let item = checked::item(path_ref, GENERIC_READ, false)?;
+    let item = checked::item(path_ref, GENERIC_READ, false)
+        .map_err(|_| "Could not access shortcut file safely.".to_owned())?;
     if item.stamp.directory {
         return Ok(ShortcutStatus::Unverifiable {
             reason: "Folders are not shortcuts.".into(),

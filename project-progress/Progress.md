@@ -19,7 +19,7 @@ provider_last_used: anthropic
 model_last_used: claude-sonnet-5-6
 effort_last_used: unknown
 updated: 2026-12-30
-last_milestone: 0.8.0 milestone B complete
+last_milestone: 0.8.0 milestone C complete
 deployed: true
 deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
 sensitivity: normal

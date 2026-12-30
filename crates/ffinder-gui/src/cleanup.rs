@@ -94,7 +94,7 @@ pub(super) struct CleanupScan {
     pub warnings: Vec<String>,
 }
 
-fn is_protected_path(path: &str) -> bool {
+pub(super) fn is_protected_path(path: &str) -> bool {
     let folded = fold_name(&windows_path(path));
     let parts: Vec<&str> = folded.split('\\').collect();
     if parts.len() <= 2 && folded.ends_with('\\') {
@@ -334,7 +334,10 @@ pub(super) fn scan_cleanup(
                             card: CleanupCard::BrokenShortcuts,
                             path: child,
                             stamp,
-                            detail: format!("Missing local target: {target}"),
+                            detail: format!(
+                                "Missing local target: {}",
+                                crate::archives::escape_member_display(&target)
+                            ),
                             selected: false,
                         });
                     }
@@ -490,9 +493,7 @@ pub(super) fn recycle_single_cleanup_item(
     if !still_matches {
         return Err("Item no longer matches the cleanup rule. Refresh review.".into());
     }
-    let seen = host
-        .seen(&item.path)
-        .map_err(|_| "Could not verify item identity for Recycle Bin.".to_owned())?;
+    let seen = Some((item.stamp.volume, item.stamp.id, item.stamp.directory));
     host.recycle(&[(item.path.clone(), seen)])
 }
 
@@ -697,7 +698,18 @@ impl FFinderGuiApp {
                         self.cleanup.invalidate();
                     }
                     if busy {
-                        ui.spinner();
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if ui.button("Cancel").clicked() {
+                                if let Some((_, cancel, _)) = &self.cleanup.job {
+                                    cancel.store(true, Ordering::Relaxed);
+                                }
+                                if let Some((_, cancel, _)) = &self.cleanup.recycle_job {
+                                    cancel.store(true, Ordering::Relaxed);
+                                }
+                                self.cleanup.notice = Some("Cancellation requested.".into());
+                            }
+                        });
                     }
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
@@ -730,6 +742,14 @@ impl FFinderGuiApp {
                             size_text(est)
                         ));
                         let mut selected_for_card = Vec::new();
+                        let card_total = scan
+                            .items
+                            .iter()
+                            .filter(|i| i.card == self.cleanup.active_card)
+                            .count();
+                        if card_total > 200 {
+                            ui.weak(format!("Showing first 200 of {card_total} items."));
+                        }
                         for item in scan
                             .items
                             .iter_mut()
@@ -739,12 +759,17 @@ impl FFinderGuiApp {
                             ui.separator();
                             ui.horizontal_wrapped(|ui| {
                                 if item.card.allows_recycle() {
-                                    ui.checkbox(&mut item.selected, "");
+                                    ui.add_enabled(!busy, egui::Checkbox::new(&mut item.selected, ""));
                                     if item.selected {
                                         selected_for_card.push(item.clone());
                                     }
                                 }
-                                ui.add(egui::Label::new(&item.path).wrap());
+                                ui.add(
+                                    egui::Label::new(crate::archives::escape_member_display(
+                                        &item.path,
+                                    ))
+                                    .wrap(),
+                                );
                                 ui.weak(&item.detail);
                                 if ui.button("Reveal").clicked() {
                                     reveal_path = Some(item.path.clone());

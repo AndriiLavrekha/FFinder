@@ -415,5 +415,64 @@ mod windows_tests {
         );
         assert_eq!(fs::read(&out_zone_a).unwrap(), zone_data);
         assert_eq!(fs::read(&out_zone_b).unwrap(), zone_data);
+
+        // .jar destination is rejected for archive creation (read-only).
+        let jar_out = dir.path().join("readonly.jar");
+        assert!(
+            create_archive_local(
+                &[(a_file.to_str().unwrap().to_owned(), "note.txt".to_owned())],
+                jar_out.to_str().unwrap(),
+                &AtomicBool::new(false),
+            )
+            .is_err()
+        );
+        assert!(!jar_out.exists());
+
+        // Mixed-case shared parent folder and out-of-order explicit dir marker extract cleanly.
+        let mixed_zip = dir.path().join("mixed.zip");
+        fs::write(
+            &mixed_zip,
+            make_raw_zip(&[
+                ("Docs/a.txt", b"first", 0x0800, 0x0014, 0x20),
+                ("docs/b.txt", b"second", 0x0800, 0x0014, 0x20),
+                ("docs/", b"", 0x0800, 0x0014, 0x10),
+            ]),
+        )
+        .unwrap();
+        let mixed_dest = dir.path().join("mixed_out");
+        extract_archive_local_with_exe(
+            worker_exe(),
+            mixed_zip.to_str().unwrap(),
+            None,
+            &[0, 1, 2],
+            mixed_dest.to_str().unwrap(),
+            MAX_JOB_EXPANDED_BYTES,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(fs::read(mixed_dest.join("Docs/a.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(mixed_dest.join("Docs/b.txt")).unwrap(), b"second");
+
+        // macOS/Darwin (made_os = 19) POSIX symlink entry is rejected cleanly.
+        let darwin_zip = dir.path().join("darwin_link.zip");
+        fs::write(
+            &darwin_zip,
+            make_raw_zip(&[("evil", b"/etc/hosts", 0x0800, 0x1314, 0o120_777u32 << 16)]),
+        )
+        .unwrap();
+        let darwin_dest = dir.path().join("darwin_out");
+        assert!(
+            extract_archive_local_with_exe(
+                worker_exe(),
+                darwin_zip.to_str().unwrap(),
+                None,
+                &[0],
+                darwin_dest.to_str().unwrap(),
+                MAX_JOB_EXPANDED_BYTES,
+                &AtomicBool::new(false),
+            )
+            .is_err()
+        );
+        assert!(!darwin_dest.exists());
     }
 }

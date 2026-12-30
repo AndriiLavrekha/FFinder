@@ -62,7 +62,7 @@ pub(crate) fn user_path(path: &Path, stage: bool) -> Result<(), String> {
 const PROTECTED: &str = "Drive roots and FFinder data are protected.";
 
 /// Whether the path is FFinder's data, inside it or one of its ancestors.
-fn in_private_data(path: &Path) -> Result<bool, String> {
+pub(crate) fn in_private_data(path: &Path) -> Result<bool, String> {
     let local = dirs::data_local_dir().ok_or("Cannot verify FFinder's private location.")?;
     let candidate = path.to_string_lossy().to_uppercase();
     let protected = [local.join("FFinder"), local.join(r"Programs\FFinder")];

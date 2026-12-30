@@ -15,6 +15,8 @@ pub mod lnk;
 #[cfg(windows)]
 mod locks;
 #[cfg(windows)]
+pub mod mcp;
+#[cfg(windows)]
 pub mod providers;
 pub mod single_instance;
 pub mod startup_registry;
@@ -49,6 +51,8 @@ pub enum AppRole {
     Admin(Vec<String>),
     /// Restricted out-of-process extraction worker (`extract-worker` only).
     Worker,
+    /// Read-only stdio MCP server role (`mcp` + optional policy flags).
+    Mcp(Vec<String>),
     /// Existing CLI verbs; payload is the full unmodified argument list.
     Cli(Vec<String>),
 }
@@ -61,6 +65,7 @@ pub fn parse_role(args: &[String]) -> AppRole {
         Some("gui") => AppRole::Gui,
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
         Some("extract-worker") if args.len() == 2 => AppRole::Worker,
+        Some("mcp") => AppRole::Mcp(args[2..].to_vec()),
         _ => AppRole::Cli(args.to_vec()),
     }
 }

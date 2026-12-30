@@ -294,6 +294,41 @@ Press **Ctrl+K** (or open **Tools**) to act on selected results without widening
 - **Convert…**: built-in isolated still-image conversions (**PNG → JPEG** with quality and white matte, **PNG → WebP**, **JPEG → PNG**, **JPEG → WebP**) and **Images → One PDF** (1 to 64 ordered images, `24 MiB` batch cap) running inside the Low-IL worker with independent output re-decode/verification, `:Zone.Identifier:$DATA` origin propagation (preserving the highest `ZoneId` across PDF inputs), and atomic no-replace publication. Optional external converters and handoff apps (FFmpeg, ImageMagick/HEIC, WinMerge, 7-Zip) stay disabled and hidden until installed, allowlisted, pinned by SHA-256, and verified against confinement requirements.
 - **Quick launcher** (optional): under **Settings → Shortcut**, change **Shortcut opens:** from **Full search (default)** to **Compact launcher** (stored separately in `%LOCALAPPDATA%\FFinder\Tools\launcher`, leaving the 0.7.0 `profile.ffprofile` schema untouched). Press your global shortcut to toggle the compact modal with local file/folder hits (max 8 per group, ordinary queries only), recent files when enabled in your profile (rechecked on show and activation), verified zero-argument Start menu apps from trusted Windows install roots, a closed list of built-in **Windows Settings** pages, and FFinder tool commands. Leading `=` expressions (up to 256 bytes, 16 nesting levels, `+ - * /`, unary `-`, parentheses, and case-sensitive single `value unit in unit` conversions across `B, kB, MB, GB, KiB, MiB, GiB, mm, cm, m, km, g, kg`) evaluate strictly locally and never enter IPC, app lookup, recents, or history. Executables, scripts, shortcuts, unknown file types, and disguised `MZ`-header files default to **Reveal** instead of opening directly.
 
+## MCP Server & Local Read-Only API
+
+FFinder includes a strictly **read-only** `stdio` MCP server (`ffinder mcp`) backed by a shared `#![forbid(unsafe_code)]` Rust facade (`ffinder-api` / `ffinder-mcp`). It never mutates files, never opens a TCP port, never auto-spawns the background service, and never sends opened-file ranking history (`preferred: []`). Existing `ffinder ... --output json` CLI commands stay unchanged.
+
+```text
+ffinder mcp [--root <dir>]... [--allow-content] [--allow-archives] [--allow-tags] [--pipe <segment>]
+```
+
+- **Default tools** (always enabled): `index_status`, `list_roots`, `search_files`.
+- **Opt-in tools** (omitted from `tools/list` and rejected on direct call unless enabled):
+  - `--allow-content` enables `search_content` (literal search, 1–256 B needle, default max 200 files / 100 hits / 64 MiB total, `4 MiB` plain text / `8 MiB` docs via Low-IL `extract-worker`, 240-char BiDi-escaped snippets).
+  - `--allow-archives` enables `inspect_archive` (read-only single-disk `.zip`/`.jar` listing via Low-IL streaming worker; never extracts).
+  - `--allow-tags` enables `list_tags` and `search_by_tag` (read-only `FFTAG\0\x01` bindings; also unlocks `tag:` in `search_files`).
+- **Path scoping (`--root`)**: repeatable flag restricting all search, content, archive, and tag outputs to local non-reparse NTFS directories outside `%LOCALAPPDATA%\FFinder` and `%LOCALAPPDATA%\Programs\FFinder`. Invalid roots exit with code `2` and empty `stdout`.
+
+Example client configuration (Claude Desktop, Cursor, VS Code, or Antigravity):
+
+```json
+{
+  "mcpServers": {
+    "ffinder": {
+      "command": "C:\\Path\\To\\ffinder.exe",
+      "args": [
+        "mcp",
+        "--root",
+        "C:\\Users\\You\\Projects",
+        "--allow-content"
+      ]
+    }
+  }
+}
+```
+
+Start FFinder first so the background service is running for `index_status`, `list_roots`, and `search_files`. Diagnostics and `--help` go to `stderr` so `stdout` carries strictly newline-delimited JSON-RPC 2.0 messages.
+
 ## Checksums
 
 Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:

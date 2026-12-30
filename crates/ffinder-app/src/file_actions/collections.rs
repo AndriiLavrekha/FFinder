@@ -47,7 +47,7 @@ pub(crate) fn access_launcher(
     TrustedStore::open()?.launcher_mode(edit)
 }
 
-pub(super) fn access_tags(
+pub(crate) fn access_tags(
     edit: Option<ffinder_user_profile::tags::TagEdit>,
 ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
     TrustedStore::open()?.tags(edit)

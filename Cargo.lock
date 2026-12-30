@@ -1057,16 +1057,31 @@ name = "ffinder-alpha-triage"
 version = "0.0.0"
 
 [[package]]
+name = "ffinder-api"
+version = "0.0.0"
+dependencies = [
+ "ffinder-core-model",
+ "ffinder-folder-index",
+ "ffinder-ipc",
+ "ffinder-query-engine",
+ "ffinder-user-profile",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ffinder-app"
 version = "0.0.0"
 dependencies = [
  "crc32fast",
  "dirs",
  "eframe",
+ "ffinder-api",
  "ffinder-cli",
  "ffinder-folder-index",
  "ffinder-gui",
  "ffinder-ipc",
+ "ffinder-mcp",
  "ffinder-query-engine",
  "ffinder-service-host",
  "ffinder-user-profile",
@@ -1076,6 +1091,7 @@ dependencies = [
  "quick-xml 0.38.4",
  "raw-window-handle",
  "semver",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
  "winresource",
@@ -1167,6 +1183,19 @@ dependencies = [
  "ffinder-query-engine",
  "ffinder-winfs-usn",
  "tempfile",
+]
+
+[[package]]
+name = "ffinder-mcp"
+version = "0.0.0"
+dependencies = [
+ "ffinder-api",
+ "ffinder-core-model",
+ "ffinder-ipc",
+ "ffinder-query-engine",
+ "ffinder-user-profile",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1445,7 +1474,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -1597,6 +1626,12 @@ dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jni"
@@ -2624,6 +2659,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -4088,6 +4136,12 @@ dependencies = [
  "memchr",
  "typed-path",
 ]
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zune-core"

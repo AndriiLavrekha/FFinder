@@ -1,6 +1,6 @@
 # Read-Only API Facade & Stdio MCP Server Design
 
-**Date:** 2026-12-30  
+**Date:** 2026-12-30
 **Status:** Approved (Option A) — [ADR 0018](../../adr/0018-read-only-api-and-mcp-server.md)
 
 ## Goals

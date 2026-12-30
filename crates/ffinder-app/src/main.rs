@@ -44,6 +44,15 @@ fn main() {
         AppRole::Worker => {
             std::process::exit(2);
         }
+        #[cfg(windows)]
+        AppRole::Mcp(role_args) => {
+            std::process::exit(ffinder_app::mcp::run_mcp_role(&role_args));
+        }
+        #[cfg(not(windows))]
+        AppRole::Mcp(_) => {
+            eprintln!("ffinder mcp: the MCP role is only available on Windows");
+            std::process::exit(1);
+        }
         AppRole::Cli(full_args) => {
             let outcome = ffinder_cli::run(full_args);
             if !outcome.stdout.is_empty() {

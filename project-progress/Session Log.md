@@ -5,6 +5,15 @@ updated: 2026-12-30
 
 # Session Log
 
+## 2026-12-30 - Read-Only API Facade & Stdio MCP Server (Option A)
+
+- ADR 0018 & spec (`2235e19`): Added `docs/adr/0018-read-only-api-and-mcp-server.md` and `docs/superpowers/specs/2026-12-30-mcp-and-api-design.md`.
+- Implemented `crates/ffinder-api` (`#![forbid(unsafe_code)]`, 5 unit tests): `ApiPolicy`, `normalize_local_root`, `path_within_root`, `escape_display`, bounded UTF-8/UTF-16 & extracted-text scanning, authoritative post-IPC `--root` containment, `preferred: []`, opt-in capability gates, exclusion checks, and zero mutating operations.
+- Implemented `crates/ffinder-mcp` (`#![forbid(unsafe_code)]`, 4 unit tests): synchronous newline-delimited JSON-RPC 2.0 `stdio` server (`256 KiB` line cap with drain, `2025-06-18` / `2025-03-26` / `2024-11-05`, read-only annotations, strict `additionalProperties: false` schemas, hidden disabled opt-in tools, silent notifications).
+- Wired `AppRole::Mcp` (`crates/ffinder-app/src/mcp.rs`, zero new `unsafe`): validates `--root` via `checked::pin_directory` + `!checked::in_private_data`, reuses IPC 9 without auto-spawning the service, reuses A2/B3/C3/`TrustedStore::tags(None)`. Added `role_dispatch` test (8/8) and real child-process `tests/mcp_stdio.rs` (2/2).
+- Added `serde_json = "1.0.157"` (`MIT OR Apache-2.0`; transitive `zmij = "1.0.23"` MIT, `itoa = "1.0.19"` MIT OR Apache-2.0). Updated `docs/21_user_guide.md` and `docs/26_known_limitations.md`.
+- Verified: `scripts/verify-rust.ps1` (**881 passed; 0 failed; 15 ignored across 94 suites**), `scripts/test-release-packaging.ps1` passed.
+
 ## 2026-12-30 - Milestone D (D1, D2, D3, D4)
 
 - Pre-D (`4242885`): Added ADR 0017, excluded `fixtures/provider-fixture` from the shipping Cargo workspace, added pure `#![forbid(unsafe_code)]` FIPS 180-4 SHA-256 + `FFPRV\0\x01` store (`user-profile/src/providers.rs`), and `FFLNC\0\x01` launcher mode store (`user-profile/src/launcher.rs`). Zero new crate dependencies.

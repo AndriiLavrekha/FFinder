@@ -6,7 +6,7 @@ worktree_dirty: false
 base_branch: release/0.4.0
 base_commit: a28b43fe0266f00ff1cb5c67fe23bbb0a422cee6
 gate_deploy: not-started
-gate_review: passed
+gate_review: in-progress
 gate_tests: passing
 session_id: 2e1d4639-5e95-4485-a69d-e670bc2e980a
 handoff: clean
@@ -19,7 +19,7 @@ provider_last_used: anthropic
 model_last_used: claude-sonnet-5-6
 effort_last_used: unknown
 updated: 2026-12-30
-last_milestone: 0.8.0 milestones A, B, C, and D complete (source)
+last_milestone: 0.8.0 read-only API and stdio MCP server (pending review & push)
 deployed: true
 deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
 sensitivity: normal
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 Phase 0 (Milestone A gaps, `31ac074`), Milestone B (B1–B4, `ff7125a`), Milestone C (C1–C4, `d3bc055`), and Milestone D (D1–D4: built-in isolated image/PDF conversions, opt-in external provider contract + unshipped adversarial fixture, optional compact quick launcher via `FFLNC\0\x01`, bounded local `=` calculator, trusted Start menu / closed `ms-settings:` destinations, Reveal-by-default `MZ` classifier, and 3×2,000-input bounded fuzz batches) are complete in source, verified (`scripts/verify-rust.ps1`: **869 passed; 0 failed; 15 ignored across 89 suites**; `scripts/test-release-packaging.ps1`: passed; `git diff --check d3bc055`: clean), and independently reviewed with **0 Critical / 0 High / 0 Medium** findings remaining (Milestone D re-review `PASS` on `c789209`). Real external providers (`FFmpeg`, `ImageMagick`/`HEIC`, `WinMerge`, `7-Zip`) remain disabled and hidden. Dependency ledger since 0.7.0: `crc32fast = "1.5.0"` and minimal-feature `image = "0.25.9"` (added in C); zero new crates in D. No GitHub Actions, origin push, version bump, tag, signing, publish, or release.
+0.8.0 Phase 0 (`31ac074`), Milestone B (`ff7125a`), Milestone C (`d3bc055`), and Milestone D (`2deee1a`) are independently reviewed (0 Critical/High/Medium) and pushed to `public/main`. Option A read-only API facade (`crates/ffinder-api`) and sync JSON-RPC 2.0 `stdio` MCP server (`crates/ffinder-mcp`, `AppRole::Mcp` via `ffinder mcp`) are implemented with `#![forbid(unsafe_code)]` and zero new unsafe code, adding `serde_json = "1.0.157"` (`MIT OR Apache-2.0`; transitive `zmij = "1.0.23"` MIT, `itoa = "1.0.19"` MIT OR Apache-2.0). Verified with `scripts/verify-rust.ps1` (**881 passed; 0 failed; 15 ignored across 94 suites**) and `scripts/test-release-packaging.ps1`; pending independent read-only review before push to `public/main`. No GitHub Actions, origin push, version bump, tag, signing, publish, or release.
 
 ## Current State
 

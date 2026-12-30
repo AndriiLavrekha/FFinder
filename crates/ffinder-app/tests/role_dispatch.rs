@@ -66,3 +66,18 @@ fn extract_worker_role_requires_exact_single_argument() {
         AppRole::Worker
     );
 }
+
+#[test]
+fn mcp_first_argument_selects_mcp_role_with_flags() {
+    let role = parse_role(&args(&[
+        "ffinder.exe",
+        "mcp",
+        "--root",
+        r"C:\Projects",
+        "--allow-content",
+    ]));
+    assert_eq!(
+        role,
+        AppRole::Mcp(args(&["--root", r"C:\Projects", "--allow-content"]))
+    );
+}

@@ -1,5 +1,7 @@
 # B · Content, tags and comparison implementation plan
 
+> **Status (0.8.0):** Implemented and verified in commits `780958a` (Pre-B + B1), `3dd0c09` (B2), `a6bd0a9` (B3), `fc784ba` (B4), plus Milestone B review fixes. Note: Low-IL `DISABLE_MAX_PRIVILEGE` worker token (`S-1-16-4096`) blocks writes and Medium-IL IPC; `WRITE_RESTRICTED` with `S-1-5-12` fails `user32.dll` initialization (`0xc0000142`) in the unified GUI binary (documented in ADR 0015 and known limitations). Live OS-level stalled-worker hangs, two-account isolation, and physical desktop checks remain manual.
+
 > **For agentic workers:** Follow the [execution sequence and safety gates](../2026-12-28-file-tools.md#how-to-execute-one-task) using `superpowers:executing-plans` when implementation is authorized.
 
 **Goal** — Find a phrase without persisting it, organize files without rewriting them, and compare two explicit paths.

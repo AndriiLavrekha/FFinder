@@ -5,6 +5,15 @@ updated: 2026-12-30
 
 # Session Log
 
+## 2026-12-30 - Milestone B (B1, B2, B3, B4)
+
+- Pre-B: Added ADR 0015, updated `docs/16_unsafe_code_policy.md` and ADR 0013, and added the 0.8.0 B3 promotion plan.
+- B1 (`780958a`): Added `query-engine` local query split (`tag:`/`content:`), `ipc` server process continuity lookup (`ServerIdentity`), and `candidates.rs` IPC 9 paging/consent collector.
+- B2 (`3dd0c09`): Added independent `FFTAG\0\x01` tag catalog under `TrustedStore`, NTFS case-folded path bindings, ID-bound tagged smart folders retaining IDs across tab switches, typo consent replay, `Current query` write-authorization guard checking service health and volume freshness.
+- B3 (`a6bd0a9`): Added `extract-worker` role, Low-IL (`S-1-16-4096`) `DISABLE_MAX_PRIVILEGE` restricted worker (`Job Object`, 128 MiB, 5 s deadline, 3-handle allowlist `[stdin, stdout, NUL stderr]`, `TerminateJobObject` + `TerminateProcess` fallback + bounded reaping), A2 `open_verified_read`/`stamp_open`, streaming UTF-8/UTF-16 content scanner (`content.rs`), and combined `tag:` + metadata + `content:` explicit-Start manifest flow.
+- B4 (`fc784ba`): Added A4 no-replace `write_new_report`, `compare.rs` with pinned `list_verified_dir`, bounded text diff, 4 GiB byte verification, background cancellable copy/refresh, directional no-overwrite copy, and UTF-8 JSON report export.
+- Independent review (`3893a74a-2c3a-4c04-8c71-7fa81c49258d`): Fixed all 19 initial findings plus 2 blocking re-review catches (contiguous aligned `TOKEN_MANDATORY_LABEL` buffer removing stack over-read UB; matching folders reported `Unverified` instead of `Equal`); final re-check reported 0 Critical/High/Medium findings remaining. Note: `WRITE_RESTRICTED` with `S-1-5-12` fails `user32.dll` init (`0xc0000142`) in the unified GUI binary, documented honestly in ADR 0015 and known limitations.
+
 ## 2026-12-30 - Milestone A gaps (Phase 0)
 
 - Added empty-selection scope picker in Tools (`Ctrl+K`) offering shelf items (respecting focused scope) or a validated local folder for **Copy to…**, without widening to search results.

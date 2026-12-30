@@ -17,6 +17,7 @@ pub(super) const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_DIFF_LINES: usize = 20_000;
 pub(super) const MAX_DIFF_STEPS: usize = 2_000_000;
 pub(super) const MAX_VERIFY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_COMPARE_ENTRIES: usize = 100_000;
 const VERIFY_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,7 +149,7 @@ fn walk_local_side(
         }
     };
     let mut stack = vec![(root.to_path_buf(), String::new(), 0usize)];
-    while let Some((dir, rel_dir, depth)) = stack.pop() {
+    'outer: while let Some((dir, rel_dir, depth)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             out.complete = false;
             out.uncertain_prefixes.push(rel_dir);
@@ -161,7 +162,8 @@ fn walk_local_side(
             out.warnings.push("Depth limit (64) reached.".into());
             continue;
         }
-        let iter = match std::fs::read_dir(&dir) {
+        let dir_str = windows_path(&dir.to_string_lossy());
+        let names = match host.list_verified_dir(&dir_str, None) {
             Ok(it) => it,
             Err(_) => {
                 out.complete = false;
@@ -172,22 +174,24 @@ fn walk_local_side(
             }
         };
         let mut dir_names = HashMap::<String, String>::new();
-        for entry in iter {
+        for file_name in names {
             if cancel.load(Ordering::Relaxed) {
                 out.complete = false;
                 out.uncertain_prefixes.push(rel_dir.clone());
                 out.warnings.push("Enumeration cancelled.".into());
                 break;
             }
-            let Ok(entry) = entry else {
+            if out.entries.len() >= MAX_COMPARE_ENTRIES {
                 out.complete = false;
                 out.uncertain_prefixes.push(rel_dir.clone());
+                for (_, rem_rel, _) in stack.drain(..) {
+                    out.uncertain_prefixes.push(fold_name(&rem_rel));
+                }
                 out.warnings
-                    .push("An entry could not be listed; missing status is uncertain.".into());
-                continue;
-            };
-            let path = entry.path();
-            let file_name = entry.file_name().to_string_lossy().into_owned();
+                    .push("Comparison entry limit (100,000) reached.".into());
+                break 'outer;
+            }
+            let path = dir.join(&file_name);
             let rel = if rel_dir.is_empty() {
                 file_name.clone()
             } else {
@@ -215,12 +219,16 @@ fn walk_local_side(
             };
             let name_key = fold_name(&file_name);
             if let Some(prev) = dir_names.insert(name_key, rel_key.clone()) {
-                out.ambiguous.insert(prev);
+                out.ambiguous.insert(prev.clone());
                 out.ambiguous.insert(rel_key.clone());
+                out.uncertain_prefixes.push(prev);
+                out.uncertain_prefixes.push(rel_key.clone());
                 out.warnings
                     .push("Case-colliding names detected and marked Unknown.".into());
+                continue;
             }
             if stamp.directory {
+                out.entries.insert(rel_key, (rel.clone(), stamp));
                 if recurse {
                     stack.push((path, rel, depth + 1));
                 }
@@ -262,6 +270,9 @@ fn verify_file_bytes(
         Ok(pair) => pair,
         Err(_) => return CompareStatus::Unknown,
     };
+    if ls.modified != left_expected.modified || rs.modified != right_expected.modified {
+        return CompareStatus::Unknown;
+    }
     if ls.size != rs.size {
         return CompareStatus::Different;
     }
@@ -321,11 +332,19 @@ fn read_text_for_diff(
     if expected.size > MAX_DIFF_BYTES as u64 {
         return Err("File exceeds 2 MiB text diff limit; using summary fallback.".into());
     }
-    let (file, _) = host.open_verified_read(path, Some(expected))?;
+    let (file, before) = host.open_verified_read(path, Some(expected))?;
+    if before.modified != expected.modified {
+        return Err("File changed before text diff read.".into());
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_DIFF_BYTES as u64 + 1)
+    (&file)
+        .take(MAX_DIFF_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Could not read file for text diff.".to_owned())?;
+    let after = host.stamp_open(&file)?;
+    if !same_identity(before, after) || before.modified != after.modified {
+        return Err("File changed during text diff read.".into());
+    }
     if bytes.len() > MAX_DIFF_BYTES {
         return Err("File exceeds 2 MiB text diff limit; using summary fallback.".into());
     }
@@ -490,9 +509,7 @@ pub(super) fn compare_paths(
             };
         }
         let detail = match status {
-            CompareStatus::Unverified => {
-                "Size and timestamp match, but bytes were not verified yet.".into()
-            }
+            CompareStatus::Unverified => "Size matches; bytes have not been verified yet.".into(),
             CompareStatus::Equal => "Verified identical byte-for-byte.".into(),
             CompareStatus::Different => "Contents differ.".into(),
             _ => String::new(),
@@ -552,10 +569,17 @@ pub(super) fn compare_paths(
             });
             continue;
         }
+        let both_uncertain = under_uncertain(&key, &left_tree.uncertain_prefixes)
+            || under_uncertain(&key, &right_tree.uncertain_prefixes);
         match (l_item, r_item) {
             (Some((lp, ls)), Some((_, rs))) => {
                 let status = if ls.directory != rs.directory {
                     CompareStatus::TypeConflict
+                } else if both_uncertain {
+                    CompareStatus::Unknown
+                } else if ls.directory {
+                    // Never mark matching directories Equal; check child rows instead.
+                    CompareStatus::Unverified
                 } else if verify_bytes {
                     let l_abs = format!("{}\\{lp}", left_norm.trim_end_matches('\\'));
                     let r_abs = format!("{}\\{lp}", right_norm.trim_end_matches('\\'));
@@ -571,10 +595,13 @@ pub(super) fn compare_paths(
                     left_stamp: Some(*ls),
                     right_stamp: Some(*rs),
                     detail: match status {
+                        CompareStatus::Unverified if ls.directory => {
+                            "Folder present on both sides; compare child rows for contents.".into()
+                        }
                         CompareStatus::Unverified => {
                             "Same size; click Verify bytes to confirm.".into()
                         }
-                        CompareStatus::Unknown => "Verification stopped or hit 4 GiB cap.".into(),
+                        CompareStatus::Unknown => "Uncertain, stopped, or hit 4 GiB cap.".into(),
                         _ => String::new(),
                     },
                 });
@@ -685,6 +712,9 @@ pub(super) fn copy_difference_no_overwrite(
         return Err("A compared root changed or was swapped. Re-compare first.".into());
     }
     let expected_src = src_stamp.ok_or("No source file on the selected side.")?;
+    if expected_src.directory {
+        return Err("Folder rows are not copied individually here.".into());
+    }
     let (src_path, default_dst) = if result.is_folders {
         (
             format!("{}\\{}", src_root.trim_end_matches('\\'), row.rel_path),
@@ -728,11 +758,11 @@ pub(super) fn copy_difference_no_overwrite(
         expected: Some(expected_src),
     };
     let plan = host.preview_changes(ChangeKind::Copy, &[input], &[], cancel)?;
-    if plan.rows.iter().any(|r| r.blocked.is_some()) {
+    if plan.rows.len() != 1 || plan.rows.iter().any(|r| r.blocked.is_some()) {
         return Err("Copy review blocked this destination. Refresh comparison.".into());
     }
     let report = host.apply_changes(&plan, cancel)?;
-    if report.rows.iter().any(|r| r.blocked.is_some()) || report.pending {
+    if report.rows.len() != 1 || report.rows.iter().any(|r| r.blocked.is_some()) || report.pending {
         return Err("Copy did not complete cleanly. Review recovery.".into());
     }
     Ok(destination)
@@ -807,11 +837,21 @@ pub(super) fn render_json_report(
     out
 }
 
-type CompareJob = (Arc<AtomicBool>, Receiver<Result<CompareResult, String>>);
+type CompareJob = (
+    u64,
+    Arc<AtomicBool>,
+    Receiver<Result<CompareResult, String>>,
+);
+type CompareCopyJob = (
+    u64,
+    Arc<AtomicBool>,
+    Receiver<Result<(String, Option<CompareResult>), String>>,
+);
 
 #[derive(Default)]
 pub(super) struct CompareState {
     open: bool,
+    generation: u64,
     left_path: String,
     right_path: String,
     left_label: String,
@@ -823,6 +863,7 @@ pub(super) struct CompareState {
     sibling_name: String,
     report_path: String,
     job: Option<CompareJob>,
+    copy_job: Option<CompareCopyJob>,
     copy_notice: Option<String>,
     issue: Option<String>,
 }
@@ -832,11 +873,22 @@ impl CompareState {
         self.open
     }
 
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some((_, cancel, _)) = self.job.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some((_, cancel, _)) = self.copy_job.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.result = None;
+        self.copy_notice = None;
+    }
+
     pub(super) fn swap(&mut self) {
         std::mem::swap(&mut self.left_path, &mut self.right_path);
         std::mem::swap(&mut self.left_label, &mut self.right_label);
-        self.result = None;
-        self.copy_notice = None;
+        self.invalidate();
     }
 }
 
@@ -846,14 +898,13 @@ impl FFinderGuiApp {
             self.state.last_action_issue = Some("Compare needs Windows file actions.".into());
             return;
         }
+        self.compare.invalidate();
         self.compare.open = true;
         self.compare.left_label = "Left".into();
         self.compare.right_label = "Right".into();
         self.compare.recurse = true;
         self.compare.filter = None;
-        self.compare.result = None;
         self.compare.issue = None;
-        self.compare.copy_notice = None;
         self.compare.hunk_index = 0;
         if let Some(l) = left {
             self.compare.left_path = windows_path(&l);
@@ -872,21 +923,53 @@ impl FFinderGuiApp {
     }
 
     pub(super) fn drive_compare(&mut self, ctx: &egui::Context) {
-        if let Some((_, rx)) = &self.compare.job {
+        if let Some((gen_id, _, rx)) = &self.compare.job {
             match rx.try_recv() {
-                Ok(Ok(res)) => {
+                Ok(res) => {
+                    let matches = *gen_id == self.compare.generation;
                     self.compare.job = None;
-                    self.compare.result = Some(res);
-                    self.compare.issue = None;
-                    self.compare.hunk_index = 0;
-                }
-                Ok(Err(err)) => {
-                    self.compare.job = None;
-                    self.compare.issue = Some(err);
+                    if matches {
+                        match res {
+                            Ok(r) => {
+                                self.compare.result = Some(r);
+                                self.compare.issue = None;
+                                self.compare.hunk_index = 0;
+                            }
+                            Err(err) => self.compare.issue = Some(err),
+                        }
+                    }
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.compare.job = None;
                     self.compare.issue = Some("Comparison stopped.".into());
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                }
+            }
+        }
+        if let Some((gen_id, _, rx)) = &self.compare.copy_job {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let matches = *gen_id == self.compare.generation;
+                    self.compare.copy_job = None;
+                    if matches {
+                        match res {
+                            Ok((dest, refreshed)) => {
+                                self.compare.copy_notice =
+                                    Some(format!("Copied safely to {dest}."));
+                                self.compare.issue = None;
+                                if let Some(r) = refreshed {
+                                    self.compare.result = Some(r);
+                                }
+                            }
+                            Err(err) => self.compare.issue = Some(err),
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.compare.copy_job = None;
+                    self.compare.issue = Some("Copy operation stopped.".into());
                 }
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(40));
@@ -918,50 +1001,54 @@ impl FFinderGuiApp {
                     if let Some(notice) = &self.compare.copy_notice {
                         ui.label(notice);
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(&self.compare.left_label);
-                        accessible(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.compare.left_path)
-                                    .id_salt("compare_left")
-                                    .desired_width(220.0),
-                            ),
-                            "Left path",
-                        );
+                    let busy = self.compare.job.is_some() || self.compare.copy_job.is_some();
+                    let mut edited_inputs = false;
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(&self.compare.left_label);
+                            edited_inputs |= accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.compare.left_path)
+                                        .id_salt("compare_left")
+                                        .desired_width(220.0),
+                                ),
+                                "Left path",
+                            )
+                            .changed();
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(&self.compare.right_label);
+                            edited_inputs |= accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.compare.right_path)
+                                        .id_salt("compare_right")
+                                        .desired_width(220.0),
+                                ),
+                                "Right path",
+                            )
+                            .changed();
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            edited_inputs |= ui
+                                .checkbox(&mut self.compare.recurse, "Include subfolders")
+                                .changed();
+                            if ui.button("Swap").clicked() {
+                                self.compare.swap();
+                            }
+                            if ui.button("Compare").clicked() {
+                                run_compare = Some(false);
+                            }
+                            if ui.button("Verify bytes").clicked() {
+                                run_compare = Some(true);
+                            }
+                        });
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(&self.compare.right_label);
-                        accessible(
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.compare.right_path)
-                                    .id_salt("compare_right")
-                                    .desired_width(220.0),
-                            ),
-                            "Right path",
-                        );
-                    });
-                    let busy = self.compare.job.is_some();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.compare.recurse, "Include subfolders");
-                        if ui.add_enabled(!busy, egui::Button::new("Swap")).clicked() {
-                            self.compare.swap();
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Compare"))
-                            .clicked()
-                        {
-                            run_compare = Some(false);
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Verify bytes"))
-                            .clicked()
-                        {
-                            run_compare = Some(true);
-                        }
-                        if busy {
-                            ui.spinner();
-                        }
-                    });
+                    if edited_inputs {
+                        self.compare.invalidate();
+                    }
+                    if busy {
+                        ui.spinner();
+                    }
                     if let Some(result) = &self.compare.result {
                         ui.separator();
                         ui.label(format!(
@@ -1054,18 +1141,24 @@ impl FFinderGuiApp {
                                 if !row.detail.is_empty() {
                                     ui.weak(&row.detail);
                                 }
-                                if matches!(
-                                    row.status,
-                                    CompareStatus::LeftOnly | CompareStatus::Different
-                                ) && result.can_copy_between_roots().is_ok()
+                                if !busy
+                                    && matches!(
+                                        row.status,
+                                        CompareStatus::LeftOnly | CompareStatus::Different
+                                    )
+                                    && !row.left_stamp.is_some_and(|s| s.directory)
+                                    && result.can_copy_between_roots().is_ok()
                                     && ui.button("Copy L→R").clicked()
                                 {
                                     do_copy = Some((row.clone(), CopyDirection::LeftToRight));
                                 }
-                                if matches!(
-                                    row.status,
-                                    CompareStatus::RightOnly | CompareStatus::Different
-                                ) && result.can_copy_between_roots().is_ok()
+                                if !busy
+                                    && matches!(
+                                        row.status,
+                                        CompareStatus::RightOnly | CompareStatus::Different
+                                    )
+                                    && !row.right_stamp.is_some_and(|s| s.directory)
+                                    && result.can_copy_between_roots().is_ok()
                                     && ui.button("Copy R→L").clicked()
                                 {
                                     do_copy = Some((row.clone(), CopyDirection::RightToLeft));
@@ -1096,9 +1189,7 @@ impl FFinderGuiApp {
                 });
         });
         if close || modal.should_close() {
-            if let Some((cancel, _)) = self.compare.job.take() {
-                cancel.store(true, Ordering::Relaxed);
-            }
+            self.compare.invalidate();
             self.compare.open = false;
             return;
         }
@@ -1106,6 +1197,7 @@ impl FFinderGuiApp {
             let Some(host) = self.file_actions.clone() else {
                 return;
             };
+            let gen_id = self.compare.generation;
             let left = self.compare.left_path.clone();
             let right = self.compare.right_path.clone();
             let recurse = self.compare.recurse;
@@ -1118,40 +1210,48 @@ impl FFinderGuiApp {
                     let res = compare_paths(&*host, &left, &right, verify, recurse, &[], &flag);
                     let _ = tx.send(res);
                 }) {
-                Ok(_) => self.compare.job = Some((cancel, rx)),
-                Err(e) => self.compare.issue = Some(e.to_string()),
+                Ok(_) => self.compare.job = Some((gen_id, cancel, rx)),
+                Err(_) => self.compare.issue = Some("Could not start comparison worker.".into()),
             }
         }
         if let Some((row, direction)) = do_copy
             && let Some(host) = self.file_actions.clone()
             && let Some(result) = self.compare.result.clone()
         {
+            let gen_id = self.compare.generation;
             let sib = self.compare.sibling_name.clone();
-            let cancel = AtomicBool::new(false);
-            match copy_difference_no_overwrite(
-                &*host,
-                &result,
-                &row,
-                direction,
-                (!sib.trim().is_empty()).then_some(sib.as_str()),
-                &cancel,
-            ) {
-                Ok(dest) => {
-                    self.compare.copy_notice = Some(format!("Copied safely to {dest}."));
-                    self.compare.issue = None;
-                    if let Ok(refreshed) = compare_paths(
+            let recurse = self.compare.recurse;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            match std::thread::Builder::new()
+                .name("compare-copy".into())
+                .spawn(move || {
+                    let res = copy_difference_no_overwrite(
                         &*host,
-                        &result.left_root,
-                        &result.right_root,
-                        result.verification == "bytes",
-                        self.compare.recurse,
-                        &[],
-                        &cancel,
-                    ) {
-                        self.compare.result = Some(refreshed);
-                    }
-                }
-                Err(err) => self.compare.issue = Some(err),
+                        &result,
+                        &row,
+                        direction,
+                        (!sib.trim().is_empty()).then_some(sib.as_str()),
+                        &flag,
+                    )
+                    .map(|dest| {
+                        let refreshed = compare_paths(
+                            &*host,
+                            &result.left_root,
+                            &result.right_root,
+                            result.verification == "bytes",
+                            recurse,
+                            &[],
+                            &flag,
+                        )
+                        .ok();
+                        (dest, refreshed)
+                    });
+                    let _ = tx.send(res);
+                }) {
+                Ok(_) => self.compare.copy_job = Some((gen_id, cancel, rx)),
+                Err(_) => self.compare.issue = Some("Could not start copy worker.".into()),
             }
         }
         if export_report

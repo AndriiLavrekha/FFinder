@@ -540,6 +540,8 @@ impl FFinderGuiApp {
                     Vec::new()
                 };
                 let roots = self.state.folder_roots.clone();
+                let volumes = self.state.volumes.clone();
+                let health = self.state.status.as_ref().map(|s| s.health);
                 let factory = self.client_factory.clone();
                 let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let flag = cancel.clone();
@@ -555,6 +557,8 @@ impl FFinderGuiApp {
                             sort,
                             preferred,
                             roots,
+                            &volumes,
+                            health,
                             &flag,
                             today,
                         );
@@ -616,19 +620,36 @@ impl FFinderGuiApp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_write_authorized_query(
     client: &mut (impl GuiIpcClient + ?Sized),
     query: &str,
     sort: Option<(ffinder_query_engine::SortField, SortDirection)>,
     preferred: Vec<String>,
     roots: Vec<FolderRootStatus>,
+    volumes: &[ffinder_ipc::VolumeStatus],
+    service_health: Option<ServiceHealth>,
     cancel: &std::sync::atomic::AtomicBool,
     today: chrono::NaiveDate,
 ) -> Result<Vec<String>, String> {
+    if service_health != Some(ServiceHealth::Ready) {
+        return Err(
+            "The indexing service is not ready. Wait until ready or select items explicitly."
+                .into(),
+        );
+    }
+    if volumes
+        .iter()
+        .any(|v| v.freshness != ffinder_ipc::VolumeFreshness::Fresh)
+    {
+        return Err(
+            "An indexed volume is stale or rebuilding. Select items explicitly instead.".into(),
+        );
+    }
     let freeze = candidates::freeze_request(query, query, sort, preferred, None, roots, 0, today)
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| e.user_message())?;
     let report = candidates::collect_candidates(client, &freeze, cancel, |_| {})
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| e.user_message())?;
     if !report.can_authorize_whole_query_write() {
         if report.needs_correction_consent {
             return Err(
@@ -1023,11 +1044,32 @@ mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            &[],
+            Some(ServiceHealth::Ready),
             &std::sync::atomic::AtomicBool::new(false),
             today,
         )
         .unwrap_err();
         assert!(err.contains("continuity"), "{err}");
+
+        let stale_vol = [ffinder_ipc::VolumeStatus {
+            root: r"C:\".into(),
+            freshness: ffinder_ipc::VolumeFreshness::Dirty,
+            dirty_reason: None,
+        }];
+        let err = collect_write_authorized_query(
+            &mut UntrackedClient,
+            "ext:txt",
+            None,
+            Vec::new(),
+            Vec::new(),
+            &stale_vol,
+            Some(ServiceHealth::Ready),
+            &std::sync::atomic::AtomicBool::new(false),
+            today,
+        )
+        .unwrap_err();
+        assert!(err.contains("stale"), "{err}");
 
         struct OverCapClient;
         impl GuiIpcClient for OverCapClient {
@@ -1075,6 +1117,8 @@ mod tests {
             None,
             Vec::new(),
             Vec::new(),
+            &[],
+            Some(ServiceHealth::Ready),
             &std::sync::atomic::AtomicBool::new(false),
             today,
         )

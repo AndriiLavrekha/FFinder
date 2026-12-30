@@ -36,7 +36,11 @@ These are in the source after 0.7.0 and in no release yet.
 - An automatic update refused because of a running or interrupted change is tried again after the next start. If a change begins while the update helper is already running, the helper reports a failed update and that version needs installing from the window.
 - The Recycle Bin rechecks each item itself, not the contents of a folder. Windows takes a path, so a replacement in the moment between the check and the move is not caught. Items on file systems without file IDs are not compared.
 - Lock lookup can miss a program. No result does not prove that a file is free.
-- Dragging from the shelf, Explorer paste, window switching, behaviour with a second Windows account and recovery after a real power loss have not been checked by hand.
+- Local tags store paths unencrypted under `%LOCALAPPDATA%\FFinder\Tools\tags` (16 MiB cap, 512 tags, 10,000 bindings, 200 ID-bound tagged searches). Tags follow verified FFinder renames/moves/undos; external moves require manual relinking in **Missing items**.
+- Document content extraction runs in `ffinder.exe extract-worker` under a Low Mandatory Integrity Level (`S-1-16-4096`) `DISABLE_MAX_PRIVILEGE` restricted token, Job Object (1 active process, 128 MiB memory, kill-on-close, UI limits), 3-handle allowlist (`stdin`, `stdout`, `NUL stderr`), and a 5 s deadline. Low IL blocks writes and IPC to Medium-integrity objects; it does not yet enforce AppContainer/WFP network isolation or deny read access to user-readable files (`WRITE_RESTRICTED` with `S-1-5-12` fails `user32.dll` initialization `0xc0000142` in the unified GUI binary).
+- PDF extraction covers literal `Tj`/`TJ` text operators in unfiltered or `FlateDecode` streams only (heuristic; image-only, encrypted, or CMap-encoded PDFs yield **Empty** or **Encrypted**; `/Encrypt` detection is heuristic). PPTX reads slide 1 only, XLSX reads shared strings only, and partial excerpts report **No match in excerpt**.
+- Folder comparison checks size and timestamp by default and labels equal sizes **Unverified** until **Verify bytes** runs. Directories with unreadable, excluded, or case-colliding entries are marked **Unknown** rather than missing. External comparison viewers remain hidden until Milestone D provider validation is enabled.
+- Dragging from the shelf, Explorer paste, window switching, behaviour with a second Windows account, a live OS-level stalled extraction worker hang, and recovery after a real power loss have not been checked by hand.
 
 ## Security
 

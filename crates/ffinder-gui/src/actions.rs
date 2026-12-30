@@ -94,6 +94,31 @@ pub trait FileActions: Send + Sync {
     fn write_new_report(&self, _destination: &str, _bytes: &[u8]) -> Result<(), String> {
         Err("Report export is unavailable.".into())
     }
+    /// Lists direct children of a verified non-reparse directory (holding its
+    /// pinned check before reading entry names).
+    fn list_verified_dir(
+        &self,
+        path: &str,
+        expected: Option<FileStamp>,
+    ) -> Result<Vec<String>, String> {
+        let cur = self.inspect(path)?;
+        if !cur.directory {
+            return Err("Path is not a folder.".into());
+        }
+        if let Some(exp) = expected
+            && (exp.volume != cur.volume || exp.id != cur.id || exp.created != cur.created)
+        {
+            return Err("Folder changed before listing.".into());
+        }
+        let mut names = Vec::new();
+        for entry in
+            std::fs::read_dir(path).map_err(|_| "Folder could not be listed.".to_owned())?
+        {
+            let entry = entry.map_err(|_| "Folder entry could not be read.".to_owned())?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        Ok(names)
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.

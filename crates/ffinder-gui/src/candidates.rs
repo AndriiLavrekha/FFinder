@@ -46,6 +46,18 @@ pub(super) enum CandidateError {
     RequestTooLarge(String),
 }
 
+impl CandidateError {
+    pub(super) fn user_message(&self) -> String {
+        match self {
+            Self::Invalid(msg)
+            | Self::Inconsistent(msg)
+            | Self::Service(msg)
+            | Self::RequestTooLarge(msg) => msg.clone(),
+            Self::Cancelled => "Search cancelled.".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateReport {
     pub rows: Vec<SearchResultRow>,
@@ -469,21 +481,39 @@ pub(super) fn token_active_filter(query: &str, known: &[(&str, &'static str)]) -
     ""
 }
 
-/// Token-aware replacement of `type:` chips preserving quoted phrases and local
-/// clauses (`content:"..."`, `tag:"..."`) byte-for-byte.
+/// Token-aware replacement of `type:` chips preserving quoted phrases, local
+/// clauses (`content:"..."`, `tag:"..."`), and original spacing/attachments
+/// byte-for-byte so malformed attached tokens like `content:"a b"c` are never
+/// silently repaired.
 pub(super) fn token_with_filter(query: &str, term: &str, known: &[(&str, &str)]) -> String {
     let tokens = scan_client_tokens(query);
-    let mut kept = Vec::new();
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    let mut removed_any = false;
     for tok in tokens {
         let raw = &query[tok.start..tok.end];
         if !tok.quoted && known.iter().any(|(_, k)| !k.is_empty() && *k == raw) {
+            cursor = tok.end;
+            removed_any = true;
             continue;
         }
-        kept.push(raw);
+        let gap = if removed_any {
+            let g = &query[cursor..tok.start];
+            removed_any = false;
+            if out.is_empty() { g.trim_start() } else { g }
+        } else {
+            &query[cursor..tok.start]
+        };
+        out.push_str(gap);
+        out.push_str(raw);
+        cursor = tok.end;
     }
-    let rest = kept.join(" ");
+    if cursor < query.len() && !removed_any {
+        out.push_str(&query[cursor..]);
+    }
+    let rest = out.trim_end();
     if term.is_empty() {
-        rest
+        rest.to_owned()
     } else if rest.is_empty() {
         format!("{term} ")
     } else {
@@ -614,6 +644,7 @@ mod tests {
         let local_cases = [
             r#"content:"secret phrase""#,
             r#"content:"uses type:file here" ext:txt"#,
+            r#"content:"a b"c"#,
             r#"tag:"Tax 2026" ext:pdf"#,
             r#"-content:secret"#,
             r#"tag:"#,
@@ -628,11 +659,14 @@ mod tests {
                 "must never persist local query: {query}"
             );
             assert!(app.state.profile_issue().is_some());
-            // Filter chips must leave quoted local content untouched.
+            // Filter chips must leave quoted local content and attached malformed tokens untouched.
             let updated = search_view::test_with_filter(query, "type:document");
             if query.contains(r#"content:"uses type:file here""#) {
                 assert!(updated.contains(r#"content:"uses type:file here""#));
                 assert_eq!(search_view::test_active_filter(query), "");
+            }
+            if query == r#"content:"a b"c"# {
+                assert!(updated.contains(r#"content:"a b"c"#), "{updated}");
             }
         }
         // Drain background worker if anything was mistakenly sent.

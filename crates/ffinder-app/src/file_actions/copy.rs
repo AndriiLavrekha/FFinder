@@ -210,11 +210,17 @@ pub(super) fn write_new_file(destination: &Path, bytes: &[u8]) -> Result<(), Str
         .share_mode(0)
         .create_new(true)
         .open(&stage_path)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Could not create a temporary report file.".to_owned())?;
     let result = (|| {
-        stage.write_all(bytes).map_err(|e| e.to_string())?;
-        stage.sync_all().map_err(|e| e.to_string())?;
-        checked::publish(&stage, destination, false)
+        stage
+            .write_all(bytes)
+            .map_err(|_| "Could not write the report file.".to_owned())?;
+        stage
+            .sync_all()
+            .map_err(|_| "Could not flush the report file.".to_owned())?;
+        checked::publish(&stage, destination, false).map_err(|_| {
+            "Could not publish the report file without replacing an existing file.".to_owned()
+        })
     })();
     if let Err(error) = result {
         let dispose = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -229,9 +235,7 @@ pub(super) fn write_new_file(destination: &Path, bytes: &[u8]) -> Result<(), Str
         };
         if removed == 0 {
             return Err(format!(
-                "{error} {} at {}.",
-                last_error("Could not remove the temporary report"),
-                stage_path.display()
+                "{error} A temporary report file could not be removed."
             ));
         }
         return Err(error);

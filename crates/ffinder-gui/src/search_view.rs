@@ -473,7 +473,7 @@ impl FFinderGuiApp {
             } else {
                 // Skip the delay after typing.
                 self.keep_previous_rows();
-                self.submit_search(0);
+                self.submit_search_explicit(0);
                 self.select_first = true;
             }
         }
@@ -751,7 +751,7 @@ impl FFinderGuiApp {
             self.setup = Some(setup::Setup::new(true));
             self.open_panel(GuiPanel::Settings);
         } else if self.state.search_issue.is_some() {
-            self.submit_search(0);
+            self.submit_search_explicit(0);
         } else {
             self.replace_query(ui.ctx(), String::new());
         }

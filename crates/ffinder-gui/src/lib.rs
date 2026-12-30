@@ -2741,6 +2741,14 @@ impl FFinderGuiApp {
     }
 
     fn submit_search(&mut self, offset: usize) {
+        self.submit_search_mode(offset, false);
+    }
+
+    fn submit_search_explicit(&mut self, offset: usize) {
+        self.submit_search_mode(offset, true);
+    }
+
+    fn submit_search_mode(&mut self, offset: usize, from_enter: bool) {
         self.cancel_active_search();
         match ffinder_query_engine::split_client_query(&self.state.search_text) {
             ffinder_query_engine::ClientQuerySplit::Ordinary => {}
@@ -2765,9 +2773,13 @@ impl FFinderGuiApp {
                 self.pending_search = None;
                 self.state.clear_results();
                 if let Some(content_clause) = local.content.clone() {
-                    // Never read file contents automatically! Collect scoped
-                    // candidates (metadata only) or use selected items and wait
-                    // for explicit Start.
+                    if !from_enter {
+                        // Never steal focus or fire unsolicited metadata IPC while typing.
+                        self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                            message: "Press Enter to review scope and scan file contents.".into(),
+                        });
+                        return;
+                    }
                     if !local.tags.is_empty() || !local.metadata_query.trim().is_empty() {
                         self.open_content_search_for_local_query(local);
                     } else {

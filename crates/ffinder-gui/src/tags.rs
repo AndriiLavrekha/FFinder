@@ -95,6 +95,11 @@ struct CheckedBindings {
 enum Reply {
     Catalog(Result<TagCatalog, String>),
     Checked(Result<(TagCatalog, CheckedBindings), String>),
+    Partial {
+        catalog: TagCatalog,
+        checked: CheckedBindings,
+        error: String,
+    },
     Remapped(Result<TagCatalog, String>),
 }
 
@@ -125,7 +130,7 @@ pub(super) struct TagState {
     notice: Option<String>,
     job: Option<Receiver<Reply>>,
     /// Queued verified rename/move remaps if another tag operation is in flight.
-    queued_remap: Option<QueuedRemap>,
+    queued_remap: std::collections::VecDeque<QueuedRemap>,
     /// Active local `tag:` search worker (never sends `tag:` to IPC).
     local_search: Option<LocalSearchJob>,
     /// Pending correction consent for a mixed `tag:` + metadata query.
@@ -249,24 +254,18 @@ pub(super) fn evaluate_tag_search(
         return Err("Search cancelled.".into());
     }
     if metadata_query.trim().is_empty() {
-        let mut rows: Vec<GuiSearchResult> = verified
-            .into_iter()
-            .map(|(path, stamp)| stamp_to_gui_result(&path, stamp))
-            .collect();
+        let mut items = verified;
         if let Some((field, dir)) = sort {
-            rows.sort_by(|a, b| {
+            items.sort_by(|(pa, sa), (pb, sb)| {
                 let ord = match field {
-                    ffinder_query_engine::SortField::Name => {
-                        fold_name(&a.name).cmp(&fold_name(&b.name))
-                    }
-                    ffinder_query_engine::SortField::Path => {
-                        fold_name(&a.path).cmp(&fold_name(&b.path))
-                    }
-                    ffinder_query_engine::SortField::Modified => {
-                        a.modified_text.cmp(&b.modified_text)
-                    }
-                    ffinder_query_engine::SortField::Created => a.created_text.cmp(&b.created_text),
-                    _ => fold_name(&a.name).cmp(&fold_name(&b.name)),
+                    ffinder_query_engine::SortField::Name => fold_name(&display_name_from_path(pa))
+                        .cmp(&fold_name(&display_name_from_path(pb))),
+                    ffinder_query_engine::SortField::Path => fold_name(pa).cmp(&fold_name(pb)),
+                    ffinder_query_engine::SortField::Size => sa.size.cmp(&sb.size),
+                    ffinder_query_engine::SortField::Modified => sa.modified.cmp(&sb.modified),
+                    ffinder_query_engine::SortField::Created => sa.created.cmp(&sb.created),
+                    _ => fold_name(&display_name_from_path(pa))
+                        .cmp(&fold_name(&display_name_from_path(pb))),
                 };
                 if dir == SortDirection::Descending {
                     ord.reverse()
@@ -275,6 +274,10 @@ pub(super) fn evaluate_tag_search(
                 }
             });
         }
+        let rows: Vec<GuiSearchResult> = items
+            .into_iter()
+            .map(|(path, stamp)| stamp_to_gui_result(&path, stamp))
+            .collect();
         return Ok(TagSearchOutcome {
             query: original_query.to_owned(),
             rows,
@@ -298,13 +301,13 @@ pub(super) fn evaluate_tag_search(
         0,
         today,
     )
-    .map_err(|e| format!("{e:?}"))?;
+    .map_err(|e| e.user_message())?;
     if freeze.preferred_trimmed {
         warnings.push("Preferred paths were trimmed to fit the 64 KiB IPC limit.".into());
     }
     let mut client = factory();
     let report = candidates::collect_candidates(&mut *client, &freeze, cancel, |_| {})
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| e.user_message())?;
     if report.needs_correction_consent {
         return Ok(TagSearchOutcome {
             query: original_query.to_owned(),
@@ -461,9 +464,14 @@ impl FFinderGuiApp {
         self.tags.issue = None;
         self.tags.notice = None;
         self.tags.confirm_clear = false;
+        let host = self.file_actions.clone();
         self.tags.targets = paths
             .into_iter()
-            .map(|p| (windows_path(&p), None))
+            .map(|p| {
+                let norm = windows_path(&p);
+                let stamp = host.as_ref().and_then(|h| h.inspect(&norm).ok());
+                (norm, stamp)
+            })
             .collect();
         self.reload_tags();
     }
@@ -493,7 +501,7 @@ impl FFinderGuiApp {
             return;
         };
         if self.tags.busy() {
-            self.tags.queued_remap = Some((snapshot, map.to_vec()));
+            self.tags.queued_remap.push_back((snapshot, map.to_vec()));
             return;
         }
         let changes = map.to_vec();
@@ -694,6 +702,16 @@ impl FFinderGuiApp {
                     self.tags.issue = None;
                     self.tags.job = None;
                 }
+                Ok(Reply::Partial {
+                    catalog,
+                    checked,
+                    error,
+                }) => {
+                    self.tags.catalog = Some(catalog);
+                    self.tags.checked = checked;
+                    self.tags.issue = Some(error);
+                    self.tags.job = None;
+                }
                 Ok(Reply::Remapped(Ok(cat))) => {
                     self.tags.catalog = Some(cat);
                     self.tags.job = None;
@@ -714,7 +732,7 @@ impl FFinderGuiApp {
             }
         }
         if !self.tags.busy()
-            && let Some((snap, map)) = self.tags.queued_remap.take()
+            && let Some((snap, map)) = self.tags.queued_remap.pop_front()
         {
             self.remap_tags_after_changes(&map, snap);
         }
@@ -1149,11 +1167,25 @@ impl FFinderGuiApp {
             let targets = self.tags.targets.clone();
             self.tags.spawn(move || {
                 let mut current = catalog;
-                for (path, _) in targets {
+                let mut first_error = None;
+                for (path, expected_stamp) in targets {
                     let stamp = match host.inspect(&path) {
                         Ok(s) => s,
-                        Err(e) => return Reply::Catalog(Err(e)),
+                        Err(e) => {
+                            first_error = Some(e);
+                            break;
+                        }
                     };
+                    if let Some(exp) = expected_stamp
+                        && (exp.volume != stamp.volume
+                            || exp.id != stamp.id
+                            || exp.created != stamp.created
+                            || exp.directory != stamp.directory)
+                    {
+                        first_error =
+                            Some("An item changed after Tags opened. Refresh and retry.".into());
+                        break;
+                    }
                     let act = if assign {
                         TagAction::Assign {
                             path,
@@ -1169,11 +1201,22 @@ impl FFinderGuiApp {
                     };
                     match host.tags(Some(current.edit(act))) {
                         Ok(updated) => current = updated,
-                        Err(e) => return Reply::Catalog(Err(e)),
+                        Err(e) => {
+                            first_error = Some(e);
+                            break;
+                        }
                     }
                 }
                 let checked = verify_bindings(&*host, &current);
-                Reply::Checked(Ok((current, checked)))
+                if let Some(error) = first_error {
+                    Reply::Partial {
+                        catalog: current,
+                        checked,
+                        error,
+                    }
+                } else {
+                    Reply::Checked(Ok((current, checked)))
+                }
             });
         } else if let Some((old_path, old_stamp, new_path)) = relink {
             let Some(catalog) = self.tags.catalog.clone() else {

@@ -661,7 +661,6 @@ pub(super) fn run_scan(
                         ) {
                             Ok((found, bytes, budget_hit)) => {
                                 local.bytes_read = local.bytes_read.saturating_add(bytes);
-                                local.scanned_files += 1;
                                 // Recheck identity/modification on the open handle; discard provisional hits on change.
                                 let still_same = host.stamp_open(&file).is_ok_and(|after| {
                                     after.volume == before.volume
@@ -673,6 +672,7 @@ pub(super) fn run_scan(
                                     local.bump("Changed while reading");
                                     continue;
                                 }
+                                local.scanned_files += 1;
                                 if budget_hit {
                                     local.budget_reached = true;
                                     local.bump("Partial (job budget)");
@@ -735,11 +735,13 @@ pub(super) fn run_scan(
             break;
         }
         progress.fetch_add(1, Ordering::Relaxed);
-        shared_bytes.fetch_add(item.stamp.size, Ordering::Relaxed);
         match host.extract_document(&item.path, Some(item.stamp), cancel) {
             Ok(ext) => {
-                report.scanned_files += 1;
-                report.bytes_read = report.bytes_read.saturating_add(item.stamp.size);
+                if ext.status == ExtractionStatus::Ok {
+                    shared_bytes.fetch_add(item.stamp.size, Ordering::Relaxed);
+                    report.scanned_files += 1;
+                    report.bytes_read = report.bytes_read.saturating_add(item.stamp.size);
+                }
                 let remain = MAX_HITS.saturating_sub(total_hits.load(Ordering::Relaxed));
                 let (hits, reason) =
                     scan_extracted_document(&item, &ext, needle, case_sensitive, remain);
@@ -866,10 +868,10 @@ pub(super) fn collect_local_content_manifest(
             0,
             today,
         )
-        .map_err(|e| format!("{e:?}"))?;
+        .map_err(|e| e.user_message())?;
         let mut client = factory();
         let report = candidates::collect_candidates(&mut *client, &freeze, cancel, |_| {})
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| e.user_message())?;
         if report.needs_correction_consent {
             warnings.push(
                 "Metadata query suggested a spelling correction; refine the query before scanning."
@@ -1022,6 +1024,7 @@ impl FFinderGuiApp {
             }
         }
         let mut finished = None;
+        let mut disconnected_manifest = None;
         if let Some(Stage::Scanning {
             manifest,
             cancel,
@@ -1030,20 +1033,22 @@ impl FFinderGuiApp {
         }) = &self.content.stage
         {
             match rx.try_recv() {
-                Ok(report) => {
-                    if !cancel.load(Ordering::Relaxed) || report.cancelled {
-                        finished = Some((manifest.clone(), report));
-                    }
+                Ok(mut report) => {
+                    report.cancelled |= cancel.load(Ordering::Relaxed);
+                    finished = Some((manifest.clone(), report));
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.content.issue = Some("Content scan stopped unexpectedly.".into());
+                    disconnected_manifest = Some(manifest.clone());
                 }
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(40));
                 }
             }
         }
-        if let Some((manifest, report)) = finished {
+        if let Some(manifest) = disconnected_manifest {
+            self.content.stage = Some(Stage::Ready(manifest));
+            self.content.issue = Some("Content scan stopped unexpectedly.".into());
+        } else if let Some((manifest, report)) = finished {
             self.content.stage = Some(Stage::Done { manifest, report });
         }
         if !self.content.open {

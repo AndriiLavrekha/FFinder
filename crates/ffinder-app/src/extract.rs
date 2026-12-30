@@ -17,13 +17,16 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    WAIT_OBJECT_0,
+    GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, SECURITY_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_QUERY,
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, GetLengthSid, PSID, SECURITY_ATTRIBUTES,
+    SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
 };
+const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE,
     GetFileType, OPEN_EXISTING,
@@ -350,6 +353,7 @@ fn extract_pdf(data: &[u8]) -> DocumentExtraction {
             );
         }
         if text.len() >= MAX_EXCERPT_BYTES {
+            stream_limit_hit = true;
             break;
         }
     }
@@ -498,9 +502,11 @@ fn extract_office(ext: &str, data: &[u8]) -> DocumentExtraction {
     }
     let has_extra_parts = match ext {
         "pptx" => (0..archive.len()).any(|i| {
-            archive
-                .name_for_index(i)
-                .is_some_and(|n| n.starts_with("ppt/slides/slide") && n != "ppt/slides/slide1.xml")
+            archive.name_for_index(i).is_some_and(|n| {
+                (n.starts_with("ppt/slides/slide") && n != "ppt/slides/slide1.xml")
+                    || n.starts_with("ppt/notesSlides/")
+                    || n.starts_with("ppt/comments/")
+            })
         }),
         "docx" => (0..archive.len()).any(|i| {
             archive.name_for_index(i).is_some_and(|n| {
@@ -508,9 +514,13 @@ fn extract_office(ext: &str, data: &[u8]) -> DocumentExtraction {
                     || n.starts_with("word/footer")
                     || n.starts_with("word/comment")
                     || n.starts_with("word/footnote")
+                    || n.starts_with("word/endnote")
             })
         }),
         "xlsx" => true,
+        "odt" | "ods" | "odp" => {
+            (0..archive.len()).any(|i| archive.name_for_index(i) == Some("styles.xml"))
+        }
         _ => false,
     };
     let member = match archive.by_name(entry) {
@@ -607,7 +617,7 @@ fn parse_office_xml(xml: &str, open_document: bool) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     let mut result = String::new();
     let mut depth = 0usize;
-    let mut active = None;
+    let mut active_depths: Vec<usize> = Vec::new();
     loop {
         match reader.read_event().ok()? {
             Event::DocType(_) => return None,
@@ -619,20 +629,23 @@ fn parse_office_xml(xml: &str, open_document: bool) -> Option<String> {
                 if start.local_name().as_ref() == b"t"
                     || open_document && matches!(start.local_name().as_ref(), b"p" | b"h")
                 {
-                    active = Some(depth);
+                    active_depths.push(depth);
                 }
             }
             Event::End(end) => {
-                if active == Some(depth) {
-                    active = None;
+                if active_depths.last() == Some(&depth) {
+                    active_depths.pop();
                 }
                 depth = depth.checked_sub(1)?;
                 if matches!(end.local_name().as_ref(), b"p" | b"h" | b"si") {
                     result.push('\n');
                 }
             }
-            Event::Text(text) if active.is_some() => result.push_str(&text.decode().ok()?),
-            Event::GeneralRef(entity) if active.is_some() => {
+            Event::Text(text) if !active_depths.is_empty() => result.push_str(&text.decode().ok()?),
+            Event::CData(text) if !active_depths.is_empty() => {
+                result.push_str(std::str::from_utf8(text.as_ref()).ok()?)
+            }
+            Event::GeneralRef(entity) if !active_depths.is_empty() => {
                 let name = entity.decode().ok()?;
                 let escaped = format!("&{name};");
                 result.push_str(&quick_xml::escape::unescape(&escaped).ok()?);
@@ -822,13 +835,32 @@ fn create_worker_job() -> Result<OwnedHandle, String> {
     Ok(job)
 }
 
+struct LocalSid(PSID);
+impl LocalSid {
+    fn from_sddl(sddl: &str) -> Result<Self, String> {
+        let w = wide_null(sddl);
+        let mut sid: PSID = null_mut();
+        // SAFETY: w is NUL-terminated and sid receives the allocated SID.
+        if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut sid) } == 0 || sid.is_null() {
+            return Err("Could not construct restricted security identifier.".into());
+        }
+        Ok(Self(sid))
+    }
+}
+impl Drop for LocalSid {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSidToSidW and owned once.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
 fn create_restricted_token() -> Result<OwnedHandle, String> {
     let mut current: HANDLE = null_mut();
     // SAFETY: GetCurrentProcess returns pseudo-handle, current is valid output.
     if unsafe {
         OpenProcessToken(
             GetCurrentProcess(),
-            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
             &mut current,
         )
     } == 0
@@ -837,6 +869,10 @@ fn create_restricted_token() -> Result<OwnedHandle, String> {
     }
     // SAFETY: newly returned token handle owned once.
     let current = unsafe { OwnedHandle::from_raw_handle(current) };
+    // Lower Mandatory Integrity Level to Low (S-1-16-4096) and strip privileges
+    // via DISABLE_MAX_PRIVILEGE. (`WRITE_RESTRICTED` with S-1-5-12 caused
+    // STATUS_DLL_INIT_FAILED 0xc0000142 on Windows because ffinder.exe links
+    // user32.dll through eframe/wgpu; Low IL blocks writes/IPC to Medium objects.)
     let mut restricted: HANDLE = null_mut();
     // SAFETY: current is valid; DISABLE_MAX_PRIVILEGE strips privileges.
     if unsafe {
@@ -856,7 +892,35 @@ fn create_restricted_token() -> Result<OwnedHandle, String> {
         return Err("Could not create restricted worker token.".into());
     }
     // SAFETY: freshly created restricted token owned once.
-    Ok(unsafe { OwnedHandle::from_raw_handle(restricted) })
+    let restricted = unsafe { OwnedHandle::from_raw_handle(restricted) };
+    let low_sid = LocalSid::from_sddl("S-1-16-4096")?;
+    // SAFETY: GetLengthSid is called on a valid SID allocated by ConvertStringSidToSidW.
+    let sid_len = unsafe { GetLengthSid(low_sid.0) } as usize;
+    let total_len = size_of::<TOKEN_MANDATORY_LABEL>() + sid_len;
+    let mut buf = vec![0u64; total_len.div_ceil(size_of::<u64>())];
+    let base = buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: contiguous aligned buffer holds TOKEN_MANDATORY_LABEL followed by the SID bytes.
+    unsafe {
+        let sid_dst = base.add(size_of::<TOKEN_MANDATORY_LABEL>());
+        std::ptr::copy_nonoverlapping(low_sid.0.cast::<u8>(), sid_dst, sid_len);
+        let tml = base.cast::<TOKEN_MANDATORY_LABEL>();
+        *tml = TOKEN_MANDATORY_LABEL {
+            Label: SID_AND_ATTRIBUTES {
+                Sid: sid_dst.cast(),
+                Attributes: SE_GROUP_INTEGRITY,
+            },
+        };
+        if SetTokenInformation(
+            restricted.as_raw_handle(),
+            TokenIntegrityLevel,
+            base.cast(),
+            total_len as u32,
+        ) == 0
+        {
+            return Err("Could not lower worker token integrity level.".into());
+        }
+    }
+    Ok(restricted)
 }
 
 fn minimal_env_block() -> (Vec<u16>, Vec<u16>) {
@@ -936,8 +1000,16 @@ pub fn run_restricted_worker(
     si.StartupInfo.hStdOutput = child_out.as_raw_handle();
     si.StartupInfo.hStdError = nul_err.as_raw_handle();
     si.lpAttributeList = attrs.as_ptr();
-    let exe_w = wide_null(&exe.to_string_lossy());
-    let mut cmd_w = wide_null(&format!("\"{}\" {WORKER_ARG}", exe.display()));
+    let exe_units: Vec<u16> = exe.as_os_str().encode_wide().collect();
+    let mut exe_w = exe_units.clone();
+    exe_w.push(0);
+    let mut cmd_w = Vec::with_capacity(exe_units.len() + WORKER_ARG.len() + 6);
+    cmd_w.push(u16::from(b'"'));
+    cmd_w.extend_from_slice(&exe_units);
+    cmd_w.push(u16::from(b'"'));
+    cmd_w.push(u16::from(b' '));
+    cmd_w.extend(WORKER_ARG.encode_utf16());
+    cmd_w.push(0);
     let (env_w, cwd_w) = minimal_env_block();
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let flags = CREATE_SUSPENDED
@@ -961,10 +1033,9 @@ pub fn run_restricted_worker(
         )
     };
     if ok == 0 {
-        let code = std::io::Error::last_os_error();
-        return Err(fail_iso(format!(
-            "Restricted worker launch failed (fail-closed): {code}"
-        )));
+        return Err(fail_iso(
+            "Restricted worker could not be started safely.".into(),
+        ));
     }
     // SAFETY: pi contains two newly created handles owned once.
     let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess) };
@@ -1010,13 +1081,20 @@ pub fn run_restricted_worker(
             fail_iso(e.to_string())
         })?;
 
+    let terminate_child = |job: &OwnedHandle, process: &OwnedHandle| {
+        // SAFETY: job and process are live handles owned by this function.
+        unsafe {
+            if TerminateJobObject(job.as_raw_handle(), 1) == 0 {
+                TerminateProcess(process.as_raw_handle(), 1);
+            }
+        }
+    };
     let started = Instant::now();
     let mut killed: Option<(ExtractionStatus, String)> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             killed = Some((ExtractionStatus::TimedOut, "Extraction cancelled.".into()));
-            // SAFETY: terminate worker job object immediately on cancel.
-            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            terminate_child(&job, &process);
             break;
         }
         if started.elapsed() >= deadline {
@@ -1024,8 +1102,7 @@ pub fn run_restricted_worker(
                 ExtractionStatus::TimedOut,
                 "Document extraction exceeded the 5 s deadline.".into(),
             ));
-            // SAFETY: terminate worker job object immediately on deadline.
-            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            terminate_child(&job, &process);
             break;
         }
         // SAFETY: wait briefly for child exit; returns WAIT_OBJECT_0 when done.
@@ -1035,6 +1112,11 @@ pub fn run_restricted_worker(
             break;
         }
     }
+    // Drop job immediately (enforcing KILL_ON_JOB_CLOSE) and reap before joining I/O threads.
+    drop(job);
+    // SAFETY: bounded wait reaps the terminated child before closing pipe readers.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) };
+    drop(process);
     let _ = writer.join();
     let read_res = reader.join();
     if let Some(err) = killed {
@@ -1176,5 +1258,35 @@ mod tests {
         assert_eq!(ok_docx.status, ExtractionStatus::Ok);
         assert!(ok_docx.complete);
         assert!(ok_docx.text.contains("next file works"));
+
+        // Oversized ZIP entry count (> 4,096) rejected before ZipArchive allocation.
+        let mut fake_eocd = vec![0u8; 22];
+        fake_eocd[0..4].copy_from_slice(b"PK\x05\x06");
+        fake_eocd[8..10].copy_from_slice(&4097u16.to_le_bytes());
+        fake_eocd[10..12].copy_from_slice(&4097u16.to_le_bytes());
+        assert_eq!(
+            extract_bytes("docx", &fake_eocd).status,
+            ExtractionStatus::TooLarge
+        );
+
+        // Excerpt > 64 KiB sets excerpt_truncated = true and complete = false.
+        let long_xml = format!("<w:t>{}</w:t>", "b".repeat(MAX_EXCERPT_BYTES + 100));
+        let long_docx = make_zip(&[("word/document.xml", long_xml.as_bytes())]);
+        let trunc = extract_bytes("docx", &long_docx);
+        assert_eq!(trunc.status, ExtractionStatus::Ok);
+        assert!(trunc.excerpt_truncated);
+        assert!(!trunc.complete);
+        assert!(trunc.text.len() <= MAX_EXCERPT_BYTES);
+
+        // Nested ODF paragraph retains trailing outer text, and CData is decoded.
+        let nested_odf = make_zip(&[(
+            "content.xml",
+            br#"<office:text><text:p>outer <text:p>inner</text:p> tail<![CDATA[ cdata]]></text:p></office:text>"#,
+        )]);
+        let ok_odf = extract_bytes("odt", &nested_odf);
+        assert_eq!(ok_odf.status, ExtractionStatus::Ok);
+        assert!(ok_odf.text.contains("outer"));
+        assert!(ok_odf.text.contains("tail"));
+        assert!(ok_odf.text.contains("cdata"));
     }
 }

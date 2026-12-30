@@ -165,7 +165,7 @@ impl FileActions for WindowsFileActions {
             return Err("Folders cannot be scanned as documents.".into());
         }
         if let Some(exp) = expected
-            && !checked::same_object(item.stamp, exp)
+            && (!checked::same_object(item.stamp, exp) || item.stamp.modified != exp.modified)
         {
             return Err("The file changed before extraction began.".into());
         }
@@ -183,7 +183,7 @@ impl FileActions for WindowsFileActions {
         (&item.file)
             .take(crate::extract::MAX_DOC_BYTES as u64 + 1)
             .read_to_end(&mut data)
-            .map_err(|e| format!("Cannot read document: {e}"))?;
+            .map_err(|_| "Cannot read the document.".to_owned())?;
         if data.len() > crate::extract::MAX_DOC_BYTES {
             return Ok(ffinder_gui::DocumentExtraction {
                 status: ffinder_gui::ExtractionStatus::TooLarge,
@@ -230,6 +230,34 @@ impl FileActions for WindowsFileActions {
 
     fn write_new_report(&self, destination: &str, bytes: &[u8]) -> Result<(), String> {
         copy::write_new_file(std::path::Path::new(destination), bytes)
+    }
+
+    fn list_verified_dir(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+    ) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+        let path_ref = std::path::Path::new(path);
+        let item = checked::item(path_ref, FILE_LIST_DIRECTORY, false)?;
+        if !item.stamp.directory {
+            return Err("Path is not a folder.".into());
+        }
+        if let Some(exp) = expected
+            && !checked::same_object(item.stamp, exp)
+        {
+            return Err("Folder changed before listing.".into());
+        }
+        let mut names = Vec::new();
+        for entry in
+            std::fs::read_dir(path_ref).map_err(|_| "Folder could not be listed.".to_owned())?
+        {
+            let entry = entry.map_err(|_| "Folder entry could not be read.".to_owned())?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        // Hold the pinned directory handle until listing completes.
+        drop(item);
+        Ok(names)
     }
 
     fn copy(&self, paths: &[String]) -> Result<(), String> {

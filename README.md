@@ -36,15 +36,15 @@ Leave the search box empty to browse files sorted by full path. Select a column 
 
 Right-click a result, or select several, to copy the files, drag them to another program or move them to the Recycle Bin. **Space** previews pictures and text. The pie chart button shows what fills your drives, as bars or as a map of rectangles, and finds duplicate files. If nothing matches, FFinder corrects a small typo, and it understands words such as `last week` and `big`. See [the user guide](docs/21_user_guide.md).
 
-## New in 0.7.0
+## New in 0.8.0
 
-- Press **Ctrl+T** to open a search tab, **Ctrl+Tab** to switch, and **Ctrl+W** to close the current tab. Typed results continue past 1,000 matches.
-- Choose **Filters** to narrow a search by date, size, extension, folder or type. Choose **Saved** to keep a live search as a smart folder or open a pinned file.
-- In **Settings**, edit exclusions, pause indexing or enable **Search with FFinder** in File Explorer. **Rescan all** still checks every saved location.
-- Press **Space** for source, document and archive previews. Duplicate cleanup verifies both copies again after confirmation.
-- **File changes** and **Folder sizes** start off. Enable them separately to keep up to seven days of file activity or compare folder sizes over 30 days. Both histories stay on this PC.
+- Press **Ctrl+K** or open **Tools** to rename, move, copy, compare, tag, pack or convert the selected results. FFinder shows every change first and never overwrites a file.
+- Collect files from several tabs on the **File shelf**. Find out which program keeps a file open.
+- **Search file contents…** reads the files you choose, only after you select **Start**.
+- **Disk space** suggests files to clean up and groups similar photos. You choose what goes to the Recycle Bin.
+- Optional and off by default: a compact launcher, and read-only access for AI clients with `ffinder mcp`.
 
-See the [0.7.0 release notes](docs/0.7.0.md) for measurements and limitations.
+See the [0.8.0 release notes](docs/0.8.0.md) for limits. Earlier: [0.7.0](docs/0.7.0.md).
 
 ## Faster restarts
 
@@ -54,13 +54,13 @@ FFinder saves a separate search index per folder under the standard Windows user
 
 - Windows-first.
 - NTFS-first.
-- Filename/path search only.
+- The index holds filenames and paths only.
 - Local machine only.
 - Rust core, service, CLI, and GUI.
 - `egui`/`eframe` for the MVP GUI.
 - Named-pipe IPC between service and clients.
 - A private named pipe and folder configuration for each Windows account.
-- File contents are read only for a preview or a duplicate search that you start, and are never saved.
+- File contents are read only for a preview or a tool that you start, or by an AI client that you allowed with `--allow-content`. They are never added to the index.
 - No content indexing, remote API, AI, public plugin SDK, or enterprise ACL-aware claims in MVP.
 
 ## Repository Layout
@@ -68,7 +68,8 @@ FFinder saves a separate search index per folder under the standard Windows user
 - `docs/` - product, architecture, roadmap, security, testing, and Phase 0 decision docs.
 - `crates/core-model/` - foundational identity/model types.
 - `crates/winfs-usn/` - safe NTFS USN parser/path scaffolding for the Phase 01 proof of concept.
-- `crates/ffinder-app/` - the single unified `ffinder.exe` binary: role dispatch (service/tray/gui/admin/CLI), tray shell, single-instance guard, startup registration.
+- `crates/ffinder-app/` - the single unified `ffinder.exe` binary: role dispatch (service/tray/gui/admin/mcp/CLI), tray shell, single-instance guard, startup registration.
+- `crates/ffinder-api/`, `crates/ffinder-mcp/` - read-only local API and the stdio MCP server behind `ffinder mcp`.
 - `crates/ffinder-cli/` - scriptable CLI client library and Phase 01 scan proof of concept.
 - `crates/ffinder-gui/` - egui/eframe GUI library over IPC (hosted by the unified binary).
 - `crates/ffinder-service-host/` - background service role: autonomous watcher/reconciliation runtime, SCM lifecycle, admin planning.

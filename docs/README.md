@@ -1,6 +1,6 @@
 # FFinder Design Pack
 
-For proposed file tools after 0.7.0, see the [design](superpowers/specs/2026-12-28-file-tools-design.md), [implementation sequence](superpowers/plans/2026-12-28-file-tools.md) and [independent review](superpowers/plans/2026-12-28-file-tools/review.md).
+For the file tools in 0.8.0, see the [release notes](0.8.0.md), [design](superpowers/specs/2026-12-28-file-tools-design.md), [implementation sequence](superpowers/plans/2026-12-28-file-tools.md) and [independent review](superpowers/plans/2026-12-28-file-tools/review.md).
 
 Status: [Inference-heavy design package]
 

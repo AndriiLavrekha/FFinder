@@ -44,6 +44,18 @@ Since 0.6.0, the profile also holds the paths of the last 200 files that the use
 
 The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.
 
+## File tools
+
+File tools run in the window under the user's account, never in the background service. They read or change files only after an explicit action, refuse to overwrite and recheck each file's identity before a change. Collections, tags and recovery records are in `%LOCALAPPDATA%\FFinder\Tools`. They contain full paths and are not encrypted.
+
+Documents, pictures, archives and shortcuts are parsed in a separate `extract-worker` process with low integrity, one process, a memory limit and a deadline. It cannot write to the user's normal files. It is not isolated from the network and can read what the account can read. See [ADR 0015](adr/0015-isolated-extraction-and-local-search.md).
+
+## AI clients and the local API
+
+`ffinder mcp` is a read-only server over standard input and output. It opens no port, starts only when a client runs it and does not start the background service. Without options, the client can search every indexed name and path. `--root` limits it to chosen folders. File contents, archive listings and tags each need a separate switch. FFinder's own data folders are always excluded.
+
+FFinder does not control what the client does with the results. A client that uses an online model can send names, paths and text to its provider. Grant the smallest folder that works. See [ADR 0018](adr/0018-read-only-api-and-mcp-server.md).
+
 ## Persistent search data
 
 The default cache is enabled only for the conventional local Windows profile location verified through the Known Folder API and a check for redirected directories. Other configuration locations must opt in. Settings discloses the actual directory. The cache inherits filesystem access protection. Opting in under a shared directory can grant other accounts access to snapshots. Check inherited permissions first. It is not encrypted by FFinder. Anyone able to read it can learn indexed names and paths. Drives where FFinder could not read every folder are saved too, with the names it could read. No file contents, queries, bookmarks or search history are stored in the snapshots.

@@ -1,10 +1,10 @@
 ---
 runtime_updated: 2026-12-30
 gate_implementation: passed
-checkpoint_at: 2026-12-30T22:10:52Z
+checkpoint_at: 2026-12-30T23:21:15Z
 worktree_dirty: true
 base_branch: release/0.4.0
-base_commit: 826bcdfc4ebd9910f5c8d9603033498b54670a81
+base_commit: bc7e5543bd9cb7693392fb595481ac4b5ebfd188
 gate_deploy: not-started
 gate_review: passed
 gate_tests: passing

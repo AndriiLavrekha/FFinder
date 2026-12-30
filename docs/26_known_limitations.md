@@ -21,7 +21,7 @@ This document must be reviewed before publishing any release artifact.
 
 ## File tools
 
-These are in the source after 0.7.0 and in no release yet.
+New in 0.8.0.
 
 - Bulk rename and Move to work on single files on local NTFS volumes. Folders can be copied, not moved. Move to stays on one volume.
 - Renaming 1,000 files took 27 s on the development PC, because every step is written to disk.
@@ -57,7 +57,7 @@ These are in the source after 0.7.0 and in no release yet.
 ## Search
 
 - Search covers filename/path metadata first.
-- Content indexing and property extraction are not part of the MVP. A preview and the duplicate search read files only when the user starts them.
+- Content indexing and property extraction are not part of the MVP. A preview and the file tools read files only when the user starts them. An AI client can read them through `ffinder mcp` only with `--allow-content`.
 - Duplicate detection defaults to 1 MB and compares at most 100,000 candidates. It checks matching contents and file identities again after confirmation. A path could still change before Windows moves the file. The estimate of recoverable space is based on logical lengths.
 - File changes are a limited record of watcher events. They can miss changes during downtime, overflow or a crash. Folder trends sample large indexed folders. Missing samples do not imply deletion. Both features start off and require a local profile.
 - The GUI fetches typed matches as you scroll. Traversed pages use memory until the query or index generation changes. Broad queries and typo correction can still take more than 100 ms.

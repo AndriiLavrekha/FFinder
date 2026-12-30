@@ -153,7 +153,7 @@ the tray puts the caret back in the search box.
 
 ## Faster start
 
-FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never saves file contents. Only a preview or a duplicate search that you start reads them, and they stay in memory. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
+FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never saves file contents in the index. Only a preview or a [file tool](#file-tools) that you start, or an AI client that you allowed with `--allow-content`, reads them. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
 
 - **Clear saved files** removes saved indexes. If caching remains on, FFinder saves them again later, within about 30 minutes or after the next full scan.
 - **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.

@@ -1,6 +1,6 @@
 # 0.8.0 local qualification
 
-Measurements taken on 30 December 2026 on a Windows development host with other programs running. Source only. There is no 0.8.0 release. See the [plan's performance decision](superpowers/plans/2026-12-28-file-tools.md#release-and-safety-gates) and the [0.7.0 measurements](51_070_verification.md).
+Measurements taken on 30 December 2026 on a Windows development host with other programs running. The timings predate the 0.8.0 package. See the [release notes](0.8.0.md), the [plan's performance decision](superpowers/plans/2026-12-28-file-tools.md#release-and-safety-gates) and the [0.7.0 measurements](51_070_verification.md).
 
 ## Method
 

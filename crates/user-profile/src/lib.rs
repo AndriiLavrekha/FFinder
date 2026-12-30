@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod collections;
+pub mod launcher;
+pub mod providers;
 pub mod tags;
 pub use collections::FileStamp;
 

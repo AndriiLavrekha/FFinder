@@ -16,6 +16,7 @@ members = [
     "crates/v1-regression",
     "crates/winfs-usn",
 ]
+exclude = ["fixtures/provider-fixture"]
 resolver = "3"
 
 [workspace.package]

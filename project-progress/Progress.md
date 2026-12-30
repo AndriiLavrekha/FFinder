@@ -1,5 +1,5 @@
 ---
-runtime_updated: 2026-12-30
+runtime_updated: 2026-12-31
 gate_implementation: passed
 checkpoint_at: 2026-12-30T23:21:15Z
 worktree_dirty: true
@@ -18,8 +18,8 @@ agent_last_used: Claude Code
 provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
-updated: 2026-12-30
-last_milestone: 0.8.0 read-only API and stdio MCP server complete (source)
+updated: 2026-12-31
+last_milestone: 0.8.0 release candidate built and unsigned
 deployed: true
 deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
 sensitivity: normal
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 is complete in source at `826bcdf`: milestones A to D, the read-only API (`crates/ffinder-api`) and the stdio MCP server (`ffinder mcp`). The last full check passed (882 tests, 15 ignored, packaging) and independent review left 0 Critical, High or Medium findings. The 0.7.0 comparison is done: no measurement crosses the plan's limits, and the interactive tray test passes. See [0.8.0 local qualification](../docs/52_080_verification.md). No version bump, tag, signature or release.
+A 0.8.0 candidate is built in `artifacts/0.8.0` (ZIP, MSI, checksums, metadata). It is unsigned, not pushed and not published. [Release notes](../docs/0.8.0.md), README, security model and guide are updated. All 882 tests, Clippy, formatting, packaging and MSI checks passed. The packaged program passed a live test of indexing, search and `ffinder mcp` in an isolated profile. The public release is still 0.7.0. If any source or packaged document changes, build again before signing.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Ran the tray test and five alternating benchmark trials against 0.7.0. Added the qualification document. No code changed, so the full checks were not repeated.
+Prepared 0.8.0. The live test showed that `ffinder mcp` reported version 0.0.0; fixed with a test. The security model did not mention the file tools or AI clients; added.
 
 ## Next Action
 
-User: try the file tools, compact launcher and `ffinder mcp` by hand in a disposable account, using the unchecked items in [known limitations](../docs/26_known_limitations.md). Then decide whether to prepare 0.8.0. Version bump, release notes, signing and publishing need separate approval.
+User: try the window from the ZIP, then run `scripts/sign-release.ps1 -Version 0.8.0 -Directory artifacts/0.8.0`. After approval, push the source to public `main`, tag `v0.8.0` and publish the five files as the latest release.
 
 ## Remaining Work
 
@@ -69,7 +69,7 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-No blocker for source. Not release ready: physical GUI and second-account checks are outstanding.
+The signature needs the publisher's key password. Physical window checks, a live upgrade from 0.7.0 and a second Windows account are not tested.
 
 ## Deployment
 

@@ -144,3 +144,10 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Compared `826bcdf` with 0.7.0 (`103b661`): one warm-up and five alternating trials each, two million synthetic rows and a 60 s service workload. All runs passed and no limit was crossed. Selective search p95 rose from 62.3 to 68.2 ms, with ranges that do not overlap. Cause not confirmed.
 - The ignored tray test passed interactively.
 - Details and gaps in [0.8.0 local qualification](../docs/52_080_verification.md). No code change, commit, push or release.
+
+## 2026-12-31 00:40 0.8.0 release candidate
+
+- Wrote the release notes. Updated README, user guide, known limitations and the security model.
+- `ffinder mcp` reported version 0.0.0 in the packaged program. It now uses `FFINDER_VERSION`, checked by `mcp_stdio`.
+- 882 tests passed, 15 ignored. `live_edits_scan_watch_remove_and_reuse_a_root_without_restart` failed once with a pipe `FrameTimeout` while a release build ran beside it. It passed in the full rerun and three repeats. Do not build while the service tests run.
+- Built `artifacts/0.8.0`. MSI SHA-256 `f1245af1937d9d76553a286eb7576896c2d7088e75f378347d35cf04accebbee`. No signature, push, tag or release.

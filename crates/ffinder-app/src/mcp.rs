@@ -268,7 +268,7 @@ pub fn run_mcp_role(args: &[String]) -> i32 {
     let mut api = ReadOnlyApi::new(client, WindowsLocalToolHost, policy);
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let version = env!("CARGO_PKG_VERSION");
+    let version = option_env!("FFINDER_VERSION").unwrap_or("0.0.0-dev");
     match ffinder_mcp::serve_stdio(
         BufReader::new(stdin.lock()),
         stdout.lock(),

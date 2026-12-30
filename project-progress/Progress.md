@@ -1,22 +1,22 @@
 ---
-runtime_updated: 2026-12-29
+runtime_updated: 2026-12-30
 gate_implementation: passed
-checkpoint_at: 2026-12-29T21:54:56Z
-worktree_dirty: false
+checkpoint_at: 2026-12-30T22:10:52Z
+worktree_dirty: true
 base_branch: release/0.4.0
-base_commit: a28b43fe0266f00ff1cb5c67fe23bbb0a422cee6
+base_commit: 826bcdfc4ebd9910f5c8d9603033498b54670a81
 gate_deploy: not-started
 gate_review: passed
 gate_tests: passing
-session_id: 2e1d4639-5e95-4485-a69d-e670bc2e980a
+session_id: f3ed9894-5ad8-4efe-a139-123c9e0c63ba
 handoff: clean
 project: FFinder
 progress_schema_version: 1
 status: active
 path: C:/Users/user/orca/workspaces/FFinder/hearturchin
 agent_last_used: Claude Code
-provider_last_used: anthropic
-model_last_used: claude-sonnet-5-6
+provider_last_used: claude-code
+model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-30
 last_milestone: 0.8.0 read-only API and stdio MCP server complete (source)
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 Phase 0 (`31ac074`), Milestone B (`ff7125a`), Milestone C (`d3bc055`), Milestone D (`2deee1a`), and Option A read-only API facade (`crates/ffinder-api`) + sync JSON-RPC 2.0 `stdio` MCP server (`crates/ffinder-mcp`, `AppRole::Mcp` via `ffinder mcp`) are complete in source, verified (`scripts/verify-rust.ps1`: **882 passed; 0 failed; 15 ignored across 94 suites**; `scripts/test-release-packaging.ps1`: passed; `git diff --check 2deee1a`: clean), and independently reviewed with **0 Critical / 0 High / 0 Medium** findings remaining (MCP/API re-review `PASS` on `1d96b9b`). Dependencies added for API/MCP: `serde_json = "1.0.157"` (`MIT OR Apache-2.0`; transitive `zmij = "1.0.23"` MIT, `itoa = "1.0.19"` MIT OR Apache-2.0). No GitHub Actions, origin push, version bump, tag, signing, publish, or release.
+0.8.0 is complete in source at `826bcdf`: milestones A to D, the read-only API (`crates/ffinder-api`) and the stdio MCP server (`ffinder mcp`). The last full check passed (882 tests, 15 ignored, packaging) and independent review left 0 Critical, High or Medium findings. The 0.7.0 comparison is done: no measurement crosses the plan's limits, and the interactive tray test passes. See [0.8.0 local qualification](../docs/52_080_verification.md). No version bump, tag, signature or release.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Fixed copy staging and cycle and recovery failures, then had the code reviewed twice by a second agent. Fixed its recovery, rename dialog, path and guard findings. `verify-rust.ps1` passed with 801 tests, 15 ignored; packaging passed. Then added the Recycle Bin identity recheck (802 tests).
+Ran the tray test and five alternating benchmark trials against 0.7.0. Added the qualification document. No code changed, so the full checks were not repeated.
 
 ## Next Action
 
-Try the file tools by hand in a disposable account, run the tray tests, and decide on the plan items listed as missing in the milestone checkpoint. Version bump, release notes, signing and publishing need separate approval.
+User: try the file tools, compact launcher and `ffinder mcp` by hand in a disposable account, using the unchecked items in [known limitations](../docs/26_known_limitations.md). Then decide whether to prepare 0.8.0. Version bump, release notes, signing and publishing need separate approval.
 
 ## Remaining Work
 

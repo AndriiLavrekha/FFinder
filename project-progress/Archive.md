@@ -1432,6 +1432,127 @@ Published 0.4.1. An installed 0.4.0 found it, downloaded it, checked the signatu
 - Not run: long endurance run, spinning disks, the daily scan.
 - Published 0.4.4. The update from an installed 0.4.3 and the window with the full index are not checked yet.
 
+## Compacted 2026-12-30
+
+### From Session Log.md
+
+#### 2026-12-23 - Restart without a full scan
+
+- The saved index holds the journal position and is kept for partly readable drives too. Changes go to a second small file about every 30 minutes (ADR 0011).
+- Real drives: first start 138 s, restarts after a hard stop 6 s until everything is searchable, 7 to 8 s until the two large drives are checked. Memory peaks at 1.2 GB while loading and settles at about 560 MB.
+- One host test failed once with "Access is denied" while moving a folder from outside the watched root. It passed 12 of 12 repeats. That step now retries like the one after it.
+- 606 tests passed, 12 ignored, plus two large index benchmarks and packaging. Not run: a start right after a reboot, an expired journal on a real drive, the daily scan, endurance.
+
+#### 2026-12-23 One-line install
+
+- Added `scripts/install.ps1`, a one-line command in the README and a CI step that runs the script on a clean runner.
+- It stays a per-user background process. The machine-wide Windows service remains disabled.
+- The first real run failed with Windows Installer code 1603: 0.4.4 was already installed from the updater's `update.msi`, and Windows Installer looks for that name. The script now skips the package when the same version is installed.
+- Passed on this PC: fresh install, upgrade from a running 0.4.3, same version again, refusal of a damaged download and of a running portable copy, and the packaging check.
+
+#### 2026-12-23 Release 0.4.5
+
+- Pushed `cdf60e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed, including the one-line install on a clean runner.
+- The user signed 0.4.5. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+
+#### 2026-12-23 Window redesign
+
+- New look and layout for search, settings, setup and index status. See `docs/19_gui_mvp.md`.
+- Queries gained file categories, extension lists and size units.
+- The longest category list took 91 ms over two million names in a release build.
+- 614 tests, clippy and the packaging check pass. Not pushed or released.
+
+#### 2026-12-23 Release 0.4.6
+
+- The first signed build was not published, because the GitHub check failed on a new Rust 1.100 warning. Fixed, rebuilt and signed again.
+- 0.4.6 is public and the latest release. Downloaded files match their checksums and the signature is valid.
+
+#### 2026-12-23 Best matches first and keyboard shortcut
+
+- New order `Relevance` in the query engine and IPC protocol 7. The CLI keeps path order.
+- Shortcut through `RegisterHotKey` on the tray thread, see the amendment in ADR 0005. It needs two of Ctrl, Alt and Shift, so that keys such as Ctrl+C stay free.
+- Best match over two million names: 166 ms for one letter, 284 ms for two words, 33 ms for a filter only.
+- Not tested: the shortcut in the running app, because the user's FFinder was in use. Not pushed or released.
+
+#### 2026-12-23 New logo
+
+- Original drawing: a lens whose result rows form an F, with the best match in yellow. `assets/ffinder.svg` is the source from 32 pixels up, `assets/ffinder-small.svg` below.
+- `ffinder.ico` and `ffinder.png` were rendered from both. `assets/social-preview.png` must be uploaded by hand in the GitHub repository settings.
+
+#### 2026-12-24 Release 0.5.0
+
+- Pushed `fc918e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.5.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release, because the user's FFinder was in use.
+
+#### 2026-12-24 Useful type column
+
+- Type shows the category and extension, and sorting follows that text. The Location column is removed. Old profiles still load, and a saved type column gets wider.
+- `SortField::Source` stays in the IPC protocol so that the numbers of the other orders do not change.
+- Sorting two million matches by type took 5.3 s at first, because every comparison worked out the type again. Values are now read once per row: 0.48 s.
+
+#### 2026-12-24 Processor use and folder sizes
+
+- Cause 1: every batch of changed paths looks through all rows of the drive, 90 to 200 ms on C:, and the next batch started at once. A pause of nine times that duration now follows.
+- Cause 2: one unreadable path in a batch of 953 discarded the batch and started a full scan with about three cores. Such a batch now asks the change journal. A scan after a failed journal check waits its turn.
+- Measured side by side on copies of the real C: index for 55 seconds: 9 to 177 CPU seconds before, 3.7 after.
+- Folder sizes are added up from the folder tree and joined with recent changes. They drive the Size column, sorting and `size:`. The random edit test found a wrong size for folders known to only one of the two layers, which is fixed.
+- 627 tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The window was not checked in screenshots. Not pushed or released.
+
+#### 2026-12-24 Release 0.5.1
+
+- The user signed 0.5.1, built from `86c56cd`. It is public. Downloaded files match their checksums and the signature is valid.
+
+#### 2026-12-24 Eight features for 0.6.0
+
+- File actions, disk space page, duplicate search, preview, typo correction, everyday filters, opened files first, and an earlier save of the journal position.
+- Pictures come from the Windows thumbnail service in a separate process, without its cache. This avoids a picture decoder in FFinder.
+- Duplicates need no hash library. A quick value of both ends sorts out most files, then every byte is compared. Hard links and files that are only online are skipped.
+- The first draft of the disk space page offered the Recycle Bin for a whole drive. It no longer does.
+- Not tested: dragging with a mouse, pasting copied files, and a duplicate search over a real drive.
+
+#### 2026-12-24 Release 0.6.0
+
+- Pushed `47cffc8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release, because the user's FFinder was in use.
+
+#### 2026-12-24 Disk space map
+
+- The user asked for a map of the used space and a switch between the views. The map asks for everything of at least 1/20,000 of the space inside a folder, in at most about 4,000 rows for each location. One page takes 80 ms on two million made-up files.
+- Found in a screenshot: every save of the settings went back to the search page, because the profile does not know the disk space page. Release 0.6.0 has this fault, for example after opening a file or resizing the window there.
+- Two tests failed now and then. Windows lists the new time of a folder up to a second late, which looked like a difference between scans. A pipe helper gave up after one second. Both tests are fixed; the program was right.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The map was not tried with a real drive.
+
+#### 2026-12-24 Review of all code
+
+The user asked for a review of the whole program. Fixed, with a test for each unless noted:
+
+- Hiding every result column ended the window, and again at every start. The last column now stays, and such a profile is repaired.
+- `modified:` with ten bytes of other letters, such as three euro signs and an x, made the query parser panic inside the background program.
+- On the disk space page, a double-click on a folder could open a file inside it, because the second click hit the new list.
+- Explorer splits paths at commas, so files such as `a,b.txt` did not open. Only the quoting is tested, Explorer was not started.
+- `-"two words"` and `-path:"two words"` were split at the space. `type:`, `size:` and `modified:` now accept quotes.
+- `ffinder folders add` accepted overlapping locations, which listed files twice. Saved overlapping locations stay as they are.
+- Totals of folders and locations with more than about 400 items were shown as complete, and shares on the map could be too high.
+- The map went blank while the same place was read again (the visible effect was not tested in the window). The preview showed a broken letter at its size limit. The map counted locations from its own tree.
+
+Checked and not a fault: clients that keep their connection open do not end the background program. A test with 12 clients stays.
+
+All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not read: the Windows service runtime that this release does not use, `package-release.ps1`, `theme.rs`, and older scaffolding in `core-model`, `index-store` and `v2-advanced`.
+
+### From Tasks.md
+
+#### Tasks
+
+- [x] Finish 0.8.0 milestone A, verify locally and push the source.
+- [x] Design the ten file tools and map them to four implementation milestones.
+- [x] Complete an independent review of the design and plans, correct the documents, and verify coverage before starting any code.
+- [x] Implement the approved 0.7.0 scope and verify local builds, packaging, workload and benchmarks.
+- [x] Push the source from the public history and stage a draft release.
+- [x] Verify and upload the publisher's signature, publish v0.7.0 and verify downloads.
+- [x] Let users choose whether FFinder opens its window, runs in the background or stays off at Windows sign-in.
+
 ## Archived Done Items
 
 ### 2026-12-21

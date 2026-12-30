@@ -5,17 +5,10 @@ updated: 2026-12-29
 
 # Tasks
 
-- [x] Finish 0.8.0 milestone A, verify locally and push the source.
 - [ ] Before a 0.8.0 release: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
-- [x] Design the ten file tools and map them to four implementation milestones.
-- [x] Complete an independent review of the design and plans, correct the documents, and verify coverage before starting any code.
 
-- [x] Implement the approved 0.7.0 scope and verify local builds, packaging, workload and benchmarks.
-- [x] Push the source from the public history and stage a draft release.
-- [x] Verify and upload the publisher's signature, publish v0.7.0 and verify downloads.
 
-- [x] Let users choose whether FFinder opens its window, runs in the background or stays off at Windows sign-in.
 
 - [x] Continue Phase 04 with named-pipe client identity capture.
   - [x] Add Windows transport smoke coverage proving envelope SID spoofing is ignored.

@@ -5,6 +5,98 @@ updated: 2026-12-30
 
 # Session Log
 
+## 2026-12-24 Release 0.6.1
+
+- Pushed `d5608dc` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.1. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.
+
+## 2026-12-24 Bright colors and a kept map
+
+- The user found the map not colorful enough, and noticed that it was read again at every visit.
+- Large files and folders now have full colors, small ones softer. A folder has the color of the type that fills most of it. Bars are red and sit below the text.
+- The page keeps the last 9 places in memory for an hour, or a minute if a location was still being scanned. It shows the time of the reading. Refresh, recycling and changed locations read again. A closed FFinder forgets them.
+- The layout of the map is only computed when its contents or the window size change.
+- The type colors cannot all be told apart by color-blind users. Names on large rectangles, the line below the map and the bars help.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The load on a real drive was not measured.
+
+## 2026-12-24 Release 0.6.2
+
+- Pushed `d4452b8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.2. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.
+
+## 2026-12-24 A map without grey areas
+
+- The user found the map mostly grey. A read-only measurement of the running index showed why: listed files covered 23 to 52 % of each drive, the rest stayed empty, and most of the listed bytes were virtual disks, libraries and build files, which counted as other files.
+- The map now asks for folders and files separately, at most about 1,000 of each per location, with a lower limit for files. Space of smaller files is a soft block in the color of its folder. The map knows more file types than the `type:` filter of the search; the filter did not change.
+- Labels show sizes. A folder below 48 points is one block.
+- Checked in screenshots with the sizes of the real index and names replaced by numbers.
+- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass.
+
+## 2026-12-24 Release 0.6.3
+
+- Pushed `b5471b0` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
+- The user signed 0.6.3. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
+- The packaged program was not run live before the release.
+
+## 2026-12-26 08:57 Windows sign-in settings
+
+- Added Off, Open the search window and Run in the background in both Settings windows. The MSI and portable startup commands remain separate. The PowerShell script respects existing startup choices on upgrades.
+- `scripts/verify-rust.ps1` passed twice with 678 active tests and 14 ignored. The narrow Settings test passed 15 repeated runs. Portable tests used temporary registry values. Packaging passed, including upgrade preflight. The 0.6.3 MSI passed as a legacy upgrade source. Simulated script checks covered fresh installation, upgrade and same-version runs.
+- No live installation, sign-out or release. Check sign-in behavior in an isolated session before publishing.
+
+## 2026-12-26 09:05 Improvement review
+
+Reviewed startup, search, saved searches, disk maps and duplicate cleanup. Recommended fixing the latest-release CI command assertion and checking both copies after duplicate cleanup confirmation. Performance candidates include avoiding redundant scans on volumes without journals and reusing work as a query narrows. No application changes or new timings.
+
+## 2026-12-26 12:05 0.7.0 release candidate
+
+- The user approved the full design, implementation and parallel work. File activity lasts up to seven days. Folder trends last up to 30. Both require separate consent and can be cleared.
+- Integrated search improvements, tabs, visual filters, smart folders, pins, Explorer, startup, indexing controls, lower memory restoration, storage insights, previews, duplicate safety and cross-window privacy fixes. See [measurements](../docs/51_070_verification.md).
+- 737 active tests passed, 14 ignored. The initial local crash-recovery readiness failure was corrected in the test harness. Rust 1.101 Clippy found a misplaced test module on CI. Moved only that module. The local workspace, packaging and [final CI run](https://github.com/AndriiLavrekha/FFinder/actions/runs/51938057466) passed. Public main ends at `103b661`.
+- Four draft assets verified against the files in `artifacts/0.7.0`. MSI SHA-256 `b75b72a3c1d478a4b6ac3198e6603180c580ab386f8f09e908c4f78cbe3fe30f`. Await the publisher's detached signature. No live upgrade, sign-out or reboot.
+
+## 2026-12-26 12:47 Release 0.7.0
+
+Ran the signing script at the user's request. Verified the detached MSI signature and uploaded it to the existing draft. Published v0.7.0 as latest and confirmed the tag points to `103b661`. Downloaded all five public assets and verified the hashes, checksums and trusted comment `FFinder 0.7.0 windows-x64` against the built-in public key.
+
+## 2026-12-26 19:24 Local verification
+
+GitHub confirmed Actions disabled for the public repository. Both workflow files remain for later reactivation. Local packaging, formatting, strict Clippy and the full test rerun passed (737 passed, 14 ignored). The first run timed out at the folder rename in `file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan`. It passed in isolation and on the full rerun without edits.
+
+## 2026-12-28 18:01 File tools design and independent review
+
+- Drafted ten tools, a shared Tools entry and Ctrl+K, and 18 tasks in four milestones. Commit `6e8fdbc` preceded the independent review.
+- The reviewer corrected 12 findings in the documents. Commit `2be447f` contains the corrections and [review record](../docs/superpowers/plans/2026-12-28-file-tools/review.md). Both commits are local.
+- Verified 127 local references including 22 anchors, the tool-to-task mapping, package/test targets and whitespace. No application changes, Rust run or release. A1 is the proposed first implementation step.
+
+## 2026-12-29 Milestone A finished and pushed
+
+- Copy staging: Rust refuses `create_new` without `write(true)`.
+- Cycle and recovery: NTFS name tunneling changed creation times. They are restored after each rename; only Finish and Restore accept a difference.
+- An update refused by a pending change is retried after the next start.
+- Recycle Bin: dropped the new type checks that refused items 0.7.0 accepted.
+- 786 tests passed, 15 ignored. Packaging and diff checks passed. Actions stays disabled. No release.
+- Not run: physical GUI, second account, Recycle Bin and tray tests, independent review of the code.
+
+## 2026-12-29 Independent review and fixes
+
+- A review agent found three blockers: recovery could leave files stuck under temporary names, two rename fields lost focus after one letter, and the dialog shrank. All reproduced as tests and fixed.
+- Also fixed: occupants only are staged, record file retries, Recycle Bin and updates without a private store, temporary path length, a backdrop click discarding names, names such as straße and strasse, startup notice while busy.
+- 801 tests passed, 15 ignored.
+- A second review pass found no data loss and five smaller faults, all fixed: the store fallback for Recycle Bin and updates, recovery report wording, keyboard focus in the rename editor, deep folders, names such as ß.
+
+## 2026-12-29: Recycle Bin identity recheck
+
+Recycle Bin refuses the batch if an item was replaced after the question. `verify-rust.ps1` passed (802 tests, 15 ignored); ignored Recycle Bin test passed. Committed and pushed as source. Not reviewed by a second agent.
+
+## 2026-12-29 18:11 Milestone A paused
+
+The user requested an immediate wrap-up. Stopped the workers and preserved the uncommitted Tools, shelf, lock lookup, rename, recovery and transfer edits. See the [implementation checkpoint](../docs/superpowers/plans/2026-12-28-file-tools/a-operations.md#implementation-checkpoint--29-december-2026).
+
+The earlier GUI run had 129 passes, one failure at 200% scale and one ignored test. The Tools button moved afterward. The integrated app run had 37 passes, four failures and three ignored tests. Copy staging, cyclic rename and interruption recovery remain unverified. No push or release in this session. Keep GitHub Actions disabled.
+
 ## 2026-12-30 - Read-Only API Facade & Stdio MCP Server (Option A)
 
 - ADR 0018 & spec (`2235e19`): Added `docs/adr/0018-read-only-api-and-mcp-server.md` and `docs/superpowers/specs/2026-12-30-mcp-and-api-design.md`.
@@ -47,199 +139,8 @@ updated: 2026-12-30
 - Added junction, denied-open (error 32 and error 5 with ACL reset), offline/placeholder attribute, chunk-2 full-disk copy, and initial + mid-run `FinalIntent` full-disk recovery tests.
 - Fixed all findings from independent sub-agent review (`813 passed; 0 failed; 15 ignored`, packaging + MSI assertions + `git diff --check` passed).
 
-## 2026-12-23 - Restart without a full scan
+## 2026-12-30 23:10 Performance comparison and tray test
 
-- The saved index holds the journal position and is kept for partly readable drives too. Changes go to a second small file about every 30 minutes (ADR 0011).
-- Real drives: first start 138 s, restarts after a hard stop 6 s until everything is searchable, 7 to 8 s until the two large drives are checked. Memory peaks at 1.2 GB while loading and settles at about 560 MB.
-- One host test failed once with "Access is denied" while moving a folder from outside the watched root. It passed 12 of 12 repeats. That step now retries like the one after it.
-- 606 tests passed, 12 ignored, plus two large index benchmarks and packaging. Not run: a start right after a reboot, an expired journal on a real drive, the daily scan, endurance.
-
-## 2026-12-23 One-line install
-
-- Added `scripts/install.ps1`, a one-line command in the README and a CI step that runs the script on a clean runner.
-- It stays a per-user background process. The machine-wide Windows service remains disabled.
-- The first real run failed with Windows Installer code 1603: 0.4.4 was already installed from the updater's `update.msi`, and Windows Installer looks for that name. The script now skips the package when the same version is installed.
-- Passed on this PC: fresh install, upgrade from a running 0.4.3, same version again, refusal of a damaged download and of a running portable copy, and the packaging check.
-
-## 2026-12-23 Release 0.4.5
-
-- Pushed `cdf60e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed, including the one-line install on a clean runner.
-- The user signed 0.4.5. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-
-## 2026-12-23 Window redesign
-
-- New look and layout for search, settings, setup and index status. See `docs/19_gui_mvp.md`.
-- Queries gained file categories, extension lists and size units.
-- The longest category list took 91 ms over two million names in a release build.
-- 614 tests, clippy and the packaging check pass. Not pushed or released.
-
-## 2026-12-23 Release 0.4.6
-
-- The first signed build was not published, because the GitHub check failed on a new Rust 1.100 warning. Fixed, rebuilt and signed again.
-- 0.4.6 is public and the latest release. Downloaded files match their checksums and the signature is valid.
-
-## 2026-12-23 Best matches first and keyboard shortcut
-
-- New order `Relevance` in the query engine and IPC protocol 7. The CLI keeps path order.
-- Shortcut through `RegisterHotKey` on the tray thread, see the amendment in ADR 0005. It needs two of Ctrl, Alt and Shift, so that keys such as Ctrl+C stay free.
-- Best match over two million names: 166 ms for one letter, 284 ms for two words, 33 ms for a filter only.
-- Not tested: the shortcut in the running app, because the user's FFinder was in use. Not pushed or released.
-
-## 2026-12-23 New logo
-
-- Original drawing: a lens whose result rows form an F, with the best match in yellow. `assets/ffinder.svg` is the source from 32 pixels up, `assets/ffinder-small.svg` below.
-- `ffinder.ico` and `ffinder.png` were rendered from both. `assets/social-preview.png` must be uploaded by hand in the GitHub repository settings.
-
-## 2026-12-24 Release 0.5.0
-
-- Pushed `fc918e9` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
-- The user signed 0.5.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-- The packaged program was not run live before the release, because the user's FFinder was in use.
-
-## 2026-12-24 Useful type column
-
-- Type shows the category and extension, and sorting follows that text. The Location column is removed. Old profiles still load, and a saved type column gets wider.
-- `SortField::Source` stays in the IPC protocol so that the numbers of the other orders do not change.
-- Sorting two million matches by type took 5.3 s at first, because every comparison worked out the type again. Values are now read once per row: 0.48 s.
-
-## 2026-12-24 Processor use and folder sizes
-
-- Cause 1: every batch of changed paths looks through all rows of the drive, 90 to 200 ms on C:, and the next batch started at once. A pause of nine times that duration now follows.
-- Cause 2: one unreadable path in a batch of 953 discarded the batch and started a full scan with about three cores. Such a batch now asks the change journal. A scan after a failed journal check waits its turn.
-- Measured side by side on copies of the real C: index for 55 seconds: 9 to 177 CPU seconds before, 3.7 after.
-- Folder sizes are added up from the folder tree and joined with recent changes. They drive the Size column, sorting and `size:`. The random edit test found a wrong size for folders known to only one of the two layers, which is fixed.
-- 627 tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The window was not checked in screenshots. Not pushed or released.
-
-## 2026-12-24 Release 0.5.1
-
-- The user signed 0.5.1, built from `86c56cd`. It is public. Downloaded files match their checksums and the signature is valid.
-
-## 2026-12-24 Eight features for 0.6.0
-
-- File actions, disk space page, duplicate search, preview, typo correction, everyday filters, opened files first, and an earlier save of the journal position.
-- Pictures come from the Windows thumbnail service in a separate process, without its cache. This avoids a picture decoder in FFinder.
-- Duplicates need no hash library. A quick value of both ends sorts out most files, then every byte is compared. Hard links and files that are only online are skipped.
-- The first draft of the disk space page offered the Recycle Bin for a whole drive. It no longer does.
-- Not tested: dragging with a mouse, pasting copied files, and a duplicate search over a real drive.
-
-## 2026-12-24 Release 0.6.0
-
-- Pushed `47cffc8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
-- The user signed 0.6.0. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-- The packaged program was not run live before the release, because the user's FFinder was in use.
-
-## 2026-12-24 Disk space map
-
-- The user asked for a map of the used space and a switch between the views. The map asks for everything of at least 1/20,000 of the space inside a folder, in at most about 4,000 rows for each location. One page takes 80 ms on two million made-up files.
-- Found in a screenshot: every save of the settings went back to the search page, because the profile does not know the disk space page. Release 0.6.0 has this fault, for example after opening a file or resizing the window there.
-- Two tests failed now and then. Windows lists the new time of a folder up to a second late, which looked like a difference between scans. A pipe helper gave up after one second. Both tests are fixed; the program was right.
-- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The map was not tried with a real drive.
-
-## 2026-12-24 Review of all code
-
-The user asked for a review of the whole program. Fixed, with a test for each unless noted:
-
-- Hiding every result column ended the window, and again at every start. The last column now stays, and such a profile is repaired.
-- `modified:` with ten bytes of other letters, such as three euro signs and an x, made the query parser panic inside the background program.
-- On the disk space page, a double-click on a folder could open a file inside it, because the second click hit the new list.
-- Explorer splits paths at commas, so files such as `a,b.txt` did not open. Only the quoting is tested, Explorer was not started.
-- `-"two words"` and `-path:"two words"` were split at the space. `type:`, `size:` and `modified:` now accept quotes.
-- `ffinder folders add` accepted overlapping locations, which listed files twice. Saved overlapping locations stay as they are.
-- Totals of folders and locations with more than about 400 items were shown as complete, and shares on the map could be too high.
-- The map went blank while the same place was read again (the visible effect was not tested in the window). The preview showed a broken letter at its size limit. The map counted locations from its own tree.
-
-Checked and not a fault: clients that keep their connection open do not end the background program. A test with 12 clients stays.
-
-All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. Not read: the Windows service runtime that this release does not use, `package-release.ps1`, `theme.rs`, and older scaffolding in `core-model`, `index-store` and `v2-advanced`.
-
-## 2026-12-24 Release 0.6.1
-
-- Pushed `d5608dc` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
-- The user signed 0.6.1. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-- The packaged program was not run live before the release.
-
-## 2026-12-26 08:57 Windows sign-in settings
-
-- Added Off, Open the search window and Run in the background in both Settings windows. The MSI and portable startup commands remain separate. The PowerShell script respects existing startup choices on upgrades.
-- `scripts/verify-rust.ps1` passed twice with 678 active tests and 14 ignored. The narrow Settings test passed 15 repeated runs. Portable tests used temporary registry values. Packaging passed, including upgrade preflight. The 0.6.3 MSI passed as a legacy upgrade source. Simulated script checks covered fresh installation, upgrade and same-version runs.
-- No live installation, sign-out or release. Check sign-in behavior in an isolated session before publishing.
-
-## 2026-12-24 Bright colors and a kept map
-
-- The user found the map not colorful enough, and noticed that it was read again at every visit.
-- Large files and folders now have full colors, small ones softer. A folder has the color of the type that fills most of it. Bars are red and sit below the text.
-- The page keeps the last 9 places in memory for an hour, or a minute if a location was still being scanned. It shows the time of the reading. Refresh, recycling and changed locations read again. A closed FFinder forgets them.
-- The layout of the map is only computed when its contents or the window size change.
-- The type colors cannot all be told apart by color-blind users. Names on large rectangles, the line below the map and the bars help.
-- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass. The load on a real drive was not measured.
-
-## 2026-12-24 Release 0.6.2
-
-- Pushed `d4452b8` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
-- The user signed 0.6.2. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-- The packaged program was not run live before the release.
-
-## 2026-12-24 A map without grey areas
-
-- The user found the map mostly grey. A read-only measurement of the running index showed why: listed files covered 23 to 52 % of each drive, the rest stayed empty, and most of the listed bytes were virtual disks, libraries and build files, which counted as other files.
-- The map now asks for folders and files separately, at most about 1,000 of each per location, with a lower limit for files. Space of smaller files is a soft block in the color of its folder. The map knows more file types than the `type:` filter of the search; the filter did not change.
-- Labels show sizes. A folder below 48 points is one block.
-- Checked in screenshots with the sizes of the real index and names replaced by numbers.
-- All tests, clippy with Rust 1.96 and 1.100.1, and the packaging check pass.
-
-## 2026-12-24 Release 0.6.3
-
-- Pushed `b5471b0` to public `main` and to `release/0.4.0` in the private archive. The GitHub check passed.
-- The user signed 0.6.3. It is public and the latest release. Downloaded files match their checksums and the signature is valid.
-- The packaged program was not run live before the release.
-
-## 2026-12-26 09:05 Improvement review
-
-Reviewed startup, search, saved searches, disk maps and duplicate cleanup. Recommended fixing the latest-release CI command assertion and checking both copies after duplicate cleanup confirmation. Performance candidates include avoiding redundant scans on volumes without journals and reusing work as a query narrows. No application changes or new timings.
-
-## 2026-12-26 12:05 0.7.0 release candidate
-
-- The user approved the full design, implementation and parallel work. File activity lasts up to seven days. Folder trends last up to 30. Both require separate consent and can be cleared.
-- Integrated search improvements, tabs, visual filters, smart folders, pins, Explorer, startup, indexing controls, lower memory restoration, storage insights, previews, duplicate safety and cross-window privacy fixes. See [measurements](../docs/51_070_verification.md).
-- 737 active tests passed, 14 ignored. The initial local crash-recovery readiness failure was corrected in the test harness. Rust 1.101 Clippy found a misplaced test module on CI. Moved only that module. The local workspace, packaging and [final CI run](https://github.com/AndriiLavrekha/FFinder/actions/runs/51938057466) passed. Public main ends at `103b661`.
-- Four draft assets verified against the files in `artifacts/0.7.0`. MSI SHA-256 `b75b72a3c1d478a4b6ac3198e6603180c580ab386f8f09e908c4f78cbe3fe30f`. Await the publisher's detached signature. No live upgrade, sign-out or reboot.
-
-## 2026-12-26 12:47 Release 0.7.0
-
-Ran the signing script at the user's request. Verified the detached MSI signature and uploaded it to the existing draft. Published v0.7.0 as latest and confirmed the tag points to `103b661`. Downloaded all five public assets and verified the hashes, checksums and trusted comment `FFinder 0.7.0 windows-x64` against the built-in public key.
-
-## 2026-12-26 19:24 Local verification
-
-GitHub confirmed Actions disabled for the public repository. Both workflow files remain for later reactivation. Local packaging, formatting, strict Clippy and the full test rerun passed (737 passed, 14 ignored). The first run timed out at the folder rename in `file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan`. It passed in isolation and on the full rerun without edits.
-
-## 2026-12-28 18:01 File tools design and independent review
-
-- Drafted ten tools, a shared Tools entry and Ctrl+K, and 18 tasks in four milestones. Commit `6e8fdbc` preceded the independent review.
-- The reviewer corrected 12 findings in the documents. Commit `2be447f` contains the corrections and [review record](../docs/superpowers/plans/2026-12-28-file-tools/review.md). Both commits are local.
-- Verified 127 local references including 22 anchors, the tool-to-task mapping, package/test targets and whitespace. No application changes, Rust run or release. A1 is the proposed first implementation step.
-
-## 2026-12-29 18:11 Milestone A paused
-
-The user requested an immediate wrap-up. Stopped the workers and preserved the uncommitted Tools, shelf, lock lookup, rename, recovery and transfer edits. See the [implementation checkpoint](../docs/superpowers/plans/2026-12-28-file-tools/a-operations.md#implementation-checkpoint--29-december-2026).
-
-The earlier GUI run had 129 passes, one failure at 200% scale and one ignored test. The Tools button moved afterward. The integrated app run had 37 passes, four failures and three ignored tests. Copy staging, cyclic rename and interruption recovery remain unverified. No push or release in this session. Keep GitHub Actions disabled.
-
-## 2026-12-29 Milestone A finished and pushed
-
-- Copy staging: Rust refuses `create_new` without `write(true)`.
-- Cycle and recovery: NTFS name tunneling changed creation times. They are restored after each rename; only Finish and Restore accept a difference.
-- An update refused by a pending change is retried after the next start.
-- Recycle Bin: dropped the new type checks that refused items 0.7.0 accepted.
-- 786 tests passed, 15 ignored. Packaging and diff checks passed. Actions stays disabled. No release.
-- Not run: physical GUI, second account, Recycle Bin and tray tests, independent review of the code.
-
-## 2026-12-29 Independent review and fixes
-
-- A review agent found three blockers: recovery could leave files stuck under temporary names, two rename fields lost focus after one letter, and the dialog shrank. All reproduced as tests and fixed.
-- Also fixed: occupants only are staged, record file retries, Recycle Bin and updates without a private store, temporary path length, a backdrop click discarding names, names such as straße and strasse, startup notice while busy.
-- 801 tests passed, 15 ignored.
-- A second review pass found no data loss and five smaller faults, all fixed: the store fallback for Recycle Bin and updates, recovery report wording, keyboard focus in the rename editor, deep folders, names such as ß.
-
-## 2026-12-29: Recycle Bin identity recheck
-
-Recycle Bin refuses the batch if an item was replaced after the question. `verify-rust.ps1` passed (802 tests, 15 ignored); ignored Recycle Bin test passed. Committed and pushed as source. Not reviewed by a second agent.
+- Compared `826bcdf` with 0.7.0 (`103b661`): one warm-up and five alternating trials each, two million synthetic rows and a 60 s service workload. All runs passed and no limit was crossed. Selective search p95 rose from 62.3 to 68.2 ms, with ranges that do not overlap. Cause not confirmed.
+- The ignored tray test passed interactively.
+- Details and gaps in [0.8.0 local qualification](../docs/52_080_verification.md). No code change, commit, push or release.

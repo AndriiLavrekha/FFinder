@@ -155,6 +155,12 @@ fn name_wide(path: &Path) -> Result<Vec<u16>, String> {
     Ok(wide(name))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Countdown (0 = disabled, N = fail on Nth write with ERROR_DISK_FULL).
+    pub(super) static SIMULATE_DISK_FULL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl TrustedStore {
     pub(super) fn open() -> Result<Self, String> {
         let local = dirs::data_local_dir().ok_or(UNSAFE_STORE)?;
@@ -306,6 +312,16 @@ impl TrustedStore {
         let temp = format!("write-{:032x}.tmp", guid()?);
         let mut file = self.file(&temp, CREATE_NEW)?.ok_or(UNSAFE_STORE)?;
         let outcome = (|| {
+            #[cfg(test)]
+            {
+                let left = SIMULATE_DISK_FULL.get();
+                if left > 0 {
+                    SIMULATE_DISK_FULL.set(left - 1);
+                    if left == 1 {
+                        return Err(io::Error::from_raw_os_error(112).to_string());
+                    }
+                }
+            }
             file.write_all(bytes)
                 .and_then(|_| file.sync_all())
                 .map_err(|e| e.to_string())?;

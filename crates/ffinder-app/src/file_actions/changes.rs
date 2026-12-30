@@ -6,7 +6,10 @@ use super::{
     copy,
     recovery::{self, Entry, Record, Step},
 };
-use ffinder_gui::{ChangeInput, ChangeKind, ChangePlan, ChangeReport, ChangeRow, FileStamp};
+use ffinder_folder_index::{FolderRule, parse_exclusions, path_matches_exclusions};
+use ffinder_gui::{
+    ChangeInput, ChangeKind, ChangePlan, ChangeReport, ChangeRow, FileStamp, RootExclusions,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -123,10 +126,29 @@ fn checked_input(
     ))
 }
 
+fn compile_exclusions(
+    exclusions: &[RootExclusions],
+) -> Result<Vec<(String, Vec<FolderRule>)>, String> {
+    exclusions
+        .iter()
+        .map(|group| {
+            let rules = parse_exclusions(&group.rules).map_err(|msg| msg.to_owned())?;
+            Ok((group.root_path.clone(), rules))
+        })
+        .collect()
+}
+
+fn is_copy_excluded(candidate: &Path, compiled: &[(String, Vec<FolderRule>)]) -> bool {
+    compiled
+        .iter()
+        .any(|(root, rules)| path_matches_exclusions(Path::new(root), candidate, rules))
+}
+
 fn expand(
     rec: &mut Record,
     input: &ChangeInput,
     depth: usize,
+    compiled: &[(String, Vec<FolderRule>)],
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     running(cancel)?;
@@ -139,20 +161,31 @@ fn expand(
         let mut children = Vec::new();
         for child in fs::read_dir(&input.source).map_err(|e| e.to_string())? {
             running(cancel)?;
+            let child = child.map_err(|e| e.to_string())?;
+            let child_path = child.path();
+            if rec.kind == ChangeKind::Copy && is_copy_excluded(&child_path, compiled) {
+                rec.excluded_count = rec.excluded_count.saturating_add(1);
+                if rec.excluded.len() < 1000 {
+                    let display = child_path.to_string_lossy();
+                    if display.len() <= 3 * 259 && !display.chars().any(char::is_control) {
+                        rec.excluded.push(display.into_owned());
+                    }
+                }
+                continue;
+            }
             if children.len() + rec.entries.len() >= 10000 {
                 return Err(LIMIT.into());
             }
-            let child = child.map_err(|e| e.to_string())?;
             let destination = Path::new(&input.destination).join(child.file_name());
             children.push(ChangeInput {
-                source: checked::path_text(&child.path())?.into(),
+                source: checked::path_text(&child_path)?.into(),
                 destination: checked::path_text(&destination)?.into(),
                 expected: None,
             });
         }
         children.sort_by(|a, b| a.source.cmp(&b.source));
         for child in children {
-            expand(rec, &child, depth + 1, cancel)?;
+            expand(rec, &child, depth + 1, compiled, cancel)?;
         }
         if checked::stamp(&item.file)? != item.stamp {
             return Err(CHANGED.into());
@@ -395,15 +428,24 @@ fn new_batch(
     id: u128,
     kind: ChangeKind,
     inputs: &[ChangeInput],
+    exclusions: &[RootExclusions],
     cancel: &AtomicBool,
 ) -> Result<(Record, Vec<ChangeRow>), String> {
     independent(inputs)?;
+    let compiled = if kind == ChangeKind::Copy {
+        compile_exclusions(exclusions)?
+    } else {
+        Vec::new()
+    };
     let mut rec = Record::new(id, kind);
+    if kind == ChangeKind::Copy {
+        rec.exclusions = exclusions.to_vec();
+    }
     let mut rows = Vec::new();
     for input in inputs {
         running(cancel)?;
         let first = rec.entries.len();
-        match expand(&mut rec, input, 0, cancel) {
+        match expand(&mut rec, input, 0, &compiled, cancel) {
             Ok(()) => rows.extend(rec.entries[first..].iter().map(row)),
             Err(reason) => {
                 running(cancel)?;
@@ -453,6 +495,7 @@ fn new_batch(
         }
     }
     distinct(&rec)?;
+    rec.excluded.sort();
     Ok((rec, rows))
 }
 
@@ -499,10 +542,21 @@ fn finished(rec: &Record, restore: bool) -> Result<Vec<ChangeRow>, String> {
         .collect())
 }
 
+#[cfg(test)]
 pub(super) fn preview(
     store: &TrustedStore,
     kind: ChangeKind,
     inputs: &[ChangeInput],
+    cancel: &AtomicBool,
+) -> Result<ChangePlan, String> {
+    preview_with_exclusions(store, kind, inputs, &[], cancel)
+}
+
+pub(super) fn preview_with_exclusions(
+    store: &TrustedStore,
+    kind: ChangeKind,
+    inputs: &[ChangeInput],
+    exclusions: &[RootExclusions],
     cancel: &AtomicBool,
 ) -> Result<ChangePlan, String> {
     running(cancel)?;
@@ -510,13 +564,16 @@ pub(super) fn preview(
     let (rec, rows) = match kind {
         ChangeKind::Rename | ChangeKind::Move | ChangeKind::Copy => {
             drop(recovery::lock_clear(store)?);
-            let (rec, rows) = new_batch(id, kind, inputs, cancel)?;
+            let (rec, rows) = new_batch(id, kind, inputs, exclusions, cancel)?;
             if rows.iter().any(|r| r.blocked.is_some()) {
                 return Ok(ChangePlan {
                     id,
                     kind,
                     rows,
                     snapshot: vec![],
+                    excluded: rec.excluded,
+                    excluded_count: rec.excluded_count,
+                    exclusion_warnings: Vec::new(),
                 });
             }
             if kind != ChangeKind::Copy {
@@ -549,6 +606,9 @@ pub(super) fn preview(
         kind,
         rows,
         snapshot,
+        excluded: rec.excluded,
+        excluded_count: rec.excluded_count,
+        exclusion_warnings: Vec::new(),
     })
 }
 
@@ -597,8 +657,8 @@ pub(super) fn apply(
                 expected: Some(e.stamp),
             })
             .collect();
-        let (live, rows) = new_batch(rec.id, rec.kind, &inputs, cancel)?;
-        if live != rec || rows != plan.rows {
+        let (live, rows) = new_batch(rec.id, rec.kind, &inputs, &rec.exclusions, cancel)?;
+        if live.entries != rec.entries || live.exclusions != rec.exclusions || rows != plan.rows {
             return Err(CHANGED.into());
         }
         return Ok(copy_batch(&rec, cancel));
@@ -1071,5 +1131,91 @@ pub(super) mod tests {
         assert!(apply(&store, &undo, RUN).is_err());
         assert_eq!(fs::read(dir.join("B")).unwrap(), b"2");
         assert!(recovery::status(&store).unwrap().undo);
+    }
+
+    #[test]
+    fn copy_folder_skips_excluded_subtrees_and_reports_them() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        fs::create_dir_all(dir.join(r"src\skip_dir")).unwrap();
+        fs::create_dir_all(dir.join(r"src\build\cache")).unwrap();
+        fs::write(dir.join(r"src\keep.txt"), b"keep").unwrap();
+        fs::write(dir.join(r"src\NOTES.TMP"), b"temp").unwrap();
+        fs::write(dir.join(r"src\skip_dir\secret.txt"), b"secret").unwrap();
+        let exclusions = [ffinder_gui::RootExclusions {
+            root_path: dir.join("src").to_str().unwrap().into(),
+            rules: vec!["skip_dir".into(), "*.tmp".into(), "build/cache".into()],
+        }];
+        let plan = preview_with_exclusions(
+            &store,
+            ChangeKind::Copy,
+            &[pair(dir, "src", "dst")],
+            &exclusions,
+            RUN,
+        )
+        .unwrap();
+        // Copies: src (dst), src\build (dst\build), src\keep.txt (dst\keep.txt).
+        assert_eq!(plan.rows.len(), 3, "{:?}", plan.rows);
+        assert_eq!(plan.excluded_count, 3, "{:?}", plan.excluded);
+        assert!(plan.excluded.iter().any(|p| p.ends_with("NOTES.TMP")));
+        assert!(plan.excluded.iter().any(|p| p.ends_with("skip_dir")));
+        assert!(plan.excluded.iter().any(|p| p.ends_with(r"build\cache")));
+        // Adding a file inside the excluded subtree does not alter src and must not block apply.
+        fs::write(dir.join(r"src\skip_dir\later.txt"), b"later").unwrap();
+        let report = apply(&store, &plan, RUN).unwrap();
+        assert!(
+            report.rows.iter().all(|r| r.blocked.is_none()),
+            "{report:?}"
+        );
+        assert_eq!(fs::read(dir.join(r"dst\keep.txt")).unwrap(), b"keep");
+        assert!(!dir.join(r"dst\NOTES.TMP").exists());
+        assert!(!dir.join(r"dst\skip_dir").exists());
+        assert!(!dir.join(r"dst\build\cache").exists());
+        // A direct sibling change under src alters src's directory mtime, requiring re-preview.
+        fs::write(dir.join(r"src\later.tmp"), b"later-tmp").unwrap();
+        let err = apply(&store, &plan, RUN).unwrap_err();
+        assert!(err.contains("Preview again"), "{err}");
+        let plan2 = preview_with_exclusions(
+            &store,
+            ChangeKind::Copy,
+            &[pair(dir, "src", "dst2")],
+            &exclusions,
+            RUN,
+        )
+        .unwrap();
+        assert_eq!(plan2.excluded_count, 4, "{:?}", plan2.excluded);
+        let report2 = apply(&store, &plan2, RUN).unwrap();
+        assert!(report2.rows.iter().all(|r| r.blocked.is_none()));
+        assert!(!dir.join(r"dst2\later.tmp").exists());
+    }
+
+    #[test]
+    fn parent_swapped_for_junction_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let store = TrustedStore::at(&dir.join("private")).unwrap();
+        let real_dest = dir.join("real_dest");
+        let moved_dest = dir.join("moved_dest");
+        let other = dir.join("other");
+        fs::create_dir(&real_dest).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(dir.join("A"), b"source").unwrap();
+        let input = ChangeInput {
+            source: dir.join("A").to_str().unwrap().into(),
+            destination: real_dest.join("A").to_str().unwrap().into(),
+            expected: None,
+        };
+        let plan = preview(&store, ChangeKind::Move, &[input], RUN).unwrap();
+        fs::rename(&real_dest, &moved_dest).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&real_dest, &other])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(apply(&store, &plan, RUN).is_err());
+        assert_eq!(fs::read(dir.join("A")).unwrap(), b"source");
+        assert!(!other.join("A").exists());
     }
 }

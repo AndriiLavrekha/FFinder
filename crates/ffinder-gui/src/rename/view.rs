@@ -193,6 +193,7 @@ impl Session {
                 &self.draft,
                 self.preview.as_ref(),
                 &mut self.page,
+                &mut self.ack_exclusion_warnings,
                 action,
             ),
             Stage::Result(report) => {
@@ -371,6 +372,7 @@ fn review(
     draft: &Draft,
     preview: Option<&Preview>,
     page: &mut usize,
+    ack_exclusion_warnings: &mut bool,
     action: &mut Action,
 ) {
     let blocked = plan
@@ -386,9 +388,10 @@ fn review(
         .map(|s| s.size as u128)
         .sum();
     ui.label(format!(
-        "{} ready · {blocked} blocked · {} skipped · {bytes} known bytes",
+        "{} ready · {blocked} blocked · {} skipped · {} excluded · {bytes} known bytes",
         plan.rows.len() - blocked,
-        preview.map_or(0, |p| p.skipped.len())
+        preview.map_or(0, |p| p.skipped.len()),
+        plan.excluded_count,
     ));
     ui.label(match plan.kind {
         ChangeKind::Rename=>"A completed rename replaces the last undo. Windows protects the local recovery and undo records, which include file paths.",
@@ -406,6 +409,35 @@ fn review(
             "Review the conflicts below. Nothing will change until all remaining items pass."
         });
     }
+    if !plan.exclusion_warnings.is_empty() {
+        for warning in &plan.exclusion_warnings {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+        ui.checkbox(
+            ack_exclusion_warnings,
+            "Copy anyway without verifying those index exclusions",
+        );
+    }
+    if plan.excluded_count > 0 {
+        ui.label(format!(
+            "Skipped {} item(s) matching index exclusions.",
+            plan.excluded_count
+        ));
+        egui::CollapsingHeader::new("Excluded items")
+            .id_salt(("excluded_items", plan.id))
+            .default_open(false)
+            .show(ui, |ui| {
+                for path in plan.excluded.iter().take(50) {
+                    ui.add(egui::Label::new(path).wrap());
+                }
+                if plan.excluded_count > plan.excluded.len().min(50) {
+                    ui.weak(format!(
+                        "and {} more excluded items",
+                        plan.excluded_count - plan.excluded.len().min(50)
+                    ));
+                }
+            });
+    }
     if !draft.items.is_empty() {
         if ui.button("Edit selection and names").clicked() {
             *action = Action::Back;
@@ -417,7 +449,9 @@ fn review(
         *action = Action::Recover;
     }
     rows(ui, &plan.rows, preview, page, false, false, action);
+    let warnings_ok = plan.exclusion_warnings.is_empty() || *ack_exclusion_warnings;
     if can_apply(plan)
+        && warnings_ok
         && confirm(
             ui,
             match plan.kind {

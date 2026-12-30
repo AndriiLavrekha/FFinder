@@ -1,9 +1,17 @@
 ---
 project: FFinder
-updated: 2026-12-28
+updated: 2026-12-30
 ---
 
 # Session Log
+
+## 2026-12-30 - Milestone A gaps (Phase 0)
+
+- Added empty-selection scope picker in Tools (`Ctrl+K`) offering shelf items (respecting focused scope) or a validated local folder for **Copy to…**, without widening to search results.
+- Added cooperative cancellation to Restart Manager lock lookup with session cleanup and cross-reopen in-flight gating.
+- Applied index exclusions to **Copy to…** via shared `ffinder-folder-index::parse_exclusions` and `path_matches_exclusions`, with covering-root lookup (ancestor and nested), explicit warning acknowledgement, and v1 byte-compatible non-Copy recovery records.
+- Added junction, denied-open (error 32 and error 5 with ACL reset), offline/placeholder attribute, chunk-2 full-disk copy, and initial + mid-run `FinalIntent` full-disk recovery tests.
+- Fixed all findings from independent sub-agent review (`813 passed; 0 failed; 15 ignored`, packaging + MSI assertions + `git diff --check` passed).
 
 ## 2026-12-23 - Restart without a full scan
 

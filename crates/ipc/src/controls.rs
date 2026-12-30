@@ -42,36 +42,7 @@ pub(super) fn load_pause(config: &Path) -> IndexingStatus {
 }
 
 pub(super) fn parse_exclusions(entries: &[String]) -> Result<Vec<FolderRule>, &'static str> {
-    if entries.len() > 128 {
-        return Err("Use up to 128 exclusions.");
-    }
-    let mut rules = Vec::new();
-    for entry in entries {
-        let value = entry.trim();
-        let pattern = value.strip_prefix("*.");
-        if value.len() > 512
-            || entry.chars().any(char::is_control)
-            || value.contains([':', '?', '<', '>', '|', '"'])
-            || pattern.unwrap_or(value).contains('*')
-            || matches!(value, "." | "..")
-        {
-            return Err("Use a name, relative path prefix or *.extension.");
-        }
-        let rule = if let Some(ext) = pattern {
-            if ext.is_empty() || ext.contains(['/', '\\']) {
-                return Err("Enter an extension such as *.tmp.");
-            }
-            FolderRule::suffix(format!(".{ext}"))
-        } else if value.contains(['/', '\\']) {
-            FolderRule::prefix(value)
-        } else {
-            FolderRule::name(value)
-        };
-        rules.push(
-            rule.map_err(|_| "Invalid exclusion. Use a relative path without .. components.")?,
-        );
-    }
-    Ok(rules)
+    ffinder_folder_index::parse_exclusions(entries)
 }
 
 fn error(code: IpcErrorCode, message: &str) -> IpcResponse {

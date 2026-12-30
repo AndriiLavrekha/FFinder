@@ -278,6 +278,14 @@ Phase 10 includes a local deterministic regression check:
 
 This checks query/regex operation-count budgets and project-owned profile/file-list format roundtrips. It does not contact the service, run live filesystem tests, execute repairs, or replace full release verification.
 
+## File Tools
+
+Press **Ctrl+K** (or open **Tools**) to act on selected results without widening the scope. When no result is selected, compatible tools open a **Choose scope** picker offering your shelf (respecting the focused shelf item, if any) or a validated local folder path for **Copy to…**.
+
+- **File shelf**: collect files across tabs, reorder or remove references, drag or copy files, and explicitly save local collections in `%LOCALAPPDATA%\FFinder\Tools`. Clearing the shelf never deletes originals.
+- **What's using this file?**: lists current-session apps reported by Windows Restart Manager for one local file. Use **Cancel** to abort waiting; **Refresh** stays disabled until the previous Windows call finishes. Zero results do not prove a file is unlocked.
+- **Rename… / Move to… / Copy to…**: review every output before applying. **Copy to…** applies editable index exclusions for covering indexed roots, skips excluded subtrees before descending, shows excluded counts, and asks for explicit acknowledgement if exclusions could not be loaded. **Undo last rename…** and interrupted-change recovery use protected per-user records.
+
 ## Checksums
 
 Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:

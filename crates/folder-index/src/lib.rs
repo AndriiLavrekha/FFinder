@@ -557,19 +557,145 @@ fn scan_with_threads(
     })
 }
 
+/// Single-code-unit uppercase mapping matching Windows/NTFS name comparison.
+fn fold_component(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+fn strip_verbatim(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        std::borrow::Cow::Owned(format!("//{rest}"))
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// Fold exclusion text once per scan, not once per rule per file.
 fn folded_exclusions(config: &FolderRootConfig) -> Vec<FolderRule> {
-    let mut exclusions = config.exclude_rules.clone();
+    fold_rules(&config.exclude_rules)
+}
+
+fn fold_rules(rules: &[FolderRule]) -> Vec<FolderRule> {
+    let mut exclusions = rules.to_vec();
     if cfg!(windows) {
         for rule in &mut exclusions {
             let (FolderRule::Prefix(text)
             | FolderRule::Suffix(text)
             | FolderRule::Name(text)
             | FolderRule::Contains(text)) = rule;
-            *text = text.to_lowercase();
+            *text = fold_component(text);
         }
     }
     exclusions
+}
+
+/// Parses user-facing exclusion lines (name, relative prefix or `*.ext`).
+pub fn parse_exclusions(entries: &[String]) -> Result<Vec<FolderRule>, &'static str> {
+    if entries.len() > 128 {
+        return Err("Use up to 128 exclusions.");
+    }
+    let mut rules = Vec::new();
+    for entry in entries {
+        let value = entry.trim();
+        let pattern = value.strip_prefix("*.");
+        if value.len() > 512
+            || entry.chars().any(char::is_control)
+            || value.contains([':', '?', '<', '>', '|', '"'])
+            || pattern.unwrap_or(value).contains('*')
+            || matches!(value, "." | "..")
+        {
+            return Err("Use a name, relative path prefix or *.extension.");
+        }
+        let rule = if let Some(ext) = pattern {
+            if ext.is_empty() || ext.contains(['/', '\\']) {
+                return Err("Enter an extension such as *.tmp.");
+            }
+            FolderRule::suffix(format!(".{ext}"))
+        } else if value.contains(['/', '\\']) {
+            FolderRule::prefix(value)
+        } else {
+            FolderRule::name(value)
+        };
+        rules.push(
+            rule.map_err(|_| "Invalid exclusion. Use a relative path without .. components.")?,
+        );
+    }
+    Ok(rules)
+}
+
+/// Returns true if `candidate` or any folder strictly between `root` and
+/// `candidate` (inclusive) matches any of `rules`. Uses single-unit case
+/// folding on Windows matching NTFS, strips verbatim `\\?\` prefixes, and
+/// matches `FolderRule::Prefix` against the directory name itself as well as
+/// its descendants.
+#[must_use]
+pub fn path_matches_exclusions(root: &Path, candidate: &Path, rules: &[FolderRule]) -> bool {
+    if rules.is_empty() {
+        return false;
+    }
+    let root_text = slash_path(root);
+    let candidate_text = slash_path(candidate);
+    let root_stripped = strip_verbatim(&root_text);
+    let cand_stripped = strip_verbatim(&candidate_text);
+    let root_parts: Vec<&str> = root_stripped
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let cand_parts: Vec<&str> = cand_stripped
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if cand_parts.len() <= root_parts.len() {
+        return false;
+    }
+    let matches_root = root_parts.iter().zip(&cand_parts).all(|(a, b)| {
+        if cfg!(windows) {
+            fold_component(a) == fold_component(b)
+        } else {
+            a == b
+        }
+    });
+    if !matches_root {
+        return false;
+    }
+    let folded = fold_rules(rules);
+    let mut prefix = String::new();
+    for component in &cand_parts[root_parts.len()..] {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(component);
+        let rel = if cfg!(windows) {
+            fold_component(&prefix)
+        } else {
+            prefix.clone()
+        };
+        let name = if cfg!(windows) {
+            fold_component(component)
+        } else {
+            (*component).to_owned()
+        };
+        if folded.iter().any(|rule| match rule {
+            FolderRule::Prefix(value) => {
+                rel.starts_with(value) || rel == value.trim_end_matches('/')
+            }
+            other => other.matches(&rel, &name),
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_excluded(exclusions: &[FolderRule], relative: &str, name: &str) -> bool {
@@ -577,8 +703,8 @@ fn is_excluded(exclusions: &[FolderRule], relative: &str, name: &str) -> bool {
         return false;
     }
     if cfg!(windows) {
-        let relative = relative.to_lowercase();
-        let name = name.to_lowercase();
+        let relative = fold_component(relative);
+        let name = fold_component(name);
         return exclusions.iter().any(|rule| rule.matches(&relative, &name));
     }
     exclusions.iter().any(|rule| rule.matches(relative, name))

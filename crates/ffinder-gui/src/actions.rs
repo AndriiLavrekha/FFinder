@@ -12,7 +12,12 @@ const NAMED_FILES: usize = 6;
 
 /// File actions that need the Windows shell. Paths use backslashes.
 pub trait FileActions: Send + Sync {
-    fn find_locks(&self, _path: &str, _expected: Option<FileStamp>) -> Result<LockReport, String> {
+    fn find_locks(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<LockReport, String> {
         Err("Windows lock lookup is unavailable.".into())
     }
 
@@ -23,6 +28,7 @@ pub trait FileActions: Send + Sync {
         &self,
         _kind: ChangeKind,
         _inputs: &[ChangeInput],
+        _exclusions: &[RootExclusions],
         _cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<ChangePlan, String> {
         Err("File changes are unavailable.".into())

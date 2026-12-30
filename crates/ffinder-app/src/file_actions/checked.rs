@@ -543,4 +543,111 @@ mod tests {
         assert_eq!(fs::read(&empty).unwrap(), b"first");
         drop(pins);
     }
+
+    #[test]
+    fn junction_swap_and_reparse_ancestors_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        let junction = root.path().join("junction");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("file.txt"), b"data").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&junction, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        assert!(item(&junction, 0, false).is_err(), "junction leaf");
+        assert!(pin_directory(&junction).is_err(), "junction parent");
+        assert!(
+            item(&junction.join("file.txt"), FILE_GENERIC_READ, false).is_err(),
+            "junction ancestor"
+        );
+    }
+
+    #[test]
+    fn denied_open_reports_access_error_without_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let locked = root.path().join("exclusive.txt");
+        fs::write(&locked, b"locked").unwrap();
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+        let err = item(&locked, FILE_GENERIC_READ, false).err().unwrap();
+        assert!(
+            err.contains("os error 32") || err.to_lowercase().contains("used by another process"),
+            "{err}"
+        );
+        drop(holder);
+
+        let denied = root.path().join("denied.txt");
+        fs::write(&denied, b"secret").unwrap();
+        let sid = ffinder_ipc::current_process_user_sid().unwrap();
+        let user = format!("*{sid}");
+        struct ResetAcl<'a> {
+            path: &'a Path,
+        }
+        impl Drop for ResetAcl<'_> {
+            fn drop(&mut self) {
+                let status = std::process::Command::new("icacls")
+                    .arg(self.path)
+                    .arg("/reset")
+                    .output()
+                    .expect("icacls reset");
+                assert!(status.status.success(), "icacls /reset failed: {status:?}");
+            }
+        }
+        let applied = std::process::Command::new("icacls")
+            .arg(&denied)
+            .args(["/deny", &format!("{user}:(R)")])
+            .output()
+            .unwrap();
+        assert!(applied.status.success());
+        let _restore = ResetAcl { path: &denied };
+        let err = item(&denied, FILE_GENERIC_READ, false).err().unwrap();
+        assert!(
+            err.contains("os error 5") || err.to_lowercase().contains("access is denied"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn offline_and_placeholder_attributes_are_rejected_without_recall() {
+        for flag in [
+            FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_UNPINNED,
+            FILE_ATTRIBUTE_DEVICE,
+        ] {
+            assert!(flag & UNSAFE_ATTRIBUTES != 0);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("placeholder.txt");
+        fs::write(&path, b"offline").unwrap();
+        let wide_path = super::super::wide(path.to_str().unwrap());
+        struct RestoreAttr(Vec<u16>, u32);
+        impl Drop for RestoreAttr {
+            fn drop(&mut self) {
+                // SAFETY: NUL-terminated path lives across call.
+                let ok = unsafe { SetFileAttributesW(self.0.as_ptr(), self.1) };
+                assert_ne!(ok, 0, "SetFileAttributesW restore failed");
+            }
+        }
+        // SAFETY: NUL-terminated path lives across call.
+        let prev = unsafe { GetFileAttributesW(wide_path.as_ptr()) };
+        assert_ne!(prev, INVALID_FILE_ATTRIBUTES);
+        // SAFETY: NUL-terminated path lives across call.
+        assert_ne!(
+            unsafe { SetFileAttributesW(wide_path.as_ptr(), prev | FILE_ATTRIBUTE_OFFLINE) },
+            0
+        );
+        let _restore = RestoreAttr(wide_path, prev);
+        let err = item(&path, FILE_GENERIC_READ, false).err().unwrap();
+        assert!(err.to_lowercase().contains("offline"), "{err}");
+    }
 }

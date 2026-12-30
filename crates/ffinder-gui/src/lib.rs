@@ -321,6 +321,7 @@ pub struct FFinderGuiState {
     status: Option<GuiStatus>,
     volumes: Vec<VolumeStatus>,
     folder_roots: Vec<FolderRootStatus>,
+    folder_roots_loaded: bool,
     service_issue: Option<GuiServiceIssue>,
     search_issue: Option<GuiSearchIssue>,
     search_results: Vec<GuiSearchResult>,
@@ -375,6 +376,7 @@ impl FFinderGuiState {
             status: None,
             volumes: Vec::new(),
             folder_roots: Vec::new(),
+            folder_roots_loaded: false,
             service_issue: None,
             search_issue: None,
             search_results: Vec::new(),
@@ -677,6 +679,7 @@ impl FFinderGuiState {
         if let Err(issue) = negotiate(client).map_err(service_issue_from_error_response) {
             self.service_issue = Some(issue);
             self.status = None;
+            self.folder_roots_loaded = false;
             self.record_connection_failure();
             return;
         }
@@ -695,6 +698,7 @@ impl FFinderGuiState {
                 self.service_issue = Some(service_issue_from_ipc_error(code, message));
                 if code == IpcErrorCode::PermissionDenied {
                     self.status = None;
+                    self.folder_roots_loaded = false;
                     self.record_permission_denied();
                 }
             }
@@ -706,6 +710,7 @@ impl FFinderGuiState {
             Err(error) => {
                 self.service_issue = Some(service_issue_from_service_error(error));
                 self.status = None;
+                self.folder_roots_loaded = false;
                 self.record_connection_failure();
             }
         }
@@ -726,6 +731,7 @@ impl FFinderGuiState {
             let connection_failed = matches!(&error, IpcResponseOrServiceError::Service(_));
             self.service_issue = Some(service_issue_from_error_response(error));
             self.folder_roots.clear();
+            self.folder_roots_loaded = false;
             if connection_failed {
                 self.record_connection_failure();
             }
@@ -739,12 +745,15 @@ impl FFinderGuiState {
         match response {
             Ok(IpcResponse::FolderRoots { roots }) => {
                 self.folder_roots = roots;
+                self.folder_roots_loaded = true;
                 self.folder_root_issue = None;
             }
             Ok(IpcResponse::Error { code, message }) => {
+                self.folder_roots_loaded = false;
                 self.service_issue = Some(service_issue_from_ipc_error(code, message));
             }
             Ok(_) => {
+                self.folder_roots_loaded = false;
                 self.service_issue = Some(GuiServiceIssue::UnexpectedResponse {
                     message: "service returned an unexpected folder root response".to_owned(),
                 });
@@ -752,6 +761,7 @@ impl FFinderGuiState {
             Err(error) => {
                 self.service_issue = Some(service_issue_from_service_error(error));
                 self.folder_roots.clear();
+                self.folder_roots_loaded = false;
                 self.record_connection_failure();
             }
         }
@@ -2036,11 +2046,15 @@ impl BackgroundClient {
     }
 }
 
+type ClientFactory = std::sync::Arc<dyn Fn() -> Box<dyn GuiIpcClient + Send> + Send + Sync>;
+
 pub struct FFinderGuiApp {
     palette: Option<tools::Palette>,
     shelf: shelf::Shelf,
     changes: rename::Changes,
     locks: Option<locks::LockDialog>,
+    lock_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    client_factory: ClientFactory,
     state: FFinderGuiState,
     control: BackgroundClient,
     search: BackgroundClient,
@@ -2128,11 +2142,18 @@ impl FFinderGuiApp {
         state: FFinderGuiState,
     ) -> Self {
         let observed_window_geometry = state.window_geometry();
+        let template = std::sync::Mutex::new(client.clone());
+        let client_factory: ClientFactory = std::sync::Arc::new(move || {
+            let cloned = template.lock().expect("client template mutex").clone();
+            Box::new(cloned)
+        });
         Self {
             palette: None,
             shelf: shelf::Shelf::default(),
             changes: rename::Changes::default(),
             locks: None,
+            lock_in_flight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            client_factory,
             state,
             control: BackgroundClient::new(client.clone()),
             search: BackgroundClient::new(client.clone()),

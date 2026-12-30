@@ -49,6 +49,9 @@ pub(super) struct Record {
     pub index: usize,
     pub restoring: bool,
     pub entries: Vec<Entry>,
+    pub exclusions: Vec<ffinder_gui::RootExclusions>,
+    pub excluded: Vec<String>,
+    pub excluded_count: usize,
 }
 
 impl Record {
@@ -61,6 +64,9 @@ impl Record {
             index: 0,
             restoring: false,
             entries: Vec::new(),
+            exclusions: Vec::new(),
+            excluded: Vec::new(),
+            excluded_count: 0,
         }
     }
 
@@ -119,6 +125,52 @@ impl Record {
             // Allow space for DPAPI overhead, even before the initial intent.
             if bytes.len() > MAX - 65536 {
                 return Err("The review exceeds the storage limit. Choose fewer items.".into());
+            }
+        }
+        if self.kind == ChangeKind::Copy
+            && (!self.exclusions.is_empty() || !self.excluded.is_empty() || self.excluded_count > 0)
+        {
+            if self.exclusions.len() > 1000 {
+                return Err(INVALID.into());
+            }
+            bytes.extend((self.exclusions.len() as u32).to_le_bytes());
+            for group in &self.exclusions {
+                if !valid_display_string(&group.root_path) {
+                    return Err(INVALID.into());
+                }
+                if bytes.len() + 2 + group.root_path.len() + 4 > MAX - 65536 {
+                    return Err("The review exceeds the storage limit. Choose fewer items.".into());
+                }
+                bytes.extend((group.root_path.len() as u16).to_le_bytes());
+                bytes.extend(group.root_path.as_bytes());
+                if group.rules.len() > 128 {
+                    return Err(INVALID.into());
+                }
+                ffinder_folder_index::parse_exclusions(&group.rules).map_err(|_| INVALID)?;
+                bytes.extend((group.rules.len() as u32).to_le_bytes());
+                for rule in &group.rules {
+                    if rule.len() > 512 || bytes.len() + 2 + rule.len() > MAX - 65536 {
+                        return Err(
+                            "The review exceeds the storage limit. Choose fewer items.".into()
+                        );
+                    }
+                    bytes.extend((rule.len() as u16).to_le_bytes());
+                    bytes.extend(rule.as_bytes());
+                }
+            }
+            let count = u32::try_from(self.excluded_count).map_err(|_| INVALID)?;
+            let sample = self.excluded.len().min(1000);
+            if sample > self.excluded_count {
+                return Err(INVALID.into());
+            }
+            bytes.extend(count.to_le_bytes());
+            bytes.extend((sample as u32).to_le_bytes());
+            for path in self.excluded.iter().take(sample) {
+                if !valid_display_string(path) || bytes.len() + 2 + path.len() > MAX - 65536 {
+                    return Err("The review exceeds the storage limit. Choose fewer items.".into());
+                }
+                bytes.extend((path.len() as u16).to_le_bytes());
+                bytes.extend(path.as_bytes());
             }
         }
         Ok(bytes)
@@ -181,6 +233,45 @@ impl Record {
                 to_parent,
             });
         }
+        let mut exclusions = Vec::new();
+        let mut excluded = Vec::new();
+        let mut excluded_count = 0usize;
+        if !r.0.is_empty() {
+            if kind != ChangeKind::Copy {
+                return Err(INVALID.into());
+            }
+            let group_count = u32::from_le_bytes(r.take()?) as usize;
+            if group_count > 1000 {
+                return Err(INVALID.into());
+            }
+            for _ in 0..group_count {
+                let root_path = r.display_string()?;
+                let rule_count = u32::from_le_bytes(r.take()?) as usize;
+                if rule_count > 128 {
+                    return Err(INVALID.into());
+                }
+                let mut rules = Vec::with_capacity(rule_count);
+                for _ in 0..rule_count {
+                    let n = u16::from_le_bytes(r.take()?) as usize;
+                    if n > 512 {
+                        return Err(INVALID.into());
+                    }
+                    let (part, rest) = r.0.split_at_checked(n).ok_or(INVALID)?;
+                    r.0 = rest;
+                    rules.push(std::str::from_utf8(part).map_err(|_| INVALID)?.to_owned());
+                }
+                ffinder_folder_index::parse_exclusions(&rules).map_err(|_| INVALID)?;
+                exclusions.push(ffinder_gui::RootExclusions { root_path, rules });
+            }
+            excluded_count = u32::from_le_bytes(r.take()?) as usize;
+            let sample_count = u32::from_le_bytes(r.take()?) as usize;
+            if sample_count > 1000 || sample_count > excluded_count {
+                return Err(INVALID.into());
+            }
+            for _ in 0..sample_count {
+                excluded.push(r.display_string()?);
+            }
+        }
         if !r.0.is_empty() {
             return Err(INVALID.into());
         }
@@ -192,11 +283,18 @@ impl Record {
             index,
             restoring,
             entries,
+            exclusions,
+            excluded,
+            excluded_count,
         })
     }
 }
 
 struct Reader<'a>(&'a [u8]);
+fn valid_display_string(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 3 * 259 && !s.chars().any(char::is_control)
+}
+
 impl Reader<'_> {
     fn take<const N: usize>(&mut self) -> Result<[u8; N], String> {
         let (chunk, rest) = self.0.split_at_checked(N).ok_or(INVALID)?;
@@ -222,6 +320,19 @@ impl Reader<'_> {
         self.0 = rest;
         let s = std::str::from_utf8(part).map_err(|_| INVALID)?;
         checked::user_path(Path::new(s), false)?;
+        Ok(s.to_owned())
+    }
+    fn display_string(&mut self) -> Result<String, String> {
+        let n = u16::from_le_bytes(self.take()?) as usize;
+        if n > 3 * 259 {
+            return Err(INVALID.into());
+        }
+        let (part, rest) = self.0.split_at_checked(n).ok_or(INVALID)?;
+        self.0 = rest;
+        let s = std::str::from_utf8(part).map_err(|_| INVALID)?;
+        if !valid_display_string(s) {
+            return Err(INVALID.into());
+        }
         Ok(s.to_owned())
     }
     fn stamp(&mut self) -> Result<FileStamp, String> {
@@ -731,5 +842,70 @@ mod tests {
         assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
         drop(guard);
         assert!(super::lock_clear(&store).is_ok());
+    }
+
+    #[test]
+    fn full_disk_during_intent_forbids_rename_and_preserves_prior_record() {
+        struct ResetDiskFull;
+        impl Drop for ResetDiskFull {
+            fn drop(&mut self) {
+                crate::file_actions::collections::SIMULATE_DISK_FULL.set(0);
+            }
+        }
+        let _reset = ResetDiskFull;
+        let f = Fixture::new(&["A"]);
+        let plan = preview(
+            &f.store,
+            ChangeKind::Rename,
+            &[pair(f.root.path(), "A", "B")],
+            RUN,
+        )
+        .unwrap();
+        crate::file_actions::collections::SIMULATE_DISK_FULL.set(1);
+        let err = apply(&f.store, &plan, RUN).unwrap_err();
+        assert!(
+            err.contains("112") || err.to_lowercase().contains("space"),
+            "{err}"
+        );
+        assert_eq!(f.read("A"), "A");
+        assert!(!f.root.path().join("B").exists());
+        assert!(!super::status(&f.store).unwrap().pending);
+        assert!(
+            fs::read_dir(f.store.directory()).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
+
+        // Non-Copy records stay byte-identical to v1 (no trailing exclusion bytes).
+        let encoded = super::Record::new(1, ChangeKind::Rename).encode().unwrap();
+        assert_eq!(
+            encoded.len(),
+            super::VERSION.len() + 16 + 1 + 16 + 1 + 4 + 1 + 4
+        );
+
+        // Mid-run disk full (countdown = 2 hits FinalIntent after Prepared succeeds).
+        assert!(!apply(&f.store, &plan, RUN).unwrap().pending);
+        let saved_undo = f.store.read(super::UNDO).unwrap().unwrap();
+        let undo_plan = preview(&f.store, ChangeKind::Undo, &[], RUN).unwrap();
+        crate::file_actions::collections::SIMULATE_DISK_FULL.set(2);
+        let report = apply(&f.store, &undo_plan, RUN).unwrap();
+        assert!(report.pending, "mid-run intent failure must leave pending");
+        assert!(
+            report.message.contains("112") || report.message.to_lowercase().contains("space"),
+            "{}",
+            report.message
+        );
+        assert_eq!(f.read("B"), "A");
+        assert!(!f.root.path().join("A").exists());
+        assert_eq!(f.store.read(super::UNDO).unwrap().unwrap(), saved_undo);
+        assert!(
+            fs::read_dir(f.store.directory()).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
     }
 }

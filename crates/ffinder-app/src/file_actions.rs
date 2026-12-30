@@ -99,9 +99,10 @@ impl FileActions for WindowsFileActions {
         &self,
         kind: ffinder_gui::ChangeKind,
         inputs: &[ffinder_gui::ChangeInput],
+        exclusions: &[ffinder_gui::RootExclusions],
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<ffinder_gui::ChangePlan, String> {
-        changes::preview(&TrustedStore::open()?, kind, inputs, cancel)
+        changes::preview_with_exclusions(&TrustedStore::open()?, kind, inputs, exclusions, cancel)
     }
 
     fn apply_changes(
@@ -124,8 +125,9 @@ impl FileActions for WindowsFileActions {
         &self,
         path: &str,
         expected: Option<ffinder_gui::FileStamp>,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<ffinder_gui::LockReport, String> {
-        crate::locks::lookup(path, expected)
+        crate::locks::lookup(path, expected, cancel)
     }
 
     fn switch_to_holder(&self, holder: &ffinder_gui::LockHolder) -> Result<(), String> {

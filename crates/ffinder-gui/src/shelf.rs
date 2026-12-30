@@ -109,6 +109,13 @@ impl Shelf {
     pub(super) fn len(&self) -> usize {
         self.rows.len()
     }
+    pub(super) fn current_items(&self) -> Vec<(String, Option<FileStamp>)> {
+        self.files()
+    }
+    #[cfg(test)]
+    pub(super) fn close_for_test(&mut self) {
+        self.open = false;
+    }
     fn add(&mut self, paths: Vec<String>) -> Result<(), String> {
         let mut known: std::collections::HashSet<_> =
             self.rows.iter().map(|r| r.path.clone()).collect();

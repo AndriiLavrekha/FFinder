@@ -30,7 +30,8 @@ These are in the source after 0.7.0 and in no release yet.
 - A damaged saved-collections file cannot be reset from the window.
 - Lock lookup shows only your own sign-in session, so service names rarely appear.
 - A copy stopped by a crash can leave a `.ffinder-*.tmp` file in the destination folder.
-- Copy to includes folders that are excluded from the index. Lock lookup cannot be cancelled.
+- Copy to skips entries matching editable index exclusions for covering indexed roots and shows an excluded count and sample during review. If exclusions cannot be loaded or custom rules are present, review requires explicit acknowledgement before copying.
+- Lock lookup can be cancelled cooperatively; Refresh stays disabled until the in-flight Windows Restart Manager call finishes.
 - While an interrupted change waits for a decision, further changes, the Recycle Bin and update installation are refused. Search keeps working.
 - An automatic update refused because of a running or interrupted change is tried again after the next start. If a change begins while the update helper is already running, the helper reports a failed update and that version needs installing from the window.
 - The Recycle Bin rechecks each item itself, not the contents of a folder. Windows takes a path, so a replacement in the moment between the check and the move is not caught. Items on file systems without file IDs are not compared.

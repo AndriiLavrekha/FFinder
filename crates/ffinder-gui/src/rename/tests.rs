@@ -1,4 +1,5 @@
 use super::*;
+use crate::GuiIpcClient;
 #[derive(Default)]
 struct Host {
     applied: std::sync::Mutex<Vec<ChangePlan>>,
@@ -29,12 +30,17 @@ impl FileActions for Host {
         &self,
         kind: ChangeKind,
         inputs: &[ChangeInput],
+        exclusions: &[RootExclusions],
         _: &AtomicBool,
     ) -> Result<ChangePlan, String> {
+        let _ = exclusions;
         Ok(ChangePlan {
             id: 123,
             kind,
             snapshot: vec![0xac, 0xff],
+            excluded: Vec::new(),
+            excluded_count: 0,
+            exclusion_warnings: Vec::new(),
             rows: inputs
                 .iter()
                 .map(|input| ChangeRow {
@@ -226,6 +232,9 @@ fn confirmation_starts_on_cancel_at_small_sizes() {
             kind: ChangeKind::Rename,
             id: 9,
             snapshot: vec![0xff],
+            excluded: Vec::new(),
+            excluded_count: 0,
+            exclusion_warnings: Vec::new(),
             rows: vec![ChangeRow {
                 source: r"C:\a".into(),
                 destination: r"C:\b".into(),
@@ -452,6 +461,9 @@ fn review_stays_tall_after_the_spinner() {
         kind: ChangeKind::Rename,
         id: 9,
         snapshot: vec![],
+        excluded: Vec::new(),
+        excluded_count: 0,
+        exclusion_warnings: Vec::new(),
         rows,
     }));
     for _ in 0..3 {
@@ -503,6 +515,9 @@ fn only_recovery_may_apply_around_a_blocked_row() {
         kind,
         id: 1,
         snapshot: vec![],
+        excluded: Vec::new(),
+        excluded_count: 0,
+        exclusion_warnings: Vec::new(),
         rows,
     };
     let mixed = vec![row(None), row(Some("occupied".into()))];
@@ -553,4 +568,226 @@ fn a_checkbox_keeps_focus_while_the_preview_clears() {
         assert_eq!(run(&mut session, vec![]).focus, *id, "{name}");
         assert_eq!(run(&mut session, vec![]).focus, *id, "{name}");
     }
+}
+
+#[test]
+fn copy_fetches_index_exclusions_for_covering_roots() {
+    struct RecordingHost {
+        seen: std::sync::Mutex<Vec<Vec<RootExclusions>>>,
+    }
+    impl FileActions for RecordingHost {
+        fn copy(&self, _: &[String]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn drag(&self, _: &[String]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn seen(&self, _: &str) -> Result<crate::Seen, String> {
+            Ok(None)
+        }
+        fn recycle(&self, _: &[(String, crate::Seen)]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn picture(&self, _: &str, _: u32) -> Result<crate::Picture, String> {
+            unreachable!()
+        }
+        fn identity(&self, _: &std::fs::File) -> Option<(u64, [u8; 16])> {
+            unreachable!()
+        }
+        fn apply_changes(&self, plan: &ChangePlan, _: &AtomicBool) -> Result<ChangeReport, String> {
+            Ok(ChangeReport {
+                rows: plan.rows.clone(),
+                pending: false,
+                message: "Done".into(),
+            })
+        }
+        fn preview_changes(
+            &self,
+            kind: ChangeKind,
+            inputs: &[ChangeInput],
+            exclusions: &[RootExclusions],
+            _: &AtomicBool,
+        ) -> Result<ChangePlan, String> {
+            self.seen.lock().unwrap().push(exclusions.to_vec());
+            Ok(ChangePlan {
+                id: 7,
+                kind,
+                snapshot: vec![],
+                excluded: Vec::new(),
+                excluded_count: 0,
+                exclusion_warnings: Vec::new(),
+                rows: inputs
+                    .iter()
+                    .map(|input| ChangeRow {
+                        source: input.source.clone(),
+                        destination: input.destination.clone(),
+                        stamp: input.expected,
+                        blocked: None,
+                    })
+                    .collect(),
+            })
+        }
+    }
+    struct ExclClient {
+        fail: bool,
+        mismatch_id: bool,
+    }
+    impl GuiIpcClient for ExclClient {
+        fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, crate::GuiServiceError> {
+            match request {
+                IpcRequest::FolderExclusions {
+                    id,
+                    exclusions: None,
+                } => {
+                    if self.fail {
+                        Ok(IpcResponse::Error {
+                            code: ffinder_ipc::IpcErrorCode::InvalidQuery,
+                            message: "custom rules".into(),
+                        })
+                    } else if self.mismatch_id {
+                        Ok(IpcResponse::FolderExclusions {
+                            id: "wrong-id".into(),
+                            exclusions: vec!["bad".into()],
+                        })
+                    } else {
+                        Ok(IpcResponse::FolderExclusions {
+                            id,
+                            exclusions: vec!["node_modules".into(), "*.tmp".into()],
+                        })
+                    }
+                }
+                _ => Err(crate::GuiServiceError::transport("unexpected")),
+            }
+        }
+    }
+    let make_draft = |src: &str| {
+        let mut dir_stamp = stamp();
+        dir_stamp.directory = true;
+        let mut draft = Draft::new(ChangeKind::Copy, vec![(src.into(), Some(dir_stamp))]);
+        draft.folder = r"D:\backup".into();
+        draft
+    };
+    let host = Arc::new(RecordingHost {
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    // Covers ancestor root AND parent-of-root, deduplicated by root id.
+    let mut s = Session::new(make_draft(r"C:\work\proj"));
+    s.preview = Some(s.draft.build(&AtomicBool::new(false)).unwrap());
+    let factory: ClientFactory = Arc::new(|| {
+        Box::new(ExclClient {
+            fail: false,
+            mismatch_id: false,
+        })
+    });
+    s.dispatch_with_exclusions(
+        Action::Review(ChangeKind::Copy),
+        host.clone(),
+        Some(factory.clone()),
+        vec![
+            ("r1".into(), r"C:\work".into()),
+            ("r1".into(), r"C:\work".into()),
+        ],
+        true,
+    );
+    let Reply::Review(plan) = receive(&mut s) else {
+        panic!("expected review")
+    };
+    assert!(plan.exclusion_warnings.is_empty());
+    assert_eq!(
+        host.seen.lock().unwrap()[0],
+        vec![RootExclusions {
+            root_path: r"C:\work".into(),
+            rules: vec!["node_modules".into(), "*.tmp".into()],
+        }]
+    );
+
+    // Parent of indexed root must still fetch exclusions for the nested root.
+    let mut s_parent = Session::new(make_draft(r"C:\work"));
+    s_parent.preview = Some(s_parent.draft.build(&AtomicBool::new(false)).unwrap());
+    s_parent.dispatch_with_exclusions(
+        Action::Review(ChangeKind::Copy),
+        host.clone(),
+        Some(factory),
+        vec![("r2".into(), r"C:\work\proj".into())],
+        true,
+    );
+    let Reply::Review(plan_parent) = receive(&mut s_parent) else {
+        panic!("expected review")
+    };
+    assert!(plan_parent.exclusion_warnings.is_empty());
+    assert_eq!(
+        host.seen.lock().unwrap()[1],
+        vec![RootExclusions {
+            root_path: r"C:\work\proj".into(),
+            rules: vec!["node_modules".into(), "*.tmp".into()],
+        }]
+    );
+
+    // Mismatched response id must warn and gate Apply until acknowledged.
+    let mut s_mismatch = Session::new(make_draft(r"C:\work\proj"));
+    s_mismatch.preview = Some(s_mismatch.draft.build(&AtomicBool::new(false)).unwrap());
+    let mismatch_factory: ClientFactory = Arc::new(|| {
+        Box::new(ExclClient {
+            fail: false,
+            mismatch_id: true,
+        })
+    });
+    s_mismatch.dispatch_with_exclusions(
+        Action::Review(ChangeKind::Copy),
+        host.clone(),
+        Some(mismatch_factory),
+        vec![("r1".into(), r"C:\work".into())],
+        true,
+    );
+    let Reply::Review(plan_mismatch) = receive(&mut s_mismatch) else {
+        panic!("expected review")
+    };
+    assert_eq!(plan_mismatch.exclusion_warnings.len(), 1);
+    s_mismatch.set_stage(Stage::Review(plan_mismatch));
+    s_mismatch.dispatch(Action::Apply, host.clone());
+    assert!(
+        s_mismatch.job.is_none(),
+        "must require explicit warning ack"
+    );
+    s_mismatch.ack_exclusion_warnings = true;
+    s_mismatch.dispatch(Action::Apply, host.clone());
+    assert!(s_mismatch.job.is_some(), "apply allowed after explicit ack");
+    let _ = receive(&mut s_mismatch);
+
+    // Custom rules error and unloaded roots both produce warnings.
+    let mut s2 = Session::new(make_draft(r"C:\work\proj"));
+    s2.preview = Some(s2.draft.build(&AtomicBool::new(false)).unwrap());
+    let fail_factory: ClientFactory = Arc::new(|| {
+        Box::new(ExclClient {
+            fail: true,
+            mismatch_id: false,
+        })
+    });
+    s2.dispatch_with_exclusions(
+        Action::Review(ChangeKind::Copy),
+        host.clone(),
+        Some(fail_factory),
+        vec![("r1".into(), r"C:\work".into())],
+        true,
+    );
+    let Reply::Review(plan2) = receive(&mut s2) else {
+        panic!("expected review")
+    };
+    assert_eq!(plan2.exclusion_warnings.len(), 1);
+    assert!(plan2.exclusion_warnings[0].contains("custom rules"));
+
+    let mut s3 = Session::new(make_draft(r"C:\work\proj"));
+    s3.preview = Some(s3.draft.build(&AtomicBool::new(false)).unwrap());
+    s3.dispatch_with_exclusions(
+        Action::Review(ChangeKind::Copy),
+        host,
+        None,
+        Vec::new(),
+        false,
+    );
+    let Reply::Review(plan3) = receive(&mut s3) else {
+        panic!("expected review")
+    };
+    assert_eq!(plan3.exclusion_warnings.len(), 1);
+    assert!(plan3.exclusion_warnings[0].contains("not loaded"));
 }

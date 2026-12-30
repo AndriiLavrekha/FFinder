@@ -77,6 +77,12 @@ pub(super) fn check_streams(file: &File) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Countdown (0 = disabled, N = fail on Nth chunk write with ERROR_DISK_FULL).
+    pub(super) static SIMULATE_DISK_FULL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn copy_file(
     file: &mut File,
     stamp: FileStamp,
@@ -119,6 +125,16 @@ pub(super) fn copy_file(
         let mut left = stamp.size;
         while left != 0 {
             running(cancel)?;
+            #[cfg(test)]
+            {
+                let countdown = SIMULATE_DISK_FULL.get();
+                if countdown > 0 {
+                    SIMULATE_DISK_FULL.set(countdown - 1);
+                    if countdown == 1 {
+                        return Err(std::io::Error::from_raw_os_error(112).to_string());
+                    }
+                }
+            }
             let n = left.min(original.len() as u64) as usize;
             file.read_exact(&mut original[..n]).map_err(io)?;
             stage.write_all(&original[..n]).map_err(io)?;
@@ -230,5 +246,31 @@ mod tests {
         fs::write(format!("{}:test", path.display()), b"metadata").unwrap();
         let item = checked::item(&path, FILE_GENERIC_READ, false).unwrap();
         assert!(check_directory_streams(&item.file).is_err());
+    }
+
+    #[test]
+    fn full_disk_during_copy_cleans_staging_and_leaves_no_final_file() {
+        struct ResetDiskFull;
+        impl Drop for ResetDiskFull {
+            fn drop(&mut self) {
+                SIMULATE_DISK_FULL.set(0);
+            }
+        }
+        let _reset = ResetDiskFull;
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.txt");
+        let target = root.path().join("target.txt");
+        // Fail on the 2nd chunk write so a non-empty staged file (256 KiB) must be cleaned up.
+        fs::write(&source, vec![7u8; 512 * 1024]).unwrap();
+        let mut file = File::open(&source).unwrap();
+        let stamp = checked::stamp(&file).unwrap();
+        SIMULATE_DISK_FULL.set(2);
+        let err = copy_file(&mut file, stamp, &target, &AtomicBool::new(false)).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("space") || err.contains("112"),
+            "{err}"
+        );
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }

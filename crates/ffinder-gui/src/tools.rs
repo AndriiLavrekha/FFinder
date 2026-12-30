@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) struct Palette {
     paths: Vec<String>,
+    shelf_items: Vec<(String, Option<FileStamp>)>,
     warning: Option<&'static str>,
     generation: Option<SnapshotGeneration>,
     folder: bool,
@@ -13,9 +14,93 @@ pub(super) struct Palette {
     focus: bool,
     return_to_box: bool,
     pin: bool,
+    scope_picker: Option<RowRequest>,
+    folder_input: String,
+    scope_issue: Option<String>,
+}
+
+enum PaletteOutcome {
+    None,
+    Action(RowRequest),
+    UseShelf(RowRequest, Vec<(String, Option<FileStamp>)>),
+    UseFolder(RowRequest, String),
 }
 
 impl Palette {
+    fn can_use_shelf(&self, action: RowRequest) -> bool {
+        if self.shelf_items.is_empty() {
+            return false;
+        }
+        match action {
+            RowRequest::Changes(ChangeKind::Copy) => self.shelf_items.len() <= 1000,
+            RowRequest::Changes(ChangeKind::Rename | ChangeKind::Move) => {
+                self.shelf_items.len() <= 1000
+                    && self
+                        .shelf_items
+                        .iter()
+                        .any(|(_, stamp)| !stamp.is_some_and(|s| s.directory))
+            }
+            RowRequest::Locks => {
+                self.shelf_items.len() == 1 && self.shelf_items[0].1.is_some_and(|s| !s.directory)
+            }
+            _ => false,
+        }
+    }
+
+    fn can_choose_folder(&self, action: RowRequest) -> bool {
+        matches!(action, RowRequest::Changes(ChangeKind::Copy))
+    }
+
+    fn needs_scope_picker(&self, action: RowRequest) -> bool {
+        self.paths.is_empty()
+            && self.warning.is_none()
+            && (self.can_use_shelf(action) || self.can_choose_folder(action))
+    }
+
+    pub(super) fn open_scope_picker(&mut self, action: RowRequest) {
+        self.scope_picker = Some(action);
+        self.scope_issue = None;
+        self.focus = true;
+    }
+
+    fn validate_scope_folder(&self, raw: &str) -> Result<String, String> {
+        if raw.trim().is_empty() {
+            return Err("Enter a local folder path.".into());
+        }
+        let normalized = windows_path(raw);
+        let bytes = normalized.as_bytes();
+        if !bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            || bytes.get(1..3) != Some(b":\\")
+            || normalized.contains(['"', '\r', '\n', '\0'])
+        {
+            return Err("Enter a local drive folder path such as C:\\Projects.".into());
+        }
+        let trimmed_end = normalized.trim_end_matches('\\');
+        if trimmed_end.len() <= 2 {
+            return Err("Choose a folder, not an entire drive root.".into());
+        }
+        if trimmed_end.encode_utf16().count() > 259 {
+            return Err("Choose a local drive path up to 259 UTF-16 units.".into());
+        }
+        for component in trimmed_end[3..].split('\\') {
+            validate_file_name(component)?;
+        }
+        #[cfg(windows)]
+        if let Some(local) = dirs::data_local_dir() {
+            let candidate = fold_name(trimmed_end);
+            for dir in [local.join("FFinder"), local.join(r"Programs\FFinder")] {
+                let protected = fold_name(&windows_path(&dir.to_string_lossy()));
+                if candidate == protected
+                    || candidate.starts_with(&format!("{protected}\\"))
+                    || protected.starts_with(&format!("{candidate}\\"))
+                {
+                    return Err("FFinder's own data folders cannot be selected here.".into());
+                }
+            }
+        }
+        Ok(trimmed_end.to_owned())
+    }
+
     fn disabled(&self, action: RowRequest, shell: bool) -> Option<&'static str> {
         use RowRequest::*;
         let n = self.paths.len();
@@ -32,6 +117,12 @@ impl Palette {
             return Some(reason);
         }
         if n == 0 {
+            if matches!(action, Changes(_) | Locks) && !shell {
+                return Some("Needs Windows file actions");
+            }
+            if self.can_use_shelf(action) || self.can_choose_folder(action) {
+                return None;
+            }
             return Some("Select a result first");
         }
         match action {
@@ -50,24 +141,110 @@ impl Palette {
         }
     }
 
-    fn render(&mut self, ctx: &egui::Context, shell: bool) -> (Option<RowRequest>, bool) {
-        let mut chosen = None;
+    fn render(&mut self, ctx: &egui::Context, shell: bool) -> (PaletteOutcome, bool) {
+        let mut outcome = PaletteOutcome::None;
         let mut close = false;
         let screen = ctx.screen_rect().size();
         let popup = egui::Modal::new(egui::Id::new("tools_palette")).show(ctx, |ui| {
             ui.set_width((screen.x - 68.0).clamp(240.0, 480.0));
             ui.horizontal(|ui| {
-                ui.heading("Tools");
-                let title = match self.paths.as_slice() {
-                    [] => self.warning.unwrap_or("No selection").to_owned(),
-                    [path] => display_name_from_path(path),
-                    many => format!("{} selected", many.len()),
+                let heading = if self.scope_picker.is_some() {
+                    "Choose scope"
+                } else {
+                    "Tools"
+                };
+                accessible(ui.heading(heading), heading);
+                let title = if self.scope_picker.is_some() {
+                    String::new()
+                } else {
+                    match self.paths.as_slice() {
+                        [] => self.warning.unwrap_or("No selection").to_owned(),
+                        [path] => display_name_from_path(path),
+                        many => format!("{} selected", many.len()),
+                    }
                 };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = theme::show_icon_button(ui, icon::CLEAR, "Close tools").clicked();
-                    ui.add(egui::Label::new(egui::RichText::new(title).weak()).truncate());
+                    if !title.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(title).weak()).truncate());
+                    }
                 });
             });
+            if let Some(target_action) = self.scope_picker {
+                let action_name = ROW_ACTIONS
+                    .iter()
+                    .find(|(_, _, _, a)| *a == target_action)
+                    .map_or("Action", |(_, name, _, _)| *name);
+                ui.label(format!("{action_name} · Choose an explicit source:"));
+                egui::ScrollArea::vertical()
+                    .max_height((screen.y - 164.0).max(108.0))
+                    .show(ui, |ui| {
+                        if self.can_use_shelf(target_action) {
+                            let label = if self.shelf_items.len() == 1 {
+                                "Use shelf (1 item)".to_owned()
+                            } else {
+                                format!("Use shelf ({} items)", self.shelf_items.len())
+                            };
+                            let button = accessible(ui.button(&label), &label);
+                            if std::mem::take(&mut self.focus) {
+                                button.request_focus();
+                            }
+                            if button.clicked() {
+                                outcome = PaletteOutcome::UseShelf(
+                                    target_action,
+                                    self.shelf_items.clone(),
+                                );
+                            }
+                        }
+                        if self.can_choose_folder(target_action) {
+                            ui.add_space(4.0);
+                            ui.label("Folder path");
+                            let field = accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.folder_input)
+                                        .hint_text(r"C:\Projects\Demo")
+                                        .desired_width(f32::INFINITY),
+                                ),
+                                "Folder path",
+                            );
+                            if std::mem::take(&mut self.focus) {
+                                field.request_focus();
+                            }
+                            let enter = field.lost_focus()
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                            let submit = ui
+                                .add_enabled(
+                                    !self.folder_input.trim().is_empty(),
+                                    egui::Button::new("Continue with folder"),
+                                )
+                                .clicked()
+                                || enter;
+                            if submit {
+                                match self.validate_scope_folder(&self.folder_input) {
+                                    Ok(folder) => {
+                                        outcome = PaletteOutcome::UseFolder(target_action, folder);
+                                    }
+                                    Err(err) => self.scope_issue = Some(err),
+                                }
+                            }
+                        }
+                        if let Some(issue) = &self.scope_issue {
+                            ui.colored_label(ui.visuals().warn_fg_color, issue);
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Back").clicked() {
+                                self.scope_picker = None;
+                                self.scope_issue = None;
+                                self.focus = true;
+                            }
+                            if ui.button("Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                return;
+            }
             if self.pin {
                 ui.label("Change this bookmark in your saved files?");
                 ui.add(egui::Label::new(windows_path(&self.paths[0])).wrap());
@@ -78,7 +255,7 @@ impl Palette {
                     }
                     close |= cancel.clicked();
                     if ui.button("Pin or unpin").clicked() {
-                        chosen = Some(RowRequest::Pin);
+                        outcome = PaletteOutcome::Action(RowRequest::Pin);
                     }
                 });
                 return;
@@ -129,7 +306,7 @@ impl Palette {
                         scroll = true;
                     }
                     if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
-                        chosen = Some(choices[enabled[self.highlight]].3);
+                        outcome = PaletteOutcome::Action(choices[enabled[self.highlight]].3);
                     }
                 });
             }
@@ -149,6 +326,13 @@ impl Palette {
                             name
                         };
                         let reason = self.disabled(action, shell);
+                        let hint = if let Some(reason) = reason {
+                            reason
+                        } else if self.needs_scope_picker(action) {
+                            "Choose scope…"
+                        } else {
+                            shortcut
+                        };
                         let highlighted = enabled.get(self.highlight) == Some(&i);
                         let label = if theme::has_icons(ui.ctx()) {
                             format!("{glyph}   {name}")
@@ -157,18 +341,18 @@ impl Palette {
                         };
                         let button = egui::Button::selectable(highlighted, label)
                             .min_size(egui::vec2(ui.available_width(), 30.0))
-                            .shortcut_text(reason.unwrap_or(shortcut));
+                            .shortcut_text(hint);
                         let response = accessible(ui.add_enabled(reason.is_none(), button), name);
                         if scroll && highlighted {
                             response.scroll_to_me(None);
                         }
                         if response.clicked() {
-                            chosen = Some(action);
+                            outcome = PaletteOutcome::Action(action);
                         }
                     }
                 });
         });
-        (chosen, close || popup.should_close())
+        (outcome, close || popup.should_close())
     }
 }
 
@@ -214,6 +398,7 @@ impl FFinderGuiApp {
         let return_to_box = ctx.memory(|m| m.has_focus(egui::Id::new("search_input")));
         self.palette = Some(Palette {
             paths,
+            shelf_items: self.shelf.current_items(),
             warning,
             folder,
             generation: self.state.result_generation,
@@ -222,6 +407,9 @@ impl FFinderGuiApp {
             focus: true,
             return_to_box,
             pin: false,
+            scope_picker: None,
+            folder_input: String::new(),
+            scope_issue: None,
         });
     }
 
@@ -256,31 +444,52 @@ impl FFinderGuiApp {
         let Some(mut palette) = self.palette.take() else {
             return;
         };
-        let (request, closed) = palette.render(ctx, self.file_actions.is_some());
-        if let Some(request) = request {
-            if !matches!(
-                request,
-                RowRequest::Shelf | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish)
-            ) && !palette.paths.is_empty()
-                && (palette.generation != self.state.result_generation
-                    || self.active_scope().as_ref().ok() != Some(&palette.paths))
-            {
-                self.state.last_action_issue =
-                    Some("The results changed. Select the files again.".into());
-            } else if request == RowRequest::Pin && !palette.pin {
-                palette.pin = true;
-                palette.focus = true;
-                self.palette = Some(palette);
-                ctx.request_repaint();
-                return;
-            } else if request == RowRequest::Space && palette.paths.is_empty() {
-                self.open_space(None);
-            } else {
-                self.dispatch_row(ctx, request);
+        let (outcome, closed) = palette.render(ctx, self.file_actions.is_some());
+        match outcome {
+            PaletteOutcome::UseShelf(request, items) => match request {
+                RowRequest::Changes(kind) => self.start_changes(kind, items),
+                RowRequest::Locks if items.len() == 1 => {
+                    self.show_locks(items[0].0.clone(), items[0].1);
+                }
+                _ => {}
+            },
+            PaletteOutcome::UseFolder(request, folder) => {
+                if request == RowRequest::Changes(ChangeKind::Copy) {
+                    self.start_changes(ChangeKind::Copy, vec![(folder, None)]);
+                }
             }
-        } else if !closed {
-            self.palette = Some(palette);
-            return;
+            PaletteOutcome::Action(request) => {
+                if !matches!(
+                    request,
+                    RowRequest::Shelf | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish)
+                ) && !palette.paths.is_empty()
+                    && (palette.generation != self.state.result_generation
+                        || self.active_scope().as_ref().ok() != Some(&palette.paths))
+                {
+                    self.state.last_action_issue =
+                        Some("The results changed. Select the files again.".into());
+                } else if request == RowRequest::Pin && !palette.pin {
+                    palette.pin = true;
+                    palette.focus = true;
+                    self.palette = Some(palette);
+                    ctx.request_repaint();
+                    return;
+                } else if palette.needs_scope_picker(request) && request != RowRequest::Space {
+                    palette.open_scope_picker(request);
+                    self.palette = Some(palette);
+                    ctx.request_repaint();
+                    return;
+                } else if request == RowRequest::Space && palette.paths.is_empty() {
+                    self.open_space(None);
+                } else {
+                    self.dispatch_row(ctx, request);
+                }
+            }
+            PaletteOutcome::None if !closed => {
+                self.palette = Some(palette);
+                return;
+            }
+            PaletteOutcome::None => {}
         }
         if palette.return_to_box
             && self.state.panel == GuiPanel::Search
@@ -517,6 +726,112 @@ mod tests {
             app.open_palette(&ctx);
             let _ = frame(&mut app, &input);
             visible(frame(&mut app, &input), "Find an action");
+        }
+    }
+
+    #[test]
+    fn empty_selection_opens_scope_picker_without_widening() {
+        for scale in [1.0, 1.5, 2.0] {
+            let mut app = app();
+            app.file_actions = Some(std::sync::Arc::new(Host));
+            // Populate shelf with one file so shelf scope is available.
+            app.open_shelf(vec![r"C:\shelf\one.txt".into()]);
+            app.shelf.close_for_test();
+            // No search result is selected, even though search_results has 3 items.
+            assert_eq!(app.state.selected_count(), 0);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 360.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            app.open_palette(&ctx);
+            let palette = app.palette.as_mut().unwrap();
+            assert!(
+                palette.paths.is_empty(),
+                "must never widen to search_results"
+            );
+            assert!(
+                palette
+                    .disabled(RowRequest::Changes(ChangeKind::Copy), true)
+                    .is_none()
+            );
+            assert!(
+                palette
+                    .disabled(RowRequest::Changes(ChangeKind::Rename), true)
+                    .is_none()
+            );
+            assert!(
+                palette
+                    .disabled(RowRequest::Changes(ChangeKind::Move), true)
+                    .is_none()
+            );
+            assert!(palette.disabled(RowRequest::Locks, true).is_some());
+            // Enter scope picker for Copy to…
+            palette.open_scope_picker(RowRequest::Changes(ChangeKind::Copy));
+            let mut nodes = std::collections::BTreeMap::new();
+            for _ in 0..3 {
+                if let Some(update) = ctx
+                    .run(input.clone(), |ctx| app.render_frame(ctx))
+                    .platform_output
+                    .accesskit_update
+                {
+                    for (id, node) in update.nodes {
+                        nodes.insert(id, node);
+                    }
+                }
+            }
+            let find = |label: &str| {
+                nodes.values().find(|node| {
+                    (node.label() == Some(label) || node.value() == Some(label))
+                        && node.bounds().is_some()
+                })
+            };
+            for label in [
+                "Choose scope",
+                "Use shelf (1 item)",
+                "Folder path",
+                "Continue with folder",
+                "Back",
+                "Cancel",
+            ] {
+                let bounds = find(label)
+                    .unwrap_or_else(|| panic!("missing {label} at scale {scale}"))
+                    .bounds()
+                    .unwrap();
+                assert!(
+                    bounds.x0 >= 0.0
+                        && bounds.x1 <= 480.0
+                        && bounds.y0 >= 0.0
+                        && bounds.y1 <= 360.0,
+                    "{label}: {bounds:?} at scale {scale}"
+                );
+            }
+            // Invalid scope paths must be rejected before leaving the palette.
+            let palette = app.palette.as_mut().unwrap();
+            for bad in [
+                r"C:\",
+                r"C:\\\\",
+                r"C:\Projects\..",
+                r"C:\Projects\aux.txt",
+                r"C:\Projects\bad<name",
+                r"C:\Projects\trail ",
+                r"C:\Projects\trail \sub",
+                r"\\server\share\dir",
+            ] {
+                assert!(palette.validate_scope_folder(bad).is_err(), "{bad}");
+            }
+            assert!(palette.validate_scope_folder(r"C:\Projects\Demo").is_ok());
+            // Without shelf or folder capability, Recycle stays disabled.
+            assert!(palette.disabled(RowRequest::Recycle, true).is_some());
         }
     }
 }

@@ -165,7 +165,17 @@ fn trail(location: &str, folder: &str) -> Vec<(String, String)> {
 }
 
 pub(super) fn is_inside(folder: &str, location: &str) -> bool {
-    let normalize = |path: &str| path.to_lowercase().replace('\\', "/");
+    let normalize = |path: &str| {
+        let slashed = path.replace('\\', "/");
+        let stripped = if let Some(rest) = slashed.strip_prefix("//?/UNC/") {
+            format!("//{rest}")
+        } else if let Some(rest) = slashed.strip_prefix("//?/") {
+            rest.to_owned()
+        } else {
+            slashed
+        };
+        fold_name(&stripped)
+    };
     let (folder, location) = (normalize(folder), normalize(location));
     let location = without_end(&location);
     without_end(&folder)

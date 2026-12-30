@@ -1,7 +1,10 @@
 //! Read-only Restart Manager lookup and foreground activation.
 use crate::file_actions::WindowsFileActions;
 use ffinder_gui::{FileActions, FileStamp, LockHolder, LockReport};
-use std::ptr::{null, null_mut};
+use std::{
+    ptr::{null, null_mut},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HWND, LPARAM},
     System::{
@@ -22,15 +25,33 @@ struct Session(u32);
 impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: this wrapper owns one successfully started session.
-        unsafe { RmEndSession(self.0) };
+        let status = unsafe { RmEndSession(self.0) };
+        #[cfg(test)]
+        LAST_SESSION_END_STATUS.set(Some(status));
+        let _ = status;
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST_SESSION_END_STATUS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+fn check_cancelled(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err("Lock check cancelled.".into())
+    } else {
+        Ok(())
     }
 }
 
 fn read_list(
+    cancel: &AtomicBool,
     mut read: impl FnMut(&mut [RM_PROCESS_INFO]) -> (u32, u32, u32, u32),
 ) -> Result<(Vec<RM_PROCESS_INFO>, bool), String> {
     let mut list = Vec::new();
     for _ in 0..4 {
+        check_cancelled(cancel)?;
         let (status, needed, written, reasons) = read(&mut list);
         match status {
             ERROR_SUCCESS if written as usize <= list.len() => {
@@ -51,7 +72,12 @@ fn read_list(
     Err("Windows returned an incomplete or changing list. Refresh to try again.".into())
 }
 
-pub(crate) fn lookup(path: &str, expected: Option<FileStamp>) -> Result<LockReport, String> {
+pub(crate) fn lookup(
+    path: &str,
+    expected: Option<FileStamp>,
+    cancel: &AtomicBool,
+) -> Result<LockReport, String> {
+    check_cancelled(cancel)?;
     let initial = WindowsFileActions.inspect(path)?;
     if initial.directory {
         return Err("Choose one local file. Windows does not check folders here.".into());
@@ -59,6 +85,7 @@ pub(crate) fn lookup(path: &str, expected: Option<FileStamp>) -> Result<LockRepo
     if expected.is_some_and(|stamp| stamp != initial) {
         return Err("The file changed. Select it again.".into());
     }
+    check_cancelled(cancel)?;
     let mut id = 0;
     let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
     // SAFETY: id and the required session key buffer are writable.
@@ -69,6 +96,7 @@ pub(crate) fn lookup(path: &str, expected: Option<FileStamp>) -> Result<LockRepo
         ));
     }
     let session = Session(id);
+    check_cancelled(cancel)?;
     let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
     // SAFETY: the session and the one terminated path stay live during registration.
     let status = unsafe { RmRegisterResources(session.0, 1, &name.as_ptr(), 0, null(), 0, null()) };
@@ -77,7 +105,7 @@ pub(crate) fn lookup(path: &str, expected: Option<FileStamp>) -> Result<LockRepo
             "Windows could not check this file (error {status})."
         ));
     }
-    let (list, mut incomplete) = read_list(|space| {
+    let (list, mut incomplete) = read_list(cancel, |space| {
         let (mut need, mut have, mut flags) = (0, space.len() as u32, 0);
         let buffer = if space.is_empty() {
             null_mut()
@@ -88,12 +116,14 @@ pub(crate) fn lookup(path: &str, expected: Option<FileStamp>) -> Result<LockRepo
         let error = unsafe { RmGetList(session.0, &mut need, &mut have, buffer, &mut flags) };
         (error, need, have, flags)
     })?;
+    check_cancelled(cancel)?;
     if WindowsFileActions.inspect(path)? != initial {
         return Err("The file changed. Select it again.".into());
     }
     let session_id = process_session(std::process::id())?;
     let mut holders = Vec::new();
     for entry in list {
+        check_cancelled(cancel)?;
         if entry.TSSessionId != session_id {
             incomplete = true;
             continue;
@@ -216,8 +246,9 @@ mod tests {
 
     #[test]
     fn growing_list_is_bounded_and_retries_reallocate() {
+        let never = AtomicBool::new(false);
         let mut calls = 0;
-        let result = read_list(|space| {
+        let result = read_list(&never, |space| {
             calls += 1;
             if calls < 3 {
                 (ERROR_MORE_DATA, calls, 0, 0)
@@ -228,13 +259,50 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 3);
         assert_eq!(result.0.len(), 2);
-        assert!(read_list(|_| (ERROR_MORE_DATA, 257, 0, 0)).is_err());
-        assert!(read_list(|_| (ERROR_MORE_DATA, 4, 0, 0)).is_err());
-        assert!(read_list(|_| (5, 0, 0, 0)).is_err());
+        assert!(read_list(&never, |_| (ERROR_MORE_DATA, 257, 0, 0)).is_err());
+        assert!(read_list(&never, |_| (ERROR_MORE_DATA, 4, 0, 0)).is_err());
+        assert!(read_list(&never, |_| (5, 0, 0, 0)).is_err());
     }
     #[test]
     fn stale_process_identity_is_rejected_before_window_activation() {
         assert!(!same_process(std::process::id(), 0));
+    }
+
+    #[test]
+    fn cancelled_lookup_ends_session_and_returns_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("held.txt");
+        std::fs::write(&path, b"fixture").unwrap();
+        let pre_cancelled = AtomicBool::new(true);
+        let err = lookup(path.to_str().unwrap(), None, &pre_cancelled).unwrap_err();
+        assert!(err.to_lowercase().contains("cancel"), "{err}");
+
+        // Start a real Restart Manager session, cancel before returning, and
+        // confirm Session::drop calls RmEndSession with ERROR_SUCCESS.
+        LAST_SESSION_END_STATUS.set(None);
+        let mut id = 0;
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        // SAFETY: id and key are writable buffers for RmStartSession.
+        assert_eq!(
+            unsafe { RmStartSession(&mut id, 0, key.as_mut_ptr()) },
+            ERROR_SUCCESS
+        );
+        let mid_cancel = AtomicBool::new(false);
+        let mut calls = 0;
+        let err = {
+            let _session = Session(id);
+            match read_list(&mid_cancel, |_| {
+                calls += 1;
+                mid_cancel.store(true, Ordering::Relaxed);
+                (ERROR_MORE_DATA, 2, 0, 0)
+            }) {
+                Err(err) => err,
+                Ok(_) => panic!("expected cancellation error"),
+            }
+        };
+        assert_eq!(calls, 1);
+        assert!(err.to_lowercase().contains("cancel"), "{err}");
+        assert_eq!(LAST_SESSION_END_STATUS.get(), Some(ERROR_SUCCESS));
     }
 
     #[test]
@@ -293,13 +361,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         let expected = WindowsFileActions.inspect(path.to_str().unwrap()).unwrap();
-        let report = lookup(path.to_str().unwrap(), Some(expected)).unwrap();
+        let never = AtomicBool::new(false);
+        let report = lookup(path.to_str().unwrap(), Some(expected), &never).unwrap();
         if let Some(holder) = report.holders.iter().find(|row| row.pid == child.0.id()) {
             assert!(same_process(holder.pid, holder.started));
         }
         fs::write(path.with_extension("stop"), b"stop").unwrap();
         assert!(child.0.wait().unwrap().success());
-        let report = lookup(path.to_str().unwrap(), Some(expected)).unwrap();
+        let report = lookup(path.to_str().unwrap(), Some(expected), &never).unwrap();
         assert!(
             !report
                 .holders

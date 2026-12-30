@@ -7,8 +7,9 @@ mod tests;
 mod view;
 
 use crate::{
-    ChangeInput, ChangeKind, ChangePlan, ChangeReport, ChangeRow, ChangeStatus, FFinderGuiApp,
-    FileActions, FileStamp, egui, validate_file_name,
+    ChangeInput, ChangeKind, ChangePlan, ChangeReport, ChangeRow, ChangeStatus, ClientFactory,
+    FFinderGuiApp, FileActions, FileStamp, IpcRequest, IpcResponse, RootExclusions, egui, space,
+    validate_file_name,
 };
 use draft::{Draft, Preview};
 use std::sync::{
@@ -82,6 +83,7 @@ struct Session {
     issue: Option<String>,
     focus_cancel: bool,
     page: usize,
+    ack_exclusion_warnings: bool,
 }
 
 #[derive(Default)]
@@ -170,6 +172,7 @@ impl Session {
             issue: None,
             focus_cancel: true,
             page: 0,
+            ack_exclusion_warnings: false,
         }
     }
 
@@ -205,6 +208,7 @@ impl Session {
         self.page = 0;
         self.issue = None;
         self.focus_cancel = true;
+        self.ack_exclusion_warnings = false;
     }
 
     fn edited(&mut self) {
@@ -248,6 +252,17 @@ impl Session {
     }
 
     fn dispatch(&mut self, action: Action, host: Arc<dyn FileActions>) {
+        self.dispatch_with_exclusions(action, host, None, Vec::new(), true);
+    }
+
+    fn dispatch_with_exclusions(
+        &mut self,
+        action: Action,
+        host: Arc<dyn FileActions>,
+        client_factory: Option<ClientFactory>,
+        roots: Vec<(String, String)>,
+        roots_loaded: bool,
+    ) {
         if matches!(action, Action::Changed)
             && matches!(self.stage, Stage::Edit)
             && self.job.as_ref().is_none_or(|job| job.task == Task::Names)
@@ -284,9 +299,38 @@ impl Session {
                 } else {
                     Vec::new()
                 };
+                let has_directory = inputs
+                    .iter()
+                    .any(|input| input.expected.is_some_and(|stamp| stamp.directory));
+                let covering: Vec<(String, String)> = if kind == ChangeKind::Copy && has_directory {
+                    roots
+                        .into_iter()
+                        .filter(|(_, root_path)| {
+                            inputs.iter().any(|input| {
+                                input.expected.is_some_and(|stamp| stamp.directory)
+                                    && (space::is_inside(&input.source, root_path)
+                                        || space::is_inside(root_path, &input.source))
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let unloaded_warning = kind == ChangeKind::Copy && has_directory && !roots_loaded;
                 self.draft.kind = kind;
                 self.run(Task::Check, move |cancel| {
-                    let plan = host.preview_changes(kind, &inputs, cancel)?;
+                    let (exclusions, mut warnings) =
+                        fetch_root_exclusions(client_factory, &covering, cancel);
+                    if unloaded_warning {
+                        warnings.push(
+                            "Indexed locations are not loaded yet, so index exclusions could not be checked."
+                                .into(),
+                        );
+                    }
+                    let mut plan = host.preview_changes(kind, &inputs, &exclusions, cancel)?;
+                    if !warnings.is_empty() {
+                        plan.exclusion_warnings.extend(warnings);
+                    }
                     if plan.kind != kind || plan.rows.is_empty() || plan.rows.len() > 10_000 {
                         return Err("The host did not return a complete review.".into());
                     }
@@ -294,7 +338,12 @@ impl Session {
                 });
             }
             Action::Apply => {
-                if !matches!(&self.stage,Stage::Review(plan) if can_apply(plan)) {
+                if !matches!(
+                    &self.stage,
+                    Stage::Review(plan)
+                        if can_apply(plan)
+                            && (plan.exclusion_warnings.is_empty() || self.ack_exclusion_warnings)
+                ) {
                     return;
                 }
                 let Stage::Review(plan) = std::mem::take(&mut self.stage) else {
@@ -332,6 +381,62 @@ impl Session {
             Action::None | Action::Changed | Action::Close | Action::Locks(..) => {}
         }
     }
+}
+
+fn fetch_root_exclusions(
+    client_factory: Option<ClientFactory>,
+    covering: &[(String, String)],
+    cancel: &AtomicBool,
+) -> (Vec<RootExclusions>, Vec<String>) {
+    let mut exclusions = Vec::new();
+    let mut warnings = Vec::new();
+    if covering.is_empty() {
+        return (exclusions, warnings);
+    }
+    let Some(factory) = client_factory else {
+        warnings.push("Index exclusions could not be checked for the selected folders.".into());
+        return (exclusions, warnings);
+    };
+    let mut client = factory();
+    let mut seen_ids = std::collections::HashSet::new();
+    for (id, root_path) in covering {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if !seen_ids.insert(id.as_str()) {
+            continue;
+        }
+        match client.send(IpcRequest::FolderExclusions {
+            id: id.clone(),
+            exclusions: None,
+        }) {
+            Ok(IpcResponse::FolderExclusions {
+                id: returned,
+                exclusions: rules,
+            }) if returned == *id => {
+                exclusions.push(RootExclusions {
+                    root_path: root_path.clone(),
+                    rules,
+                });
+            }
+            Ok(IpcResponse::Error { message, .. }) => {
+                let clean: String = message
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(240)
+                    .collect();
+                warnings.push(format!(
+                    "Exclusions for {root_path} could not be applied: {clean}"
+                ));
+            }
+            _ => {
+                warnings.push(format!(
+                    "Exclusions for {root_path} could not be loaded. Review the expanded items carefully."
+                ));
+            }
+        }
+    }
+    (exclusions, warnings)
 }
 
 fn recovering(kind: ChangeKind) -> bool {
@@ -449,6 +554,13 @@ impl FFinderGuiApp {
         } else {
             session.show(ctx)
         };
+        let roots: Vec<(String, String)> = self
+            .state
+            .folder_roots
+            .iter()
+            .map(|root| (root.id.clone(), root.path.clone()))
+            .collect();
+        let roots_loaded = self.state.folder_roots_loaded;
         match action {
             Action::Close => {
                 if let Some(job) = &session.job
@@ -460,7 +572,13 @@ impl FFinderGuiApp {
                 }
             }
             Action::Locks(path, expected) => self.show_locks(path, expected),
-            action => session.dispatch(action, host),
+            action => session.dispatch_with_exclusions(
+                action,
+                host,
+                Some(self.client_factory.clone()),
+                roots,
+                roots_loaded,
+            ),
         }
         if session.job.is_some() || session.next_preview.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));

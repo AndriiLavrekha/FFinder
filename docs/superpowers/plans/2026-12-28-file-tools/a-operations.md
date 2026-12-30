@@ -32,7 +32,17 @@ Added later: the Recycle Bin notes each item's volume, file ID and kind when it 
 | Recovery | Swaps and chains interrupted at every step, then finished or restored. Edited, replaced and newly created files covered. 1,000 files renamed in 27 s. |
 | Layout | Automated AccessKit checks of Tools, palette, shelf, lock and rename dialogs at 480 × 360 points and scales 1, 1.5 and 2. |
 
-Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored tray tests. Missing from the plan: a scope picker for an empty selection (A1), junction, denied-open and placeholder tests (A2), cancelling lock lookup (A3), full-disk and second-account tests (A4, A6), and index exclusions for folder copy (A6). The task checkboxes below stay open until those are done.
+Not performed: physical keyboard, drag and paste, Alt+Tab focus, a second Windows account, ReFS or removable drives, a real full disk, power loss, the ignored tray tests.
+
+### Phase 0 gap-closure update · 30 December 2026
+
+Closed the remaining Milestone A code and automated-test gaps (base `346e766`):
+
+- **A1 scope picker**: opening Tools (`Ctrl+K`) with no selected result never widens to the result list. Compatible actions show an explicit **Choose scope…** picker offering the shelf (respecting the focused shelf scope) or a validated local folder path (for **Copy to…**, rejecting drive roots, traversal, reserved names, trailing spaces/dots, and FFinder data folders).
+- **A3 cancel lock lookup**: `FileActions::find_locks` and Restart Manager lookup poll an `AtomicBool` cancellation flag; closing or cancelling ends the Restart Manager session and disables **Refresh** until the previous call returns (tracked across dialog reopen).
+- **A6 index exclusions on Copy to**: `ffinder-folder-index` shares `parse_exclusions` with `ipc` and adds `path_matches_exclusions` (single-unit NTFS case folding, verbatim `\\?\` / `\\?\UNC\` handling, prefix-directory matching). Copy review fetches exclusions for covering roots (both ancestor and nested roots), prunes excluded subtrees before descending, shows excluded count and sample, and requires explicit acknowledgement when exclusions cannot be loaded or are custom. Non-Copy recovery records remain byte-identical to v1.
+- **A2/A4/A6 adversarial tests**: added junction leaf/parent/ancestor and parent-swap-to-junction tests, denied-open (sharing violation error 32 + `icacls` deny-read error 5 with asserted reset guards), `FILE_ATTRIBUTE_OFFLINE` + `UNSAFE_ATTRIBUTES` check, chunk-2 simulated full-disk copy cleanup, and initial + mid-run `FinalIntent` full-disk recovery preservation tests.
+- **Verification & review**: `verify-rust.ps1` passed (`813 passed; 0 failed; 15 ignored` across 86 suites), `test-release-packaging.ps1` (including MSI database validation) and `git diff --check` passed. Independent review found 3 High, 8 Medium, and 9 Low items; all were fixed and re-reviewed (0 Critical/High/Medium remaining). Second-account tests and physical/manual checks remain outstanding.
 
 ### A1 · Tools, selection and keyboard routing
 

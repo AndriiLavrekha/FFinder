@@ -29,12 +29,24 @@ pub struct ChangeRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootExclusions {
+    pub root_path: String,
+    pub rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangePlan {
     pub id: u128,
     pub kind: ChangeKind,
     pub rows: Vec<ChangeRow>,
     /// Opaque host snapshot. Never persisted by the UI.
     pub snapshot: Vec<u8>,
+    /// Sample of paths skipped because of index exclusions (capped at 1,000).
+    pub excluded: Vec<String>,
+    /// Exact count of entries skipped because of index exclusions.
+    pub excluded_count: usize,
+    /// Warnings shown when covering root exclusions could not be loaded.
+    pub exclusion_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

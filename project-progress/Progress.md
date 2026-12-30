@@ -18,8 +18,8 @@ agent_last_used: Claude Code
 provider_last_used: anthropic
 model_last_used: claude-sonnet-5-6
 effort_last_used: unknown
-updated: 2026-12-29
-last_milestone: 0.8.0 milestone A source pushed
+updated: 2026-12-30
+last_milestone: 0.8.0 milestone A gaps complete
 deployed: true
 deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
 sensitivity: normal
@@ -30,9 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 milestone A is implemented, verified locally and pushed as source to public `main`. See the [implementation checkpoint](../docs/superpowers/plans/2026-12-28-file-tools/a-operations.md#implementation-checkpoint--29-december-2026). No tag or release; public release stays 0.7.0. Keep Actions disabled.
-
-Added after `a28b43f` and pushed: the Recycle Bin rechecks each item's identity after the question. `verify-rust.ps1` passed (802 tests, 15 ignored); the ignored Recycle Bin test passed. Not reviewed by a second agent.
+0.8.0 milestone A (including A1 scope picker, A3 cancellable lock lookup, A6 index exclusions on Copy to, and A2/A4/A6 junction/denied-open/offline/full-disk tests) is implemented, verified, independently reviewed (0 Critical/High/Medium findings remaining), and pushed as source to public `main`. See [a-operations.md](../docs/superpowers/plans/2026-12-28-file-tools/a-operations.md). Proceeding to Milestones B, C, and D as part of 0.8.0. No tag or release; public release stays 0.7.0. Keep Actions disabled.
 
 ## Current State
 

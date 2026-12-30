@@ -6,7 +6,7 @@ worktree_dirty: false
 base_branch: release/0.4.0
 base_commit: a28b43fe0266f00ff1cb5c67fe23bbb0a422cee6
 gate_deploy: not-started
-gate_review: re-review-pending
+gate_review: passed
 gate_tests: passing
 session_id: 2e1d4639-5e95-4485-a69d-e670bc2e980a
 handoff: clean
@@ -19,7 +19,7 @@ provider_last_used: anthropic
 model_last_used: claude-sonnet-5-6
 effort_last_used: unknown
 updated: 2026-12-30
-last_milestone: 0.8.0 milestone D complete (pending re-review & push)
+last_milestone: 0.8.0 milestones A, B, C, and D complete (source)
 deployed: true
 deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
 sensitivity: normal
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 Phase 0 (Milestone A gaps), Milestone B (B1–B4), Milestone C (C1–C4), and Milestone D (D1–D4: built-in isolated image/PDF conversions, opt-in external provider contract + unshipped adversarial fixture, optional compact quick launcher via `FFLNC\0\x01`, bounded local `=` calculator, trusted Start menu / closed `ms-settings:` destinations, Reveal-by-default `MZ` classifier, and 3×2,000-input bounded fuzz batches) are implemented in source. Phase 0 (`31ac074`), Milestone B (`ff7125a`), and Milestone C (`d3bc055`) are independently reviewed (0 Critical/High/Medium) and pushed to `public/main`. Milestone D fixes for independent review (`561c2325-ba9b-487d-abdd-d41ea047e914`: 0 Critical, 1 High, 11 Medium, 9 Low) passed `scripts/verify-rust.ps1` (**869 passed; 0 failed; 15 ignored across 89 suites**), `scripts/test-release-packaging.ps1`, and `git diff --check d3bc055` and are awaiting re-review before fast-forward push to `public/main`. Real external providers (`FFmpeg`, `ImageMagick`/`HEIC`, `WinMerge`, `7-Zip`) remain disabled and hidden. Dependency ledger since 0.7.0: `crc32fast = "1.5.0"` and minimal-feature `image = "0.25.9"` (added in C); zero new crates in D. No GitHub Actions, origin push, version bump, tag, signing, publish, or release.
+0.8.0 Phase 0 (Milestone A gaps, `31ac074`), Milestone B (B1–B4, `ff7125a`), Milestone C (C1–C4, `d3bc055`), and Milestone D (D1–D4: built-in isolated image/PDF conversions, opt-in external provider contract + unshipped adversarial fixture, optional compact quick launcher via `FFLNC\0\x01`, bounded local `=` calculator, trusted Start menu / closed `ms-settings:` destinations, Reveal-by-default `MZ` classifier, and 3×2,000-input bounded fuzz batches) are complete in source, verified (`scripts/verify-rust.ps1`: **869 passed; 0 failed; 15 ignored across 89 suites**; `scripts/test-release-packaging.ps1`: passed; `git diff --check d3bc055`: clean), and independently reviewed with **0 Critical / 0 High / 0 Medium** findings remaining (Milestone D re-review `PASS` on `c789209`). Real external providers (`FFmpeg`, `ImageMagick`/`HEIC`, `WinMerge`, `7-Zip`) remain disabled and hidden. Dependency ledger since 0.7.0: `crc32fast = "1.5.0"` and minimal-feature `image = "0.25.9"` (added in C); zero new crates in D. No GitHub Actions, origin push, version bump, tag, signing, publish, or release.
 
 ## Current State
 

@@ -36,6 +36,14 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        #[cfg(windows)]
+        AppRole::Worker => {
+            std::process::exit(ffinder_app::extract::run_worker());
+        }
+        #[cfg(not(windows))]
+        AppRole::Worker => {
+            std::process::exit(2);
+        }
         AppRole::Cli(full_args) => {
             let outcome = ffinder_cli::run(full_args);
             if !outcome.stdout.is_empty() {

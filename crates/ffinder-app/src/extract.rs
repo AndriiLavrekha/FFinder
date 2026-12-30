@@ -1,0 +1,1180 @@
+//! Restricted out-of-process document extraction worker (ADR 0015).
+//!
+//! Unsafe boundary: launches `ffinder.exe extract-worker` under a restricted
+//! token (`DISABLE_MAX_PRIVILEGE`), a Job Object (`KILL_ON_JOB_CLOSE`, 1 active
+//! process, 128 MiB memory, `UILIMIT_ALL`), `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`
+//! containing only `[stdin, stdout, NUL stderr]`, a minimal environment, and a
+//! read-only system working directory. Zero paths, queries, or document bytes
+//! ever appear on command lines. Fails closed if isolation cannot be created.
+
+use ffinder_gui::{DocumentExtraction, ExtractionStatus};
+use quick_xml::{Reader, events::Event};
+use std::io::{self, Cursor, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{
+    GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::{
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, SECURITY_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_QUERY,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_PIPE,
+    GetFileType, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
+};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    InitializeProcThreadAttributeList, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use zip::ZipArchive;
+
+pub const WORKER_ARG: &str = "extract-worker";
+pub const OPCODE_DOCUMENT: u8 = 1;
+pub const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
+pub const MAX_EXCERPT_BYTES: usize = 64 * 1024;
+pub const MAX_ENTRIES: usize = 4096;
+pub const MAX_FRAME_REQUEST_BYTES: usize = MAX_DOC_BYTES + 1024;
+pub const MAX_FRAME_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const WORKER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
+pub const WORKER_DEADLINE: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const JOB_OBJECT_UILIMIT_ALL: u32 = JOB_OBJECT_UILIMIT_DESKTOP
+    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+    | JOB_OBJECT_UILIMIT_HANDLES
+    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+const OLE2_MAGIC: &[u8] = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1";
+
+fn wide_null(s: &str) -> Vec<u16> {
+    std::ffi::OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Validates and reads a bounded length-prefixed frame `[u32 le len][payload]`
+/// before allocating memory for `payload`.
+pub fn read_bounded_frame(reader: &mut impl Read, max_len: usize) -> io::Result<Vec<u8>> {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf)?;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 || len > max_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Frame size outside allowed bounds.",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Writes a bounded length-prefixed frame.
+pub fn write_bounded_frame(
+    writer: &mut impl Write,
+    payload: &[u8],
+    max_len: usize,
+) -> io::Result<()> {
+    if payload.is_empty() || payload.len() > max_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Frame size outside allowed bounds.",
+        ));
+    }
+    let len = u32::try_from(payload.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Frame too large."))?;
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(payload)?;
+    writer.flush()
+}
+
+fn status_to_byte(status: ExtractionStatus) -> u8 {
+    match status {
+        ExtractionStatus::Ok => 0,
+        ExtractionStatus::Encrypted => 1,
+        ExtractionStatus::Malformed => 2,
+        ExtractionStatus::Unsupported => 3,
+        ExtractionStatus::TooLarge => 4,
+        ExtractionStatus::Empty => 5,
+        ExtractionStatus::TimedOut => 6,
+        ExtractionStatus::IsolationUnavailable => 7,
+    }
+}
+
+fn byte_to_status(byte: u8) -> Option<ExtractionStatus> {
+    match byte {
+        0 => Some(ExtractionStatus::Ok),
+        1 => Some(ExtractionStatus::Encrypted),
+        2 => Some(ExtractionStatus::Malformed),
+        3 => Some(ExtractionStatus::Unsupported),
+        4 => Some(ExtractionStatus::TooLarge),
+        5 => Some(ExtractionStatus::Empty),
+        6 => Some(ExtractionStatus::TimedOut),
+        7 => Some(ExtractionStatus::IsolationUnavailable),
+        _ => None,
+    }
+}
+
+fn encode_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn decode_str(cur: &mut &[u8], max_len: usize) -> Option<String> {
+    let (len_bytes, rest) = cur.split_at_checked(4)?;
+    let len = u32::from_le_bytes(len_bytes.try_into().ok()?) as usize;
+    if len > max_len {
+        return None;
+    }
+    let (data, rest) = rest.split_at_checked(len)?;
+    *cur = rest;
+    std::str::from_utf8(data).ok().map(str::to_owned)
+}
+
+fn encode_document_request(ext: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 4 + ext.len() + 4 + bytes.len());
+    out.push(OPCODE_DOCUMENT);
+    encode_str(&mut out, ext);
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn decode_document_response(frame: &[u8]) -> Option<DocumentExtraction> {
+    let (&status_byte, mut cur) = frame.split_first()?;
+    let status = byte_to_status(status_byte)?;
+    let (&flags, rest) = cur.split_first()?;
+    cur = rest;
+    let complete = (flags & 1) != 0;
+    let excerpt_truncated = (flags & 2) != 0;
+    let part_label = decode_str(&mut cur, 128)?;
+    let detail = decode_str(&mut cur, 512)?;
+    let text = decode_str(&mut cur, MAX_EXCERPT_BYTES)?;
+    if !cur.is_empty() {
+        return None;
+    }
+    Some(DocumentExtraction {
+        status,
+        part_label,
+        complete,
+        excerpt_truncated,
+        text,
+        detail,
+    })
+}
+
+fn encode_document_response(res: &DocumentExtraction) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(2 + 16 + res.part_label.len() + res.detail.len() + res.text.len());
+    out.push(status_to_byte(res.status));
+    let mut flags = 0u8;
+    if res.complete {
+        flags |= 1;
+    }
+    if res.excerpt_truncated {
+        flags |= 2;
+    }
+    out.push(flags);
+    encode_str(&mut out, &res.part_label);
+    encode_str(&mut out, &res.detail);
+    encode_str(&mut out, &res.text);
+    out
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], true)
+}
+
+fn result_simple(status: ExtractionStatus, part_label: &str, detail: &str) -> DocumentExtraction {
+    DocumentExtraction {
+        status,
+        part_label: part_label.to_owned(),
+        complete: false,
+        excerpt_truncated: false,
+        text: String::new(),
+        detail: detail.to_owned(),
+    }
+}
+
+/// Pure, safe document extraction with zero filesystem or network calls.
+/// Strips all presentation headings so literal content matching never hits
+/// synthetic headers like `"First slide"` or `"PDF text excerpt"`.
+pub fn extract_bytes(ext: &str, data: &[u8]) -> DocumentExtraction {
+    if data.len() > MAX_DOC_BYTES {
+        return result_simple(
+            ExtractionStatus::TooLarge,
+            "",
+            "Document exceeds the 8 MiB extraction limit.",
+        );
+    }
+    let ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" => extract_pdf(data),
+        "docx" | "pptx" | "xlsx" | "odt" | "ods" | "odp" => extract_office(&ext, data),
+        _ => result_simple(
+            ExtractionStatus::Unsupported,
+            "",
+            "Unsupported document format.",
+        ),
+    }
+}
+
+fn find_bytes(data: &[u8], needle: &[u8]) -> Option<usize> {
+    data.windows(needle.len()).position(|w| w == needle)
+}
+
+fn extract_pdf(data: &[u8]) -> DocumentExtraction {
+    const LABEL: &str = "PDF text excerpt";
+    if !data.starts_with(b"%PDF-") || !data.trim_ascii_end().ends_with(b"%%EOF") {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            LABEL,
+            "Invalid PDF header or missing EOF marker.",
+        );
+    }
+    if find_bytes(data, b"/Encrypt").is_some() {
+        return result_simple(
+            ExtractionStatus::Encrypted,
+            LABEL,
+            "Encrypted PDF files cannot be scanned.",
+        );
+    }
+    let mut rest = data;
+    let mut budget = MAX_EXPANDED_BYTES;
+    let mut text = String::new();
+    let mut stream_limit_hit = false;
+    for i in 0..128 {
+        let Some(at) = find_bytes(rest, b"stream") else {
+            break;
+        };
+        if i == 127 {
+            stream_limit_hit = true;
+        }
+        let dictionary = rest[..at].trim_ascii_end();
+        let body = &rest[at + 6..];
+        let Some(body) = body
+            .strip_prefix(b"\r\n")
+            .or_else(|| body.strip_prefix(b"\n"))
+        else {
+            return result_simple(
+                ExtractionStatus::Malformed,
+                LABEL,
+                "Malformed PDF stream delimiter.",
+            );
+        };
+        let Some(end) = find_bytes(body, b"endstream") else {
+            return result_simple(
+                ExtractionStatus::Malformed,
+                LABEL,
+                "Unterminated PDF stream.",
+            );
+        };
+        rest = &body[end + 9..];
+        if !dictionary.ends_with(b">>") || find_bytes(dictionary, b"/Image").is_some() {
+            continue;
+        }
+        let stream = &body[..end];
+        let mut inflated = Vec::new();
+        let decoded = if find_bytes(dictionary, b"/Filter").is_none() {
+            stream
+        } else if find_bytes(dictionary, b"/FlateDecode").is_some() {
+            if flate2::read::ZlibDecoder::new(stream)
+                .take(budget as u64 + 1)
+                .read_to_end(&mut inflated)
+                .is_err()
+            {
+                return result_simple(
+                    ExtractionStatus::Malformed,
+                    LABEL,
+                    "Corrupt compressed PDF stream.",
+                );
+            }
+            if inflated.len() > budget {
+                return result_simple(
+                    ExtractionStatus::TooLarge,
+                    LABEL,
+                    "Expanded PDF stream exceeds 1 MiB limit.",
+                );
+            }
+            &inflated
+        } else {
+            continue;
+        };
+        let Some(next_budget) = budget.checked_sub(decoded.len()) else {
+            return result_simple(
+                ExtractionStatus::TooLarge,
+                LABEL,
+                "Expanded PDF content exceeds 1 MiB limit.",
+            );
+        };
+        budget = next_budget;
+        if let Ok(operators) = std::str::from_utf8(decoded)
+            && !extract_pdf_operators(operators, &mut text)
+        {
+            return result_simple(
+                ExtractionStatus::Malformed,
+                LABEL,
+                "Malformed PDF text operator block.",
+            );
+        }
+        if text.len() >= MAX_EXCERPT_BYTES {
+            break;
+        }
+    }
+    if text.trim().is_empty() {
+        return result_simple(
+            ExtractionStatus::Empty,
+            LABEL,
+            "No extractable literal text found (file may be image-only or use unsupported encoding).",
+        );
+    }
+    let (excerpt, cut) = truncate_utf8(&text, MAX_EXCERPT_BYTES);
+    DocumentExtraction {
+        status: ExtractionStatus::Ok,
+        part_label: LABEL.to_owned(),
+        complete: false, // Literal Tj/TJ stream excerpt cannot guarantee complete PDF coverage.
+        excerpt_truncated: cut || stream_limit_hit,
+        text: excerpt.to_owned(),
+        detail: String::new(),
+    }
+}
+
+fn extract_pdf_operators(operators: &str, text: &mut String) -> bool {
+    let mut rest = operators;
+    while let Some((_, block)) = rest.split_once("BT") {
+        let Some((body, next)) = block.split_once("ET") else {
+            return false;
+        };
+        rest = next;
+        let mut chars = body.chars();
+        let mut pending = String::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '(' => {
+                    let mut depth = 1usize;
+                    while depth > 0 {
+                        let Some(next_ch) = chars.next() else {
+                            return false;
+                        };
+                        let glyph = match next_ch {
+                            '\\' => {
+                                let Some(esc) = chars.next() else {
+                                    return false;
+                                };
+                                match esc {
+                                    'n' | 'r' => '\n',
+                                    't' => '\t',
+                                    other => other,
+                                }
+                            }
+                            '(' => {
+                                depth += 1;
+                                '('
+                            }
+                            ')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                                ')'
+                            }
+                            other => other,
+                        };
+                        if glyph == '\n' || !glyph.is_control() {
+                            pending.push(glyph);
+                        }
+                    }
+                }
+                'T' if matches!(chars.as_str().as_bytes().first(), Some(b'j' | b'J')) => {
+                    text.push_str(&pending);
+                    text.push('\n');
+                    pending.clear();
+                    if text.len() > MAX_EXCERPT_BYTES {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    true
+}
+
+fn extract_office(ext: &str, data: &[u8]) -> DocumentExtraction {
+    let (entry, label) = match ext {
+        "docx" => ("word/document.xml", "Main document body"),
+        "xlsx" => ("xl/sharedStrings.xml", "Shared strings"),
+        "pptx" => ("ppt/slides/slide1.xml", "First slide"),
+        _ => ("content.xml", "Document content"),
+    };
+    if data.starts_with(OLE2_MAGIC) {
+        return result_simple(
+            ExtractionStatus::Encrypted,
+            label,
+            "Encrypted or legacy binary Office document cannot be scanned.",
+        );
+    }
+    // Validate EOCD before ZipArchive allocates its central directory table.
+    let start = data.len().saturating_sub(65_535 + 22);
+    let Some(rel) = data[start..].windows(4).rposition(|v| v == b"PK\x05\x06") else {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Missing ZIP end-of-central-directory record.",
+        );
+    };
+    let at = start + rel;
+    let Some(end) = data.get(at..at + 22) else {
+        return result_simple(ExtractionStatus::Malformed, label, "Truncated ZIP trailer.");
+    };
+    let short = |n: usize| usize::from(u16::from_le_bytes([end[n], end[n + 1]]));
+    let count = short(10);
+    if short(4) != 0
+        || short(6) != 0
+        || short(8) != count
+        || at + 22 + short(20) != data.len()
+        || data
+            .get(at.saturating_sub(20)..)
+            .is_some_and(|p| p.starts_with(b"PK\x06\x07"))
+    {
+        return result_simple(
+            ExtractionStatus::Unsupported,
+            label,
+            "Split, trailing-data, or ZIP64 Office archives are unsupported.",
+        );
+    }
+    if count > MAX_ENTRIES {
+        return result_simple(
+            ExtractionStatus::TooLarge,
+            label,
+            "Archive exceeds the 4,096-entry limit.",
+        );
+    }
+    let Ok(mut archive) = ZipArchive::new(Cursor::new(data)) else {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Corrupt Office ZIP container.",
+        );
+    };
+    if archive.len() != count {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Archive directory count mismatch.",
+        );
+    }
+    let has_extra_parts = match ext {
+        "pptx" => (0..archive.len()).any(|i| {
+            archive
+                .name_for_index(i)
+                .is_some_and(|n| n.starts_with("ppt/slides/slide") && n != "ppt/slides/slide1.xml")
+        }),
+        "docx" => (0..archive.len()).any(|i| {
+            archive.name_for_index(i).is_some_and(|n| {
+                n.starts_with("word/header")
+                    || n.starts_with("word/footer")
+                    || n.starts_with("word/comment")
+                    || n.starts_with("word/footnote")
+            })
+        }),
+        "xlsx" => true,
+        _ => false,
+    };
+    let member = match archive.by_name(entry) {
+        Ok(m) => m,
+        Err(zip::result::ZipError::UnsupportedArchive(msg)) if msg.contains("Password") => {
+            return result_simple(
+                ExtractionStatus::Encrypted,
+                label,
+                "Encrypted Office document cannot be scanned.",
+            );
+        }
+        Err(zip::result::ZipError::FileNotFound) => {
+            return result_simple(
+                ExtractionStatus::Empty,
+                label,
+                "Document contains no supported text XML part.",
+            );
+        }
+        Err(_) => {
+            return result_simple(
+                ExtractionStatus::Malformed,
+                label,
+                "Could not open document XML member.",
+            );
+        }
+    };
+    if member.encrypted() {
+        return result_simple(
+            ExtractionStatus::Encrypted,
+            label,
+            "Encrypted Office document member cannot be scanned.",
+        );
+    }
+    let declared = member.size();
+    if declared > MAX_EXPANDED_BYTES as u64 {
+        return result_simple(
+            ExtractionStatus::TooLarge,
+            label,
+            "Expanded XML member exceeds the 1 MiB limit.",
+        );
+    }
+    let mut xml = String::new();
+    if member
+        .take(MAX_EXPANDED_BYTES as u64 + 1)
+        .read_to_string(&mut xml)
+        .is_err()
+    {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Could not decode document XML as UTF-8.",
+        );
+    }
+    if xml.len() as u64 > MAX_EXPANDED_BYTES as u64 {
+        return result_simple(
+            ExtractionStatus::TooLarge,
+            label,
+            "Expanded XML member exceeds the 1 MiB limit.",
+        );
+    }
+    if xml.len() as u64 != declared {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Document XML size does not match archive header.",
+        );
+    }
+    let Some(text) = parse_office_xml(&xml, entry == "content.xml") else {
+        return result_simple(
+            ExtractionStatus::Malformed,
+            label,
+            "Unsupported or malformed document XML (DOCTYPE and deep nesting are rejected).",
+        );
+    };
+    if text.trim().is_empty() {
+        return result_simple(
+            ExtractionStatus::Empty,
+            label,
+            "No extractable text found in document.",
+        );
+    }
+    let (excerpt, cut) = truncate_utf8(&text, MAX_EXCERPT_BYTES);
+    DocumentExtraction {
+        status: ExtractionStatus::Ok,
+        part_label: label.to_owned(),
+        complete: !cut && !has_extra_parts,
+        excerpt_truncated: cut,
+        text: excerpt.to_owned(),
+        detail: String::new(),
+    }
+}
+
+fn parse_office_xml(xml: &str, open_document: bool) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut result = String::new();
+    let mut depth = 0usize;
+    let mut active = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::DocType(_) => return None,
+            Event::Start(start) => {
+                depth += 1;
+                if depth > 96 {
+                    return None;
+                }
+                if start.local_name().as_ref() == b"t"
+                    || open_document && matches!(start.local_name().as_ref(), b"p" | b"h")
+                {
+                    active = Some(depth);
+                }
+            }
+            Event::End(end) => {
+                if active == Some(depth) {
+                    active = None;
+                }
+                depth = depth.checked_sub(1)?;
+                if matches!(end.local_name().as_ref(), b"p" | b"h" | b"si") {
+                    result.push('\n');
+                }
+            }
+            Event::Text(text) if active.is_some() => result.push_str(&text.decode().ok()?),
+            Event::GeneralRef(entity) if active.is_some() => {
+                let name = entity.decode().ok()?;
+                let escaped = format!("&{name};");
+                result.push_str(&quick_xml::escape::unescape(&escaped).ok()?);
+            }
+            Event::Empty(tag) if tag.local_name().as_ref() == b"br" => result.push('\n'),
+            Event::Empty(tag) if tag.local_name().as_ref() == b"tab" => result.push('\t'),
+            Event::Eof => return (depth == 0).then_some(result),
+            _ => {}
+        }
+    }
+}
+
+/// Entry point for `ffinder.exe extract-worker`. Verifies both stdin and stdout
+/// are anonymous/named pipes (never interactive console or redirected file) and
+/// fails closed otherwise.
+pub fn run_worker() -> i32 {
+    // SAFETY: GetStdHandle returns borrowed process standard handles.
+    let (stdin_h, stdout_h) = unsafe {
+        (
+            GetStdHandle(STD_INPUT_HANDLE),
+            GetStdHandle(STD_OUTPUT_HANDLE),
+        )
+    };
+    if stdin_h.is_null()
+        || stdin_h == INVALID_HANDLE_VALUE
+        || stdout_h.is_null()
+        || stdout_h == INVALID_HANDLE_VALUE
+    {
+        return 2;
+    }
+    // SAFETY: both handles were checked non-null and valid above.
+    let (in_type, out_type) = unsafe { (GetFileType(stdin_h), GetFileType(stdout_h)) };
+    if in_type != FILE_TYPE_PIPE || out_type != FILE_TYPE_PIPE {
+        return 2;
+    }
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    let Ok(req) = read_bounded_frame(&mut stdin, MAX_FRAME_REQUEST_BYTES) else {
+        return 3;
+    };
+    let Some((&opcode, mut cur)) = req.split_first() else {
+        return 4;
+    };
+    let response = match opcode {
+        OPCODE_DOCUMENT => {
+            let Some(ext) = decode_str(&mut cur, 32) else {
+                return 5;
+            };
+            let Some((len_bytes, data)) = cur.split_at_checked(4) else {
+                return 5;
+            };
+            let Ok(data_len) = len_bytes.try_into().map(u32::from_le_bytes) else {
+                return 5;
+            };
+            if data.len() != data_len as usize || data.len() > MAX_DOC_BYTES {
+                return 5;
+            }
+            encode_document_response(&extract_bytes(&ext, data))
+        }
+        _ => return 6,
+    };
+    if write_bounded_frame(&mut stdout, &response, MAX_FRAME_RESPONSE_BYTES).is_err() {
+        return 7;
+    }
+    0
+}
+
+struct AttrList {
+    buffer: Vec<u64>,
+    initialized: bool,
+}
+
+impl AttrList {
+    fn new_handle_list(handles: &[HANDLE]) -> Result<Self, String> {
+        let mut size = 0usize;
+        // SAFETY: first call queries the required byte size.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        if size == 0 {
+            return Err("Could not size process handle allowlist.".into());
+        }
+        let words = size.div_ceil(size_of::<u64>());
+        let mut buffer = vec![0u64; words];
+        // SAFETY: aligned buffer has at least `size` bytes.
+        if unsafe { InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &mut size) }
+            == 0
+        {
+            return Err("Could not initialize process handle allowlist.".into());
+        }
+        let mut list = Self {
+            buffer,
+            initialized: true,
+        };
+        // SAFETY: list is initialized, handles slice stays valid through launch.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.buffer.as_mut_ptr().cast(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+                null_mut(),
+                null(),
+            )
+        } == 0
+        {
+            return Err("Could not apply process handle allowlist.".into());
+        }
+        Ok(list)
+    }
+
+    fn as_ptr(&mut self) -> *mut std::ffi::c_void {
+        self.buffer.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for AttrList {
+    fn drop(&mut self) {
+        if self.initialized {
+            // SAFETY: initialized exactly once in new_handle_list.
+            unsafe { DeleteProcThreadAttributeList(self.buffer.as_mut_ptr().cast()) };
+        }
+    }
+}
+
+fn create_pipe_pair() -> Result<(OwnedHandle, OwnedHandle), String> {
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: 1,
+    };
+    let mut read_h: HANDLE = null_mut();
+    let mut write_h: HANDLE = null_mut();
+    // SAFETY: valid output pointers and initialized SECURITY_ATTRIBUTES.
+    if unsafe { CreatePipe(&mut read_h, &mut write_h, &sa, 0) } == 0 {
+        return Err("Could not create private worker pipe.".into());
+    }
+    // SAFETY: freshly created distinct Win32 handles owned once.
+    Ok(unsafe {
+        (
+            OwnedHandle::from_raw_handle(read_h),
+            OwnedHandle::from_raw_handle(write_h),
+        )
+    })
+}
+
+fn create_worker_job() -> Result<OwnedHandle, String> {
+    // SAFETY: anonymous job object with default security.
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    if job.is_null() {
+        return Err("Could not create worker job object.".into());
+    }
+    // SAFETY: newly created job handle owned once.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.ProcessMemoryLimit = WORKER_MEMORY_LIMIT_BYTES;
+    // SAFETY: job is live and limits struct matches stated size.
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    } == 0
+    {
+        return Err("Could not apply worker memory and process limits.".into());
+    }
+    let ui_limits = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: JOB_OBJECT_UILIMIT_ALL,
+    };
+    // SAFETY: job is live and ui_limits matches stated size.
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicUIRestrictions,
+            (&ui_limits as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+            size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+        )
+    } == 0
+    {
+        return Err("Could not apply worker UI restrictions.".into());
+    }
+    Ok(job)
+}
+
+fn create_restricted_token() -> Result<OwnedHandle, String> {
+    let mut current: HANDLE = null_mut();
+    // SAFETY: GetCurrentProcess returns pseudo-handle, current is valid output.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
+            &mut current,
+        )
+    } == 0
+    {
+        return Err("Could not open current process token.".into());
+    }
+    // SAFETY: newly returned token handle owned once.
+    let current = unsafe { OwnedHandle::from_raw_handle(current) };
+    let mut restricted: HANDLE = null_mut();
+    // SAFETY: current is valid; DISABLE_MAX_PRIVILEGE strips privileges.
+    if unsafe {
+        CreateRestrictedToken(
+            current.as_raw_handle(),
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            null(),
+            0,
+            null(),
+            0,
+            null(),
+            &mut restricted,
+        )
+    } == 0
+    {
+        return Err("Could not create restricted worker token.".into());
+    }
+    // SAFETY: freshly created restricted token owned once.
+    Ok(unsafe { OwnedHandle::from_raw_handle(restricted) })
+}
+
+fn minimal_env_block() -> (Vec<u16>, Vec<u16>) {
+    let sys_root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("WINDIR"))
+        .unwrap_or_else(|_| r"C:\Windows".into());
+    let env_str = format!("SystemRoot={sys_root}\0WINDIR={sys_root}\0\0");
+    let env_w: Vec<u16> = std::ffi::OsStr::new(&env_str).encode_wide().collect();
+    let cwd = format!(r"{sys_root}\System32");
+    let cwd_w = wide_null(&cwd);
+    (env_w, cwd_w)
+}
+
+/// Runs the restricted `extract-worker` child with a custom `exe` path and
+/// deadline, returning the raw bounded response frame or a status error.
+pub fn run_restricted_worker(
+    exe: &Path,
+    request_frame: &[u8],
+    deadline: Duration,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, (ExtractionStatus, String)> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err((ExtractionStatus::TimedOut, "Extraction cancelled.".into()));
+    }
+    if request_frame.is_empty() || request_frame.len() > MAX_FRAME_REQUEST_BYTES {
+        return Err((
+            ExtractionStatus::TooLarge,
+            "Extraction request exceeds frame limit.".into(),
+        ));
+    }
+    let fail_iso = |msg: String| (ExtractionStatus::IsolationUnavailable, msg);
+    let (child_in, parent_in) = create_pipe_pair().map_err(fail_iso)?;
+    let (parent_out, child_out) = create_pipe_pair().map_err(fail_iso)?;
+    // SAFETY: parent pipe ends must never be inherited by the child.
+    unsafe {
+        if SetHandleInformation(parent_in.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) == 0
+            || SetHandleInformation(parent_out.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) == 0
+        {
+            return Err(fail_iso("Could not secure parent worker pipes.".into()));
+        }
+    }
+    let nul_sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: 1,
+    };
+    let nul_name = wide_null(r"\\.\NUL");
+    // SAFETY: NUL device handle used solely to discard child stderr safely.
+    let nul_raw = unsafe {
+        CreateFileW(
+            nul_name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &nul_sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if nul_raw == INVALID_HANDLE_VALUE || nul_raw.is_null() {
+        return Err(fail_iso("Could not open NUL stderr handle.".into()));
+    }
+    // SAFETY: freshly created handle owned once.
+    let nul_err = unsafe { OwnedHandle::from_raw_handle(nul_raw) };
+    let restricted_token = create_restricted_token().map_err(fail_iso)?;
+    let job = create_worker_job().map_err(fail_iso)?;
+    let handles = [
+        child_in.as_raw_handle(),
+        child_out.as_raw_handle(),
+        nul_err.as_raw_handle(),
+    ];
+    let mut attrs = AttrList::new_handle_list(&handles).map_err(fail_iso)?;
+    let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = child_in.as_raw_handle();
+    si.StartupInfo.hStdOutput = child_out.as_raw_handle();
+    si.StartupInfo.hStdError = nul_err.as_raw_handle();
+    si.lpAttributeList = attrs.as_ptr();
+    let exe_w = wide_null(&exe.to_string_lossy());
+    let mut cmd_w = wide_null(&format!("\"{}\" {WORKER_ARG}", exe.display()));
+    let (env_w, cwd_w) = minimal_env_block();
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_SUSPENDED
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT;
+    // SAFETY: fail closed if CreateProcessAsUserW rejects restricted launch.
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            restricted_token.as_raw_handle(),
+            exe_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            flags,
+            env_w.as_ptr().cast(),
+            cwd_w.as_ptr(),
+            &si.StartupInfo,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        let code = std::io::Error::last_os_error();
+        return Err(fail_iso(format!(
+            "Restricted worker launch failed (fail-closed): {code}"
+        )));
+    }
+    // SAFETY: pi contains two newly created handles owned once.
+    let process = unsafe { OwnedHandle::from_raw_handle(pi.hProcess) };
+    let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread) };
+    // Assign to Job Object before resuming the primary thread.
+    // SAFETY: both handles are valid and process is suspended.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        // SAFETY: terminate suspended process before closing.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err(fail_iso("Could not assign worker to job object.".into()));
+    }
+    // Drop child ends in parent immediately so EOF propagates cleanly.
+    drop(child_in);
+    drop(child_out);
+    drop(nul_err);
+    drop(attrs);
+    // SAFETY: process is safely inside the Job Object; resume primary thread.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        return Err(fail_iso("Could not resume worker thread.".into()));
+    }
+    drop(thread);
+
+    let mut writer_file = std::fs::File::from(parent_in);
+    let mut reader_file = std::fs::File::from(parent_out);
+    let payload = request_frame.to_vec();
+    let writer = std::thread::Builder::new()
+        .name("extract-write".into())
+        .spawn(move || {
+            let res = write_bounded_frame(&mut writer_file, &payload, MAX_FRAME_REQUEST_BYTES);
+            drop(writer_file);
+            res
+        })
+        .map_err(|e| {
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            fail_iso(e.to_string())
+        })?;
+    let reader = std::thread::Builder::new()
+        .name("extract-read".into())
+        .spawn(move || read_bounded_frame(&mut reader_file, MAX_FRAME_RESPONSE_BYTES))
+        .map_err(|e| {
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            fail_iso(e.to_string())
+        })?;
+
+    let started = Instant::now();
+    let mut killed: Option<(ExtractionStatus, String)> = None;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            killed = Some((ExtractionStatus::TimedOut, "Extraction cancelled.".into()));
+            // SAFETY: terminate worker job object immediately on cancel.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            break;
+        }
+        if started.elapsed() >= deadline {
+            killed = Some((
+                ExtractionStatus::TimedOut,
+                "Document extraction exceeded the 5 s deadline.".into(),
+            ));
+            // SAFETY: terminate worker job object immediately on deadline.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+            break;
+        }
+        // SAFETY: wait briefly for child exit; returns WAIT_OBJECT_0 when done.
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), POLL_INTERVAL.as_millis() as u32) }
+            == WAIT_OBJECT_0
+        {
+            break;
+        }
+    }
+    let _ = writer.join();
+    let read_res = reader.join();
+    if let Some(err) = killed {
+        return Err(err);
+    }
+    match read_res {
+        Ok(Ok(frame)) => Ok(frame),
+        Ok(Err(_)) => Err((
+            ExtractionStatus::Malformed,
+            "Worker closed without returning a valid bounded response.".into(),
+        )),
+        Err(_) => Err((
+            ExtractionStatus::Malformed,
+            "Worker reader stopped unexpectedly.".into(),
+        )),
+    }
+}
+
+/// Host entry point: reads verified bytes from an already-checked handle and
+/// runs extraction strictly inside the restricted `ffinder.exe extract-worker`
+/// child process.
+pub fn extract_document_bytes(
+    ext: &str,
+    data: &[u8],
+    cancel: &AtomicBool,
+) -> Result<DocumentExtraction, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Cannot locate worker binary: {e}"))?;
+    let frame = encode_document_request(ext, data);
+    match run_restricted_worker(&exe, &frame, WORKER_DEADLINE, cancel) {
+        Ok(reply) => Ok(decode_document_response(&reply).unwrap_or_else(|| {
+            result_simple(
+                ExtractionStatus::Malformed,
+                "",
+                "Worker returned an invalid response payload.",
+            )
+        })),
+        Err((status, detail)) => Ok(result_simple(status, "", &detail)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, body) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(body).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn document_failure_does_not_stop_the_next_input() {
+        // Malformed PDF.
+        assert_eq!(
+            extract_bytes("pdf", b"not a pdf").status,
+            ExtractionStatus::Malformed
+        );
+        // Encrypted PDF.
+        assert_eq!(
+            extract_bytes("pdf", b"%PDF-1.4\n<< /Encrypt 1 0 R >>\n%%EOF").status,
+            ExtractionStatus::Encrypted
+        );
+        // Image-only PDF yields Empty, never Ok.
+        assert_eq!(
+            extract_bytes(
+                "pdf",
+                b"%PDF-1.4\n<< /Subtype /Image >>\nstream\nraw\nendstream\n%%EOF"
+            )
+            .status,
+            ExtractionStatus::Empty
+        );
+        // Good PDF strips synthetic heading so literal search cannot match "PDF text excerpt".
+        let good_pdf =
+            b"%PDF-1.4\n<< /Length 20 >>\nstream\nBT (hello world) Tj ET\nendstream\n%%EOF";
+        let ok_pdf = extract_bytes("pdf", good_pdf);
+        assert_eq!(ok_pdf.status, ExtractionStatus::Ok);
+        assert_eq!(ok_pdf.part_label, "PDF text excerpt");
+        assert!(!ok_pdf.complete);
+        assert!(ok_pdf.text.contains("hello world"));
+        assert!(!ok_pdf.text.contains("PDF text excerpt"));
+
+        // Encrypted Office OLE2 header.
+        assert_eq!(
+            extract_bytes("docx", OLE2_MAGIC).status,
+            ExtractionStatus::Encrypted
+        );
+        // XML with DOCTYPE rejected.
+        let doctype_docx = make_zip(&[(
+            "word/document.xml",
+            br#"<!DOCTYPE foo><w:document><w:t>secret</w:t></w:document>"#,
+        )]);
+        assert_eq!(
+            extract_bytes("docx", &doctype_docx).status,
+            ExtractionStatus::Malformed
+        );
+        // Oversized expanded XML member rejected.
+        let huge = format!("<w:t>{}</w:t>", "a".repeat(MAX_EXPANDED_BYTES + 10));
+        let bomb_docx = make_zip(&[("word/document.xml", huge.as_bytes())]);
+        assert_eq!(
+            extract_bytes("docx", &bomb_docx).status,
+            ExtractionStatus::TooLarge
+        );
+        // PPTX strips "First slide" heading and flags incomplete when slide2 exists.
+        let pptx = make_zip(&[
+            (
+                "ppt/slides/slide1.xml",
+                br#"<p:sld><a:t>Alpha slide text</a:t></p:sld>"#,
+            ),
+            (
+                "ppt/slides/slide2.xml",
+                br#"<p:sld><a:t>Hidden slide two</a:t></p:sld>"#,
+            ),
+        ]);
+        let ok_pptx = extract_bytes("pptx", &pptx);
+        assert_eq!(ok_pptx.status, ExtractionStatus::Ok);
+        assert!(!ok_pptx.complete);
+        assert_eq!(ok_pptx.part_label, "First slide");
+        assert!(ok_pptx.text.contains("Alpha slide text"));
+        assert!(!ok_pptx.text.contains("First slide"));
+        // Oversized response frame rejected before allocation.
+        let mut bad_frame = Vec::new();
+        bad_frame.extend_from_slice(&(MAX_FRAME_RESPONSE_BYTES as u32 + 1).to_le_bytes());
+        assert!(read_bounded_frame(&mut Cursor::new(bad_frame), MAX_FRAME_RESPONSE_BYTES).is_err());
+        // Follow-up valid DOCX still succeeds cleanly.
+        let good_docx = make_zip(&[(
+            "word/document.xml",
+            br#"<w:document><w:p><w:t>next file works</w:t></w:p></w:document>"#,
+        )]);
+        let ok_docx = extract_bytes("docx", &good_docx);
+        assert_eq!(ok_docx.status, ExtractionStatus::Ok);
+        assert!(ok_docx.complete);
+        assert!(ok_docx.text.contains("next file works"));
+    }
+}

@@ -34,12 +34,12 @@ Capability:
 
 Add focused failing tests before production runtime code:
 
-- [ ] Capability does not run automatically during live typing, tab restore, smart-folder evaluation, or preview (`content::tests::scan_requires_explicit_start_and_honors_cancel`).
-- [ ] Direct `extract-worker` launch without pipe fails closed.
-- [ ] Missing isolation/pipe refuses document extraction without in-process fallback.
-- [ ] Cancellation and 5 s timeout terminate the worker Job Object and release handles.
-- [ ] Malformed PDF, image-only PDF, oversized ZIP, encrypted office doc, XML with DOCTYPE, incomplete text, oversized response, and stalled child are isolated and do not stop the next input (`extract::tests::document_failure_does_not_stop_the_next_input`).
-- [ ] No `content:` query, document text, or snippet reaches IPC, index, profile, or logs.
+- [x] Capability does not run automatically during live typing, tab restore, smart-folder evaluation, or preview (`content::tests::scan_requires_explicit_start_and_honors_cancel`).
+- [x] Direct `extract-worker` launch without pipe fails closed.
+- [x] Missing isolation/pipe refuses document extraction without in-process fallback.
+- [x] Cancellation and 5 s timeout terminate the worker Job Object and release handles.
+- [x] Malformed PDF, image-only PDF, oversized ZIP, encrypted office doc, XML with DOCTYPE, incomplete text, oversized response, and stalled child are isolated and do not stop the next input (`extract::tests::document_failure_does_not_stop_the_next_input`).
+- [x] No `content:` query, document text, or snippet reaches IPC, index, profile, or logs.
 
 ## Implementation Boundary
 
@@ -48,8 +48,8 @@ Add focused failing tests before production runtime code:
 
 ## Verification Plan
 
-- [ ] Focused crate tests (`ffinder-query-engine`, `ffinder-ipc`, `ffinder-gui`, `ffinder-app`).
-- [ ] `role_dispatch` test covering `extract-worker`.
+- [x] Focused crate tests (`ffinder-query-engine`, `ffinder-ipc`, `ffinder-gui`, `ffinder-app`).
+- [x] `role_dispatch` test covering `extract-worker`.
 - [ ] `scripts/verify-rust.ps1`, `scripts/test-release-packaging.ps1`, `git diff --check`.
 - [ ] Independent review sub-agent before pushing Milestone B.
 

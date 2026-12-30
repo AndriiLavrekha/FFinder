@@ -1,6 +1,8 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
 #[cfg(windows)]
+pub mod extract;
+#[cfg(windows)]
 mod file_actions;
 #[cfg(windows)]
 mod installed_startup;
@@ -37,6 +39,8 @@ pub enum AppRole {
     Gui,
     /// Administrative commands; payload is the argument list after `admin`.
     Admin(Vec<String>),
+    /// Restricted out-of-process extraction worker (`extract-worker` only).
+    Worker,
     /// Existing CLI verbs; payload is the full unmodified argument list.
     Cli(Vec<String>),
 }
@@ -48,6 +52,7 @@ pub fn parse_role(args: &[String]) -> AppRole {
         Some("search-here") if args.len() == 3 => AppRole::Tray,
         Some("gui") => AppRole::Gui,
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
+        Some("extract-worker") if args.len() == 2 => AppRole::Worker,
         _ => AppRole::Cli(args.to_vec()),
     }
 }

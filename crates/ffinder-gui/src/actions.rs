@@ -66,6 +66,29 @@ pub trait FileActions: Send + Sync {
     ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
         Err("Tag storage is unavailable.".into())
     }
+    /// Runs bounded, isolated text extraction on one verified local document.
+    fn extract_document(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<DocumentExtraction, String> {
+        Err("Isolated document extraction is unavailable.".into())
+    }
+    /// Opens a verified local regular file for reading (no reparse points, no
+    /// offline/placeholder recall, pinned parent chain) and returns its handle
+    /// and observed stamp.
+    fn open_verified_read(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+    ) -> Result<(std::fs::File, FileStamp), String> {
+        Err("Verified file reading is unavailable.".into())
+    }
+    /// Reads the current stamp directly from an already-open verified handle.
+    fn stamp_open(&self, _file: &std::fs::File) -> Result<FileStamp, String> {
+        Err("Verified file inspection is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -87,6 +110,28 @@ pub trait FileActions: Send + Sync {
 /// Volume, number and whether it is a folder. `None` where Windows gives no
 /// reliable number, so nothing can be compared later.
 pub type Seen = Option<(u64, [u8; 16], bool)>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtractionStatus {
+    Ok,
+    Encrypted,
+    Malformed,
+    Unsupported,
+    TooLarge,
+    Empty,
+    TimedOut,
+    IsolationUnavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentExtraction {
+    pub status: ExtractionStatus,
+    pub part_label: String,
+    pub complete: bool,
+    pub excerpt_truncated: bool,
+    pub text: String,
+    pub detail: String,
+}
 
 pub struct Picture {
     /// Width and height.
@@ -338,6 +383,10 @@ impl FFinderGuiApp {
             }
             RowRequest::Tags => {
                 self.open_tags(vec![path.to_owned()]);
+                Ok(())
+            }
+            RowRequest::Content => {
+                self.open_content_search(vec![path.to_owned()], String::new());
                 Ok(())
             }
         };

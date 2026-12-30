@@ -22,7 +22,10 @@ ffinder-gui = { path = "../ffinder-gui" }
 ffinder-user-profile = { path = "../user-profile" }
 ffinder-ipc = { path = "../ipc" }
 ffinder-service-host = { path = "../ffinder-service-host" }
+flate2 = "1"
+quick-xml = "0.38.4"
 semver = "1.0.28"
+zip = { version = "7.3", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -40,9 +43,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_RestartManager",

@@ -197,6 +197,7 @@ pub(super) enum RowRequest {
     Changes(ChangeKind),
     Locks,
     Tags,
+    Content,
     Pin,
     Action(GuiResultAction),
     Copy,
@@ -255,6 +256,12 @@ pub(super) const ROW_ACTIONS: &[(&str, &str, &str, RowRequest)] = &[
     (icon::HELP, "What's using this file?", "", RowRequest::Locks),
     (icon::FILE, "Tags…", "", RowRequest::Tags),
     (
+        icon::SEARCH,
+        "Search file contents…",
+        "",
+        RowRequest::Content,
+    ),
+    (
         icon::OPEN,
         "Open",
         "Enter",
@@ -298,6 +305,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Changes(_) => menu.result && menu.files && (!menu.folder || menu.several),
             RowRequest::Locks => menu.result && menu.files && !menu.folder && !menu.several,
             RowRequest::Tags => menu.files,
+            RowRequest::Content => menu.files,
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
@@ -964,6 +972,10 @@ impl FFinderGuiApp {
             RowRequest::Tags => {
                 let paths = self.active_scope().unwrap_or_default();
                 self.open_tags(paths);
+            }
+            RowRequest::Content => {
+                let paths = self.active_scope().unwrap_or_default();
+                self.open_content_search(paths, String::new());
             }
         }
     }

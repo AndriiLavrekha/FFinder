@@ -1063,12 +1063,15 @@ dependencies = [
  "ffinder-query-engine",
  "ffinder-service-host",
  "ffinder-user-profile",
+ "flate2",
  "minisign-verify",
+ "quick-xml 0.38.4",
  "raw-window-handle",
  "semver",
  "tempfile",
  "windows-sys 0.61.2",
  "winresource",
+ "zip",
 ]
 
 [[package]]

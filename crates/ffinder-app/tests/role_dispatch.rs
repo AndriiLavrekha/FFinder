@@ -54,3 +54,15 @@ fn opening_the_executable_starts_the_tray_and_shows_search() {
     let full = args(&["ffinder.exe"]);
     assert_eq!(parse_role(&full), AppRole::Tray);
 }
+
+#[test]
+fn extract_worker_role_requires_exact_single_argument() {
+    assert_eq!(
+        parse_role(&args(&["ffinder.exe", "extract-worker"])),
+        AppRole::Worker
+    );
+    assert_ne!(
+        parse_role(&args(&["ffinder.exe", "extract-worker", "extra"])),
+        AppRole::Worker
+    );
+}

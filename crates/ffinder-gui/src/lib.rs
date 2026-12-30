@@ -9,6 +9,7 @@ mod activity;
 mod candidates;
 mod change_plan;
 pub use change_plan::*;
+mod content;
 mod duplicates;
 mod explorer;
 mod files;
@@ -35,7 +36,7 @@ mod tools;
 mod trends;
 mod updates;
 
-pub use actions::{FileActions, Picture, Seen};
+pub use actions::{DocumentExtraction, ExtractionStatus, FileActions, Picture, Seen};
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -2168,6 +2169,7 @@ pub struct FFinderGuiApp {
     file_actions: Option<Arc<dyn FileActions>>,
     recycle: Option<actions::Recycle>,
     tags: tags::TagState,
+    content: content::ContentState,
 }
 
 impl FFinderGuiApp {
@@ -2260,6 +2262,7 @@ impl FFinderGuiApp {
             file_actions: None,
             recycle: None,
             tags: tags::TagState::default(),
+            content: content::ContentState::default(),
         }
     }
 
@@ -2674,6 +2677,7 @@ impl FFinderGuiApp {
         self.drive_changes(ctx);
         self.drive_locks(ctx);
         self.drive_tags(ctx);
+        self.drive_content(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
@@ -2756,9 +2760,24 @@ impl FFinderGuiApp {
                 }
                 self.pending_search = None;
                 self.state.clear_results();
-                self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
-                    message: "Local content: filters are not sent to the indexing service. Use the local Content tool.".into(),
-                });
+                if let Some(content_clause) = local.content.clone() {
+                    // Never read file contents automatically! Collect scoped
+                    // candidates (metadata only) or use selected items and wait
+                    // for explicit Start.
+                    if !local.tags.is_empty() || !local.metadata_query.trim().is_empty() {
+                        self.open_content_search_for_local_query(local);
+                    } else {
+                        let paths = self.active_scope().unwrap_or_default();
+                        if paths.is_empty() {
+                            self.state.search_issue = Some(GuiSearchIssue::InvalidQuery {
+                                message: "Select files or open Tools -> Search file contents… to review scope before scanning."
+                                    .into(),
+                            });
+                        } else {
+                            self.open_content_search(paths, content_clause.value);
+                        }
+                    }
+                }
                 return;
             }
         }

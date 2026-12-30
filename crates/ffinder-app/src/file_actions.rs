@@ -151,6 +151,83 @@ impl FileActions for WindowsFileActions {
         collections::access_tags(edit)
     }
 
+    fn extract_document(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::DocumentExtraction, String> {
+        use std::io::Read;
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        let path_ref = std::path::Path::new(path);
+        let item = checked::item(path_ref, GENERIC_READ, false)?;
+        if item.stamp.directory {
+            return Err("Folders cannot be scanned as documents.".into());
+        }
+        if let Some(exp) = expected
+            && !checked::same_object(item.stamp, exp)
+        {
+            return Err("The file changed before extraction began.".into());
+        }
+        if item.stamp.size > crate::extract::MAX_DOC_BYTES as u64 {
+            return Ok(ffinder_gui::DocumentExtraction {
+                status: ffinder_gui::ExtractionStatus::TooLarge,
+                part_label: String::new(),
+                complete: false,
+                excerpt_truncated: false,
+                text: String::new(),
+                detail: "Document exceeds the 8 MiB extraction limit.".into(),
+            });
+        }
+        let mut data = Vec::new();
+        (&item.file)
+            .take(crate::extract::MAX_DOC_BYTES as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| format!("Cannot read document: {e}"))?;
+        if data.len() > crate::extract::MAX_DOC_BYTES {
+            return Ok(ffinder_gui::DocumentExtraction {
+                status: ffinder_gui::ExtractionStatus::TooLarge,
+                part_label: String::new(),
+                complete: false,
+                excerpt_truncated: false,
+                text: String::new(),
+                detail: "Document exceeds the 8 MiB extraction limit.".into(),
+            });
+        }
+        let after = checked::stamp(&item.file)?;
+        if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
+            return Err("The file changed while being read.".into());
+        }
+        let ext = path_ref
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        crate::extract::extract_document_bytes(&ext, &data, cancel)
+    }
+
+    fn open_verified_read(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+    ) -> Result<(std::fs::File, ffinder_gui::FileStamp), String> {
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        let item = checked::item(std::path::Path::new(path), GENERIC_READ, false)?;
+        if item.stamp.directory {
+            return Err("Folders cannot be scanned as files.".into());
+        }
+        if let Some(exp) = expected
+            && !checked::same_object(item.stamp, exp)
+        {
+            return Err("The file changed before reading began.".into());
+        }
+        Ok((item.file, item.stamp))
+    }
+
+    fn stamp_open(&self, file: &std::fs::File) -> Result<ffinder_gui::FileStamp, String> {
+        checked::stamp(file)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

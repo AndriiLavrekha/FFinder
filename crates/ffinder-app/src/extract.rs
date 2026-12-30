@@ -812,6 +812,81 @@ pub fn run_worker() -> i32 {
             }
             return 0;
         }
+        OPCODE_ZIP_EXTRACT_MEMBER => {
+            let Some((len_bytes, rest)) = cur.split_at_checked(8) else {
+                return 5;
+            };
+            let file_len = u64::from_le_bytes(len_bytes.try_into().unwrap());
+            let Some((ord_bytes, rest)) = rest.split_at_checked(4) else {
+                return 5;
+            };
+            let ordinal = u32::from_le_bytes(ord_bytes.try_into().unwrap());
+            let Some((bud_bytes, tail)) = rest.split_at_checked(8) else {
+                return 5;
+            };
+            let max_bytes = u64::from_le_bytes(bud_bytes.try_into().unwrap());
+            if !tail.is_empty() || file_len >= crate::archives::MAX_RAW_ARCHIVE_BYTES {
+                return 5;
+            }
+            let stdout_cell = std::cell::RefCell::new(&mut stdout);
+            let mut reader = PipeRangeReader::new_shared(&mut stdin, &stdout_cell, file_len);
+            let res: Result<(u64, u32, u64, u32), String> = (|| {
+                let parsed = crate::archives::parse_zip(&mut reader, false)?;
+                let entry = parsed
+                    .entries
+                    .get(ordinal as usize)
+                    .ok_or("Requested archive member ordinal does not exist.")?;
+                if entry.unsupported_reason.is_some() {
+                    return Err(entry
+                        .unsupported_reason
+                        .clone()
+                        .unwrap_or_else(|| "Unsupported archive member.".into()));
+                }
+                let mut budget = max_bytes.min(crate::archives::MAX_JOB_EXPANDED_BYTES);
+                let mut hasher = crc32fast::Hasher::new();
+                let actual_size =
+                    crate::archives::stream_member(&mut reader, entry, &mut budget, |chunk| {
+                        hasher.update(chunk);
+                        let mut data_frame = Vec::with_capacity(1 + chunk.len());
+                        data_frame.push(FRAME_DATA_CHUNK);
+                        data_frame.extend_from_slice(chunk);
+                        let mut out = stdout_cell.borrow_mut();
+                        write_bounded_frame(&mut **out, &data_frame, MAX_FRAME_RESPONSE_BYTES)
+                            .map_err(|_| "Worker pipe closed during member extraction.".to_owned())
+                    })?;
+                Ok((
+                    entry.uncompressed_size,
+                    entry.crc32,
+                    actual_size,
+                    hasher.finalize(),
+                ))
+            })();
+            let mut frame = Vec::new();
+            frame.push(FRAME_RESULT);
+            match res {
+                Ok((exp_sz, exp_crc, act_sz, act_crc)) => {
+                    frame.push(0);
+                    frame.extend_from_slice(&exp_sz.to_le_bytes());
+                    frame.extend_from_slice(&exp_crc.to_le_bytes());
+                    frame.extend_from_slice(&act_sz.to_le_bytes());
+                    frame.extend_from_slice(&act_crc.to_le_bytes());
+                }
+                Err(msg) => {
+                    frame.push(1);
+                    encode_str(&mut frame, &msg);
+                }
+            }
+            if write_bounded_frame(
+                &mut **stdout_cell.borrow_mut(),
+                &frame,
+                MAX_FRAME_RESPONSE_BYTES,
+            )
+            .is_err()
+            {
+                return 7;
+            }
+            return 0;
+        }
         _ => return 6,
     };
     if write_bounded_frame(&mut stdout, &response, MAX_FRAME_RESPONSE_BYTES).is_err() {
@@ -1659,9 +1734,26 @@ pub fn extract_document_bytes(
     }
 }
 
+enum PipeOut<'a> {
+    Direct(&'a mut io::StdoutLock<'static>),
+    Shared(&'a std::cell::RefCell<&'a mut io::StdoutLock<'static>>),
+}
+
+impl PipeOut<'_> {
+    fn write_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Direct(out) => write_bounded_frame(*out, payload, MAX_FRAME_RESPONSE_BYTES),
+            Self::Shared(cell) => {
+                let mut out = cell.borrow_mut();
+                write_bounded_frame(&mut **out, payload, MAX_FRAME_RESPONSE_BYTES)
+            }
+        }
+    }
+}
+
 struct PipeRangeReader<'a> {
     stdin: &'a mut io::StdinLock<'static>,
-    stdout: &'a mut io::StdoutLock<'static>,
+    stdout: PipeOut<'a>,
     file_len: u64,
     raw_read: u64,
 }
@@ -1674,7 +1766,20 @@ impl<'a> PipeRangeReader<'a> {
     ) -> Self {
         Self {
             stdin,
-            stdout,
+            stdout: PipeOut::Direct(stdout),
+            file_len,
+            raw_read: 0,
+        }
+    }
+
+    fn new_shared(
+        stdin: &'a mut io::StdinLock<'static>,
+        stdout: &'a std::cell::RefCell<&'a mut io::StdoutLock<'static>>,
+        file_len: u64,
+    ) -> Self {
+        Self {
+            stdin,
+            stdout: PipeOut::Shared(stdout),
             file_len,
             raw_read: 0,
         }
@@ -1694,7 +1799,8 @@ impl crate::archives::ReadRange for PipeRangeReader<'_> {
         req[0] = FRAME_READ_REQ;
         req[1..9].copy_from_slice(&offset.to_le_bytes());
         req[9..13].copy_from_slice(&(len as u32).to_le_bytes());
-        write_bounded_frame(self.stdout, &req, MAX_FRAME_RESPONSE_BYTES)
+        self.stdout
+            .write_frame(&req)
             .map_err(|_| "Worker pipe closed during archive read.".to_owned())?;
         let reply = read_bounded_frame(self.stdin, crate::archives::MAX_READ_CHUNK + 16)
             .map_err(|_| "Host closed archive read stream.".to_owned())?;
@@ -1713,7 +1819,7 @@ impl crate::archives::ReadRange for PipeRangeReader<'_> {
     }
 
     fn notify_member_start(&mut self) {
-        let _ = write_bounded_frame(self.stdout, &[FRAME_PROGRESS, 1], MAX_FRAME_RESPONSE_BYTES);
+        let _ = self.stdout.write_frame(&[FRAME_PROGRESS, 1]);
     }
 }
 
@@ -2164,14 +2270,24 @@ pub fn inspect_archive_file(
     cancel: &AtomicBool,
 ) -> Result<ArchiveListing, String> {
     let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    inspect_archive_file_with_exe(&exe, file, file_len, read_only, cancel)
+}
+
+/// Inspects a verified archive handle using an explicit worker executable path.
+pub fn inspect_archive_file_with_exe(
+    exe: &Path,
+    file: &mut std::fs::File,
+    file_len: u64,
+    read_only: bool,
+    cancel: &AtomicBool,
+) -> Result<ArchiveListing, String> {
     let mut req = Vec::with_capacity(10);
     req.push(OPCODE_ZIP_INSPECT);
     req.extend_from_slice(&file_len.to_le_bytes());
     req.push(u8::from(read_only));
-    let payload =
-        run_streaming_worker(&exe, file, file_len, &req, ZIP_CD_DEADLINE, cancel, |_| {
-            Err("Unexpected data frame during archive inspection.".into())
-        })?;
+    let payload = run_streaming_worker(exe, file, file_len, &req, ZIP_CD_DEADLINE, cancel, |_| {
+        Err("Unexpected data frame during archive inspection.".into())
+    })?;
     decode_archive_listing_response(&payload)
         .unwrap_or_else(|| Err("Worker returned an invalid archive listing payload.".into()))
 }
@@ -2186,10 +2302,31 @@ pub fn verify_archive_file(
     expanded_budget: u64,
     cancel: &AtomicBool,
 ) -> Result<ArchiveIntegrityReport, String> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    verify_archive_file_with_exe(
+        &exe,
+        file,
+        file_len,
+        read_only,
+        ordinals,
+        expanded_budget,
+        cancel,
+    )
+}
+
+/// Verifies archive members using an explicit worker executable path.
+pub fn verify_archive_file_with_exe(
+    exe: &Path,
+    file: &mut std::fs::File,
+    file_len: u64,
+    read_only: bool,
+    ordinals: &[u32],
+    expanded_budget: u64,
+    cancel: &AtomicBool,
+) -> Result<ArchiveIntegrityReport, String> {
     if ordinals.len() > MAX_ENTRIES {
         return Err("Too many archive member ordinals requested.".into());
     }
-    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
     let mut req = Vec::with_capacity(22 + ordinals.len() * 4);
     req.push(OPCODE_ZIP_VERIFY);
     req.extend_from_slice(&file_len.to_le_bytes());
@@ -2200,11 +2337,72 @@ pub fn verify_archive_file(
         req.extend_from_slice(&o.to_le_bytes());
     }
     let payload =
-        run_streaming_worker(&exe, file, file_len, &req, ZIP_JOB_DEADLINE, cancel, |_| {
+        run_streaming_worker(exe, file, file_len, &req, ZIP_JOB_DEADLINE, cancel, |_| {
             Err("Unexpected data frame during archive integrity test.".into())
         })?;
     decode_integrity_response(&payload)
         .ok_or_else(|| "Worker returned an invalid integrity report payload.".to_owned())
+}
+
+/// Streams a single archive member's decoded bytes out of the B3 Low-IL worker,
+/// returning `(expected_size, expected_crc, actual_size, actual_crc)`.
+pub fn extract_archive_member_with_exe(
+    exe: &Path,
+    file: &mut std::fs::File,
+    file_len: u64,
+    ordinal: u32,
+    max_member_bytes: u64,
+    cancel: &AtomicBool,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(u64, u32, u64, u32), String> {
+    let mut req = Vec::with_capacity(21);
+    req.push(OPCODE_ZIP_EXTRACT_MEMBER);
+    req.extend_from_slice(&file_len.to_le_bytes());
+    req.extend_from_slice(&ordinal.to_le_bytes());
+    req.extend_from_slice(&max_member_bytes.to_le_bytes());
+    let mut host_bytes = 0u64;
+    let mut host_crc = crc32fast::Hasher::new();
+    let payload = run_streaming_worker(
+        exe,
+        file,
+        file_len,
+        &req,
+        ZIP_JOB_DEADLINE,
+        cancel,
+        |chunk| {
+            host_bytes = host_bytes
+                .checked_add(chunk.len() as u64)
+                .ok_or("Extracted member size overflow.")?;
+            if host_bytes > max_member_bytes {
+                return Err("Extracted member exceeded expanded byte budget.".into());
+            }
+            host_crc.update(chunk);
+            on_chunk(chunk)
+        },
+    )?;
+    let (&tag, mut cur) = payload
+        .split_first()
+        .ok_or("Empty extraction response from worker.")?;
+    if tag == 1 {
+        let msg = decode_str(&mut cur, 512).unwrap_or_else(|| "Member extraction failed.".into());
+        return Err(msg);
+    }
+    if tag != 0 || cur.len() != 24 {
+        return Err("Invalid extraction result frame from worker.".into());
+    }
+    let exp_sz = u64::from_le_bytes(cur[0..8].try_into().unwrap());
+    let exp_crc = u32::from_le_bytes(cur[8..12].try_into().unwrap());
+    let act_sz = u64::from_le_bytes(cur[12..20].try_into().unwrap());
+    let act_crc = u32::from_le_bytes(cur[20..24].try_into().unwrap());
+    let final_host_crc = host_crc.finalize();
+    if host_bytes != exp_sz
+        || host_bytes != act_sz
+        || final_host_crc != exp_crc
+        || final_host_crc != act_crc
+    {
+        return Err("Extracted member bytes did not match header size or CRC32.".into());
+    }
+    Ok((exp_sz, exp_crc, host_bytes, final_host_crc))
 }
 
 #[cfg(test)]

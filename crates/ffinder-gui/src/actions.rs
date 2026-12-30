@@ -161,6 +161,30 @@ pub trait FileActions: Send + Sync {
     ) -> Result<ArchiveIntegrityReport, String> {
         Err("Isolated archive integrity testing is unavailable.".into())
     }
+    /// Creates a new single-disk ZIP archive through private sibling staging
+    /// and verifies the ordered manifest + CRC32 before atomic no-replace publish.
+    fn create_archive(
+        &self,
+        _sources: &[(String, String)],
+        _destination: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        Err("Archive creation is unavailable.".into())
+    }
+    /// Extracts reviewed ZIP member ordinals into a fresh destination directory
+    /// via isolated streaming, `:Zone.Identifier` propagation, manifest check,
+    /// and atomic no-replace publish.
+    fn extract_archive(
+        &self,
+        _archive_path: &str,
+        _expected: Option<FileStamp>,
+        _ordinals: &[u32],
+        _destination: &str,
+        _expanded_budget: u64,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        Err("Archive extraction is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.

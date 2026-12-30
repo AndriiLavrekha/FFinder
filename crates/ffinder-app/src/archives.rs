@@ -642,6 +642,742 @@ pub fn verify_zip(
     }
 }
 
+/// Candidate member passed to host-owned write-plan validation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemberSpec {
+    pub ordinal: u32,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_symlink_or_special: bool,
+    pub unsupported_reason: Option<String>,
+}
+
+/// Host-validated relative archive member path with separated directory parts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedMember {
+    pub ordinal: u32,
+    pub components: Vec<String>,
+    pub is_dir: bool,
+}
+
+const MAX_MEMBER_DEPTH: usize = 64;
+
+/// Strictly validates every member name and implied directory across an entire
+/// archive write/extract plan. Rejects the ENTIRE plan on any single violation.
+pub fn validate_write_plan(members: &[MemberSpec]) -> Result<Vec<ValidatedMember>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if members.is_empty() {
+        return Err("Select at least one archive member.".into());
+    }
+    if members.len() > MAX_ZIP_ENTRIES {
+        return Err("Archive write plan exceeds the 4,096-entry limit.".into());
+    }
+    let mut seen_ordinals = BTreeSet::new();
+    // Map folded relative path -> is_dir (true for directory, false for file).
+    let mut occupied = BTreeMap::<String, bool>::new();
+    let mut validated = Vec::with_capacity(members.len());
+    for m in members {
+        if !seen_ordinals.insert(m.ordinal) {
+            return Err("Duplicate archive member ordinal in write plan.".into());
+        }
+        if m.is_symlink_or_special {
+            return Err(
+                "Symbolic links and special entries cannot be extracted or archived.".into(),
+            );
+        }
+        if let Some(reason) = &m.unsupported_reason {
+            return Err(reason.clone());
+        }
+        let raw = m.name.as_str();
+        if raw.is_empty() || raw.len() > MAX_MEMBER_NAME_BYTES {
+            return Err("Archive member name length is outside safe bounds.".into());
+        }
+        if raw.starts_with('/')
+            || raw.starts_with('\\')
+            || raw.contains('\\')
+            || raw.contains(':')
+            || raw.chars().any(|c| {
+                c.is_control()
+                    || matches!(
+                        c as u32,
+                        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069
+                    )
+            })
+        {
+            return Err("Archive member path contains forbidden characters or separators.".into());
+        }
+        let body = if m.is_dir {
+            raw.strip_suffix('/')
+                .ok_or("Directory member is missing its trailing slash.")?
+        } else {
+            if raw.ends_with('/') {
+                return Err("File member may not end with a slash.".into());
+            }
+            raw
+        };
+        if body.is_empty() {
+            return Err("Archive member name may not be empty.".into());
+        }
+        let parts: Vec<&str> = body.split('/').collect();
+        if parts.len() > MAX_MEMBER_DEPTH {
+            return Err("Archive member nesting exceeds the 64-folder depth limit.".into());
+        }
+        let mut prefix_folded = String::new();
+        for (idx, part) in parts.iter().enumerate() {
+            ffinder_gui::validate_file_name(part)?;
+            let folded_part = ffinder_gui::fold_name(part);
+            if !prefix_folded.is_empty() {
+                prefix_folded.push('/');
+            }
+            prefix_folded.push_str(&folded_part);
+            let is_last = idx + 1 == parts.len();
+            if !is_last {
+                match occupied.get(&prefix_folded) {
+                    Some(false) => {
+                        return Err(
+                            "Archive member path conflicts with a file of the same name.".into(),
+                        );
+                    }
+                    Some(true) => {}
+                    None => {
+                        occupied.insert(prefix_folded.clone(), true);
+                    }
+                }
+            } else {
+                match occupied.get(&prefix_folded) {
+                    Some(_) => {
+                        return Err(
+                            "Archive contains duplicate, case-colliding, or conflicting member paths."
+                                .into(),
+                        );
+                    }
+                    None => {
+                        occupied.insert(prefix_folded.clone(), m.is_dir);
+                    }
+                }
+            }
+        }
+        validated.push(ValidatedMember {
+            ordinal: m.ordinal,
+            components: parts.into_iter().map(str::to_owned).collect(),
+            is_dir: m.is_dir,
+        });
+    }
+    Ok(validated)
+}
+
+fn random_stage_name() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = u128::from(std::process::id());
+    let mut hash = nanos ^ (pid << 64) ^ 0x9E37_79B9_7F4A_7C15_D1B5_4A32_D192_ED03u128;
+    hash = hash.wrapping_mul(0xBF58_476D_1CE4_E5B9u128);
+    hash ^= hash >> 31;
+    format!(".ffinder-{hash:032x}.tmp")
+}
+
+/// Reviewed single-disk ZIP creation (`120 s` deadline, no overwrite, sibling
+/// private temp verified for exact ordered manifest + sizes + CRC32 before
+/// single atomic no-replace publication).
+pub fn create_archive_local(
+    sources: &[(String, String)],
+    destination: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    use crate::file_actions::checked;
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Archive creation cancelled.".into());
+    }
+    if sources.is_empty() || sources.len() > MAX_ZIP_ENTRIES {
+        return Err("Select 1 to 4,096 files to archive.".into());
+    }
+    let started = Instant::now();
+    let dest_path = std::path::Path::new(destination);
+    checked::user_path(dest_path, false)?;
+    let dest_parent = dest_path.parent().ok_or("Missing destination folder.")?;
+    let _parent_pins = checked::pin_directory(dest_parent)?;
+    if checked::occupant(dest_path)?.is_some() {
+        return Err("Destination archive already exists; FFinder never overwrites files.".into());
+    }
+    let specs: Vec<MemberSpec> = sources
+        .iter()
+        .enumerate()
+        .map(|(i, (_, member_name))| MemberSpec {
+            ordinal: i as u32,
+            name: member_name.clone(),
+            is_dir: member_name.ends_with('/'),
+            is_symlink_or_special: false,
+            unsupported_reason: None,
+        })
+        .collect();
+    let validated = validate_write_plan(&specs)?;
+    let dest_folded = ffinder_gui::fold_name(destination);
+    let mut total_src_bytes = 0u64;
+    for (src, vm) in sources.iter().map(|(s, _)| s).zip(&validated) {
+        let src_folded = ffinder_gui::fold_name(src);
+        let src_trimmed = src_folded.trim_end_matches('\\');
+        if src_folded == dest_folded || dest_folded.starts_with(&format!("{src_trimmed}\\")) {
+            return Err("Destination archive cannot be inside a selected source path.".into());
+        }
+        if vm.is_dir {
+            continue;
+        }
+        let meta_item = checked::item(std::path::Path::new(src), GENERIC_READ, false)?;
+        if meta_item.stamp.directory {
+            return Err(
+                "Pass explicit member files rather than raw directories when creating archives."
+                    .into(),
+            );
+        }
+        total_src_bytes = total_src_bytes
+            .checked_add(meta_item.stamp.size)
+            .ok_or("Source size overflow.")?;
+        if total_src_bytes >= MAX_RAW_ARCHIVE_BYTES {
+            return Err("Selected files exceed the 4 GiB standard ZIP limit.".into());
+        }
+    }
+
+    let tmp_path = dest_parent.join(random_stage_name());
+    let mut tmp_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|_| "Could not create temporary staging archive.".to_owned())?;
+    let remove_tmp = |path: &std::path::Path| {
+        let _ = std::fs::remove_file(path);
+    };
+
+    let write_res: Result<Vec<(String, u64, u32)>, String> = (|| {
+        let mut expected_manifest = Vec::with_capacity(sources.len());
+        let mut writer = zip::ZipWriter::new(&mut tmp_file);
+        for ((src, member_name), vm) in sources.iter().zip(&validated) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Archive creation cancelled.".into());
+            }
+            if started.elapsed() >= crate::extract::ZIP_JOB_DEADLINE {
+                return Err("Archive creation exceeded the 120 s deadline.".into());
+            }
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            if vm.is_dir {
+                writer
+                    .add_directory(member_name.as_str(), opts)
+                    .map_err(|_| "Could not write archive directory entry.".to_owned())?;
+                expected_manifest.push((member_name.clone(), 0u64, 0u32));
+                continue;
+            }
+            let mut item = checked::item(std::path::Path::new(src), GENERIC_READ, false)?;
+            if item.stamp.directory {
+                return Err("Source changed to a directory during archiving.".into());
+            }
+            writer
+                .start_file(member_name.as_str(), opts)
+                .map_err(|_| "Could not start archive member.".to_owned())?;
+            let mut hasher = crc32fast::Hasher::new();
+            let mut written = 0u64;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Archive creation cancelled.".into());
+                }
+                if started.elapsed() >= crate::extract::ZIP_JOB_DEADLINE {
+                    return Err("Archive creation exceeded the 120 s deadline.".into());
+                }
+                let n = item
+                    .file
+                    .read(&mut buf)
+                    .map_err(|_| "Could not read source file during archiving.".to_owned())?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                written = written
+                    .checked_add(n as u64)
+                    .ok_or("Archived member size overflow.")?;
+                writer
+                    .write_all(&buf[..n])
+                    .map_err(|_| "Could not write archive bytes (disk may be full).".to_owned())?;
+            }
+            let after = checked::stamp(&item.file)?;
+            if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
+                return Err("A source file changed while creating the archive.".into());
+            }
+            if written != item.stamp.size {
+                return Err("Source file size changed while creating the archive.".into());
+            }
+            expected_manifest.push((member_name.clone(), written, hasher.finalize()));
+        }
+        writer
+            .finish()
+            .map_err(|_| "Could not finalize archive (disk may be full).".to_owned())?;
+        tmp_file
+            .flush()
+            .map_err(|_| "Could not flush staging archive (disk may be full).".to_owned())?;
+        Ok(expected_manifest)
+    })();
+
+    let expected_manifest = match write_res {
+        Ok(m) => m,
+        Err(err) => {
+            drop(tmp_file);
+            remove_tmp(&tmp_path);
+            return Err(err);
+        }
+    };
+
+    // Re-read and verify exact ordered manifest, sizes, and CRC32 before publish.
+    struct FileRange<'a> {
+        file: &'a mut std::fs::File,
+        len: u64,
+        raw_read: u64,
+    }
+    impl ReadRange for FileRange<'_> {
+        fn len(&self) -> u64 {
+            self.len
+        }
+        fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+            let mut buf = vec![0u8; len];
+            self.file
+                .seek(SeekFrom::Start(offset))
+                .and_then(|_| self.file.read_exact(&mut buf))
+                .map_err(|_| "Could not verify written staging archive.".to_owned())?;
+            self.raw_read = self.raw_read.saturating_add(len as u64);
+            Ok(buf)
+        }
+        fn raw_bytes_read(&self) -> u64 {
+            self.raw_read
+        }
+    }
+    let tmp_len = match tmp_file.metadata() {
+        Ok(m) => m.len(),
+        Err(_) => {
+            drop(tmp_file);
+            remove_tmp(&tmp_path);
+            return Err("Could not inspect written staging archive.".into());
+        }
+    };
+    let verify_res: Result<(), String> = (|| {
+        let mut fr = FileRange {
+            file: &mut tmp_file,
+            len: tmp_len,
+            raw_read: 0,
+        };
+        let parsed = parse_zip(&mut fr, false)?;
+        if parsed.entries.len() != expected_manifest.len() {
+            return Err("Staging archive entry count mismatch.".into());
+        }
+        let mut budget = MAX_JOB_EXPANDED_BYTES;
+        for (entry, (exp_name, exp_sz, exp_crc)) in parsed.entries.iter().zip(&expected_manifest) {
+            if &entry.name != exp_name
+                || entry.uncompressed_size != *exp_sz
+                || (!entry.is_dir && entry.crc32 != *exp_crc)
+            {
+                return Err("Staging archive manifest verification failed.".into());
+            }
+            if !entry.is_dir {
+                stream_member(&mut fr, entry, &mut budget, |_| Ok(()))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = verify_res {
+        drop(tmp_file);
+        remove_tmp(&tmp_path);
+        return Err(err);
+    }
+    // Reopen with DELETE access solely to perform pinned atomic no-replace rename.
+    drop(tmp_file);
+    let rename_handle = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&tmp_path)
+            .map_err(|_| {
+                remove_tmp(&tmp_path);
+                "Could not prepare staging archive for publication.".to_owned()
+            })?
+    };
+    if let Err(err) = checked::publish(&rename_handle, dest_path, false) {
+        drop(rename_handle);
+        remove_tmp(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Walks a staging tree to confirm that every directory and regular file
+/// matches the reviewed manifest with zero extra entries or reparse points.
+pub fn verify_staging_tree_manifest(
+    stage_root: &std::path::Path,
+    expected_files: &std::collections::BTreeMap<String, u64>,
+    expected_dirs: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    let mut found_files = std::collections::BTreeMap::<String, u64>::new();
+    let mut found_dirs = std::collections::BTreeSet::<String>::new();
+    let mut stack = vec![(stage_root.to_path_buf(), String::new())];
+    while let Some((dir, rel_prefix)) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|_| "Could not verify staged extraction directory.".to_owned())?;
+        for entry in entries {
+            let entry = entry
+                .map_err(|_| "Could not read staged extraction directory entry.".to_owned())?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|_| "Could not inspect staged extraction entry.".to_owned())?;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err("Unexpected link found in staged extraction directory.".into());
+            }
+            let leaf = entry
+                .file_name()
+                .to_str()
+                .ok_or("Unexpected non-UTF-8 name in staged extraction directory.")?
+                .to_owned();
+            let rel = if rel_prefix.is_empty() {
+                leaf
+            } else {
+                format!("{rel_prefix}/{leaf}")
+            };
+            if meta.is_dir() {
+                found_dirs.insert(rel.clone());
+                stack.push((path, rel));
+            } else if meta.is_file() {
+                found_files.insert(rel, meta.len());
+            } else {
+                return Err("Unexpected non-regular entry found in staged extraction tree.".into());
+            }
+        }
+    }
+    if &found_dirs != expected_dirs || &found_files != expected_files {
+        return Err("Staged extraction tree does not match the reviewed manifest.".into());
+    }
+    Ok(())
+}
+
+/// Ownership-checked cleanup for private staging trees. Never calls
+/// `remove_dir_all`. If the staging root was substituted or contains unexpected
+/// foreign entries, preserves it and exposes its location for manual recovery.
+pub fn safe_cleanup_staging_tree(
+    stage_root: &std::path::Path,
+    expected_root_stamp: ffinder_gui::FileStamp,
+    owned_files: &[(String, ffinder_gui::FileStamp)],
+    owned_dirs: &[(String, ffinder_gui::FileStamp)],
+) -> Result<(), String> {
+    use crate::file_actions::checked;
+    let recovery_err = || {
+        format!(
+            "Staging folder changed or contains unexpected items; preserved for manual recovery at {}",
+            stage_root.display()
+        )
+    };
+    let root_item = checked::item(stage_root, 0, true).map_err(|_| recovery_err())?;
+    if !checked::same_object(root_item.stamp, expected_root_stamp) {
+        return Err(recovery_err());
+    }
+    drop(root_item);
+    for (rel, exp_stamp) in owned_files.iter().rev() {
+        let target = stage_root.join(rel.replace('/', "\\"));
+        match checked::item(&target, 0, true) {
+            Ok(it) if !it.stamp.directory && checked::same_object(it.stamp, *exp_stamp) => {
+                drop(it);
+                if std::fs::remove_file(&target).is_err() {
+                    return Err(recovery_err());
+                }
+            }
+            _ => return Err(recovery_err()),
+        }
+    }
+    for (rel, exp_stamp) in owned_dirs.iter().rev() {
+        let target = stage_root.join(rel.replace('/', "\\"));
+        match checked::item(&target, 0, true) {
+            Ok(it) if it.stamp.directory && checked::same_object(it.stamp, *exp_stamp) => {
+                drop(it);
+                if std::fs::remove_dir(&target).is_err() {
+                    return Err(recovery_err());
+                }
+            }
+            _ => return Err(recovery_err()),
+        }
+    }
+    let root_recheck = checked::item(stage_root, 0, true).map_err(|_| recovery_err())?;
+    if !checked::same_object(root_recheck.stamp, expected_root_stamp) {
+        return Err(recovery_err());
+    }
+    drop(root_recheck);
+    std::fs::remove_dir(stage_root).map_err(|_| recovery_err())
+}
+
+/// Safe reviewed extraction using the current executable as the Low-IL worker.
+pub fn extract_archive_local(
+    archive_path: &str,
+    expected: Option<ffinder_gui::FileStamp>,
+    selected_ordinals: &[u32],
+    destination: &str,
+    expanded_budget: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    extract_archive_local_with_exe(
+        &exe,
+        archive_path,
+        expected,
+        selected_ordinals,
+        destination,
+        expanded_budget,
+        cancel,
+    )
+}
+
+/// Safe reviewed extraction using an explicit worker executable path (used by
+/// integration tests targeting `CARGO_BIN_EXE_ffinder`).
+pub fn extract_archive_local_with_exe(
+    worker_exe: &std::path::Path,
+    archive_path: &str,
+    expected: Option<ffinder_gui::FileStamp>,
+    selected_ordinals: &[u32],
+    destination: &str,
+    expanded_budget: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    use crate::file_actions::checked;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::GENERIC_READ;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Archive extraction cancelled.".into());
+    }
+    let archive_ref = std::path::Path::new(archive_path);
+    if archive_ref
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+    {
+        return Err("JAR archives are read-only in FFinder.".into());
+    }
+    let dest_path = std::path::Path::new(destination);
+    checked::user_path(dest_path, false)?;
+    let dest_parent = dest_path.parent().ok_or("Missing destination folder.")?;
+    let parent_pins = checked::pin_directory(dest_parent)?;
+    let parent_handle = parent_pins
+        .last()
+        .ok_or("Could not pin destination parent folder.")?;
+    if checked::occupant(dest_path)?.is_some() {
+        return Err("Destination folder already exists; FFinder never overwrites folders.".into());
+    }
+
+    let mut container = checked::item(archive_ref, GENERIC_READ, false)?;
+    if container.stamp.directory {
+        return Err("Folders cannot be extracted as archives.".into());
+    }
+    if let Some(exp) = expected
+        && (!checked::same_object(container.stamp, exp) || container.stamp.modified != exp.modified)
+    {
+        return Err("Archive changed before extraction began.".into());
+    }
+    // Capture :Zone.Identifier origin restrictions before extracting anything.
+    let zone = checked::read_zone_identifier(archive_ref)?;
+
+    let listing = crate::extract::inspect_archive_file_with_exe(
+        worker_exe,
+        &mut container.file,
+        container.stamp.size,
+        false,
+        cancel,
+    )?;
+    let mut specs = Vec::with_capacity(selected_ordinals.len());
+    let mut sizes_by_ord = BTreeMap::new();
+    for &ord in selected_ordinals {
+        let member = listing
+            .members
+            .get(ord as usize)
+            .ok_or("Selected archive member ordinal does not exist.")?;
+        sizes_by_ord.insert(ord, member.uncompressed_size);
+        specs.push(MemberSpec {
+            ordinal: member.ordinal,
+            name: member.name.clone(),
+            is_dir: member.is_dir,
+            is_symlink_or_special: member.is_symlink_or_special,
+            unsupported_reason: member.unsupported_reason.clone(),
+        });
+    }
+    let validated = validate_write_plan(&specs)?;
+    let mut budget = expanded_budget.min(MAX_JOB_EXPANDED_BYTES);
+    let total_needed = validated
+        .iter()
+        .filter(|v| !v.is_dir)
+        .try_fold(0u64, |acc, v| {
+            acc.checked_add(sizes_by_ord.get(&v.ordinal).copied().unwrap_or(0))
+        })
+        .ok_or("Selected archive members overflow expanded size limit.")?;
+    if total_needed > budget {
+        return Err("Selected archive members exceed the expanded byte budget.".into());
+    }
+
+    let stage_path = dest_parent.join(random_stage_name());
+    let stage_dir_handle = checked::create_stage_directory(parent_handle, &stage_path)?;
+    let stage_root_stamp = checked::stamp(&stage_dir_handle)?;
+    let mut owned_dirs: Vec<(String, ffinder_gui::FileStamp)> = Vec::new();
+    let mut owned_files: Vec<(String, ffinder_gui::FileStamp)> = Vec::new();
+    let mut dir_handles: BTreeMap<String, std::fs::File> = BTreeMap::new();
+    let mut expected_dirs = BTreeSet::new();
+    let mut expected_files = BTreeMap::new();
+
+    let stage_res: Result<(), String> = (|| {
+        let ensure_dir = |components: &[String],
+                          dir_handles: &mut BTreeMap<String, std::fs::File>,
+                          owned_dirs: &mut Vec<(String, ffinder_gui::FileStamp)>,
+                          expected_dirs: &mut BTreeSet<String>|
+         -> Result<(), String> {
+            let mut rel = String::new();
+            let mut cur_path = stage_path.clone();
+            for comp in components {
+                let parent_ref = if rel.is_empty() {
+                    &stage_dir_handle
+                } else {
+                    dir_handles
+                        .get(&rel)
+                        .ok_or("Internal staging directory handle missing.")?
+                };
+                if !rel.is_empty() {
+                    rel.push('/');
+                }
+                rel.push_str(comp);
+                cur_path.push(comp);
+                if !dir_handles.contains_key(&rel) {
+                    let h = checked::create_directory(parent_ref, &cur_path)?;
+                    let st = checked::stamp(&h)?;
+                    owned_dirs.push((rel.clone(), st));
+                    expected_dirs.insert(rel.clone());
+                    dir_handles.insert(rel.clone(), h);
+                }
+            }
+            Ok(())
+        };
+
+        for vm in &validated {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Archive extraction cancelled.".into());
+            }
+            if vm.is_dir {
+                ensure_dir(
+                    &vm.components,
+                    &mut dir_handles,
+                    &mut owned_dirs,
+                    &mut expected_dirs,
+                )?;
+                continue;
+            }
+            let (file_leaf, parent_comps) = vm
+                .components
+                .split_last()
+                .ok_or("Invalid file component list.")?;
+            if !parent_comps.is_empty() {
+                ensure_dir(
+                    parent_comps,
+                    &mut dir_handles,
+                    &mut owned_dirs,
+                    &mut expected_dirs,
+                )?;
+            }
+            let parent_rel = parent_comps.join("/");
+            let parent_ref = if parent_rel.is_empty() {
+                &stage_dir_handle
+            } else {
+                dir_handles
+                    .get(&parent_rel)
+                    .ok_or("Missing pinned parent folder during extraction.")?
+            };
+            let full_rel = vm.components.join("/");
+            let out_path = if parent_rel.is_empty() {
+                stage_path.join(file_leaf)
+            } else {
+                stage_path
+                    .join(parent_rel.replace('/', "\\"))
+                    .join(file_leaf)
+            };
+            let mut out_file = checked::create_file_relative(parent_ref, &out_path)?;
+            let out_stamp = checked::stamp(&out_file)?;
+            owned_files.push((full_rel.clone(), out_stamp));
+            let (_, _, written, _) = crate::extract::extract_archive_member_with_exe(
+                worker_exe,
+                &mut container.file,
+                container.stamp.size,
+                vm.ordinal,
+                budget,
+                cancel,
+                |chunk| {
+                    out_file.write_all(chunk).map_err(|_| {
+                        "Could not write extracted member (disk may be full).".to_owned()
+                    })
+                },
+            )?;
+            out_file
+                .flush()
+                .map_err(|_| "Could not flush extracted member (disk may be full).".to_owned())?;
+            if let Some(zone_bytes) = &zone {
+                checked::write_zone_identifier(&out_file, zone_bytes)?;
+            }
+            budget = budget
+                .checked_sub(written)
+                .ok_or("Expanded byte budget exceeded.")?;
+            expected_files.insert(full_rel, written);
+            drop(out_file);
+        }
+        // Drop all child dir handles so NTFS allows renaming stage_dir_handle.
+        dir_handles.clear();
+        verify_staging_tree_manifest(&stage_path, &expected_files, &expected_dirs)?;
+        let after = checked::stamp(&container.file)?;
+        if !checked::same_object(container.stamp, after)
+            || container.stamp.modified != after.modified
+        {
+            return Err("Archive changed during extraction; nothing was published.".into());
+        }
+        Ok(())
+    })();
+
+    dir_handles.clear();
+    if let Err(err) = stage_res {
+        drop(stage_dir_handle);
+        return match safe_cleanup_staging_tree(
+            &stage_path,
+            stage_root_stamp,
+            &owned_files,
+            &owned_dirs,
+        ) {
+            Ok(()) => Err(err),
+            Err(recovery) => Err(format!("{err} ({recovery})")),
+        };
+    }
+
+    if let Err(err) = checked::publish(&stage_dir_handle, dest_path, false) {
+        drop(stage_dir_handle);
+        return match safe_cleanup_staging_tree(
+            &stage_path,
+            stage_root_stamp,
+            &owned_files,
+            &owned_dirs,
+        ) {
+            Ok(()) => Err(err),
+            Err(recovery) => Err(format!("{err} ({recovery})")),
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

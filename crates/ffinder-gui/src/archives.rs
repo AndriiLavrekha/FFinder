@@ -161,6 +161,7 @@ type VerifyJob = (
     Arc<AtomicBool>,
     Receiver<(String, Result<ArchiveIntegrityReport, String>)>,
 );
+type WriteJob = (u64, Arc<AtomicBool>, Receiver<Result<String, String>>);
 
 #[derive(Default)]
 pub(super) struct ArchiveState {
@@ -168,10 +169,13 @@ pub(super) struct ArchiveState {
     generation: u64,
     containers: Vec<String>,
     filter: String,
+    extract_dest: String,
+    create_dest: String,
     result: Option<ArchiveSearchResult>,
     verify_report: Option<(String, ArchiveIntegrityReport)>,
     inspect_job: Option<InspectJob>,
     verify_job: Option<VerifyJob>,
+    write_job: Option<WriteJob>,
     issue: Option<String>,
     notice: Option<String>,
 }
@@ -187,6 +191,9 @@ impl ArchiveState {
             cancel.store(true, Ordering::Relaxed);
         }
         if let Some((_, cancel, _)) = self.verify_job.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some((_, cancel, _)) = self.write_job.take() {
             cancel.store(true, Ordering::Relaxed);
         }
     }
@@ -248,12 +255,38 @@ impl FFinderGuiApp {
                 }
             }
         }
+        if let Some((gen_id, _, rx)) = &self.archives.write_job {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let matches = *gen_id == self.archives.generation;
+                    self.archives.write_job = None;
+                    if matches {
+                        match res {
+                            Ok(msg) => {
+                                self.archives.notice = Some(msg);
+                                self.archives.issue = None;
+                            }
+                            Err(err) => self.archives.issue = Some(err),
+                        }
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.archives.write_job = None;
+                    self.archives.issue = Some("Archive write stopped unexpectedly.".into());
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                }
+            }
+        }
         if !self.archives.open {
             return;
         }
         let mut close = false;
         let mut run_inspect = false;
         let mut verify_target: Option<String> = None;
+        let mut extract_target: Option<(String, Option<FileStamp>, Vec<u32>)> = None;
+        let mut run_create = false;
         let mut reveal_path: Option<String> = None;
         let screen = ctx.screen_rect();
         let modal = egui::Modal::new(egui::Id::new("archives_dialog")).show(ctx, |ui| {
@@ -274,8 +307,9 @@ impl FFinderGuiApp {
                     if let Some(notice) = &self.archives.notice {
                         ui.label(notice);
                     }
-                    let busy =
-                        self.archives.inspect_job.is_some() || self.archives.verify_job.is_some();
+                    let busy = self.archives.inspect_job.is_some()
+                        || self.archives.verify_job.is_some()
+                        || self.archives.write_job.is_some();
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Find member names");
                         accessible(
@@ -321,6 +355,40 @@ impl FFinderGuiApp {
                             });
                         }
                     }
+                    if !self.archives.containers.is_empty() {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("New archive destination");
+                            accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.archives.create_dest)
+                                        .hint_text(r"C:\Out\bundle.zip")
+                                        .desired_width(190.0),
+                                ),
+                                "New archive destination",
+                            );
+                            if ui
+                                .add_enabled(
+                                    !busy && !self.archives.create_dest.trim().is_empty(),
+                                    egui::Button::new("Create ZIP…"),
+                                )
+                                .clicked()
+                            {
+                                run_create = true;
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Extract to new folder");
+                            accessible(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.archives.extract_dest)
+                                        .hint_text(r"C:\Out\unpacked")
+                                        .desired_width(190.0),
+                                ),
+                                "Extract to new folder",
+                            );
+                        });
+                    }
                     if let Some((path, report)) = &self.archives.verify_report {
                         ui.separator();
                         let label = match report.status {
@@ -357,6 +425,20 @@ impl FFinderGuiApp {
                                 res.hits.len(),
                                 res.containers_inspected
                             ));
+                            if res.containers_inspected == 1
+                                && !res.hits.iter().any(|h| h.read_only)
+                                && !self.archives.extract_dest.trim().is_empty()
+                                && !busy
+                                && ui.button("Extract listed members").clicked()
+                            {
+                                let first = &res.hits[0];
+                                let ords: Vec<u32> = res.hits.iter().map(|h| h.id.ordinal).collect();
+                                extract_target = Some((
+                                    first.container_path.clone(),
+                                    Some(first.id.container),
+                                    ords,
+                                ));
+                            }
                             for hit in res.hits.iter().take(200) {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.weak(format!("#{}", hit.id.ordinal));
@@ -427,6 +509,61 @@ impl FFinderGuiApp {
                 .is_ok()
             {
                 self.archives.verify_job = Some((gen_id, cancel, rx));
+            }
+        }
+        if let Some((archive_path, stamp, ords)) = extract_target
+            && let Some(host) = self.file_actions.clone()
+        {
+            self.archives.cancel_jobs();
+            let gen_id = self.archives.generation;
+            let dest = windows_path(self.archives.extract_dest.trim());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            if std::thread::Builder::new()
+                .name("archive-extract".into())
+                .spawn(move || {
+                    let res = host
+                        .extract_archive(
+                            &archive_path,
+                            stamp,
+                            &ords,
+                            &dest,
+                            4 * 1024 * 1024 * 1024,
+                            &flag,
+                        )
+                        .map(|()| format!("Extracted {} member(s) cleanly.", ords.len()));
+                    let _ = tx.send(res);
+                })
+                .is_ok()
+            {
+                self.archives.write_job = Some((gen_id, cancel, rx));
+            }
+        }
+        if run_create && let Some(host) = self.file_actions.clone() {
+            self.archives.cancel_jobs();
+            let gen_id = self.archives.generation;
+            let dest = windows_path(self.archives.create_dest.trim());
+            let sources: Vec<(String, String)> = self
+                .archives
+                .containers
+                .iter()
+                .map(|p| (p.clone(), display_name_from_path(p)))
+                .collect();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            if std::thread::Builder::new()
+                .name("archive-create".into())
+                .spawn(move || {
+                    let res = host.create_archive(&sources, &dest, &flag).map(|()| {
+                        format!("Created verified archive with {} file(s).", sources.len())
+                    });
+                    let _ = tx.send(res);
+                })
+                .is_ok()
+            {
+                self.archives.write_job = Some((gen_id, cancel, rx));
             }
         }
         let _ = icon::FOLDER;

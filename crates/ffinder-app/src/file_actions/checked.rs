@@ -166,7 +166,7 @@ pub(super) fn keep_created(file: &File, expected: FileStamp) -> Result<(), Strin
         .map_err(|e| format!("Cannot keep the creation date: {e}"))
 }
 
-pub(super) fn exact(file: &File, path: &Path) -> Result<(), String> {
+pub(crate) fn exact(file: &File, path: &Path) -> Result<(), String> {
     let mut name = [0u16; 512];
     // SAFETY: name is writable for its stated capacity, file remains borrowed.
     let len = unsafe {
@@ -194,7 +194,7 @@ pub(super) fn exact(file: &File, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn pin_directory(path: &Path) -> Result<Vec<File>, String> {
+pub(crate) fn pin_directory(path: &Path) -> Result<Vec<File>, String> {
     let s = path_text(path)?;
     let root = super::wide(&s[..3]);
     // SAFETY: root is a NUL-terminated drive root.
@@ -367,7 +367,22 @@ pub(crate) fn occupant(path: &Path) -> Result<Option<(FileStamp, String)>, Strin
 
 /// Create a directory and acquire its non-delete-sharing handle in one call.
 /// Reopening a newly created path by name would permit substitution.
-pub(super) fn create_directory(parent: &File, path: &Path) -> Result<File, String> {
+pub(crate) fn create_directory(parent: &File, path: &Path) -> Result<File, String> {
+    create_directory_with_access(parent, path, FILE_GENERIC_READ, false)
+}
+
+/// Create a private staging directory with `DELETE` access so it can be
+/// published once via `FileRenameInfo` after all child handles are dropped.
+pub(crate) fn create_stage_directory(parent: &File, path: &Path) -> Result<File, String> {
+    create_directory_with_access(parent, path, DELETE | FILE_GENERIC_READ, true)
+}
+
+fn create_directory_with_access(
+    parent: &File,
+    path: &Path,
+    access: u32,
+    allow_stage_name: bool,
+) -> Result<File, String> {
     use std::{
         os::windows::io::FromRawHandle,
         ptr::{null, null_mut},
@@ -382,7 +397,14 @@ pub(super) fn create_directory(parent: &File, path: &Path) -> Result<File, Strin
         },
         Win32::{Foundation::UNICODE_STRING, System::IO::IO_STATUS_BLOCK},
     };
-    user_path(path, false)?;
+    if allow_stage_name {
+        path_text(path)?;
+        if in_private_data(path)? {
+            return Err(PROTECTED.into());
+        }
+    } else {
+        user_path(path, false)?;
+    }
     let mut leaf: Vec<u16> = path
         .file_name()
         .ok_or("Missing directory name.")?
@@ -408,7 +430,7 @@ pub(super) fn create_directory(parent: &File, path: &Path) -> Result<File, Strin
     let result = unsafe {
         NtCreateFile(
             &mut raw,
-            FILE_GENERIC_READ,
+            access,
             &attrs,
             &mut status,
             null(),
@@ -432,6 +454,186 @@ pub(super) fn create_directory(parent: &File, path: &Path) -> Result<File, Strin
         return Err("Cannot verify new folder.".into());
     }
     Ok(file)
+}
+
+/// Create a regular file exclusively relative to an already-pinned parent
+/// directory handle (never following reparse points and never reopening by name).
+pub(crate) fn create_file_relative(parent: &File, path: &Path) -> Result<File, String> {
+    use std::{
+        os::windows::io::FromRawHandle,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{
+                FILE_CREATE, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+            },
+        },
+        Win32::{Foundation::UNICODE_STRING, System::IO::IO_STATUS_BLOCK},
+    };
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    path_text(path)?;
+    if in_private_data(path)? {
+        return Err(PROTECTED.into());
+    }
+    let leaf_os = path.file_name().ok_or("Missing file name.")?;
+    let leaf_str = leaf_os.to_str().ok_or("Invalid Unicode file name.")?;
+    validate_file_name(leaf_str)?;
+    let mut leaf: Vec<u16> = leaf_os.encode_wide().collect();
+    let bytes = (leaf.len() * 2) as u16;
+    let mut name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: leaf.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &mut name,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        ..Default::default()
+    };
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut raw = null_mut();
+    // SAFETY: buffers and pinned parent remain live through synchronous call.
+    let result = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            &attrs,
+            &mut status,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if result != 0 || raw.is_null() {
+        return Err("Could not create staged file exclusively.".into());
+    }
+    // SAFETY: single owned handle returned on success.
+    let file = unsafe { File::from_raw_handle(raw) };
+    if stamp(&file)?.directory {
+        return Err("Staged entry unexpectedly resolved to a directory.".into());
+    }
+    Ok(file)
+}
+
+/// Reads the NTFS `:Zone.Identifier` alternate data stream from `archive_path`.
+/// Returns `Ok(None)` only when the stream is absent (`ERROR_FILE_NOT_FOUND` or
+/// `ERROR_PATH_NOT_FOUND`); any other error fails closed.
+pub(crate) fn read_zone_identifier(archive_path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE};
+    const MAX_ZONE_BYTES: usize = 64 * 1024;
+    let s = path_text(archive_path)?;
+    let ads_name: Vec<u16> = format!("{s}:Zone.Identifier")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: NUL-terminated ADS path on a validated local file.
+    let raw = unsafe {
+        CreateFileW(
+            ads_name.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            std::ptr::null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        // SAFETY: immediate error query after failed CreateFileW.
+        let code = unsafe { GetLastError() };
+        return match code {
+            2 | 3 => Ok(None),
+            _ => Err("Archive origin metadata could not be read safely.".into()),
+        };
+    }
+    // SAFETY: owned handle from successful CreateFileW.
+    let mut file = unsafe { File::from_raw_handle(raw) };
+    let mut data = Vec::new();
+    (&mut file)
+        .take(MAX_ZONE_BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| "Archive origin metadata could not be read safely.".to_owned())?;
+    if data.len() > MAX_ZONE_BYTES {
+        return Err("Archive origin metadata exceeds the 64 KiB safety limit.".into());
+    }
+    Ok(Some(data))
+}
+
+/// Writes captured `:Zone.Identifier` bytes directly onto an already-open
+/// extracted regular file handle (no path reopening).
+pub(crate) fn write_zone_identifier(file: &File, zone: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::windows::io::FromRawHandle;
+    use std::ptr::{null, null_mut};
+    use windows_sys::{
+        Wdk::{
+            Foundation::OBJECT_ATTRIBUTES,
+            Storage::FileSystem::{FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile},
+        },
+        Win32::{Foundation::UNICODE_STRING, System::IO::IO_STATUS_BLOCK},
+    };
+    const FILE_OVERWRITE_IF: u32 = 0x0000_0005;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_WRITE_DATA: u32 = 0x0000_0002;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+    const FILE_WRITE_EA: u32 = 0x0000_0010;
+    const FILE_APPEND_DATA: u32 = 0x0000_0004;
+    let mut stream_name: Vec<u16> = ":Zone.Identifier:$DATA".encode_utf16().collect();
+    let bytes = (stream_name.len() * 2) as u16;
+    let mut name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: stream_name.as_mut_ptr(),
+    };
+    let attrs = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: file.as_raw_handle(),
+        ObjectName: &mut name,
+        Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+        ..Default::default()
+    };
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut raw = null_mut();
+    // SAFETY: stream opened relative to borrowed open regular file handle.
+    let result = unsafe {
+        NtCreateFile(
+            &mut raw,
+            FILE_WRITE_DATA
+                | FILE_APPEND_DATA
+                | FILE_WRITE_EA
+                | FILE_WRITE_ATTRIBUTES
+                | SYNCHRONIZE,
+            &attrs,
+            &mut status,
+            null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OVERWRITE_IF,
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            null(),
+            0,
+        )
+    };
+    if result != 0 || raw.is_null() {
+        return Err("Could not propagate archive origin restrictions.".into());
+    }
+    // SAFETY: single owned handle returned by NtCreateFile.
+    let mut stream = unsafe { File::from_raw_handle(raw) };
+    stream
+        .write_all(zone)
+        .and_then(|_| stream.flush())
+        .map_err(|_| "Could not propagate archive origin restrictions.".to_owned())
 }
 
 #[cfg(test)]

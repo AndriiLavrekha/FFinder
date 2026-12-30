@@ -374,6 +374,34 @@ impl FileActions for WindowsFileActions {
         Ok(res)
     }
 
+    fn create_archive(
+        &self,
+        sources: &[(String, String)],
+        destination: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        crate::archives::create_archive_local(sources, destination, cancel)
+    }
+
+    fn extract_archive(
+        &self,
+        archive_path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        ordinals: &[u32],
+        destination: &str,
+        expanded_budget: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        crate::archives::extract_archive_local(
+            archive_path,
+            expected,
+            ordinals,
+            destination,
+            expanded_budget,
+            cancel,
+        )
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

@@ -346,6 +346,7 @@ impl FFinderGuiApp {
             || self.compare.is_open()
             || self.cleanup.is_open()
             || self.similar.is_open()
+            || self.archives.is_open()
     }
 
     pub(super) fn toggle_pin(&mut self, path: &str) {

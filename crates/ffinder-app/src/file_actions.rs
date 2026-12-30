@@ -304,6 +304,76 @@ impl FileActions for WindowsFileActions {
         crate::extract::fingerprint_image_in_worker(&data, cancel)
     }
 
+    fn inspect_archive(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ArchiveListing, String> {
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        let path_ref = std::path::Path::new(path);
+        let mut item = checked::item(path_ref, GENERIC_READ, false)?;
+        if item.stamp.directory {
+            return Err("Folders cannot be inspected as archives.".into());
+        }
+        if let Some(exp) = expected
+            && (!checked::same_object(item.stamp, exp) || item.stamp.modified != exp.modified)
+        {
+            return Err("Archive changed before inspection.".into());
+        }
+        let read_only = path_ref
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+        let res = crate::extract::inspect_archive_file(
+            &mut item.file,
+            item.stamp.size,
+            read_only,
+            cancel,
+        )?;
+        let after = checked::stamp(&item.file)?;
+        if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
+            return Err("Archive changed while being inspected.".into());
+        }
+        Ok(res)
+    }
+
+    fn verify_archive(
+        &self,
+        path: &str,
+        expected: Option<ffinder_gui::FileStamp>,
+        ordinals: &[u32],
+        expanded_budget: u64,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ffinder_gui::ArchiveIntegrityReport, String> {
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        let path_ref = std::path::Path::new(path);
+        let mut item = checked::item(path_ref, GENERIC_READ, false)?;
+        if item.stamp.directory {
+            return Err("Folders cannot be verified as archives.".into());
+        }
+        if let Some(exp) = expected
+            && (!checked::same_object(item.stamp, exp) || item.stamp.modified != exp.modified)
+        {
+            return Err("Archive changed before integrity testing.".into());
+        }
+        let read_only = path_ref
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jar"));
+        let res = crate::extract::verify_archive_file(
+            &mut item.file,
+            item.stamp.size,
+            read_only,
+            ordinals,
+            expanded_budget,
+            cancel,
+        )?;
+        let after = checked::stamp(&item.file)?;
+        if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
+            return Err("Archive changed while being tested.".into());
+        }
+        Ok(res)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

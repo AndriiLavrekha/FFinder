@@ -1,6 +1,8 @@
 //! Unified FFinder application shell: one binary, explicit role dispatch.
 
 #[cfg(windows)]
+pub mod archives;
+#[cfg(windows)]
 pub mod extract;
 #[cfg(windows)]
 mod file_actions;

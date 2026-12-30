@@ -129,7 +129,12 @@ impl Palette {
         let n = self.paths.len();
         if matches!(
             action,
-            Shelf | Tags | Content | Compare | Changes(ChangeKind::Undo | ChangeKind::Finish)
+            Shelf
+                | Tags
+                | Content
+                | Compare
+                | Archives
+                | Changes(ChangeKind::Undo | ChangeKind::Finish)
         ) {
             return (!shell).then_some("Needs Windows file actions");
         }

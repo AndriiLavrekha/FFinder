@@ -139,6 +139,28 @@ pub trait FileActions: Send + Sync {
     ) -> Result<ImageFingerprint, String> {
         Err("Isolated image fingerprinting is unavailable.".into())
     }
+    /// Passively inspects a single-disk ZIP/JAR archive inside the B3 Low-IL
+    /// restricted streaming worker (zero writes, ordinals preserved).
+    fn inspect_archive(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ArchiveListing, String> {
+        Err("Isolated archive inspection is unavailable.".into())
+    }
+    /// Streams selected (or all) ZIP/JAR members through a counting CRC32 sink
+    /// inside the B3 Low-IL restricted worker without writing files.
+    fn verify_archive(
+        &self,
+        _path: &str,
+        _expected: Option<FileStamp>,
+        _ordinals: &[u32],
+        _expanded_budget: u64,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ArchiveIntegrityReport, String> {
+        Err("Isolated archive integrity testing is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -201,6 +223,46 @@ pub struct ImageFingerprint {
     pub uniform: bool,
     pub thumb_size: [usize; 2],
     pub thumb_rgba: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveMember {
+    pub ordinal: u32,
+    pub name: String,
+    pub compressed_size: u64,
+    pub uncompressed_size: u64,
+    pub crc32: u32,
+    pub method: u16,
+    pub is_dir: bool,
+    pub is_symlink_or_special: bool,
+    pub unsupported_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveListing {
+    pub read_only: bool,
+    pub entry_count: usize,
+    pub members: Vec<ArchiveMember>,
+    pub warnings: Vec<String>,
+    pub complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntegrityStatus {
+    Verified,
+    Failed,
+    Incomplete,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArchiveIntegrityReport {
+    pub status: IntegrityStatus,
+    pub verified_count: usize,
+    pub failed_count: usize,
+    pub incomplete_count: usize,
+    pub expanded_bytes: u64,
+    pub raw_bytes_read: u64,
+    pub detail: String,
 }
 
 pub struct Picture {
@@ -461,6 +523,10 @@ impl FFinderGuiApp {
             }
             RowRequest::Compare => {
                 self.open_compare(Some(path.to_owned()), None);
+                Ok(())
+            }
+            RowRequest::Archives => {
+                self.open_archives(vec![path.to_owned()]);
                 Ok(())
             }
         };

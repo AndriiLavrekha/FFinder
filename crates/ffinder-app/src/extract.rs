@@ -7,7 +7,10 @@
 //! read-only system working directory. Zero paths, queries, or document bytes
 //! ever appear on command lines. Fails closed if isolation cannot be created.
 
-use ffinder_gui::{DocumentExtraction, ExtractionStatus};
+use ffinder_gui::{
+    ArchiveIntegrityReport, ArchiveListing, ArchiveMember, DocumentExtraction, ExtractionStatus,
+    IntegrityStatus,
+};
 use quick_xml::{Reader, events::Event};
 use std::io::{self, Cursor, Read, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -56,6 +59,17 @@ pub const WORKER_ARG: &str = "extract-worker";
 pub const OPCODE_DOCUMENT: u8 = 1;
 pub const OPCODE_LNK: u8 = 2;
 pub const OPCODE_IMAGE_FINGERPRINT: u8 = 3;
+pub const OPCODE_ZIP_INSPECT: u8 = 4;
+pub const OPCODE_ZIP_VERIFY: u8 = 5;
+pub const OPCODE_ZIP_EXTRACT_MEMBER: u8 = 6;
+pub const FRAME_READ_REQ: u8 = 1;
+pub const FRAME_RESULT: u8 = 2;
+pub const FRAME_PROGRESS: u8 = 3;
+pub const FRAME_DATA_CHUNK: u8 = 4;
+pub const ZIP_CD_DEADLINE: Duration = Duration::from_secs(10);
+pub const ZIP_MEMBER_DEADLINE: Duration = Duration::from_secs(30);
+pub const ZIP_JOB_DEADLINE: Duration = Duration::from_secs(120);
+pub const ZIP_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_LNK_BYTES: usize = 1024 * 1024;
 pub const MAX_IMAGE_INPUT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IMAGE_DIM: u32 = 16_384;
@@ -66,7 +80,7 @@ pub const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 pub const MAX_EXCERPT_BYTES: usize = 64 * 1024;
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_FRAME_REQUEST_BYTES: usize = MAX_IMAGE_INPUT_BYTES + 1024;
-pub const MAX_FRAME_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FRAME_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const WORKER_MEMORY_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 pub const WORKER_DEADLINE: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -735,6 +749,68 @@ pub fn run_worker() -> i32 {
                 return 5;
             }
             encode_image_response(fingerprint_image_bytes(data))
+        }
+        OPCODE_ZIP_INSPECT => {
+            let Some((len_bytes, rest)) = cur.split_at_checked(8) else {
+                return 5;
+            };
+            let file_len = u64::from_le_bytes(len_bytes.try_into().unwrap());
+            let Some((&ro_byte, tail)) = rest.split_first() else {
+                return 5;
+            };
+            if !tail.is_empty() || ro_byte > 1 || file_len >= crate::archives::MAX_RAW_ARCHIVE_BYTES
+            {
+                return 5;
+            }
+            let mut reader = PipeRangeReader::new(&mut stdin, &mut stdout, file_len);
+            let parsed =
+                crate::archives::parse_zip(&mut reader, ro_byte == 1).map(|p| p.to_listing());
+            let mut frame = Vec::new();
+            frame.push(FRAME_RESULT);
+            frame.extend_from_slice(&encode_archive_listing_response(parsed));
+            if write_bounded_frame(&mut stdout, &frame, MAX_FRAME_RESPONSE_BYTES).is_err() {
+                return 7;
+            }
+            return 0;
+        }
+        OPCODE_ZIP_VERIFY => {
+            let Some((len_bytes, rest)) = cur.split_at_checked(8) else {
+                return 5;
+            };
+            let file_len = u64::from_le_bytes(len_bytes.try_into().unwrap());
+            let Some((&ro_byte, rest)) = rest.split_first() else {
+                return 5;
+            };
+            let Some((bud_bytes, rest)) = rest.split_at_checked(8) else {
+                return 5;
+            };
+            let budget = u64::from_le_bytes(bud_bytes.try_into().unwrap());
+            let Some((cnt_bytes, mut rest)) = rest.split_at_checked(4) else {
+                return 5;
+            };
+            let count = u32::from_le_bytes(cnt_bytes.try_into().unwrap()) as usize;
+            if ro_byte > 1
+                || count > MAX_ENTRIES
+                || rest.len() != count * 4
+                || file_len >= crate::archives::MAX_RAW_ARCHIVE_BYTES
+            {
+                return 5;
+            }
+            let mut ordinals = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (o, tail) = rest.split_at_checked(4).unwrap();
+                ordinals.push(u32::from_le_bytes(o.try_into().unwrap()));
+                rest = tail;
+            }
+            let mut reader = PipeRangeReader::new(&mut stdin, &mut stdout, file_len);
+            let report = crate::archives::verify_zip(&mut reader, ro_byte == 1, &ordinals, budget);
+            let mut frame = Vec::new();
+            frame.push(FRAME_RESULT);
+            frame.extend_from_slice(&encode_integrity_response(&report));
+            if write_bounded_frame(&mut stdout, &frame, MAX_FRAME_RESPONSE_BYTES).is_err() {
+                return 7;
+            }
+            return 0;
         }
         _ => return 6,
     };
@@ -1581,6 +1657,554 @@ pub fn extract_document_bytes(
         })),
         Err((status, detail)) => Ok(result_simple(status, "", &detail)),
     }
+}
+
+struct PipeRangeReader<'a> {
+    stdin: &'a mut io::StdinLock<'static>,
+    stdout: &'a mut io::StdoutLock<'static>,
+    file_len: u64,
+    raw_read: u64,
+}
+
+impl<'a> PipeRangeReader<'a> {
+    fn new(
+        stdin: &'a mut io::StdinLock<'static>,
+        stdout: &'a mut io::StdoutLock<'static>,
+        file_len: u64,
+    ) -> Self {
+        Self {
+            stdin,
+            stdout,
+            file_len,
+            raw_read: 0,
+        }
+    }
+}
+
+impl crate::archives::ReadRange for PipeRangeReader<'_> {
+    fn len(&self) -> u64 {
+        self.file_len
+    }
+
+    fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+        if len > crate::archives::MAX_READ_CHUNK {
+            return Err("Archive read request exceeded chunk limit.".into());
+        }
+        let mut req = [0u8; 13];
+        req[0] = FRAME_READ_REQ;
+        req[1..9].copy_from_slice(&offset.to_le_bytes());
+        req[9..13].copy_from_slice(&(len as u32).to_le_bytes());
+        write_bounded_frame(self.stdout, &req, MAX_FRAME_RESPONSE_BYTES)
+            .map_err(|_| "Worker pipe closed during archive read.".to_owned())?;
+        let reply = read_bounded_frame(self.stdin, crate::archives::MAX_READ_CHUNK + 16)
+            .map_err(|_| "Host closed archive read stream.".to_owned())?;
+        let (&status, data) = reply
+            .split_first()
+            .ok_or("Empty archive read reply from host.")?;
+        if status != 0 || data.len() != len {
+            return Err("Archive range read was rejected by host.".into());
+        }
+        self.raw_read = self.raw_read.saturating_add(data.len() as u64);
+        Ok(data.to_vec())
+    }
+
+    fn raw_bytes_read(&self) -> u64 {
+        self.raw_read
+    }
+
+    fn notify_member_start(&mut self) {
+        let _ = write_bounded_frame(self.stdout, &[FRAME_PROGRESS, 1], MAX_FRAME_RESPONSE_BYTES);
+    }
+}
+
+fn encode_archive_listing_response(res: Result<ArchiveListing, String>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match res {
+        Ok(list) => {
+            out.push(0);
+            out.push(u8::from(list.read_only));
+            out.push(u8::from(list.complete));
+            out.extend_from_slice(&(list.entry_count as u32).to_le_bytes());
+            out.extend_from_slice(&(list.warnings.len() as u32).to_le_bytes());
+            for w in &list.warnings {
+                encode_str(&mut out, w);
+            }
+            out.extend_from_slice(&(list.members.len() as u32).to_le_bytes());
+            for m in &list.members {
+                out.extend_from_slice(&m.ordinal.to_le_bytes());
+                encode_str(&mut out, &m.name);
+                out.extend_from_slice(&m.compressed_size.to_le_bytes());
+                out.extend_from_slice(&m.uncompressed_size.to_le_bytes());
+                out.extend_from_slice(&m.crc32.to_le_bytes());
+                out.extend_from_slice(&m.method.to_le_bytes());
+                let flags = u8::from(m.is_dir) | (u8::from(m.is_symlink_or_special) << 1);
+                out.push(flags);
+                match &m.unsupported_reason {
+                    Some(r) => {
+                        out.push(1);
+                        encode_str(&mut out, r);
+                    }
+                    None => out.push(0),
+                }
+            }
+        }
+        Err(msg) => {
+            out.push(1);
+            encode_str(&mut out, &msg);
+        }
+    }
+    out
+}
+
+fn decode_archive_listing_response(frame: &[u8]) -> Option<Result<ArchiveListing, String>> {
+    let (&tag, mut cur) = frame.split_first()?;
+    if tag == 1 {
+        let msg = decode_str(&mut cur, 512)?;
+        return cur.is_empty().then_some(Err(msg));
+    }
+    if tag != 0 || cur.len() < 10 {
+        return None;
+    }
+    let read_u32 = |c: &mut &[u8]| -> Option<u32> {
+        let (b, rest) = c.split_at_checked(4)?;
+        *c = rest;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    let read_u64 = |c: &mut &[u8]| -> Option<u64> {
+        let (b, rest) = c.split_at_checked(8)?;
+        *c = rest;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    };
+    let read_u16 = |c: &mut &[u8]| -> Option<u16> {
+        let (b, rest) = c.split_at_checked(2)?;
+        *c = rest;
+        Some(u16::from_le_bytes(b.try_into().ok()?))
+    };
+    let (&ro, rest) = cur.split_first()?;
+    let (&comp, rest) = rest.split_first()?;
+    cur = rest;
+    if ro > 1 || comp > 1 {
+        return None;
+    }
+    let entry_count = read_u32(&mut cur)? as usize;
+    let warn_count = read_u32(&mut cur)? as usize;
+    if entry_count > MAX_ENTRIES || warn_count > 64 {
+        return None;
+    }
+    let mut warnings = Vec::with_capacity(warn_count);
+    for _ in 0..warn_count {
+        warnings.push(decode_str(&mut cur, 512)?);
+    }
+    let member_count = read_u32(&mut cur)? as usize;
+    if member_count > MAX_ENTRIES {
+        return None;
+    }
+    let mut members = Vec::with_capacity(member_count);
+    for _ in 0..member_count {
+        let ordinal = read_u32(&mut cur)?;
+        let name = decode_str(&mut cur, crate::archives::MAX_MEMBER_NAME_BYTES)?;
+        let compressed_size = read_u64(&mut cur)?;
+        let uncompressed_size = read_u64(&mut cur)?;
+        let crc32 = read_u32(&mut cur)?;
+        let method = read_u16(&mut cur)?;
+        let (&flags, rest) = cur.split_first()?;
+        cur = rest;
+        let (&has_reason, rest) = cur.split_first()?;
+        cur = rest;
+        let unsupported_reason = match has_reason {
+            0 => None,
+            1 => Some(decode_str(&mut cur, 256)?),
+            _ => return None,
+        };
+        members.push(ArchiveMember {
+            ordinal,
+            name,
+            compressed_size,
+            uncompressed_size,
+            crc32,
+            method,
+            is_dir: (flags & 1) != 0,
+            is_symlink_or_special: (flags & 2) != 0,
+            unsupported_reason,
+        });
+    }
+    if !cur.is_empty() {
+        return None;
+    }
+    Some(Ok(ArchiveListing {
+        read_only: ro == 1,
+        entry_count,
+        members,
+        warnings,
+        complete: comp == 1,
+    }))
+}
+
+fn encode_integrity_response(r: &ArchiveIntegrityReport) -> Vec<u8> {
+    let mut out = Vec::new();
+    let tag = match r.status {
+        IntegrityStatus::Verified => 0u8,
+        IntegrityStatus::Failed => 1u8,
+        IntegrityStatus::Incomplete => 2u8,
+    };
+    out.push(tag);
+    out.extend_from_slice(&(r.verified_count as u32).to_le_bytes());
+    out.extend_from_slice(&(r.failed_count as u32).to_le_bytes());
+    out.extend_from_slice(&(r.incomplete_count as u32).to_le_bytes());
+    out.extend_from_slice(&r.expanded_bytes.to_le_bytes());
+    out.extend_from_slice(&r.raw_bytes_read.to_le_bytes());
+    encode_str(&mut out, &r.detail);
+    out
+}
+
+fn decode_integrity_response(frame: &[u8]) -> Option<ArchiveIntegrityReport> {
+    let (&tag, mut cur) = frame.split_first()?;
+    let status = match tag {
+        0 => IntegrityStatus::Verified,
+        1 => IntegrityStatus::Failed,
+        2 => IntegrityStatus::Incomplete,
+        _ => return None,
+    };
+    let read_u32 = |c: &mut &[u8]| -> Option<u32> {
+        let (b, rest) = c.split_at_checked(4)?;
+        *c = rest;
+        Some(u32::from_le_bytes(b.try_into().ok()?))
+    };
+    let read_u64 = |c: &mut &[u8]| -> Option<u64> {
+        let (b, rest) = c.split_at_checked(8)?;
+        *c = rest;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    };
+    let verified_count = read_u32(&mut cur)? as usize;
+    let failed_count = read_u32(&mut cur)? as usize;
+    let incomplete_count = read_u32(&mut cur)? as usize;
+    let expanded_bytes = read_u64(&mut cur)?;
+    let raw_bytes_read = read_u64(&mut cur)?;
+    let detail = decode_str(&mut cur, 512)?;
+    if !cur.is_empty() {
+        return None;
+    }
+    Some(ArchiveIntegrityReport {
+        status,
+        verified_count,
+        failed_count,
+        incomplete_count,
+        expanded_bytes,
+        raw_bytes_read,
+        detail,
+    })
+}
+
+/// Runs a streaming read-range session inside the B3 Low-IL restricted worker.
+/// Host retains the verified handle and enforces read bounds, raw byte budget,
+/// job deadline, per-member deadline, stall watchdog, and cancellation.
+pub fn run_streaming_worker(
+    exe: &Path,
+    file: &mut std::fs::File,
+    file_len: u64,
+    initial_frame: &[u8],
+    job_deadline: Duration,
+    cancel: &AtomicBool,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    use std::io::{Seek, SeekFrom};
+    use std::sync::{Arc, Mutex};
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Archive operation cancelled.".into());
+    }
+    if file_len >= crate::archives::MAX_RAW_ARCHIVE_BYTES {
+        return Err("Archives 4 GiB or larger (ZIP64) are unsupported.".into());
+    }
+    let (child_in, parent_in) = create_pipe_pair()?;
+    let (parent_out, child_out) = create_pipe_pair()?;
+    // SAFETY: parent ends must never be inherited by the worker.
+    unsafe {
+        if SetHandleInformation(parent_in.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) == 0
+            || SetHandleInformation(parent_out.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) == 0
+        {
+            return Err("Could not secure parent worker pipes.".into());
+        }
+    }
+    let nul_sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: null_mut(),
+        bInheritHandle: 1,
+    };
+    let nul_name = wide_null(r"\\.\NUL");
+    // SAFETY: NUL device discards child stderr safely.
+    let nul_raw = unsafe {
+        CreateFileW(
+            nul_name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &nul_sa,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if nul_raw == INVALID_HANDLE_VALUE || nul_raw.is_null() {
+        return Err("Could not open NUL stderr handle.".into());
+    }
+    // SAFETY: owned once.
+    let nul_err = unsafe { OwnedHandle::from_raw_handle(nul_raw) };
+    let restricted_token = create_restricted_token()?;
+    let job = Arc::new(create_worker_job()?);
+    let handles = [
+        child_in.as_raw_handle(),
+        child_out.as_raw_handle(),
+        nul_err.as_raw_handle(),
+    ];
+    let mut attrs = AttrList::new_handle_list(&handles)?;
+    let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = child_in.as_raw_handle();
+    si.StartupInfo.hStdOutput = child_out.as_raw_handle();
+    si.StartupInfo.hStdError = nul_err.as_raw_handle();
+    si.lpAttributeList = attrs.as_ptr();
+    let exe_units: Vec<u16> = exe.as_os_str().encode_wide().collect();
+    let mut exe_w = exe_units.clone();
+    exe_w.push(0);
+    let mut cmd_w = Vec::with_capacity(exe_units.len() + WORKER_ARG.len() + 6);
+    cmd_w.push(u16::from(b'"'));
+    cmd_w.extend_from_slice(&exe_units);
+    cmd_w.push(u16::from(b'"'));
+    cmd_w.push(u16::from(b' '));
+    cmd_w.extend(WORKER_ARG.encode_utf16());
+    cmd_w.push(0);
+    let (env_w, cwd_w) = minimal_env_block();
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_SUSPENDED
+        | CREATE_NO_WINDOW
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT;
+    // SAFETY: restricted token launch fails closed on error.
+    let ok = unsafe {
+        CreateProcessAsUserW(
+            restricted_token.as_raw_handle(),
+            exe_w.as_ptr(),
+            cmd_w.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            flags,
+            env_w.as_ptr().cast(),
+            cwd_w.as_ptr(),
+            &si.StartupInfo,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err("Restricted worker could not be started safely.".into());
+    }
+    // SAFETY: newly returned handles owned once.
+    let process = Arc::new(unsafe { OwnedHandle::from_raw_handle(pi.hProcess) });
+    let thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread) };
+    // SAFETY: process is suspended; assign to job before resuming.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        return Err("Could not assign worker to job object.".into());
+    }
+    drop(child_in);
+    drop(child_out);
+    drop(nul_err);
+    drop(attrs);
+    // SAFETY: process is confined inside job object.
+    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+        unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        return Err("Could not resume worker thread.".into());
+    }
+    drop(thread);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let last_activity = Arc::new(Mutex::new(Instant::now()));
+    let member_started = Arc::new(Mutex::new(Instant::now()));
+    let killed_reason = Arc::new(Mutex::new(Option::<String>::None));
+    let job_started = Instant::now();
+    // Watchdog breaks pipe I/O by terminating the worker job on cancel, timeout, or stall.
+    let wd_done = done.clone();
+    let wd_job = job.clone();
+    let wd_proc = process.clone();
+    let wd_act = last_activity.clone();
+    let wd_mem = member_started.clone();
+    let wd_reason = killed_reason.clone();
+    // Note: cancel is polled via a scoped thread so no `'static` bound is required.
+    let mut result: Result<Vec<u8>, String> = Err("Archive worker exited early.".into());
+    std::thread::scope(|scope| {
+        let watchdog = scope.spawn(move || {
+            loop {
+                if wd_done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let reason = if cancel.load(Ordering::Relaxed) {
+                    Some("Archive operation cancelled.".to_owned())
+                } else if job_started.elapsed() >= job_deadline {
+                    Some("Archive operation exceeded its time limit.".to_owned())
+                } else if wd_mem.lock().map(|t| t.elapsed()).unwrap_or_default()
+                    >= ZIP_MEMBER_DEADLINE
+                {
+                    Some("Archive member exceeded the 30 s deadline.".to_owned())
+                } else if wd_act.lock().map(|t| t.elapsed()).unwrap_or_default()
+                    >= ZIP_STALL_TIMEOUT
+                {
+                    Some("Archive worker stalled without progress for 5 s.".to_owned())
+                } else {
+                    None
+                };
+                if let Some(msg) = reason {
+                    if let Ok(mut slot) = wd_reason.lock() {
+                        *slot = Some(msg);
+                    }
+                    // SAFETY: Arc keeps both handles alive until after watchdog joins.
+                    unsafe {
+                        if TerminateJobObject(wd_job.as_raw_handle(), 1) == 0 {
+                            TerminateProcess(wd_proc.as_raw_handle(), 1);
+                        }
+                    }
+                    break;
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        });
+
+        let mut writer = std::fs::File::from(parent_in);
+        let mut reader = std::fs::File::from(parent_out);
+        let mut raw_budget_used = 0u64;
+        let run_res: Result<Vec<u8>, String> = (|| {
+            write_bounded_frame(&mut writer, initial_frame, MAX_FRAME_REQUEST_BYTES)
+                .map_err(|_| "Could not send request to archive worker.".to_owned())?;
+            loop {
+                let frame = read_bounded_frame(&mut reader, MAX_FRAME_RESPONSE_BYTES)
+                    .map_err(|_| "Archive worker closed without completing.".to_owned())?;
+                if let Ok(mut t) = last_activity.lock() {
+                    *t = Instant::now();
+                }
+                let (&kind, payload) = frame
+                    .split_first()
+                    .ok_or("Empty frame received from archive worker.")?;
+                match kind {
+                    FRAME_READ_REQ => {
+                        if payload.len() != 12 {
+                            return Err("Malformed archive read request from worker.".into());
+                        }
+                        let offset = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+                        let len = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+                        if len > crate::archives::MAX_READ_CHUNK {
+                            return Err("Archive worker read chunk exceeded limit.".into());
+                        }
+                        let end = offset
+                            .checked_add(len as u64)
+                            .ok_or("Archive read offset overflow.")?;
+                        if end > file_len {
+                            return Err("Archive read exceeded verified file size.".into());
+                        }
+                        raw_budget_used = raw_budget_used.saturating_add(len as u64);
+                        if raw_budget_used > crate::archives::MAX_JOB_RAW_BYTES {
+                            return Err("Raw archive read budget (8 GiB) exceeded.".into());
+                        }
+                        let mut reply = vec![0u8; 1 + len];
+                        reply[0] = 0;
+                        file.seek(SeekFrom::Start(offset))
+                            .and_then(|_| file.read_exact(&mut reply[1..]))
+                            .map_err(|_| "Could not read verified archive bytes.".to_owned())?;
+                        write_bounded_frame(
+                            &mut writer,
+                            &reply,
+                            crate::archives::MAX_READ_CHUNK + 16,
+                        )
+                        .map_err(|_| "Archive worker stopped accepting read data.".to_owned())?;
+                    }
+                    FRAME_PROGRESS => {
+                        if payload == [1]
+                            && let Ok(mut t) = member_started.lock()
+                        {
+                            *t = Instant::now();
+                        }
+                    }
+                    FRAME_DATA_CHUNK => {
+                        on_chunk(payload)?;
+                    }
+                    FRAME_RESULT => return Ok(payload.to_vec()),
+                    _ => return Err("Unexpected frame type from archive worker.".into()),
+                }
+            }
+        })();
+        drop(writer);
+        drop(reader);
+        done.store(true, Ordering::Relaxed);
+        let _ = watchdog.join();
+        result = if let Ok(guard) = killed_reason.lock()
+            && let Some(msg) = guard.as_ref()
+        {
+            Err(msg.clone())
+        } else {
+            run_res
+        };
+    });
+    // Enforce KILL_ON_JOB_CLOSE and reap before releasing process handle.
+    // SAFETY: watchdog joined above, so Arc strong count is 1.
+    unsafe {
+        if TerminateJobObject(job.as_raw_handle(), 1) == 0 {
+            TerminateProcess(process.as_raw_handle(), 1);
+        }
+    }
+    drop(job);
+    // SAFETY: bounded wait reaps the worker cleanly.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) };
+    drop(process);
+    result
+}
+
+/// Inspects a verified archive handle in the B3 Low-IL streaming worker.
+pub fn inspect_archive_file(
+    file: &mut std::fs::File,
+    file_len: u64,
+    read_only: bool,
+    cancel: &AtomicBool,
+) -> Result<ArchiveListing, String> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    let mut req = Vec::with_capacity(10);
+    req.push(OPCODE_ZIP_INSPECT);
+    req.extend_from_slice(&file_len.to_le_bytes());
+    req.push(u8::from(read_only));
+    let payload =
+        run_streaming_worker(&exe, file, file_len, &req, ZIP_CD_DEADLINE, cancel, |_| {
+            Err("Unexpected data frame during archive inspection.".into())
+        })?;
+    decode_archive_listing_response(&payload)
+        .unwrap_or_else(|| Err("Worker returned an invalid archive listing payload.".into()))
+}
+
+/// Verifies selected (or all) archive members inside the B3 Low-IL streaming
+/// worker without writing any files.
+pub fn verify_archive_file(
+    file: &mut std::fs::File,
+    file_len: u64,
+    read_only: bool,
+    ordinals: &[u32],
+    expanded_budget: u64,
+    cancel: &AtomicBool,
+) -> Result<ArchiveIntegrityReport, String> {
+    if ordinals.len() > MAX_ENTRIES {
+        return Err("Too many archive member ordinals requested.".into());
+    }
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate worker binary.".to_owned())?;
+    let mut req = Vec::with_capacity(22 + ordinals.len() * 4);
+    req.push(OPCODE_ZIP_VERIFY);
+    req.extend_from_slice(&file_len.to_le_bytes());
+    req.push(u8::from(read_only));
+    req.extend_from_slice(&expanded_budget.to_le_bytes());
+    req.extend_from_slice(&(ordinals.len() as u32).to_le_bytes());
+    for &o in ordinals {
+        req.extend_from_slice(&o.to_le_bytes());
+    }
+    let payload =
+        run_streaming_worker(&exe, file, file_len, &req, ZIP_JOB_DEADLINE, cancel, |_| {
+            Err("Unexpected data frame during archive integrity test.".into())
+        })?;
+    decode_integrity_response(&payload)
+        .ok_or_else(|| "Worker returned an invalid integrity report payload.".to_owned())
 }
 
 #[cfg(test)]

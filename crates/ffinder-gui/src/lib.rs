@@ -6,6 +6,7 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
 mod activity;
+mod archives;
 mod candidates;
 mod change_plan;
 pub use change_plan::*;
@@ -40,8 +41,8 @@ mod trends;
 mod updates;
 
 pub use actions::{
-    DocumentExtraction, ExtractionStatus, FileActions, ImageFingerprint, Picture, Seen,
-    ShortcutStatus,
+    ArchiveIntegrityReport, ArchiveListing, ArchiveMember, DocumentExtraction, ExtractionStatus,
+    FileActions, ImageFingerprint, IntegrityStatus, Picture, Seen, ShortcutStatus,
 };
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
@@ -2179,6 +2180,7 @@ pub struct FFinderGuiApp {
     compare: compare::CompareState,
     cleanup: cleanup::CleanupState,
     similar: similar::SimilarState,
+    archives: archives::ArchiveState,
 }
 
 impl FFinderGuiApp {
@@ -2275,6 +2277,7 @@ impl FFinderGuiApp {
             compare: compare::CompareState::default(),
             cleanup: cleanup::CleanupState::default(),
             similar: similar::SimilarState::default(),
+            archives: archives::ArchiveState::default(),
         }
     }
 
@@ -2693,6 +2696,7 @@ impl FFinderGuiApp {
         self.drive_compare(ctx);
         self.drive_cleanup(ctx);
         self.drive_similar(ctx);
+        self.drive_archives(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);

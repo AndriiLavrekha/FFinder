@@ -533,3 +533,44 @@ pub fn rewrite_relative_dates(
     let _ = parse_query(&out)?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod fuzz_batch_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_seeded_local_query_splitter_never_panics() {
+        let pieces = [
+            " ",
+            "\"",
+            "-",
+            "tag:",
+            "content:",
+            "ext:rs",
+            "size:>1MB",
+            "modified:week",
+            "abc",
+            "日本",
+            "\\",
+            "\t",
+            "NOT",
+            "OR",
+            "(",
+            ")",
+            "foo:\"bar\"",
+            "tag:\"a b\"",
+        ];
+        let mut seed = 0xD4B1_0001_CAFE_BABEu64;
+        for _ in 0..2_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let n = ((seed >> 32) as usize) % 10;
+            let mut q = String::new();
+            for _ in 0..n {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let idx = ((seed >> 40) as usize) % pieces.len();
+                q.push_str(pieces[idx]);
+            }
+            let _ = split_client_query(&q);
+        }
+    }
+}

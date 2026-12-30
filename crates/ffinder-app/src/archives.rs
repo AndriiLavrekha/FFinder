@@ -1631,4 +1631,24 @@ mod tests {
         trailing.extend_from_slice(b"junk");
         assert!(parse_zip(&mut SliceReader::new(&trailing), false).is_err());
     }
+
+    #[test]
+    fn bounded_seeded_zip_and_lnk_fuzz_batch_never_panics() {
+        let mut seed = 0xC3C4_0002_DEAD_BEEFu64;
+        for _ in 0..2_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let len = ((seed >> 32) as usize) % 128;
+            let mut buf = Vec::with_capacity(len);
+            if len >= 4 && (seed & 3) == 0 {
+                buf.extend_from_slice(b"PK\x05\x06");
+            }
+            while buf.len() < len {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                buf.push((seed >> 48) as u8);
+            }
+            let _ = parse_zip(&mut SliceReader::new(&buf), false);
+            let _ = crate::extract::parse_lnk_local_target(&buf);
+            let _ = crate::extract::parse_lnk_for_launch(&buf);
+        }
+    }
 }

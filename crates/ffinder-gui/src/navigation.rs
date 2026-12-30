@@ -329,6 +329,28 @@ impl FFinderGuiApp {
         self.navigation.current_smart_folder = id;
     }
 
+    /// Transfers a query from the compact launcher to an existing identical tab
+    /// or opens a new tab without overwriting unrelated open tabs.
+    pub(super) fn open_query_in_tab(&mut self, query: String) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || self.state.search_text.trim() == trimmed {
+            return;
+        }
+        if let Some(index) = self
+            .navigation
+            .tabs
+            .iter()
+            .enumerate()
+            .position(|(n, tab)| n != self.navigation.current && tab.query.trim() == trimmed)
+        {
+            self.change_tab(TabAction::Select(index));
+            return;
+        }
+        self.change_tab(TabAction::New);
+        self.state.set_search_text(query);
+        self.submit_search_explicit(0);
+    }
+
     #[cfg(test)]
     pub(super) fn active_smart_folder(&self) -> Option<u64> {
         self.navigation.current_smart_folder
@@ -348,6 +370,7 @@ impl FFinderGuiApp {
             || self.similar.is_open()
             || self.archives.is_open()
             || self.conversion.is_open()
+            || self.launcher.is_open()
     }
 
     pub(super) fn toggle_pin(&mut self, path: &str) {

@@ -211,6 +211,44 @@ pub trait FileActions: Send + Sync {
     fn provider_store(&self) -> Result<ffinder_user_profile::providers::ProviderStore, String> {
         Err("Provider settings are unavailable.".into())
     }
+    /// Reads the versioned launcher mode store (`FFLNC\0\x01`, defaults to `FullSearch`).
+    fn launcher_mode(
+        &self,
+    ) -> Result<
+        (
+            ffinder_user_profile::launcher::ShortcutMode,
+            Option<&'static str>,
+        ),
+        String,
+    > {
+        Ok((
+            ffinder_user_profile::launcher::ShortcutMode::FullSearch,
+            None,
+        ))
+    }
+    /// Persists the launcher mode in `FFLNC\0\x01` without touching `profile.ffprofile`.
+    fn set_launcher_mode(
+        &self,
+        _mode: ffinder_user_profile::launcher::ShortcutMode,
+    ) -> Result<(), String> {
+        Err("Launcher mode storage is unavailable.".into())
+    }
+    /// Lazily enumerates verified zero-arg Start menu `.exe` targets.
+    fn list_launch_apps(&self) -> Vec<LaunchAppEntry> {
+        Vec::new()
+    }
+    /// Revalidates shortcut + target `.exe` and launches directly with zero args.
+    fn launch_trusted_app(&self, _shortcut_path: &str, _expected_exe: &str) -> Result<(), String> {
+        Err("Trusted app launch is unavailable.".into())
+    }
+    /// Opens an entry from the closed internal `ms-settings:` table.
+    fn open_approved_setting(&self, _uri: &str) -> Result<(), String> {
+        Err("Windows Settings launch is unavailable.".into())
+    }
+    /// Returns `true` only when safe to open directly (not executable/script/shortcut/MZ).
+    fn can_open_directly(&self, _path: &str) -> bool {
+        false
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -302,6 +340,13 @@ pub enum IntegrityStatus {
     Verified,
     Failed,
     Incomplete,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaunchAppEntry {
+    pub display_name: String,
+    pub shortcut_path: String,
+    pub target_exe: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

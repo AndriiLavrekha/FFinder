@@ -20,19 +20,41 @@ mod windows_tests {
     }
 
     fn fixture_exe() -> PathBuf {
-        let raw = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("target")
-            .join("stable-msvc")
-            .join("debug")
-            .join("provider-fixture.exe");
-        let canon = fs::canonicalize(&raw).unwrap_or_else(|_| {
-            panic!(
-                "build fixtures/provider-fixture first: missing {}",
-                raw.display()
-            )
-        });
+        let target_dir = worker_exe()
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("..")
+                    .join("target")
+                    .join("stable-msvc")
+            });
+        let raw = target_dir.join("debug").join("provider-fixture.exe");
+        if !raw.is_file() {
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("fixtures")
+                .join("provider-fixture")
+                .join("Cargo.toml");
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let status = std::process::Command::new(cargo)
+                .arg("build")
+                .arg("--manifest-path")
+                .arg(&manifest)
+                .arg("--target-dir")
+                .arg(&target_dir)
+                .status()
+                .expect("failed to invoke cargo for provider-fixture");
+            assert!(
+                status.success(),
+                "building provider-fixture failed: {status}"
+            );
+        }
+        let canon = fs::canonicalize(&raw)
+            .unwrap_or_else(|err| panic!("missing provider fixture {}: {err}", raw.display()));
         let s = canon.to_string_lossy();
         PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
     }

@@ -205,6 +205,34 @@ impl FFinderGuiApp {
                 "Another program already uses these keys. Choose others.",
             );
         }
+        if self.file_actions.is_some() {
+            ui.add_space(6.0);
+            let mut mode = self.launcher.mode();
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Shortcut opens:");
+                let mut changed = false;
+                changed |= ui
+                    .radio_value(
+                        &mut mode,
+                        ffinder_user_profile::launcher::ShortcutMode::FullSearch,
+                        "Full search (default)",
+                    )
+                    .changed();
+                changed |= ui
+                    .radio_value(
+                        &mut mode,
+                        ffinder_user_profile::launcher::ShortcutMode::CompactLauncher,
+                        "Compact launcher",
+                    )
+                    .changed();
+                if changed {
+                    self.set_launcher_mode(mode);
+                }
+            });
+            if let Some(warn) = self.launcher.mode_warning() {
+                ui.colored_label(ui.visuals().warn_fg_color, warn);
+            }
+        }
     }
 }
 

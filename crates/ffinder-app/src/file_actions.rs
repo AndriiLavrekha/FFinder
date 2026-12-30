@@ -453,6 +453,49 @@ impl FileActions for WindowsFileActions {
         collections::access_providers(None)
     }
 
+    fn launcher_mode(
+        &self,
+    ) -> Result<
+        (
+            ffinder_user_profile::launcher::ShortcutMode,
+            Option<&'static str>,
+        ),
+        String,
+    > {
+        collections::access_launcher(None)
+    }
+
+    fn set_launcher_mode(
+        &self,
+        mode: ffinder_user_profile::launcher::ShortcutMode,
+    ) -> Result<(), String> {
+        collections::access_launcher(Some(mode)).map(|_| ())
+    }
+
+    fn list_launch_apps(&self) -> Vec<ffinder_gui::LaunchAppEntry> {
+        crate::launch_targets::enumerate_trusted_start_menu_apps()
+            .into_iter()
+            .map(|a| ffinder_gui::LaunchAppEntry {
+                display_name: a.display_name,
+                shortcut_path: a.shortcut_path,
+                target_exe: a.target_exe,
+            })
+            .collect()
+    }
+
+    fn launch_trusted_app(&self, shortcut_path: &str, expected_exe: &str) -> Result<(), String> {
+        crate::launch_targets::launch_trusted_app(shortcut_path, expected_exe)
+    }
+
+    fn open_approved_setting(&self, uri: &str) -> Result<(), String> {
+        crate::launch_targets::open_approved_setting(uri)
+    }
+
+    fn can_open_directly(&self, path: &str) -> bool {
+        crate::launch_targets::classify_file_activation(std::path::Path::new(path))
+            == crate::launch_targets::FileActivationPolicy::OpenAllowed
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

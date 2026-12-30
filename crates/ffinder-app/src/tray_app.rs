@@ -228,13 +228,28 @@ impl eframe::App for TrayHudApp {
             if let TrayEvent::ShortcutRegistered(registered) = event {
                 self.gui.shortcut_registered(registered);
             }
-            // The same keys hide the window that is in use.
-            if event == TrayEvent::ShortcutPressed
-                && !self.gui.is_hud_hidden()
-                && ctx.input(|input| input.viewport().focused == Some(true))
-            {
-                self.dispatch(TrayEvent::HudCloseRequested, ctx);
-                continue;
+            // Route ShortcutPressed by FFLNC mode before the focused-window hide rule.
+            if event == TrayEvent::ShortcutPressed {
+                let compact = self.gui.shortcut_mode()
+                    == ffinder_user_profile::launcher::ShortcutMode::CompactLauncher;
+                if compact {
+                    if self.gui.has_active_confirmation() {
+                        self.show_hud_window(ctx);
+                    } else if self.gui.is_launcher_open() {
+                        self.gui.close_launcher_and_restore(ctx);
+                    } else {
+                        let was_hidden = self.gui.is_hud_hidden();
+                        self.gui.open_launcher(was_hidden);
+                        self.show_hud_window(ctx);
+                    }
+                    continue;
+                }
+                if !self.gui.is_hud_hidden()
+                    && ctx.input(|input| input.viewport().focused == Some(true))
+                {
+                    self.dispatch(TrayEvent::HudCloseRequested, ctx);
+                    continue;
+                }
             }
             self.dispatch(event, ctx);
         }
@@ -357,17 +372,23 @@ impl TrayHudApp {
         }
     }
 
+    fn show_hud_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        if ctx.input(|input| input.viewport().minimized) == Some(true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // Put the caret back in the search box so a reopened HUD is
+        // immediately typeable; results and selection are retained.
+        self.gui.on_hud_shown();
+    }
+
     fn execute(&mut self, action: TrayAction, ctx: &egui::Context) {
         match action {
             TrayAction::ShowHud => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                if ctx.input(|input| input.viewport().minimized) == Some(true) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                // Put the caret back in the search box so a reopened HUD is
-                // immediately typeable; results and selection are retained.
-                self.gui.on_hud_shown();
+                // Ordinary Show requests always reveal full search, not the compact launcher.
+                self.gui.dismiss_launcher_for_full_search();
+                self.show_hud_window(ctx);
             }
             TrayAction::ShowDiagnostics => self.gui.show_diagnostics(),
             TrayAction::HideHud => {

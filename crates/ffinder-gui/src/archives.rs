@@ -344,7 +344,12 @@ impl FFinderGuiApp {
                     } else {
                         for c in &self.archives.containers.clone() {
                             ui.horizontal_wrapped(|ui| {
-                                ui.add(egui::Label::new(display_name_from_path(c)).wrap());
+                                ui.add(
+                                    egui::Label::new(escape_member_display(
+                                        &display_name_from_path(c),
+                                    ))
+                                    .wrap(),
+                                );
                                 if ui
                                     .add_enabled(!busy, egui::Button::new("Test integrity"))
                                     .clicked()
@@ -405,7 +410,7 @@ impl FFinderGuiApp {
                         };
                         ui.label(format!(
                             "Integrity ({}): {label} · {} verified · {} failed · {} incomplete · {} expanded",
-                            display_name_from_path(path),
+                            escape_member_display(&display_name_from_path(path)),
                             report.verified_count,
                             report.failed_count,
                             report.incomplete_count,

@@ -9,6 +9,8 @@ mod file_actions;
 #[cfg(windows)]
 mod installed_startup;
 #[cfg(windows)]
+pub mod launch_targets;
+#[cfg(windows)]
 pub mod lnk;
 #[cfg(windows)]
 mod locks;

@@ -18,6 +18,7 @@ mod duplicates;
 mod explorer;
 mod files;
 mod index_controls;
+mod launcher;
 mod layout_save;
 mod locks;
 pub use locks::{LockHolder, LockReport};
@@ -43,8 +44,8 @@ mod updates;
 
 pub use actions::{
     ArchiveIntegrityReport, ArchiveListing, ArchiveMember, ConversionKind, ConversionSummary,
-    DocumentExtraction, ExtractionStatus, FileActions, ImageFingerprint, IntegrityStatus, Picture,
-    Seen, ShortcutStatus,
+    DocumentExtraction, ExtractionStatus, FileActions, ImageFingerprint, IntegrityStatus,
+    LaunchAppEntry, Picture, Seen, ShortcutStatus,
 };
 use atomicwrites::{AllowOverwrite, AtomicFile};
 use eframe::egui;
@@ -2184,6 +2185,7 @@ pub struct FFinderGuiApp {
     similar: similar::SimilarState,
     archives: archives::ArchiveState,
     conversion: conversion::ConversionState,
+    launcher: launcher::LauncherState,
 }
 
 impl FFinderGuiApp {
@@ -2282,6 +2284,7 @@ impl FFinderGuiApp {
             similar: similar::SimilarState::default(),
             archives: archives::ArchiveState::default(),
             conversion: conversion::ConversionState::default(),
+            launcher: launcher::LauncherState::default(),
         }
     }
 
@@ -2702,6 +2705,7 @@ impl FFinderGuiApp {
         self.drive_similar(ctx);
         self.drive_archives(ctx);
         self.drive_conversion(ctx);
+        self.drive_launcher(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
@@ -2756,7 +2760,12 @@ impl FFinderGuiApp {
     }
 
     /// Flushes the latest window position and column widths before exiting.
+    /// Suppressed while the compact launcher surface is open so ordinary
+    /// window geometry is never overwritten.
     pub fn save_window_geometry(&mut self) {
+        if self.launcher.is_open() {
+            return;
+        }
         self.state.flush_layout();
     }
 

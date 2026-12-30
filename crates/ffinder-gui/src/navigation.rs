@@ -100,8 +100,17 @@ impl Filters {
         if query == base.trim() {
             return Err("Choose at least one filter.");
         }
-        ffinder_query_engine::parse_query(&query)
-            .map_err(|_| "Check the dates and search terms.")?;
+        match ffinder_query_engine::split_client_query(&query) {
+            ffinder_query_engine::ClientQuerySplit::Ordinary => {
+                ffinder_query_engine::parse_query(&query)
+                    .map_err(|_| "Check the dates and search terms.")?;
+            }
+            ffinder_query_engine::ClientQuerySplit::Local(_) => {}
+            ffinder_query_engine::ClientQuerySplit::Incomplete(_)
+            | ffinder_query_engine::ClientQuerySplit::Diagnostic(_) => {
+                return Err("Check the dates and search terms.");
+            }
+        }
         Ok(query)
     }
 

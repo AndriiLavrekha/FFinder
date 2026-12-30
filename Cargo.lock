@@ -1122,6 +1122,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "ffinder-core-model",
+ "ffinder-folder-index",
  "ffinder-ipc",
  "ffinder-query-engine",
  "ffinder-user-profile",

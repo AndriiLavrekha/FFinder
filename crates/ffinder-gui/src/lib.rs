@@ -6,6 +6,7 @@ use std::{fs, io::Write, path::Path, process::Command};
 
 mod actions;
 mod activity;
+mod candidates;
 mod change_plan;
 pub use change_plan::*;
 mod duplicates;
@@ -66,6 +67,12 @@ pub const METADATA_PRIVACY_WARNING: &str = "Any app running under your Windows a
 
 pub trait GuiIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError>;
+    fn send_tracked(
+        &mut self,
+        request: IpcRequest,
+    ) -> Result<(IpcResponse, Option<ffinder_ipc::ServerIdentity>), GuiServiceError> {
+        self.send(request).map(|response| (response, None))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,6 +127,18 @@ impl RealGuiIpcClient {
 impl GuiIpcClient for RealGuiIpcClient {
     fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
         NamedPipeTransport::send_request(
+            &self.pipe_name,
+            ClientIdentity::local_user("GUI"),
+            request,
+        )
+        .map_err(map_transport_error)
+    }
+
+    fn send_tracked(
+        &mut self,
+        request: IpcRequest,
+    ) -> Result<(IpcResponse, Option<ffinder_ipc::ServerIdentity>), GuiServiceError> {
+        NamedPipeTransport::send_request_with_server_identity(
             &self.pipe_name,
             ClientIdentity::local_user("GUI"),
             request,
@@ -941,6 +960,13 @@ impl FFinderGuiState {
         if self.active_cancellation_id.is_some() {
             self.cancel_search(client);
         }
+        if let Some(issue) = self.local_query_guard() {
+            self.search_issue = Some(issue);
+            if offset == 0 {
+                self.clear_results();
+            }
+            return None;
+        }
         if let Err(issue) = negotiate(client).map_err(search_issue_from_error_response) {
             self.search_issue = Some(issue);
             if offset == 0 {
@@ -952,6 +978,23 @@ impl FFinderGuiState {
             self.clear_results();
         }
         Some(self.prepare_search(offset))
+    }
+
+    fn local_query_guard(&self) -> Option<GuiSearchIssue> {
+        match ffinder_query_engine::split_client_query(&self.search_text) {
+            ffinder_query_engine::ClientQuerySplit::Ordinary => None,
+            ffinder_query_engine::ClientQuerySplit::Incomplete(diag)
+            | ffinder_query_engine::ClientQuerySplit::Diagnostic(diag) => {
+                Some(GuiSearchIssue::InvalidQuery {
+                    message: diag.message,
+                })
+            }
+            ffinder_query_engine::ClientQuerySplit::Local(_) => {
+                Some(GuiSearchIssue::InvalidQuery {
+                    message: "Local tag: and content: filters are not sent to the indexing service. Use the local Tag or Content tools.".into(),
+                })
+            }
+        }
     }
 
     fn prepare_search(&mut self, offset: usize) -> SearchRequest {
@@ -1383,6 +1426,14 @@ impl FFinderGuiState {
         if query.is_empty() {
             self.profile_issue = Some(GuiProfileIssue {
                 message: "enter a search query before saving a filter".to_owned(),
+            });
+            return;
+        }
+        if candidates::query_has_local_clause(&query) {
+            self.profile_issue = Some(GuiProfileIssue {
+                message:
+                    "Searches containing content: or tag: cannot be saved in the ordinary profile."
+                        .to_owned(),
             });
             return;
         }
@@ -2508,6 +2559,9 @@ impl FFinderGuiApp {
             && previous != Some(current)
             && (previous.is_some() || current > displayed)
         {
+            if candidates::query_has_local_clause(&self.state.search_text) {
+                return;
+            }
             self.dispatch_search(0);
             ctx.request_repaint();
         }
@@ -2675,6 +2729,12 @@ impl FFinderGuiApp {
 
     fn submit_search(&mut self, offset: usize) {
         self.cancel_active_search();
+        if let Some(issue) = self.state.local_query_guard() {
+            self.pending_search = None;
+            self.state.clear_results();
+            self.state.search_issue = Some(issue);
+            return;
+        }
         if self.state.search_text.trim().is_empty()
             && self.state.folder_roots.is_empty()
             && self.state.volumes.is_empty()
@@ -2699,6 +2759,11 @@ impl FFinderGuiApp {
     }
 
     fn dispatch_search(&mut self, offset: usize) {
+        if let Some(issue) = self.state.local_query_guard() {
+            self.pending_search = None;
+            self.state.search_issue = Some(issue);
+            return;
+        }
         let request = self.state.prepare_search(offset);
         let stage = Arc::new(AtomicU8::new(QUEUED));
         self.search_stage = Some(Arc::clone(&stage));

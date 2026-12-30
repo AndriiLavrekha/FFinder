@@ -6,6 +6,7 @@ mod browse;
 mod file_type;
 mod folder_sizes;
 mod folder_snapshot;
+mod local;
 mod overlay;
 mod rank;
 mod refinement;
@@ -14,6 +15,10 @@ mod typo;
 pub use browse::{SortField, SortOrder};
 pub use file_type::file_type;
 pub use folder_snapshot::{MAX_FOLDER_SNAPSHOT_BYTES, SavedState, snapshot_key};
+pub use local::{
+    ClientQuerySplit, LocalClause, LocalDiagnostic, LocalDiagnosticKind, LocalQuery,
+    QuerySpanToken, rewrite_relative_dates, scan_client_tokens, split_client_query,
+};
 pub use overlay::{FolderPatch, MAX_OVERLAY_ROWS, PathCheck};
 use rank::{Best, Ranking};
 use refinement::Candidates;

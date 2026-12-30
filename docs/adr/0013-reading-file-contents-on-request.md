@@ -63,3 +63,8 @@ to 1 MiB and displays at most 64 KiB of text. ZIP and JAR previews list up
 to 200 names. Office and OpenDocument previews read selected XML parts.
 The PDF reader handles simple literal text in supported streams. It does
 not execute embedded code, write archive members to disk or follow links.
+
+## 0.8.0 milestone B amendment (2026-12-30)
+
+1. **On-demand content search (B3).** Content scans run only after the user explicitly clicks **Start** on a reviewed scope and never during live typing, tab restore, smart-folder evaluation, or preview. Plain-text matching streams UTF-8 and BOM-marked UTF-16 incrementally up to 32 MiB per file, 1 GiB read per job, 10,000 candidates, 1,000 hits, and 4 KiB per snippet. Supported document formats (`pdf`, `docx`, `pptx`, `xlsx`, `odt`, `ods`, `odp`) run strictly inside the restricted out-of-process extraction worker governed by [ADR 0015](0015-isolated-extraction-and-local-search.md) (5 s per-document deadline, 128 MiB Job Object memory limit, 8 MiB input, 1 MiB expanded text, 64 KiB excerpt). Partial excerpts report **No match in excerpt** rather than claiming a whole-document miss. No `content:` query, document text, or snippet is persisted, logged, or sent over IPC.
+2. **Explicit comparison (B4).** File and folder comparison runs only on two explicitly chosen local entries. Text diff caps at 2 MiB per side, 20,000 lines per side, and 2,000,000 edit steps. Streamed byte verification caps at 4 GiB per job. Same size and modified time never count as verified equal. Denied, excluded, ambiguous, or interrupted descendants propagate as **Unknown**, never missing. JSON reports exclude absolute root paths, raw OS errors, and file contents, and publish without replacement under [ADR 0014](0014-local-file-tools.md).

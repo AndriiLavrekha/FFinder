@@ -2560,6 +2560,12 @@ impl PipeTransportError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServerIdentity {
+    pub pid: u32,
+    pub start_time: u64,
+}
+
 pub struct NamedPipeTransport;
 
 impl NamedPipeTransport {
@@ -2575,6 +2581,14 @@ impl NamedPipeTransport {
         identity: ClientIdentity,
         request: IpcRequest,
     ) -> Result<IpcResponse, PipeTransportError> {
+        send_request_platform(pipe_name, identity, request).map(|(resp, _)| resp)
+    }
+
+    pub fn send_request_with_server_identity(
+        pipe_name: &NamedPipeName,
+        identity: ClientIdentity,
+        request: IpcRequest,
+    ) -> Result<(IpcResponse, Option<ServerIdentity>), PipeTransportError> {
         send_request_platform(pipe_name, identity, request)
     }
 }
@@ -2814,7 +2828,7 @@ fn send_request_platform(
     _pipe_name: &NamedPipeName,
     _identity: ClientIdentity,
     _request: IpcRequest,
-) -> Result<IpcResponse, PipeTransportError> {
+) -> Result<(IpcResponse, Option<ServerIdentity>), PipeTransportError> {
     Err(PipeTransportError::new(
         PipeTransportErrorCode::UnsupportedPlatform,
         "named-pipe transport is only implemented on Windows",
@@ -3127,8 +3141,9 @@ fn send_request_platform(
     pipe_name: &NamedPipeName,
     identity: ClientIdentity,
     request: IpcRequest,
-) -> Result<IpcResponse, PipeTransportError> {
+) -> Result<(IpcResponse, Option<ServerIdentity>), PipeTransportError> {
     let pipe = PipeHandle::connect_client(pipe_name)?;
+    let server_identity = query_server_identity(&pipe);
     let response_budget = match &request {
         IpcRequest::FolderRootReconcile { .. }
         | IpcRequest::FolderRootRebuild { .. }
@@ -3153,12 +3168,42 @@ fn send_request_platform(
         ));
     }
     match response_envelope.payload() {
-        IpcPayload::Response(response) => Ok(response.clone()),
+        IpcPayload::Response(response) => Ok((response.clone(), server_identity)),
         IpcPayload::Request(_) => Err(PipeTransportError::new(
             PipeTransportErrorCode::IpcDecodeFailed,
             "client expected response envelope",
         )),
     }
+}
+
+#[cfg(windows)]
+fn query_server_identity(pipe: &PipeHandle) -> Option<ServerIdentity> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    let mut pid = 0u32;
+    // SAFETY: pipe.raw is a valid connected named pipe handle owned by `pipe`.
+    if unsafe { pipe_sys::GetNamedPipeServerProcessId(pipe.raw, &mut pid) } == 0 || pid == 0 {
+        return None;
+    }
+    // SAFETY: pid came from GetNamedPipeServerProcessId; handle is closed below.
+    let process = unsafe { pipe_sys::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let mut created = pipe_sys::FileTime::default();
+    let mut exited = pipe_sys::FileTime::default();
+    let mut kernel = pipe_sys::FileTime::default();
+    let mut user = pipe_sys::FileTime::default();
+    // SAFETY: process is valid and all four FILETIME outputs are distinct and writable.
+    let ok = unsafe {
+        pipe_sys::GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user)
+    };
+    // SAFETY: process handle is owned by this function.
+    unsafe { pipe_sys::CloseHandle(process) };
+    if ok == 0 {
+        return None;
+    }
+    let start_time = (u64::from(created.high) << 32) | u64::from(created.low);
+    (start_time != 0).then_some(ServerIdentity { pid, start_time })
 }
 
 #[cfg(windows)]
@@ -4099,10 +4144,26 @@ mod pipe_sys {
         pub user: SidAndAttributes,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct FileTime {
+        pub low: u32,
+        pub high: u32,
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         pub fn GetCurrentThread() -> Handle;
         pub fn GetCurrentProcess() -> Handle;
+        pub fn GetNamedPipeServerProcessId(pipe: Handle, server_process_id: *mut u32) -> i32;
+        pub fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> Handle;
+        pub fn GetProcessTimes(
+            process: Handle,
+            creation_time: *mut FileTime,
+            exit_time: *mut FileTime,
+            kernel_time: *mut FileTime,
+            user_time: *mut FileTime,
+        ) -> i32;
         pub fn CreateNamedPipeW(
             lpName: *const u16,
             dwOpenMode: u32,

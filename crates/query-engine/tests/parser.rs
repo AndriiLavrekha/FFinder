@@ -155,3 +155,122 @@ fn parser_rejects_dates_that_are_not_digits() {
         assert_eq!(error.kind(), QueryDiagnosticKind::InvalidFieldValue);
     }
 }
+
+#[test]
+fn split_local_terms_preserves_metadata_spans() {
+    use ffinder_query_engine::{
+        ClientQuerySplit, LocalDiagnosticKind, rewrite_relative_dates, split_client_query,
+    };
+
+    // Quoted literals and metadata field values containing tag:/content: stay ordinary.
+    assert!(matches!(
+        split_client_query(r#""tag:work" -draft"#),
+        ClientQuerySplit::Ordinary
+    ));
+    assert!(matches!(
+        split_client_query(r#""content:x""#),
+        ClientQuerySplit::Ordinary
+    ));
+    assert!(matches!(
+        split_client_query(r#"path:"folder tag:x""#),
+        ClientQuerySplit::Ordinary
+    ));
+    // Existing public parse_query still treats tag:/content: as UnknownField.
+    assert_eq!(
+        parse_query("tag:work").unwrap_err().kind(),
+        QueryDiagnosticKind::UnknownField
+    );
+
+    // Valid local clauses preserve metadata byte-for-byte.
+    let ClientQuerySplit::Local(q1) = split_client_query(r#"tag:"Tax 2026" ext:pdf"#) else {
+        panic!("expected local split");
+    };
+    assert_eq!(q1.metadata_query, "ext:pdf");
+    assert_eq!(q1.tags.len(), 1);
+    assert_eq!(q1.tags[0].value, "Tax 2026");
+    assert!(q1.content.is_none());
+
+    let ClientQuerySplit::Local(q2) = split_client_query("tag:work tag:legal") else {
+        panic!("expected local split");
+    };
+    assert_eq!(q2.metadata_query, "");
+    assert_eq!(q2.tags.len(), 2);
+    assert_eq!(q2.tags[0].value, "work");
+    assert_eq!(q2.tags[1].value, "legal");
+
+    let ClientQuerySplit::Local(q3) = split_client_query(r#"content:"red fox" tag:work ext:txt"#)
+    else {
+        panic!("expected local split");
+    };
+    assert_eq!(q3.metadata_query, "ext:txt");
+    assert_eq!(q3.tags[0].value, "work");
+    assert_eq!(q3.content.as_ref().unwrap().value, "red fox");
+
+    // Multibyte UTF-8 spans are exact byte offsets.
+    let mb = r#"café tag:"Tax 2026""#;
+    let ClientQuerySplit::Local(qmb) = split_client_query(mb) else {
+        panic!("expected local split");
+    };
+    assert_eq!(qmb.metadata_query, "café");
+    assert_eq!(
+        &mb[qmb.tags[0].span_start..qmb.tags[0].span_end],
+        r#"tag:"Tax 2026""#
+    );
+
+    // Incomplete, malformed, negated, and duplicate content clauses fail closed.
+    for bad_incomplete in [
+        "tag:",
+        "content:",
+        r#"tag:""#,
+        r#"content:""#,
+        r#"content:"unclosed"#,
+    ] {
+        assert!(
+            matches!(
+                split_client_query(bad_incomplete),
+                ClientQuerySplit::Incomplete(_)
+            ),
+            "{bad_incomplete}"
+        );
+    }
+    for bad_neg in [
+        "-tag:x",
+        "- content:x",
+        r#"NOT tag:"two words""#,
+        "NOT content:x",
+    ] {
+        let ClientQuerySplit::Diagnostic(diag) = split_client_query(bad_neg) else {
+            panic!("expected diagnostic for {bad_neg}");
+        };
+        assert_eq!(
+            diag.kind,
+            LocalDiagnosticKind::NegatedLocalField,
+            "{bad_neg}"
+        );
+    }
+    assert!(matches!(
+        split_client_query(r#"content:"a" content:"b""#),
+        ClientQuerySplit::Diagnostic(d) if d.kind == LocalDiagnosticKind::DuplicateContent
+    ));
+    assert!(matches!(
+        split_client_query(r#"tag:"a"b"#),
+        ClientQuerySplit::Diagnostic(d) if d.kind == LocalDiagnosticKind::MalformedValue
+    ));
+    assert!(matches!(
+        split_client_query("content:\"line1\nline2\""),
+        ClientQuerySplit::Diagnostic(d) if d.kind == LocalDiagnosticKind::MalformedValue
+    ));
+    assert!(matches!(
+        split_client_query(&format!("content:{}", "a".repeat(4097))),
+        ClientQuerySplit::Diagnostic(d) if d.kind == LocalDiagnosticKind::QueryTooLong
+    ));
+
+    // Relative date rewriting freezes today's range and keeps other spans exact.
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let rewritten =
+        rewrite_relative_dates(r#"report "my week" modified:week -modified:today"#, today).unwrap();
+    assert_eq!(
+        rewritten,
+        r#"report "my week" modified:2026-12-24..2026-12-30 -modified:2026-12-30..2026-12-30"#
+    );
+}

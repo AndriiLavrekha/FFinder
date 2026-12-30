@@ -75,34 +75,31 @@ const SHORTCUTS: [(&str, &str); 10] = [
 ];
 
 fn active_filter(query: &str) -> &'static str {
-    TYPE_FILTERS
-        .iter()
-        .map(|(_, term)| *term)
-        .find(|term| !term.is_empty() && query.split(' ').any(|word| word == *term))
-        .unwrap_or("")
+    candidates::token_active_filter(query, &TYPE_FILTERS)
 }
 
 /// Replaces the type filter and keeps the rest of the query. The filter comes
-/// first, so typing continues with the words.
+/// first, so typing continues with the words. Preserves quoted phrases and
+/// local clauses byte-for-byte.
 fn with_filter(query: &str, term: &str) -> String {
-    let rest = query
-        .split(' ')
-        .filter(|word| word.is_empty() || !TYPE_FILTERS.iter().any(|(_, known)| known == word))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let rest = rest.trim_start();
-    if term.is_empty() {
-        rest.to_owned()
-    } else {
-        format!("{term} {rest}")
-    }
+    candidates::token_with_filter(query, term, &TYPE_FILTERS)
+}
+
+#[cfg(test)]
+pub(super) fn test_active_filter(query: &str) -> &'static str {
+    active_filter(query)
+}
+
+#[cfg(test)]
+pub(super) fn test_with_filter(query: &str, term: &str) -> String {
+    with_filter(query, term)
 }
 
 /// Filters that the words of a query may stand for, each with the query that
 /// uses it. The words can also be part of a name, so the user decides.
 fn suggested_filters(query: &str) -> Vec<(&'static str, String)> {
     let words: Vec<&str> = query.split_whitespace().collect();
-    if query.contains('"') {
+    if query.contains('"') || candidates::query_has_local_clause(query) {
         return Vec::new();
     }
     let mut found = Vec::new();

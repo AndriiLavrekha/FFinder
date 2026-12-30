@@ -1762,8 +1762,11 @@ fn decode_image_response(frame: &[u8]) -> Option<Result<ffinder_gui::ImageFinger
 }
 
 /// Pure passive `.lnk` check for D4 quick launcher: rejects shortcuts with
-/// command-line arguments (`HasArguments`), elevation (`RunAsUser`), or any
-/// non-local/unverifiable `LinkInfo` target.
+/// command-line arguments (`HasArguments`), elevation (`RunAsUser`),
+/// `ForceNoLinkInfo`, environment/Darwin expansion flags, or any
+/// non-local/unverifiable `LinkInfo` target. (`HasWorkingDir` / `HasIconLocation`
+/// are allowed only because activation spawns the `.exe` directly with zero
+/// args and never reads shortcut working directory or icon paths.)
 pub fn parse_lnk_for_launch(data: &[u8]) -> Result<String, &'static str> {
     if data.len() < 76 || data.len() > MAX_LNK_BYTES {
         return Err("Shortcut file size is outside supported bounds.");
@@ -1775,6 +1778,11 @@ pub fn parse_lnk_for_launch(data: &[u8]) -> Result<String, &'static str> {
     }
     if (flags & 0x2000) != 0 {
         return Err("Elevated shortcuts are excluded.");
+    }
+    // Reject ForceNoLinkInfo (0x100), HasExpString (0x200), HasDarwinID (0x1000),
+    // and PreferEnvironmentPath (0x0200_0000).
+    if (flags & (0x100 | 0x200 | 0x1000 | 0x0200_0000)) != 0 {
+        return Err("Shortcuts requiring environment or installer expansion are excluded.");
     }
     match parse_lnk_local_target(data) {
         LnkTarget::Local(path) => Ok(path),
@@ -1917,17 +1925,28 @@ pub fn build_images_pdf_bytes(images: &[&[u8]]) -> Result<Vec<u8>, &'static str>
         return Err("Select 1 to 64 images for PDF creation.");
     }
     let mut encoded_pages = Vec::with_capacity(images.len());
+    let mut encoded_total = 0usize;
     for raw in images {
         let img = decode_bounded_image(raw)?;
         let (w, h) = (img.width(), img.height());
         if w == 0 || h == 0 {
             return Err("Image has zero dimensions.");
         }
-        let rgb = img.to_rgb8();
+        let rgba = img.to_rgba8();
+        let mut rgb = image::RgbImage::new(w, h);
+        for (x, y, px) in rgba.enumerate_pixels() {
+            let a = f32::from(px[3]) / 255.0;
+            let blend = |c: u8| -> u8 { (f32::from(c) * a + 255.0 * (1.0 - a)).round() as u8 };
+            rgb.put_pixel(x, y, image::Rgb([blend(px[0]), blend(px[1]), blend(px[2])]));
+        }
         let mut jpeg = Vec::new();
         let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88);
         enc.encode_image(&rgb)
             .map_err(|_| "Could not encode image page for PDF.")?;
+        encoded_total = encoded_total.saturating_add(jpeg.len() + 512);
+        if encoded_total > MAX_FRAME_RESPONSE_BYTES {
+            return Err("Generated PDF exceeds the 8 MiB worker output cap.");
+        }
         encoded_pages.push((w, h, jpeg));
     }
     // Object numbering: 1 = Catalog, 2 = Pages, then per page i: (3+3i Page, 4+3i Content, 5+3i Image).
@@ -2002,20 +2021,66 @@ pub fn build_images_pdf_bytes(images: &[&[u8]]) -> Result<Vec<u8>, &'static str>
     Ok(pdf)
 }
 
+/// Removes `stream\n..endstream` payloads so structural PDF token checks do not
+/// falsely match compressed image bytes.
+fn strip_pdf_streams(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().min(64 * 1024));
+    let mut rest = data;
+    while let Some(start) = find_bytes(rest, b"stream\n") {
+        out.extend_from_slice(&rest[..start]);
+        let after = &rest[start + 7..];
+        let Some(end) = find_bytes(after, b"endstream") else {
+            break;
+        };
+        out.push(b'\n');
+        rest = &after[end + 9..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
 /// Independent structural PDF 1.4 verifier run inside the Low-IL worker.
 pub fn verify_pdf_bytes(data: &[u8], expected_pages: usize) -> Result<(), &'static str> {
-    if !data.starts_with(b"%PDF-1.4") || !data.trim_ascii_end().ends_with(b"%%EOF") {
+    let trimmed = data.trim_ascii_end();
+    if !data.starts_with(b"%PDF-1.4") || !trimmed.ends_with(b"%%EOF") {
         return Err("Invalid PDF header or missing EOF marker.");
     }
-    if find_bytes(data, b"/Encrypt").is_some() {
+    let Some(sx_pos) = find_bytes(trimmed, b"startxref") else {
+        return Err("PDF is missing startxref marker.");
+    };
+    let tail = trimmed[sx_pos + 9..].trim_ascii_start();
+    let end_num = tail
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(tail.len());
+    let xref_offset = std::str::from_utf8(&tail[..end_num])
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .ok_or("Invalid PDF startxref offset.")?;
+    if xref_offset >= data.len() || !data[xref_offset..].starts_with(b"xref") {
+        return Err("PDF startxref does not point to a valid xref table.");
+    }
+    let structure = strip_pdf_streams(data);
+    if find_bytes(&structure, b"/Encrypt").is_some() {
         return Err("Unexpected encrypted PDF output.");
     }
     let count_marker = format!("/Count {expected_pages}");
-    if find_bytes(data, count_marker.as_bytes()).is_none() {
+    let marker_bytes = count_marker.as_bytes();
+    let mut found_count = false;
+    let mut scan = structure.as_slice();
+    while let Some(pos) = find_bytes(scan, marker_bytes) {
+        let next = scan.get(pos + marker_bytes.len()).copied();
+        if matches!(next, Some(b' ' | b'\n' | b'\r' | b'/' | b'>')) {
+            found_count = true;
+            break;
+        }
+        scan = &scan[pos + marker_bytes.len()..];
+    }
+    if !found_count {
         return Err("PDF page count metadata does not match expected page count.");
     }
     let mut pages_found = 0usize;
-    let mut rest = data;
+    let mut rest = structure.as_slice();
     while let Some(pos) = find_bytes(rest, b"/Type /Page") {
         let after = rest.get(pos + 11).copied().unwrap_or(b' ');
         if after != b's' {

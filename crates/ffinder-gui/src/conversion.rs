@@ -95,6 +95,16 @@ impl ConversionState {
         self.open
     }
 
+    pub(super) fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn clear_feedback(&mut self) {
+        self.summary = None;
+        self.issue = None;
+        self.notice = None;
+    }
+
     fn cancel_job(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         if let Some((_, cancel, _)) = self.job.take() {
@@ -144,8 +154,11 @@ impl FFinderGuiApp {
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
+                    let matches = *gen_id == self.conversion.generation;
                     self.conversion.job = None;
-                    self.conversion.issue = Some("Conversion stopped unexpectedly.".into());
+                    if matches {
+                        self.conversion.issue = Some("Conversion stopped unexpectedly.".into());
+                    }
                 }
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(40));
@@ -187,15 +200,20 @@ impl FFinderGuiApp {
                                     .clicked()
                                 {
                                     self.conversion.preset = p;
-                                    self.conversion.summary = None;
+                                    self.conversion.clear_feedback();
                                 }
                             }
                         });
                         if self.conversion.preset == PresetChoice::PngToJpeg {
-                            ui.add(
-                                egui::Slider::new(&mut self.conversion.quality, 1..=100)
-                                    .text("JPEG quality"),
-                            );
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.conversion.quality, 1..=100)
+                                        .text("JPEG quality"),
+                                )
+                                .changed()
+                            {
+                                self.conversion.clear_feedback();
+                            }
                             ui.weak("Transparency is composited onto white matte (#FFFFFF).");
                         }
                         let dest_label = if self.conversion.preset == PresetChoice::ImagesToPdf {
@@ -205,7 +223,7 @@ impl FFinderGuiApp {
                         };
                         ui.horizontal_wrapped(|ui| {
                             ui.label(dest_label);
-                            accessible(
+                            if accessible(
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.conversion.dest_dir_or_pdf)
                                         .hint_text(if self.conversion.preset == PresetChoice::ImagesToPdf {
@@ -216,7 +234,11 @@ impl FFinderGuiApp {
                                         .desired_width(210.0),
                                 ),
                                 dest_label,
-                            );
+                            )
+                            .changed()
+                            {
+                                self.conversion.clear_feedback();
+                            }
                         });
                         let unsupported_count = self
                             .conversion
@@ -300,13 +322,13 @@ impl FFinderGuiApp {
             && i < self.conversion.inputs.len()
         {
             self.conversion.inputs.swap(i - 1, i);
-            self.conversion.summary = None;
+            self.conversion.clear_feedback();
         }
         if let Some(i) = remove_idx
             && i < self.conversion.inputs.len()
         {
             self.conversion.inputs.remove(i);
-            self.conversion.summary = None;
+            self.conversion.clear_feedback();
         }
         if start && let Some(host) = self.file_actions.clone() {
             self.conversion.cancel_job();
@@ -338,19 +360,24 @@ impl FFinderGuiApp {
                             PresetChoice::ImagesToPdf => unreachable!(),
                         };
                         let ext = preset.target_ext();
+                        let mut seen_stems: std::collections::HashMap<String, usize> =
+                            std::collections::HashMap::new();
+                        let base_dir = dest_raw.trim_end_matches('\\');
                         let destinations: Vec<String> = inputs
                             .iter()
-                            .enumerate()
-                            .map(|(i, p)| {
+                            .map(|p| {
                                 let stem = Path::new(p)
                                     .file_stem()
                                     .unwrap_or_default()
-                                    .to_string_lossy();
-                                format!(
-                                    "{}\\{stem}-converted-{}.{ext}",
-                                    dest_raw.trim_end_matches('\\'),
-                                    i + 1
-                                )
+                                    .to_string_lossy()
+                                    .into_owned();
+                                let count = seen_stems.entry(stem.to_lowercase()).or_insert(0);
+                                *count += 1;
+                                if *count == 1 {
+                                    format!("{base_dir}\\{stem}-converted.{ext}")
+                                } else {
+                                    format!("{base_dir}\\{stem}-converted-{count}.{ext}")
+                                }
                             })
                             .collect();
                         host.convert_images(kind, &inputs, &destinations, &flag)

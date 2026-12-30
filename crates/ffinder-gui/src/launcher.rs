@@ -68,6 +68,7 @@ pub(super) struct LauncherState {
     queued_file_query: Option<String>,
     pending_apps: Option<(u64, Receiver<Vec<LaunchAppEntry>>)>,
     cached_apps: Option<Vec<LaunchAppEntry>>,
+    focus_requested: bool,
     issue: Option<String>,
 }
 
@@ -76,6 +77,7 @@ impl LauncherState {
         self.open
     }
 
+    #[cfg(test)]
     pub(super) fn mode(&self) -> ShortcutMode {
         self.mode
     }
@@ -148,6 +150,7 @@ impl LauncherState {
         self.pending_files = None;
         self.queued_file_query = None;
         self.pending_apps = None;
+        self.focus_requested = false;
         self.issue = None;
     }
 
@@ -201,9 +204,16 @@ impl FFinderGuiApp {
             && let Some(host) = &self.file_actions
         {
             self.launcher.mode_loaded = true;
-            if let Ok((mode, warn)) = host.launcher_mode() {
-                self.launcher.mode = mode;
-                self.launcher.mode_warning = warn.map(str::to_owned);
+            match host.launcher_mode() {
+                Ok((mode, warn)) => {
+                    self.launcher.mode = mode;
+                    self.launcher.mode_warning = warn.map(str::to_owned);
+                }
+                Err(_) => {
+                    self.launcher.mode = ShortcutMode::FullSearch;
+                    self.launcher.mode_warning =
+                        Some("Could not read launcher mode; defaulting to Full search.".into());
+                }
             }
         }
         self.launcher.mode
@@ -234,11 +244,42 @@ impl FFinderGuiApp {
         self.launcher.open
     }
 
+    /// Reloads recent-file consent read-only from `profile.ffprofile` so
+    /// revocation in another window immediately clears launcher recents.
+    fn reload_recent_consent(&mut self) -> bool {
+        let path = self.state.profile_path.trim();
+        if !path.is_empty() {
+            match std::fs::read_to_string(path) {
+                Ok(text) => match ffinder_user_profile::UserProfile::from_project_text(&text) {
+                    Ok(profile) => {
+                        self.state.recent = recent::Recent::from_profile(&profile);
+                    }
+                    Err(_) => {
+                        self.state.recent = recent::Recent::default();
+                    }
+                },
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    self.state.recent = recent::Recent::default();
+                }
+                Err(_) => {
+                    self.state.recent = recent::Recent::default();
+                }
+            }
+        }
+        if !self.state.recent.is_enabled() {
+            self.launcher.recent_rows.clear();
+            return false;
+        }
+        true
+    }
+
     pub fn open_launcher(&mut self, was_hidden: bool) {
         self.launcher.clear_transient();
         self.launcher.was_hidden_before_open = was_hidden;
         self.launcher.open = true;
-        // Recheck recent-file consent on every show.
+        self.launcher.focus_requested = true;
+        // Recheck recent-file consent on disk on every show.
+        let _ = self.reload_recent_consent();
         self.refresh_launcher_recents();
         if self.launcher.cached_apps.is_none()
             && let Some(host) = self.file_actions.clone()
@@ -463,7 +504,13 @@ impl FFinderGuiApp {
             ui.horizontal_wrapped(|ui| {
                 accessible(ui.heading("Quick launcher"), "Quick launcher");
                 if ui.button("Full search").clicked() {
-                    open_full_query = Some(self.launcher.query.clone());
+                    // Never forward a leading-`=` calculation into IPC or a search tab.
+                    open_full_query =
+                        Some(if expressions::is_expression_input(&self.launcher.query) {
+                            String::new()
+                        } else {
+                            self.launcher.query.clone()
+                        });
                 }
                 close = ui.button("Close").clicked();
             });
@@ -476,6 +523,9 @@ impl FFinderGuiApp {
                 ),
                 "Launcher query",
             );
+            if std::mem::take(&mut self.launcher.focus_requested) {
+                field.request_focus();
+            }
             if field.changed() {
                 self.launcher.set_query(draft);
                 self.launcher.issue = None;
@@ -529,6 +579,7 @@ impl FFinderGuiApp {
             if let Some(issue) = &self.launcher.issue {
                 ui.colored_label(ui.visuals().error_fg_color, issue);
             }
+            let mut visible_ids: Vec<LauncherItemId> = Vec::new();
             egui::ScrollArea::vertical()
                 .id_salt("launcher_rows")
                 .max_height((screen.height() - 150.0).max(80.0))
@@ -546,6 +597,7 @@ impl FFinderGuiApp {
                         }
                         ui.weak(heading);
                         for row in rows {
+                            visible_ids.push(row.id.clone());
                             let selected = self.launcher.selected_id.as_ref() == Some(&row.id);
                             let resp = ui.selectable_label(selected, &row.label);
                             if resp.clicked() {
@@ -555,6 +607,28 @@ impl FFinderGuiApp {
                         }
                     }
                 });
+            if !visible_ids.is_empty() {
+                let (down, up) = ctx.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::ArrowUp),
+                    )
+                });
+                if down || up {
+                    let cur = self
+                        .launcher
+                        .selected_id
+                        .as_ref()
+                        .and_then(|sel| visible_ids.iter().position(|id| id == sel));
+                    let next = match (cur, down) {
+                        (None, true) => 0,
+                        (None, false) => visible_ids.len() - 1,
+                        (Some(idx), true) => (idx + 1) % visible_ids.len(),
+                        (Some(idx), false) => (idx + visible_ids.len() - 1) % visible_ids.len(),
+                    };
+                    self.launcher.selected_id = Some(visible_ids[next].clone());
+                }
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Enter))
                 && let Some(sel) = self.launcher.selected_id.clone()
                 && self.launcher.contains_id(&sel)
@@ -572,6 +646,7 @@ impl FFinderGuiApp {
             return;
         }
         if let Some(id) = activate_id {
+            let is_recent = matches!(id, LauncherItemId::Recent(_));
             match id {
                 LauncherItemId::Command(cmd) => {
                     self.dismiss_launcher_for_full_search();
@@ -607,13 +682,7 @@ impl FFinderGuiApp {
                     }
                 }
                 LauncherItemId::Recent(path) | LauncherItemId::File(path) => {
-                    let is_recent = self
-                        .launcher
-                        .recent_rows
-                        .iter()
-                        .any(|r| matches!(&r.id, LauncherItemId::Recent(p) if p == &path));
-                    if is_recent && !self.state.recent.is_enabled() {
-                        self.launcher.recent_rows.clear();
+                    if is_recent && !self.reload_recent_consent() {
                         self.launcher.issue = Some("Recent files were disabled.".into());
                         return;
                     }

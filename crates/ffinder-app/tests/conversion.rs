@@ -187,14 +187,16 @@ mod windows_tests {
         );
         assert!(!good_pdf.exists());
 
-        // Valid 2-page PDF publishes cleanly and propagates :Zone.Identifier.
+        // Valid 2-page PDF with weaker ZoneId=1 FIRST and ZoneId=3 SECOND propagates ZoneId=3.
         let p3 = dir.path().join("two.png");
         fs::write(&p3, make_png(20, 30, [200, 50, 50, 255])).unwrap();
+        let p3_zone = format!("{}:Zone.Identifier", p3.to_str().unwrap());
+        fs::write(&p3_zone, b"[ZoneTransfer]\r\nZoneId=1\r\n").unwrap();
         images_to_pdf_builtin_with_exe(
             worker_exe(),
             &[
-                p1.to_string_lossy().into_owned(),
                 p3.to_string_lossy().into_owned(),
+                p1.to_string_lossy().into_owned(),
             ],
             good_pdf.to_str().unwrap(),
             &AtomicBool::new(false),

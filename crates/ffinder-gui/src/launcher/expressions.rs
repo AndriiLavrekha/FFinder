@@ -70,7 +70,7 @@ fn format_sig12(mut value: f64) -> Result<(String, bool), &'static str> {
     if !rounded.is_finite() {
         return Err("Result overflowed.");
     }
-    let approx = ((rounded - value).abs() / value) > 1e-14;
+    let mut approx = ((rounded - value).abs() / value) > 1e-14;
     let text = if (-6..12).contains(&exp) {
         let decimals = if exp >= 11 {
             0usize
@@ -84,7 +84,13 @@ fn format_sig12(mut value: f64) -> Result<(String, bool), &'static str> {
             raw
         }
     } else {
-        format!("{rounded:.11e}")
+        let sci = format!("{rounded:.11e}");
+        if let Ok(parsed) = sci.parse::<f64>()
+            && ((parsed - value).abs() / value) > 1e-14
+        {
+            approx = true;
+        }
+        sci
     };
     let signed = if neg && text != "0" {
         format!("-{text}")
@@ -216,10 +222,10 @@ impl<'a> Parser<'a> {
 /// Evaluates a leading-`=` arithmetic expression or single `value unit in unit`
 /// conversion strictly locally within 256 bytes and 16 nesting levels.
 pub fn evaluate_expression(raw: &str) -> Result<ExpressionResult, &'static str> {
-    let trimmed = raw.trim();
-    if trimmed.len() > MAX_EXPR_BYTES {
+    if raw.len() > MAX_EXPR_BYTES {
         return Err("Expression exceeds the 256-byte limit.");
     }
+    let trimmed = raw.trim();
     let Some(body) = trimmed.strip_prefix('=') else {
         return Err("Expression must start with '='.");
     };
@@ -233,16 +239,21 @@ pub fn evaluate_expression(raw: &str) -> Result<ExpressionResult, &'static str> 
     // Check single `value unit in unit` conversion form first.
     let parts: Vec<&str> = body.split_whitespace().collect();
     if parts.len() == 4 && parts[2] == "in" {
+        let num_str_in = parts[0];
+        let (neg, digits) = match num_str_in.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, num_str_in),
+        };
         let mut num_parser = Parser {
-            bytes: parts[0].as_bytes(),
+            bytes: digits.as_bytes(),
             pos: 0,
             depth: 0,
         };
-        let value = num_parser.parse_unary()?;
-        num_parser.skip_ws();
-        if num_parser.pos != parts[0].len() {
+        let mag = num_parser.parse_number()?;
+        if num_parser.pos != digits.len() {
             return Err("Invalid conversion value.");
         }
+        let value = if neg { -mag } else { mag };
         let Some((from_dim, from_factor)) = lookup_unit(parts[1]) else {
             return Err("Unknown source unit.");
         };
@@ -252,7 +263,11 @@ pub fn evaluate_expression(raw: &str) -> Result<ExpressionResult, &'static str> 
         if from_dim != to_dim {
             return Err("Incompatible unit dimensions.");
         }
-        let converted = (value * from_factor) / to_factor;
+        let ratio = from_factor / to_factor;
+        let converted = value * ratio;
+        if !converted.is_finite() || (value != 0.0 && converted == 0.0) {
+            return Err("Converted value is out of range.");
+        }
         let (num_str, approx) = format_sig12(converted)?;
         let prefix = if approx { "≈ " } else { "" };
         return Ok(ExpressionResult {
@@ -326,6 +341,8 @@ mod tests {
         assert!(evaluate_expression("= 1 / 0").is_err());
         assert!(evaluate_expression("= 1e999999").is_err());
         assert!(evaluate_expression("= cmd.exe").is_err());
+        assert!(evaluate_expression("= (1+2) km in m").is_err());
+        assert!(evaluate_expression(&format!("= 1{}", " ".repeat(260))).is_err());
         assert!(evaluate_expression(&format!("= {}", "1+".repeat(130))).is_err());
 
         // Nesting > 16 rejected.

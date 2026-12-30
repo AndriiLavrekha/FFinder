@@ -369,11 +369,16 @@ impl ProviderStore {
             return Err("Provider count exceeds limit.".into());
         }
         let mut records = Vec::with_capacity(count);
+        let mut seen_roles = [false; 4];
         for _ in 0..count {
             let (&role_b, rest) = cur.split_first().ok_or("Truncated provider role.")?;
             let (&enabled_b, rest) = rest.split_first().ok_or("Truncated provider flag.")?;
             cur = rest;
             let role = ProviderRole::from_code(role_b).ok_or("Unknown provider role.")?;
+            if seen_roles[role_b as usize - 1] {
+                return Err("Duplicate provider role in store.".into());
+            }
+            seen_roles[role_b as usize - 1] = true;
             if enabled_b > 1 {
                 return Err("Invalid provider enabled flag.".into());
             }

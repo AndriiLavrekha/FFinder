@@ -390,6 +390,13 @@ impl TrustedStore {
         let Some(next) = edit else {
             return Ok(store);
         };
+        let expected_rev = store
+            .revision
+            .checked_add(1)
+            .ok_or("Provider store revision overflow.")?;
+        if next.revision != expected_rev {
+            return Err("Provider store revision changed concurrently; retry.".into());
+        }
         let encoded = next.encode()?;
         self.write("providers", &encoded)?;
         Ok(next)

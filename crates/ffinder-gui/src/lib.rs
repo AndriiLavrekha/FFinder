@@ -2633,7 +2633,9 @@ impl FFinderGuiApp {
 
     /// A confirmed mutation owns the window until it reports an outcome.
     pub fn file_operation_active(&self) -> bool {
-        self.changes.busy() || matches!(self.recycle, Some(actions::Recycle::Working(..)))
+        self.changes.busy()
+            || matches!(self.recycle, Some(actions::Recycle::Working(..)))
+            || self.conversion.is_busy()
     }
 
     pub fn report_exit_blocked(&mut self) {
@@ -2709,7 +2711,9 @@ impl FFinderGuiApp {
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);
-        self.state.drive_layout_save(ctx);
+        if !self.launcher.is_open() {
+            self.state.drive_layout_save(ctx);
+        }
         if self.resort && self.search_stage.is_none() {
             self.resort = false;
             self.pending_search = None;
@@ -2736,6 +2740,9 @@ impl FFinderGuiApp {
 
 impl FFinderGuiApp {
     fn observe_window_geometry(&mut self, ctx: &egui::Context) {
+        if self.launcher.is_open() {
+            return;
+        }
         // Restore the outer position but only the client area size. Zoom changes
         // egui points without resizing the native window.
         let zoom = ctx.zoom_factor();

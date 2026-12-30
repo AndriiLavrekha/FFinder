@@ -207,7 +207,7 @@ impl FFinderGuiApp {
         }
         if self.file_actions.is_some() {
             ui.add_space(6.0);
-            let mut mode = self.launcher.mode();
+            let mut mode = self.shortcut_mode();
             ui.horizontal_wrapped(|ui| {
                 ui.label("Shortcut opens:");
                 let mut changed = false;

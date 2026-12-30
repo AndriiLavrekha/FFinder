@@ -457,19 +457,41 @@ fn create_directory_with_access(
 }
 
 /// Create a regular file exclusively relative to an already-pinned parent
-/// directory handle (never following reparse points and never reopening by name).
+/// Create a new regular file relative to a pinned directory handle (never
+/// following reparse points and never reopening by name). Shares write access
+/// only for handle-relative `:Zone.Identifier:$DATA` attachment while keeping
+/// `FILE_SHARE_DELETE` omitted so the file cannot be unlinked or replaced.
 pub(crate) fn create_file_relative(parent: &File, path: &Path) -> Result<File, String> {
-    create_file_relative_inner(parent, path, false)
+    create_file_relative_inner(parent, path, CreateMode::Zoned)
 }
 
 /// Create a private staging file exclusively relative to a pinned parent with
-/// `DELETE` access and no write/delete sharing so it is never dropped and
-/// reopened before atomic no-replace publication or handle-based cleanup.
+/// `DELETE` access and strict `FILE_SHARE_READ` (no external write or delete
+/// sharing) before atomic no-replace publication or handle-based cleanup.
 pub(crate) fn create_stage_file_relative(parent: &File, path: &Path) -> Result<File, String> {
-    create_file_relative_inner(parent, path, true)
+    create_file_relative_inner(parent, path, CreateMode::StageExclusive)
 }
 
-fn create_file_relative_inner(parent: &File, path: &Path, stage: bool) -> Result<File, String> {
+/// Create a private staging file relative to a pinned parent that attaches
+/// `:Zone.Identifier:$DATA` via the open handle before publication. NTFS
+/// requires `FILE_SHARE_WRITE` symmetrically on both handles for relative stream
+/// writes; `FILE_SHARE_DELETE` remains omitted so nothing can unlink/replace it.
+pub(crate) fn create_zoned_stage_file_relative(parent: &File, path: &Path) -> Result<File, String> {
+    create_file_relative_inner(parent, path, CreateMode::StageZoned)
+}
+
+#[derive(Clone, Copy)]
+enum CreateMode {
+    StageExclusive,
+    StageZoned,
+    Zoned,
+}
+
+fn create_file_relative_inner(
+    parent: &File,
+    path: &Path,
+    mode: CreateMode,
+) -> Result<File, String> {
     use std::{
         os::windows::io::FromRawHandle,
         ptr::{null, null_mut},
@@ -507,19 +529,19 @@ fn create_file_relative_inner(parent: &File, path: &Path, stage: bool) -> Result
     };
     let mut status = IO_STATUS_BLOCK::default();
     let mut raw = null_mut();
-    let (access, share) = if stage {
-        // Keep FILE_SHARE_DELETE omitted so nothing can unlink/replace the staging file.
-        (
+    let (access, share) = match mode {
+        CreateMode::StageExclusive => (
+            DELETE | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_SHARE_READ,
+        ),
+        CreateMode::StageZoned => (
             DELETE | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-        )
-    } else {
-        // Share write only with our own handle-relative :Zone.Identifier:$DATA write;
-        // FILE_SHARE_DELETE stays omitted so the staged file cannot be unlinked/replaced.
-        (
+        ),
+        CreateMode::Zoned => (
             FILE_GENERIC_READ | FILE_GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-        )
+        ),
     };
     // SAFETY: buffers and pinned parent remain live through synchronous call.
     let result = unsafe {

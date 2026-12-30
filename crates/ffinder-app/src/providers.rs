@@ -117,6 +117,9 @@ fn check_magic_matches_ext(bytes: &[u8], target_ext: &str) -> bool {
 /// Validates an approved external provider executable against the compiled-in
 /// trust allowlist, local NTFS non-reparse path checks, pinned `FileStamp`, and
 /// exact SHA-256 digest. Fails closed on any mismatch or ambiguity.
+///
+/// `allow_fixture_test` is strictly for integration tests exercising the
+/// unshipped `provider-fixture.exe`; all shipping callers must pass `false`.
 pub fn verify_approved_binary(
     approval: &ProviderApproval,
     allow_fixture_test: bool,
@@ -129,6 +132,7 @@ pub fn verify_approved_binary(
     }
     let raw = approval.path.trim();
     if raw.is_empty()
+        || approval.path != raw
         || raw.starts_with(r"\\")
         || !raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         || raw.as_bytes().get(1..3) != Some(b":\\")
@@ -221,8 +225,11 @@ fn quote_win_arg(arg: &str) -> String {
 
 /// Runs a verified external provider binary inside B3's Low-IL token + Job Object
 /// with a minimal environment, `cwd = scratch_dir`, `NUL` stdin, capped stdout
-/// and stderr pipes, and watchdog reaping. Rechecks `store_revision` via
-/// `get_revision` before launch.
+/// and stderr pipes, and watchdog reaping. Rechecks `approval_revision` via
+/// `get_revision` before launch, periodically during execution, and again after
+/// exit (failing closed with `Err` on revision error or change). Callers that
+/// publish external provider output must also revalidate the approved binary
+/// SHA-256 and `approval_revision` immediately prior to publication.
 #[allow(clippy::too_many_arguments)]
 pub fn run_external_provider_sandboxed(
     approval: &ProviderApproval,
@@ -236,6 +243,9 @@ pub fn run_external_provider_sandboxed(
 ) -> Result<ProviderRunOutput, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Provider run cancelled.".into());
+    }
+    if args.iter().any(|a| a.contains('\0')) {
+        return Err("Provider arguments must not contain NUL bytes.".into());
     }
     if get_revision()? != expected_revision {
         return Err("Provider approval changed or was revoked before launch.".into());
@@ -372,10 +382,13 @@ pub fn run_external_provider_sandboxed(
     let err_thread = std::thread::spawn(move || read_capped(stderr_read, MAX_STDERR_BYTES));
 
     let started = Instant::now();
+    let mut last_rev_check = started;
+    let rev_poll_interval = Duration::from_millis(100);
     let mut timed_out = false;
     let mut cancelled = false;
+    let mut rev_err: Option<String> = None;
     loop {
-        if cancel.load(Ordering::Relaxed) || get_revision().ok() != Some(expected_revision) {
+        if cancel.load(Ordering::Relaxed) {
             cancelled = true;
             // SAFETY: live job/process handles.
             unsafe {
@@ -384,6 +397,27 @@ pub fn run_external_provider_sandboxed(
                 }
             }
             break;
+        }
+        if last_rev_check.elapsed() >= rev_poll_interval {
+            last_rev_check = Instant::now();
+            match get_revision() {
+                Ok(rev) if rev == expected_revision => {}
+                Ok(_) => {
+                    rev_err = Some("Provider approval changed or was revoked during run.".into());
+                }
+                Err(_) => {
+                    rev_err = Some("Could not recheck provider approval during run.".into());
+                }
+            }
+            if rev_err.is_some() {
+                // SAFETY: live job/process handles.
+                unsafe {
+                    if TerminateJobObject(job.as_raw_handle(), 1) == 0 {
+                        TerminateProcess(process.as_raw_handle(), 1);
+                    }
+                }
+                break;
+            }
         }
         if started.elapsed() >= timeout {
             timed_out = true;
@@ -402,6 +436,8 @@ pub fn run_external_provider_sandboxed(
             break;
         }
     }
+    // Drop job before final wait so KILL_ON_JOB_CLOSE immediately reaps descendants.
+    drop(job);
     let mut exit_code = 1u32;
     // SAFETY: wait for child exit before querying exit code and joining pipe readers.
     unsafe {
@@ -411,10 +447,15 @@ pub fn run_external_provider_sandboxed(
             &mut exit_code,
         );
     }
-    drop(job);
     drop(process);
     let (stdout, _) = out_thread.join().unwrap_or_default();
     let (_, stderr_len) = err_thread.join().unwrap_or_default();
+    if let Some(err) = rev_err {
+        return Err(err);
+    }
+    if get_revision()? != expected_revision {
+        return Err("Provider approval changed or was revoked before completion.".into());
+    }
     Ok(ProviderRunOutput {
         exit_code,
         stdout,
@@ -425,13 +466,17 @@ pub fn run_external_provider_sandboxed(
 }
 
 /// Verifies that a provider scratch directory contains ONLY `expected_name` as a
-/// regular non-reparse file (rejecting unexpected extra files or links).
+/// regular non-reparse, non-offline file (rejecting unexpected extra files or
+/// links), opening the output once without following reparse points and reading
+/// strictly within `max_bytes`.
 pub fn verify_single_scratch_output(
     scratch_dir: &Path,
     expected_name: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, String> {
     use std::os::windows::fs::MetadataExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
     let mut found = None;
     let entries = std::fs::read_dir(scratch_dir)
         .map_err(|_| "Could not inspect provider scratch directory.".to_owned())?;
@@ -458,7 +503,42 @@ pub fn verify_single_scratch_output(
         found = Some(path);
     }
     let out_path = found.ok_or("Provider did not produce the expected output file.")?;
-    std::fs::read(out_path).map_err(|_| "Could not read verified provider output.".to_owned())
+    let path_w: Vec<u16> = out_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: NUL-terminated UTF-16 path; open once with no reparse following or recall.
+    let raw = unsafe {
+        CreateFileW(
+            path_w.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err("Could not open verified provider output safely.".into());
+    }
+    // SAFETY: single owned handle returned by CreateFileW.
+    let mut file = unsafe { File::from_raw_handle(raw) };
+    let st = checked::stamp(&file)
+        .map_err(|_| "Provider output failed safety or attribute checks.".to_owned())?;
+    if st.directory || st.size == 0 || st.size > max_bytes {
+        return Err("Provider output size is outside allowed bounds.".into());
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Could not read verified provider output.".to_owned())?;
+    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
+        return Err("Provider output size exceeded allowed bounds while reading.".into());
+    }
+    Ok(bytes)
 }
 
 /// Publishes verified bytes through pinned-parent exclusive staging, optional
@@ -488,18 +568,23 @@ pub fn publish_verified_new_file(
         .as_nanos();
     let hash = (nanos ^ (u128::from(std::process::id()) << 64)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     let tmp_path = parent.join(format!(".ffinder-{hash:032x}.tmp"));
-    let mut tmp = checked::create_stage_file_relative(parent_handle, &tmp_path)?;
+    let mut tmp = if zone.is_some() {
+        checked::create_zoned_stage_file_relative(parent_handle, &tmp_path)?
+    } else {
+        checked::create_stage_file_relative(parent_handle, &tmp_path)?
+    };
+    // Attach origin restrictions before writing payload bytes.
+    if let Some(z) = zone
+        && let Err(err) = checked::write_zone_identifier(&tmp, z)
+    {
+        let _ = checked::delete_by_handle(&tmp);
+        return Err(err);
+    }
     let write_res = tmp
         .write_all(bytes)
         .and_then(|_| tmp.flush())
         .map_err(|_| "Could not write converted output (disk may be full).".to_owned());
     if let Err(err) = write_res {
-        let _ = checked::delete_by_handle(&tmp);
-        return Err(err);
-    }
-    if let Some(z) = zone
-        && let Err(err) = checked::write_zone_identifier(&tmp, z)
-    {
         let _ = checked::delete_by_handle(&tmp);
         return Err(err);
     }
@@ -591,6 +676,7 @@ pub fn convert_images_builtin_with_exe(
             Err(err) => {
                 if cancel.load(Ordering::Relaxed) {
                     out.cancelled = true;
+                    break;
                 }
                 out.failed.push((src.clone(), err));
             }
@@ -617,7 +703,8 @@ pub fn images_to_pdf_builtin_with_exe(
         );
     }
     let mut raw_images = Vec::with_capacity(ordered_inputs.len());
-    let mut zone_mark: Option<Vec<u8>> = None;
+    let mut total_bytes = 0usize;
+    let mut zone_mark: Option<(Option<u32>, Vec<u8>)> = None;
     for src in ordered_inputs {
         if cancel.load(Ordering::Relaxed) {
             return Err("PDF creation cancelled; nothing was published.".into());
@@ -627,14 +714,36 @@ pub fn images_to_pdf_builtin_with_exe(
         if item.stamp.directory {
             return Err("Folders cannot be added as PDF pages.".into());
         }
-        if zone_mark.is_none() {
-            zone_mark = checked::read_zone_identifier(&item.file)?;
+        if item.stamp.size > crate::extract::MAX_IMAGE_INPUT_BYTES as u64 {
+            return Err("An input image exceeds the 32 MiB limit.".into());
+        }
+        let remaining = crate::extract::MAX_PDF_BATCH_BYTES.saturating_sub(total_bytes);
+        if item.stamp.size > remaining as u64 {
+            return Err("Combined image batch exceeds the 24 MiB PDF limit.".into());
+        }
+        if let Some(z) = checked::read_zone_identifier(&item.file)? {
+            let z_id = parse_zone_id(&z);
+            let replace = match &zone_mark {
+                None => true,
+                Some((prev_id, _)) => match (z_id, *prev_id) {
+                    (Some(cur), Some(prev)) => cur > prev,
+                    (Some(_), None) => true,
+                    (None, Some(_)) | (None, None) => false,
+                },
+            };
+            if replace {
+                zone_mark = Some((z_id, z));
+            }
         }
         let mut bytes = Vec::new();
         (&mut item.file)
-            .take(crate::extract::MAX_IMAGE_INPUT_BYTES as u64 + 1)
+            .take(remaining as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "Could not read an input image.".to_owned())?;
+        if bytes.len() > remaining {
+            return Err("Combined image batch exceeds the 24 MiB PDF limit.".into());
+        }
+        total_bytes += bytes.len();
         let after = checked::stamp(&item.file)
             .map_err(|_| "Could not verify input image stability.".to_owned())?;
         if !checked::same_object(item.stamp, after) || item.stamp.modified != after.modified {
@@ -647,7 +756,23 @@ pub fn images_to_pdf_builtin_with_exe(
         return Err("PDF creation cancelled; nothing was published.".into());
     }
     verify_pdf_in_worker_with_exe(worker_exe, &pdf, ordered_inputs.len(), cancel)?;
-    publish_verified_new_file(Path::new(destination), &pdf, zone_mark.as_deref())
+    let zone_bytes = zone_mark.as_ref().map(|(_, b)| b.as_slice());
+    publish_verified_new_file(Path::new(destination), &pdf, zone_bytes)
+}
+
+fn parse_zone_id(bytes: &[u8]) -> Option<u32> {
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("ZoneId=")
+            .or_else(|| trimmed.strip_prefix("zoneid="))
+            && let Ok(val) = rest.trim().parse::<u32>()
+        {
+            return Some(val);
+        }
+    }
+    None
 }
 
 /// Interactive handoff to an explicitly approved external viewer or archive
@@ -770,6 +895,31 @@ mod tests {
         let mut no_ver = approval.clone();
         no_ver.version.clear();
         assert!(verify_approved_binary(&no_ver, true).is_err());
+
+        // Leading/trailing whitespace path divergence fails closed.
+        let mut padded = approval.clone();
+        padded.path = format!(" {} ", padded.path);
+        assert!(verify_approved_binary(&padded, true).is_err());
+
+        // Highest parsed ZoneId wins across mixed inputs.
+        assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=1\r\n"), Some(1));
+        assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=3\r\n"), Some(3));
+        assert_eq!(parse_zone_id(b"malformed"), None);
+
+        // Interior NUL argument is rejected before process creation.
+        assert!(
+            run_external_provider_sandboxed(
+                &approval,
+                1,
+                &|| Ok(1),
+                &["bad\0arg".into()],
+                dir.path(),
+                Duration::from_secs(1),
+                &AtomicBool::new(false),
+                true,
+            )
+            .is_err()
+        );
 
         // Ambiguous bare name, UNC path, and script path fail closed.
         for bad in [

@@ -34,7 +34,7 @@ Milestone D adds two user-requested capabilities while preserving IPC protocol 9
 
 ### 3. Trusted Start menu targets and safe activation (D4)
 
-- Start menu enumeration walks user and common Start menu roots lazily under A2 bounds using C1's passive `.lnk` parser extended to reject `HasArguments`, `RunAsUser`, and non-local working directory/icon flags.
+- Start menu enumeration walks user and common Start menu roots lazily under A2 bounds using C1's passive `.lnk` parser extended to reject `HasArguments` (`0x20`), `RunAsUser` (`0x2000`), `ForceNoLinkInfo` (`0x100`), `HasExpString` (`0x200`), `HasDarwinID` (`0x1000`), and `PreferEnvironmentPath` (`0x0200_0000`). (`HasWorkingDir` `0x10` and `HasIconLocation` `0x40` are tolerated because activation spawns the `.exe` directly with zero arguments and never reads shortcut working-directory or icon instructions.)
 - Only direct zero-argument `.exe` targets residing inside non-user-writable trusted install roots (`Program Files`, `Program Files (x86)`, `Windows\System32`) are eligible. Scripts, command interpreters (`cmd`, `powershell`, `pwsh`, `wscript`, `cscript`, `mshta`, `rundll32`, `regsvr32`), remote targets, elevated shortcuts, and unknown handlers are excluded.
 - Activation revalidates both `.lnk` and target `.exe` and launches the executable directly with zero arguments. Settings entries use a closed internal `ms-settings:` table (zero user-supplied URIs).
 - File activation defaults to **Reveal** for executables, shortcuts, scripts, unknown/ambiguous types, and files starting with `MZ` (catching disguised/renamed executables).

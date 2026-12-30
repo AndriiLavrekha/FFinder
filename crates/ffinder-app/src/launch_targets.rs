@@ -7,6 +7,7 @@
 
 use crate::extract::{MAX_LNK_BYTES, parse_lnk_for_launch};
 use crate::file_actions::checked;
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::GENERIC_READ;
@@ -62,9 +63,27 @@ pub enum FileActivationPolicy {
     RevealOnly,
 }
 
-/// Returns `true` only when `target` is a plain `.exe` inside a trusted,
-/// non-user-writable Windows install root and is not a command interpreter.
-pub fn is_trusted_exe_target(target: &str) -> bool {
+fn trusted_install_roots() -> Vec<String> {
+    let mut roots = Vec::new();
+    for (var, suffix) in [
+        ("ProgramFiles", ""),
+        ("ProgramFiles(x86)", ""),
+        ("SystemRoot", r"\System32"),
+    ] {
+        if let Some(val) = std::env::var_os(var)
+            && let Some(s) = val.to_str()
+        {
+            let trimmed = s.trim().trim_end_matches('\\');
+            let candidate = format!("{trimmed}{suffix}\\");
+            if is_clean_local_abs_path(&candidate) {
+                roots.push(ffinder_gui::fold_name(&candidate));
+            }
+        }
+    }
+    roots
+}
+
+fn is_clean_local_abs_path(target: &str) -> bool {
     if target.starts_with(r"\\")
         || target.contains([
             '"', '\'', '\0', '\r', '\n', '/', '&', '|', ';', '`', '$', '<', '>', '!', '%', '^',
@@ -81,15 +100,35 @@ pub fn is_trusted_exe_target(target: &str) -> bool {
     {
         return false;
     }
-    let p = Path::new(target);
-    if p.components().any(|c| {
+    !Path::new(target).components().any(|c| {
         matches!(
             c,
             std::path::Component::ParentDir | std::path::Component::CurDir
         )
-    }) {
+    })
+}
+
+fn explorer_path_from_system_root(
+    system_root: Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    let root = system_root
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| "Windows directory is unavailable.".to_owned())?;
+    let root_str = root.to_str().ok_or("Windows directory path is invalid.")?;
+    if !is_clean_local_abs_path(root_str) {
+        return Err("Windows directory path is unsafe.".into());
+    }
+    Ok(root.join("explorer.exe"))
+}
+
+/// Returns `true` only when `target` is a plain `.exe` inside a trusted,
+/// non-user-writable Windows install root and is not a command interpreter.
+pub fn is_trusted_exe_target(target: &str) -> bool {
+    if !is_clean_local_abs_path(target) {
         return false;
     }
+    let p = Path::new(target);
     if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         return false;
     }
@@ -100,12 +139,8 @@ pub fn is_trusted_exe_target(target: &str) -> bool {
         return false;
     }
     let folded = ffinder_gui::fold_name(target);
-    let trusted_roots = [
-        "C:\\PROGRAM FILES\\",
-        "C:\\PROGRAM FILES (X86)\\",
-        "C:\\WINDOWS\\SYSTEM32\\",
-    ];
-    trusted_roots.iter().any(|root| folded.starts_with(root))
+    let roots = trusted_install_roots();
+    roots.iter().any(|root| folded.starts_with(root))
 }
 
 /// Classifies a file for default launcher activation. Reads the first 2 bytes
@@ -147,49 +182,64 @@ pub fn enumerate_trusted_start_menu_apps() -> Vec<TrustedAppTarget> {
         roots.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     let mut out = Vec::new();
-    let mut visited = 0usize;
-    let mut stack: Vec<(PathBuf, usize)> = roots.into_iter().map(|r| (r, 0)).collect();
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > MAX_START_MENU_DEPTH || visited >= MAX_START_MENU_ENTRIES {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    let per_root_cap = (MAX_START_MENU_ENTRIES / roots.len().max(1)).max(1);
+    for root in roots {
+        let Ok(root_meta) = std::fs::symlink_metadata(&root) else {
             continue;
         };
-        for entry in entries.flatten() {
-            visited += 1;
-            if visited > MAX_START_MENU_ENTRIES {
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if root_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || !root_meta.is_dir()
+            {
+                continue;
+            }
+        }
+        let mut visited = 0usize;
+        let mut queue = VecDeque::from([(root, 0usize)]);
+        while let Some((dir, depth)) = queue.pop_front() {
+            if depth > MAX_START_MENU_DEPTH || visited >= per_root_cap {
                 break;
             }
-            let p = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            for entry in entries.flatten() {
+                visited += 1;
+                if visited > per_root_cap {
+                    break;
+                }
+                let p = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        continue;
+                    }
+                }
+                if meta.is_dir() {
+                    queue.push_back((p, depth + 1));
                     continue;
                 }
-            }
-            if meta.is_dir() {
-                stack.push((p, depth + 1));
-                continue;
-            }
-            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
-                continue;
-            }
-            if let Ok(target) = inspect_launch_shortcut(&p) {
-                let name = p
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("App")
-                    .to_owned();
-                out.push(TrustedAppTarget {
-                    display_name: name,
-                    shortcut_path: p.to_string_lossy().into_owned(),
-                    target_exe: target,
-                });
+                if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                    continue;
+                }
+                if let Ok((target, _pinned)) = inspect_launch_shortcut(&p) {
+                    let name = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("App")
+                        .to_owned();
+                    out.push(TrustedAppTarget {
+                        display_name: name,
+                        shortcut_path: p.to_string_lossy().into_owned(),
+                        target_exe: target,
+                    });
+                }
             }
         }
     }
@@ -201,7 +251,7 @@ pub fn enumerate_trusted_start_menu_apps() -> Vec<TrustedAppTarget> {
     out
 }
 
-fn inspect_launch_shortcut(lnk_path: &Path) -> Result<String, &'static str> {
+fn inspect_launch_shortcut(lnk_path: &Path) -> Result<(String, std::fs::File), &'static str> {
     let mut item = checked::item(lnk_path, GENERIC_READ, false)
         .map_err(|_| "Shortcut could not be opened safely.")?;
     if item.stamp.directory || item.stamp.size > MAX_LNK_BYTES as u64 {
@@ -216,33 +266,44 @@ fn inspect_launch_shortcut(lnk_path: &Path) -> Result<String, &'static str> {
     if !is_trusted_exe_target(&target) {
         return Err("Target executable is outside trusted install folders.");
     }
-    let target_item = checked::item(Path::new(&target), 0, false)
+    // Hold target open with FILE_SHARE_READ through launch so it cannot be replaced.
+    let target_item = checked::item(Path::new(&target), GENERIC_READ, false)
         .map_err(|_| "Target executable is missing or unsafe.")?;
     if target_item.stamp.directory {
         return Err("Target is not a regular executable.");
     }
-    Ok(target)
+    Ok((target, target_item.file))
 }
 
 /// Revalidates both shortcut and target `.exe` immediately before launching
 /// the exact `.exe` directly with zero arguments (never executes the `.lnk`).
 pub fn launch_trusted_app(shortcut_path: &str, expected_exe: &str) -> Result<(), String> {
-    let current_target = inspect_launch_shortcut(Path::new(shortcut_path))?;
+    let (current_target, _pinned_exe) = inspect_launch_shortcut(Path::new(shortcut_path))?;
     if ffinder_gui::fold_name(&current_target) != ffinder_gui::fold_name(expected_exe) {
         return Err("Application shortcut target changed since review.".into());
     }
-    std::process::Command::new(&current_target)
-        .spawn()
+    let mut cmd = std::process::Command::new(&current_target);
+    if let Ok(cwd) = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(())
+        .map(|r| r.join("System32"))
+    {
+        cmd.current_dir(cwd);
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|_| "Could not launch the approved application.".to_owned())
 }
 
-/// Opens ONLY entries present in the closed internal `APPROVED_SETTINGS` table.
+/// Opens ONLY entries present in the closed internal `APPROVED_SETTINGS` table,
+/// invoking `%SystemRoot%\explorer.exe` by absolute path (never bare name).
 pub fn open_approved_setting(uri: &str) -> Result<(), String> {
     if !APPROVED_SETTINGS.iter().any(|(_, allowed)| *allowed == uri) {
         return Err("Requested settings page is not in the approved list.".into());
     }
-    std::process::Command::new("explorer.exe")
+    let explorer = explorer_path_from_system_root(std::env::var_os("SystemRoot"))?;
+    std::process::Command::new(explorer)
         .arg(uri)
         .spawn()
         .map(|_| ())
@@ -330,8 +391,17 @@ mod tests {
             FileActivationPolicy::OpenAllowed
         );
 
-        // Non-approved settings URIs fail closed.
+        // Non-approved settings URIs fail closed; bare explorer.exe is never used.
         assert!(open_approved_setting("ms-settings:evil;calc").is_err());
         assert!(open_approved_setting("https://example.com").is_err());
+        assert!(explorer_path_from_system_root(None).is_err());
+        assert!(explorer_path_from_system_root(Some("relative\\Windows".into())).is_err());
+        assert!(explorer_path_from_system_root(Some(r"\\server\share".into())).is_err());
+        for flag in [0x100u32, 0x200, 0x1000, 0x0200_0000] {
+            assert!(
+                parse_lnk_for_launch(&build_lnk(r"C:\Program Files\Demo\demo.exe", flag)).is_err(),
+                "should reject flag {flag:#x}"
+            );
+        }
     }
 }

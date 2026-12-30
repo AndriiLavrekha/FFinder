@@ -47,6 +47,18 @@ pub(crate) fn access_launcher(
     TrustedStore::open()?.launcher_mode(edit)
 }
 
+pub(crate) fn access_tags_read_only() -> Result<ffinder_user_profile::tags::TagCatalog, String> {
+    let Some(store) = TrustedStore::open_existing()? else {
+        return Ok(ffinder_user_profile::tags::TagCatalog::default());
+    };
+    Ok(store
+        .read("tags")?
+        .as_deref()
+        .map(ffinder_user_profile::tags::TagCatalog::decode)
+        .transpose()?
+        .unwrap_or_default())
+}
+
 pub(crate) fn access_tags(
     edit: Option<ffinder_user_profile::tags::TagEdit>,
 ) -> Result<ffinder_user_profile::tags::TagCatalog, String> {
@@ -186,6 +198,34 @@ thread_local! {
 }
 
 impl TrustedStore {
+    /// Opens an existing `Tools` store strictly read-only without creating any
+    /// directories or lock files. Returns `Ok(None)` when absent.
+    pub(crate) fn open_existing() -> Result<Option<Self>, String> {
+        let local = dirs::data_local_dir().ok_or(UNSAFE_STORE)?;
+        let home = dirs::home_dir().ok_or(UNSAFE_STORE)?;
+        if !local
+            .as_os_str()
+            .eq_ignore_ascii_case(home.join("AppData").join("Local").as_os_str())
+        {
+            return Err(UNSAFE_STORE.into());
+        }
+        let dir = local.join("FFinder").join("Tools");
+        if !dir.exists() {
+            return Ok(None);
+        }
+        let pins = checked::pin_directory(&dir)?;
+        let security = Descriptor::private()?;
+        let expected = security.formatted()?;
+        let store = Self {
+            directory: dir,
+            _pins: pins,
+            security,
+            expected,
+        };
+        store.check_directory()?;
+        Ok(Some(store))
+    }
+
     pub(crate) fn open() -> Result<Self, String> {
         let local = dirs::data_local_dir().ok_or(UNSAFE_STORE)?;
         let home = dirs::home_dir().ok_or(UNSAFE_STORE)?;

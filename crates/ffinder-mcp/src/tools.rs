@@ -91,7 +91,7 @@ pub fn list_tools(policy: &ApiPolicy) -> Vec<Value> {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": MAX_NEEDLE_BYTES,
-                        "description": "Literal text to search for (1..=256 bytes)."
+                        "description": "Literal text to search for (1..=256 UTF-8 bytes)."
                     },
                     "case_sensitive": {
                         "type": "boolean",
@@ -149,7 +149,7 @@ pub fn list_tools(policy: &ApiPolicy) -> Vec<Value> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": policy.max_archive_entries.clamp(1, MAX_ARCHIVE_ENTRIES_CEILING),
-                        "default": DEFAULT_ARCHIVE_LIMIT
+                        "default": DEFAULT_ARCHIVE_LIMIT.min(policy.max_archive_entries.clamp(1, MAX_ARCHIVE_ENTRIES_CEILING))
                     }
                 },
                 "required": ["path"],

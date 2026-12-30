@@ -137,6 +137,9 @@ impl LocalToolHost for WindowsLocalToolHost {
                 "File exceeds the configured size limit.",
             ));
         }
+        checked::unique(&item.file).map_err(|_| {
+            ApiError::permission_denied("Hard-linked files are skipped for root containment.")
+        })?;
         Ok((item.file, item.stamp))
     }
 
@@ -179,6 +182,9 @@ impl LocalToolHost for WindowsLocalToolHost {
                 "Archive size must be between 1 byte and 4 GiB.",
             ));
         }
+        checked::unique(&item.file).map_err(|_| {
+            ApiError::permission_denied("Hard-linked archives are skipped for root containment.")
+        })?;
         let listing = crate::extract::inspect_archive_file(
             &mut item.file,
             item.stamp.size,
@@ -210,7 +216,8 @@ impl LocalToolHost for WindowsLocalToolHost {
     }
 
     fn read_tags(&self) -> Result<TagCatalog, ApiError> {
-        collections::access_tags(None).map_err(|_| ApiError::internal("Could not read local tags."))
+        collections::access_tags_read_only()
+            .map_err(|_| ApiError::internal("Could not read local tags."))
     }
 
     fn is_private_data(&self, path: &Path) -> bool {

@@ -22,15 +22,18 @@ const ERR_INVALID_PARAMS: i64 = -32602;
 pub enum LineRead {
     Eof,
     TooLong,
+    InvalidUtf8,
     Line(String),
 }
 
-/// Reads at most `limit` bytes up to `\n`. When exceeded, drains the rest of
-/// the line without buffering it in memory so subsequent messages stay framed.
+/// Reads at most `limit` bytes (excluding trailing `\r\n` or `\n`). When
+/// exceeded, drains the rest of the line without buffering it in memory so
+/// subsequent messages stay framed.
 pub fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<LineRead> {
     let mut buf = Vec::new();
     let mut total = 0usize;
     let mut exceeded = false;
+    let max_with_cr = limit.saturating_add(1);
     loop {
         let avail = reader.fill_buf()?;
         if avail.is_empty() {
@@ -42,7 +45,7 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result
         if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
             let chunk = &avail[..pos];
             total = total.saturating_add(chunk.len());
-            if total <= limit && !exceeded {
+            if total <= max_with_cr && !exceeded {
                 buf.extend_from_slice(chunk);
             } else {
                 exceeded = true;
@@ -52,7 +55,7 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result
         }
         let len = avail.len();
         total = total.saturating_add(len);
-        if total <= limit && !exceeded {
+        if total <= max_with_cr && !exceeded {
             buf.extend_from_slice(avail);
         } else {
             exceeded = true;
@@ -60,15 +63,15 @@ pub fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result
         }
         reader.consume(len);
     }
-    if exceeded {
-        return Ok(LineRead::TooLong);
-    }
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
+    if exceeded || buf.len() > limit {
+        return Ok(LineRead::TooLong);
+    }
     match String::from_utf8(buf) {
         Ok(s) => Ok(LineRead::Line(s)),
-        Err(_) => Ok(LineRead::TooLong),
+        Err(_) => Ok(LineRead::InvalidUtf8),
     }
 }
 
@@ -162,34 +165,66 @@ fn handle_tool_call<C: IndexClient, H: LocalToolHost>(
             },
             Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
         },
-        "search_content" => match tools::parse_search_content(args) {
-            Ok(req) => match api.search_content(req, &cancel) {
-                Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
-                Err(e) => tool_err(&e),
-            },
-            Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
-        },
-        "inspect_archive" => match tools::parse_inspect_archive(args) {
-            Ok(req) => match api.inspect_archive(req, &cancel) {
-                Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
-                Err(e) => tool_err(&e),
-            },
-            Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
-        },
-        "list_tags" => match tools::parse_empty_args(&args) {
-            Ok(()) => match api.list_tags() {
-                Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
-                Err(e) => tool_err(&e),
-            },
-            Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
-        },
-        "search_by_tag" => match tools::parse_search_by_tag(args) {
-            Ok(req) => match api.search_by_tag(req) {
-                Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
-                Err(e) => tool_err(&e),
-            },
-            Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
-        },
+        "search_content" => {
+            if !api.policy().allow_content {
+                tool_err(&ApiError::permission_denied(
+                    "Tool is disabled or unavailable.",
+                ))
+            } else {
+                match tools::parse_search_content(args) {
+                    Ok(req) => match api.search_content(req, &cancel) {
+                        Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
+                        Err(e) => tool_err(&e),
+                    },
+                    Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
+                }
+            }
+        }
+        "inspect_archive" => {
+            if !api.policy().allow_archives {
+                tool_err(&ApiError::permission_denied(
+                    "Tool is disabled or unavailable.",
+                ))
+            } else {
+                match tools::parse_inspect_archive(args) {
+                    Ok(req) => match api.inspect_archive(req, &cancel) {
+                        Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
+                        Err(e) => tool_err(&e),
+                    },
+                    Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
+                }
+            }
+        }
+        "list_tags" => {
+            if !api.policy().allow_tags {
+                tool_err(&ApiError::permission_denied(
+                    "Tool is disabled or unavailable.",
+                ))
+            } else {
+                match tools::parse_empty_args(&args) {
+                    Ok(()) => match api.list_tags() {
+                        Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
+                        Err(e) => tool_err(&e),
+                    },
+                    Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
+                }
+            }
+        }
+        "search_by_tag" => {
+            if !api.policy().allow_tags {
+                tool_err(&ApiError::permission_denied(
+                    "Tool is disabled or unavailable.",
+                ))
+            } else {
+                match tools::parse_search_by_tag(args) {
+                    Ok(req) => match api.search_by_tag(req) {
+                        Ok(r) => tool_ok(serde_json::to_value(r).unwrap_or(Value::Null)),
+                        Err(e) => tool_err(&e),
+                    },
+                    Err(m) => return jsonrpc_error(id, ERR_INVALID_PARAMS, &m),
+                }
+            }
+        }
         _ => return jsonrpc_error(id, ERR_INVALID_PARAMS, "Unknown tool name."),
     };
     jsonrpc_result(id, result)
@@ -233,6 +268,13 @@ fn handle_message<C: IndexClient, H: LocalToolHost>(
 
     // Notifications (no `id`) never emit a reply.
     let id = id_opt?;
+    if !(id.is_string() || id.is_number()) {
+        return Some(jsonrpc_error(
+            Value::Null,
+            ERR_INVALID_REQUEST,
+            "JSON-RPC id must be a string or number.",
+        ));
+    }
 
     Some(match method {
         "initialize" => {
@@ -279,7 +321,14 @@ pub fn serve_stdio<R: BufRead, W: Write, C: IndexClient, H: LocalToolHost>(
                 write_reply(&jsonrpc_error(
                     Value::Null,
                     ERR_INVALID_REQUEST,
-                    "Incoming MCP message exceeds 256 KiB limit or is invalid UTF-8.",
+                    "Incoming MCP message exceeds 256 KiB limit.",
+                ))?;
+            }
+            LineRead::InvalidUtf8 => {
+                write_reply(&jsonrpc_error(
+                    Value::Null,
+                    ERR_PARSE,
+                    "Incoming MCP message is not valid UTF-8.",
                 ))?;
             }
             LineRead::Line(line) => {
@@ -508,24 +557,35 @@ mod tests {
             "{{\"jsonrpc\":\"2.0\",\"id\":9,\"x\":\"{}\"}}\n",
             "a".repeat(MAX_MCP_LINE_BYTES + 32)
         );
-        let input = format!(
-            "{{bad json\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown/op\"}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"search_files\",\"arguments\":{{\"query\":\"hi\",\"extra\":1}}}}}}\n{huge}{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n"
+        // Exact-limit CRLF line is accepted (not rejected as TooLong).
+        let pad = MAX_MCP_LINE_BYTES - r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#.len();
+        let exact_crlf = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}}{}\r\n",
+            " ".repeat(pad)
         );
+        let mut raw_bytes = format!(
+            "{{bad json\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown/op\"}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"search_files\",\"arguments\":{{\"query\":\"hi\",\"extra\":1}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}}\n{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"search_content\",\"arguments\":{{}}}}}}\n{huge}{exact_crlf}{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}}\n"
+        ).into_bytes();
+        raw_bytes.extend_from_slice(b"\xff\xfe\n");
         let mut out = Vec::new();
         let mut api = ReadOnlyApi::new(FakeIndex, FakeHost, ApiPolicy::default());
-        serve_stdio(Cursor::new(input), &mut out, &mut api, "0.8.0-test").unwrap();
+        serve_stdio(Cursor::new(raw_bytes), &mut out, &mut api, "0.8.0-test").unwrap();
         let replies: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(replies.len(), 5);
+        assert_eq!(replies.len(), 9);
         assert_eq!(replies[0]["error"]["code"], ERR_PARSE);
         assert_eq!(replies[1]["error"]["code"], ERR_METHOD_NOT_FOUND);
         assert_eq!(replies[2]["error"]["code"], ERR_INVALID_PARAMS);
         assert_eq!(replies[3]["error"]["code"], ERR_INVALID_REQUEST);
-        // Server recovers cleanly on next line after oversized frame.
-        assert_eq!(replies[4]["id"], 3);
+        // Disabled tool returns uniform isError before validating arguments.
+        assert_eq!(replies[4]["result"]["isError"], true);
+        assert_eq!(replies[5]["error"]["code"], ERR_INVALID_REQUEST);
+        assert_eq!(replies[6]["id"], 4);
+        assert_eq!(replies[7]["id"], 3);
+        assert_eq!(replies[8]["error"]["code"], ERR_PARSE);
     }
 
     #[test]

@@ -83,39 +83,66 @@ pub fn classify_extension(path: &str) -> CandidateKind {
 pub struct PlainScanOutcome {
     pub bytes_read: u64,
     pub hits: Vec<(usize, String)>,
-    pub truncated: bool,
+    /// True when the file content, a line, or odd-byte UTF-16 was truncated.
+    pub content_truncated: bool,
+    /// True when scanning stopped because `max_hits` was reached.
+    pub hit_limit_reached: bool,
+    /// True when a NUL byte indicated binary content (still counted in `bytes_read`).
+    pub binary_skipped: bool,
 }
 
-fn find_literal(haystack: &str, needle: &str, case_sensitive: bool) -> Option<usize> {
+/// Finds the starting character offset of `needle` inside `line` without
+/// conflating `.to_lowercase()` byte shifts or `escape_display()` expansion.
+fn find_match_char_pos(line: &str, needle: &str, case_sensitive: bool) -> Option<usize> {
     if case_sensitive {
-        haystack.find(needle)
-    } else {
-        let lower_hay = haystack.to_lowercase();
-        let lower_needle = needle.to_lowercase();
-        lower_hay.find(&lower_needle)
+        let byte_pos = line.find(needle)?;
+        return Some(line[..byte_pos].chars().count());
     }
+    let needle_low: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_low.is_empty() {
+        return None;
+    }
+    let mut lowered = Vec::new();
+    let mut char_origins = Vec::new();
+    for (orig_idx, ch) in line.chars().enumerate() {
+        for lc in ch.to_lowercase() {
+            lowered.push(lc);
+            char_origins.push(orig_idx);
+        }
+    }
+    if lowered.len() < needle_low.len() {
+        return None;
+    }
+    lowered
+        .windows(needle_low.len())
+        .position(|w| w == needle_low.as_slice())
+        .map(|pos| char_origins[pos])
 }
 
-fn bounded_snippet(line: &str, match_byte: usize, max_chars: usize) -> String {
-    let cleaned = escape_display(line.trim_end_matches('\r'));
-    let char_count = cleaned.chars().count();
-    if char_count <= max_chars || max_chars == 0 {
-        return cleaned;
+fn bounded_snippet(line: &str, match_char_pos: usize, max_chars: usize) -> String {
+    let trimmed = line.trim_end_matches('\r');
+    let mut escaped_chars = Vec::new();
+    let mut escaped_match_pos = 0usize;
+    for (idx, ch) in trimmed.chars().enumerate() {
+        if idx == match_char_pos {
+            escaped_match_pos = escaped_chars.len();
+        }
+        let esc = escape_display(&ch.to_string());
+        escaped_chars.extend(esc.chars());
     }
-    let approx_char_pos = cleaned
-        .char_indices()
-        .take_while(|(i, _)| *i < match_byte)
-        .count();
+    if escaped_chars.len() <= max_chars || max_chars == 0 {
+        return escaped_chars.into_iter().collect();
+    }
     let half = max_chars / 2;
-    let start = approx_char_pos
+    let start = escaped_match_pos
         .saturating_sub(half)
-        .min(char_count - max_chars);
-    cleaned.chars().skip(start).take(max_chars).collect()
+        .min(escaped_chars.len() - max_chars);
+    escaped_chars[start..start + max_chars].iter().collect()
 }
 
 /// Scans a plain-text reader incrementally for a literal `needle`, supporting
 /// UTF-8 and BOM-marked UTF-16 LE/BE while capping bytes, line length, hits,
-/// and snippet length.
+/// and snippet length. Always accounts read bytes, including binary skips.
 pub fn search_plain_reader<R: Read>(
     mut reader: R,
     needle: &str,
@@ -130,14 +157,23 @@ pub fn search_plain_reader<R: Read>(
         .take(limit)
         .read_to_end(&mut raw)
         .map_err(|_| "Could not read file contents.".to_owned())?;
-    let mut truncated = false;
+    let mut content_truncated = false;
     if raw.len() as u64 > max_bytes {
         raw.truncate(max_bytes as usize);
-        truncated = true;
+        content_truncated = true;
     }
     let bytes_read = raw.len() as u64;
-    let decoded = decode_text(&raw)?;
-    let (hits, hit_trunc) = scan_text_lines(
+    let Some((decoded, odd_utf16)) = decode_text(&raw) else {
+        return Ok(PlainScanOutcome {
+            bytes_read,
+            hits: Vec::new(),
+            content_truncated,
+            hit_limit_reached: false,
+            binary_skipped: true,
+        });
+    };
+    content_truncated |= odd_utf16;
+    let (hits, line_trunc, hit_limit_reached) = scan_text_lines(
         &decoded,
         needle,
         case_sensitive,
@@ -147,28 +183,30 @@ pub fn search_plain_reader<R: Read>(
     Ok(PlainScanOutcome {
         bytes_read,
         hits,
-        truncated: truncated || hit_trunc,
+        content_truncated: content_truncated || line_trunc,
+        hit_limit_reached,
+        binary_skipped: false,
     })
 }
 
-fn decode_text(raw: &[u8]) -> Result<String, String> {
-    if raw.starts_with(&[0xFF, 0xFE]) {
-        decode_utf16(&raw[2..], true)
-    } else if raw.starts_with(&[0xFE, 0xFF]) {
-        decode_utf16(&raw[2..], false)
+fn decode_text(raw: &[u8]) -> Option<(String, bool)> {
+    if let Some(rest) = raw.strip_prefix(&[0xFF, 0xFE]) {
+        Some(decode_utf16(rest, true))
+    } else if let Some(rest) = raw.strip_prefix(&[0xFE, 0xFF]) {
+        Some(decode_utf16(rest, false))
     } else {
         let slice = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
         if slice.contains(&0) {
-            return Err("Binary file content skipped.".into());
+            return None;
         }
-        Ok(String::from_utf8_lossy(slice).into_owned())
+        Some((String::from_utf8_lossy(slice).into_owned(), false))
     }
 }
 
-fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> (String, bool) {
+    let odd = bytes.len() % 2 != 0;
     let mut units = Vec::with_capacity(bytes.len() / 2);
-    let mut chunks = bytes.chunks_exact(2);
-    for pair in &mut chunks {
+    for pair in bytes.chunks_exact(2) {
         let u = if little_endian {
             u16::from_le_bytes([pair[0], pair[1]])
         } else {
@@ -180,7 +218,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, String> {
     for res in std::char::decode_utf16(units) {
         out.push(res.unwrap_or('\u{FFFD}'));
     }
-    Ok(out)
+    (out, odd)
 }
 
 fn scan_text_lines(
@@ -189,28 +227,29 @@ fn scan_text_lines(
     case_sensitive: bool,
     max_hits: usize,
     max_snippet_chars: usize,
-) -> (Vec<(usize, String)>, bool) {
+) -> (Vec<(usize, String)>, bool, bool) {
     let mut hits = Vec::new();
-    let mut truncated = false;
+    let mut line_truncated = false;
+    let mut hit_limit_reached = false;
     for (idx, line) in text.split('\n').enumerate() {
         let bounded_line = if line.len() > MAX_LINE_BYTES {
-            truncated = true;
+            line_truncated = true;
             floor_utf8_slice(line, MAX_LINE_BYTES)
         } else {
             line
         };
-        if let Some(pos) = find_literal(bounded_line, needle, case_sensitive) {
+        if let Some(char_pos) = find_match_char_pos(bounded_line, needle, case_sensitive) {
             if hits.len() >= max_hits {
-                truncated = true;
+                hit_limit_reached = true;
                 break;
             }
             hits.push((
                 idx + 1,
-                bounded_snippet(bounded_line, pos, max_snippet_chars),
+                bounded_snippet(bounded_line, char_pos, max_snippet_chars),
             ));
         }
     }
-    (hits, truncated)
+    (hits, line_truncated, hit_limit_reached)
 }
 
 fn floor_utf8_slice(s: &str, max_bytes: usize) -> &str {
@@ -221,7 +260,7 @@ fn floor_utf8_slice(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Scans extracted document text for literal matches, returning `(line, snippet)`.
+/// Scans extracted document text for literal matches, returning `(hits, truncated)`.
 #[must_use]
 pub fn search_extracted_text(
     text: &str,
@@ -230,7 +269,9 @@ pub fn search_extracted_text(
     max_hits: usize,
     max_snippet_chars: usize,
 ) -> (Vec<(usize, String)>, bool) {
-    scan_text_lines(text, needle, case_sensitive, max_hits, max_snippet_chars)
+    let (hits, line_trunc, hit_trunc) =
+        scan_text_lines(text, needle, case_sensitive, max_hits, max_snippet_chars);
+    (hits, line_trunc || hit_trunc)
 }
 
 /// Reads chunks up to `max_bytes` from `reader` into a bounded buffer.

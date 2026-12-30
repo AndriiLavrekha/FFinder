@@ -369,6 +369,13 @@ pub struct ReadOnlyApi<C: IndexClient, H: LocalToolHost> {
     negotiated: bool,
 }
 
+struct ExclusionState {
+    rules: Vec<(String, Vec<FolderRule>)>,
+    uncheckable_roots: Vec<String>,
+    uncheckable_all: bool,
+    warning: Option<String>,
+}
+
 impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
     #[must_use]
     pub fn new(client: C, host: H, policy: ApiPolicy) -> Self {
@@ -499,7 +506,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
 
     pub fn index_status(&mut self) -> Result<IndexStatusResponse, ApiError> {
         let status = self.fetch_status()?;
-        let roots = self.fetch_folder_roots().unwrap_or_default();
+        let roots = self.fetch_folder_roots()?;
         Ok(IndexStatusResponse {
             health: match status.health {
                 ServiceHealth::Starting => "starting".into(),
@@ -744,7 +751,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             descending: req.descending.unwrap_or(false),
         });
 
-        let tag_filter: Option<HashSet<String>> = if tag_clauses.is_empty() {
+        let tag_loaded: Option<(TagCatalog, HashSet<String>)> = if tag_clauses.is_empty() {
             None
         } else {
             let catalog = self.host.read_tags()?;
@@ -778,17 +785,13 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 })
                 .map(|b| fold_windows_path(&b.path))
                 .collect();
-            Some(matching)
+            Some((catalog, matching))
         };
 
-        let status = self.fetch_status()?;
-        let stale_warning = Self::stale_warning(&status);
-
-        // If query is purely tag-based (no metadata query), return tag matches directly.
-        if let Some(allowed_set) = &tag_filter
+        // Pure tag queries need no IPC call or redundant TagCatalog reload.
+        if let Some((catalog, allowed_set)) = &tag_loaded
             && meta_query.trim().is_empty()
         {
-            let catalog = self.host.read_tags()?;
             let mut paths: Vec<String> = catalog
                 .bindings
                 .iter()
@@ -815,43 +818,41 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                     created_yyyymmdd: None,
                 })
                 .collect();
-            let next_offset = (offset + slice.len() < paths.len()).then_some(offset + slice.len());
+            let next_offset = (offset.saturating_add(slice.len()) < paths.len())
+                .then_some(offset.saturating_add(slice.len()));
             return Ok(SearchFilesResponse {
                 query: req.query,
-                generation: status
-                    .generation
-                    .map(ffinder_core_model::SnapshotGeneration::get),
+                generation: None,
                 corrected: false,
                 total_returned: slice.len(),
                 next_offset,
                 truncated: false,
-                stale_warning,
+                stale_warning: None,
                 items: slice,
             });
         }
+        let tag_filter = tag_loaded.map(|(_, set)| set);
+
+        let status = self.fetch_status()?;
+        let stale_warning = Self::stale_warning(&status);
 
         // Authoritative post-IPC scoping: never trust query text alone for containment.
         let filtering = !self.policy.allowed_roots.is_empty() || tag_filter.is_some();
-        let mut raw_offset = if filtering { 0 } else { offset };
-        let mut skipped_matching = 0usize;
+        let scan_from_zero = filtering || offset < MAX_SCOPE_SCAN_PAGES * SCOPE_RAW_PAGE_SIZE;
+        let mut raw_offset = if scan_from_zero { 0 } else { offset };
+        let mut skipped_matching = if scan_from_zero { 0 } else { offset };
         let mut items = Vec::new();
         let mut generation = None;
         let mut corrected = false;
         let mut truncated = false;
         let mut next_offset = None;
 
-        let max_pages = if filtering { MAX_SCOPE_SCAN_PAGES } else { 1 };
-        for page_idx in 0..max_pages {
-            let page_limit = if filtering {
-                SCOPE_RAW_PAGE_SIZE
-            } else {
-                limit
-            };
+        for page_idx in 0..MAX_SCOPE_SCAN_PAGES {
             let request = IpcRequest::Search(SearchRequest {
                 query: meta_query.clone(),
                 page: PageSpec {
                     offset: raw_offset,
-                    limit: page_limit,
+                    limit: SCOPE_RAW_PAGE_SIZE,
                 },
                 cancellation_id: None,
                 sort: sort_order,
@@ -875,7 +876,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             }
             generation = Some(page_gen.get());
             corrected |= page_corrected.is_some();
-            for (row_idx, row) in rows.iter().enumerate() {
+            for row in &rows {
                 let p = row.path();
                 if !self.path_permitted(p) {
                     continue;
@@ -885,34 +886,28 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 {
                     continue;
                 }
-                if filtering && skipped_matching < offset {
-                    skipped_matching += 1;
+                if skipped_matching < offset {
+                    skipped_matching = skipped_matching.saturating_add(1);
                     continue;
                 }
                 if items.len() >= limit {
-                    next_offset = Some(offset + items.len());
+                    // Lookahead confirmed at least one more permitted row exists.
+                    next_offset = Some(offset.saturating_add(items.len()));
                     break;
                 }
                 items.push(Self::row_to_entry(row));
-                if items.len() >= limit && raw_next.is_some() && row_idx + 1 == rows.len() {
-                    next_offset = Some(offset + items.len());
-                    break;
-                }
             }
-            if items.len() >= limit && next_offset.is_some() {
+            if next_offset.is_some() {
                 break;
             }
             match raw_next {
                 Some(next) if next > raw_offset => {
                     raw_offset = next;
-                    if page_idx + 1 == max_pages {
+                    if page_idx + 1 == MAX_SCOPE_SCAN_PAGES {
                         truncated = true;
                     }
                 }
-                _ => {
-                    next_offset = None;
-                    break;
-                }
+                _ => break,
             }
         }
         Ok(SearchFilesResponse {
@@ -927,38 +922,81 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         })
     }
 
-    fn load_exclusions_if_available(&mut self) -> (Vec<(String, Vec<FolderRule>)>, Option<String>) {
+    fn load_exclusions_if_available(&mut self) -> ExclusionState {
         let roots = match self.fetch_folder_roots() {
             Ok(r) => r,
             Err(_) => {
-                return (
-                    Vec::new(),
-                    Some(
+                return ExclusionState {
+                    rules: Vec::new(),
+                    uncheckable_roots: Vec::new(),
+                    uncheckable_all: false,
+                    warning: Some(
                         "FFinder background service is offline; folder-root index exclusions could not be checked."
                             .into(),
                     ),
-                );
+                };
             }
         };
-        let mut out = Vec::new();
+        let mut rules_out = Vec::new();
+        let mut uncheckable_roots = Vec::new();
+        let mut uncheckable_all = false;
+        let mut warned = false;
         for root in roots {
-            if let Ok(IpcResponse::FolderExclusions { exclusions, .. }) =
-                self.send_read_only(IpcRequest::FolderExclusions {
-                    id: root.id,
-                    exclusions: None,
-                })
-                && let Ok(rules) = parse_exclusions(&exclusions)
-                && !rules.is_empty()
-            {
-                out.push((root.path, rules));
+            let stripped = root.path.strip_prefix(r"\\?\").unwrap_or(&root.path);
+            let Ok(norm_root) = normalize_local_root(stripped) else {
+                uncheckable_all = true;
+                warned = true;
+                continue;
+            };
+            if !self.policy.root_overlaps_scope(&norm_root) {
+                continue;
+            }
+            match self.send_read_only(IpcRequest::FolderExclusions {
+                id: root.id,
+                exclusions: None,
+            }) {
+                Ok(IpcResponse::FolderExclusions { exclusions, .. }) => {
+                    match parse_exclusions(&exclusions) {
+                        Ok(rules) => {
+                            if !rules.is_empty() {
+                                rules_out.push((norm_root, rules));
+                            }
+                        }
+                        Err(_) => {
+                            uncheckable_roots.push(norm_root);
+                            warned = true;
+                        }
+                    }
+                }
+                _ => {
+                    uncheckable_roots.push(norm_root);
+                    warned = true;
+                }
             }
         }
-        (out, None)
+        let warning = warned.then(|| {
+            "One or more folder roots have custom or unreadable exclusions; candidates under those roots were skipped."
+                .to_owned()
+        });
+        ExclusionState {
+            rules: rules_out,
+            uncheckable_roots,
+            uncheckable_all,
+            warning,
+        }
     }
 
-    fn is_excluded(path: &str, exclusions: &[(String, Vec<FolderRule>)]) -> bool {
+    fn is_excluded(path: &str, state: &ExclusionState) -> bool {
+        if state.uncheckable_all
+            || state
+                .uncheckable_roots
+                .iter()
+                .any(|root| path_within_root(path, root))
+        {
+            return true;
+        }
         let candidate = Path::new(path);
-        exclusions.iter().any(|(root, rules)| {
+        state.rules.iter().any(|(root, rules)| {
             path_within_root(path, root)
                 && path_matches_exclusions(Path::new(root), candidate, rules)
         })
@@ -989,6 +1027,12 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 if paths.is_empty() {
                     return Err(ApiError::invalid_argument("paths must not be empty."));
                 }
+                if paths.len() > max_files {
+                    return Err(ApiError::new(
+                        ApiErrorCode::LimitExceeded,
+                        format!("paths exceeds the maximum of {max_files} files per call."),
+                    ));
+                }
                 paths
             }
             (None, Some(query)) => {
@@ -1010,9 +1054,9 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             }
         };
 
-        let (exclusions, excl_warn) = self.load_exclusions_if_available();
-        if let Some(w) = excl_warn {
-            warnings.push(w);
+        let excl_state = self.load_exclusions_if_available();
+        if let Some(w) = &excl_state.warning {
+            warnings.push(w.clone());
         }
 
         let mut searched_files = 0usize;
@@ -1034,7 +1078,10 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 truncated = true;
                 break;
             }
-            if searched_files >= max_files || hits.len() >= max_hits || bytes_read >= total_cap {
+            let total_inspected = searched_files
+                .saturating_add(skipped_files)
+                .saturating_add(skipped_excluded);
+            if total_inspected >= max_files || hits.len() >= max_hits || bytes_read >= total_cap {
                 truncated = true;
                 break;
             }
@@ -1050,7 +1097,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                     "Requested path is outside the allowed roots or is protected.",
                 ));
             }
-            if Self::is_excluded(&norm, &exclusions) {
+            if Self::is_excluded(&norm, &excl_state) {
                 skipped_excluded += 1;
                 continue;
             }
@@ -1072,7 +1119,6 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                         skipped_files += 1;
                         continue;
                     }
-                    searched_files += 1;
                     match search_plain_reader(
                         file,
                         &req.needle,
@@ -1083,15 +1129,20 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                     ) {
                         Ok(outcome) => {
                             bytes_read = bytes_read.saturating_add(outcome.bytes_read);
-                            truncated |= outcome.truncated;
+                            if outcome.binary_skipped {
+                                skipped_files += 1;
+                                continue;
+                            }
+                            searched_files += 1;
+                            truncated |= outcome.content_truncated || outcome.hit_limit_reached;
                             for (line, snippet) in outcome.hits {
                                 hits.push(ContentHitEntry {
                                     path: escape_display(&norm),
                                     line,
                                     snippet,
                                     part_label: None,
-                                    complete: true,
-                                    excerpt_truncated: outcome.truncated,
+                                    complete: !outcome.content_truncated,
+                                    excerpt_truncated: outcome.content_truncated,
                                 });
                             }
                         }
@@ -1116,10 +1167,10 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                         continue;
                     };
                     bytes_read = bytes_read.saturating_add(bytes.len() as u64);
-                    searched_files += 1;
                     let ext = scope::extension_lower(&norm);
                     match self.host.extract_document(&ext, &bytes, cancel) {
                         Ok(doc) => {
+                            searched_files += 1;
                             let (doc_hits, doc_trunc) = search_extracted_text(
                                 &doc.text,
                                 &req.needle,
@@ -1209,7 +1260,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         let total = filtered.len();
         let members: Vec<ArchiveMemberInfo> =
             filtered.into_iter().skip(offset).take(limit).collect();
-        let truncated = offset + members.len() < total;
+        let truncated = offset.saturating_add(members.len()) < total;
         Ok(InspectArchiveResponse {
             path: escape_display(&norm),
             read_only: listing.read_only,
@@ -1283,26 +1334,37 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 items: Vec::new(),
             });
         };
-        let mut entries: Vec<TaggedPathEntry> = catalog
+        let mut matched: Vec<(String, TaggedPathEntry)> = catalog
             .bindings
             .iter()
             .filter(|b| b.tag_ids.contains(&tag.id) && self.path_permitted(&b.path))
-            .map(|b| TaggedPathEntry {
-                path: escape_display(&b.path),
-                display_name: escape_display(
-                    Path::new(&b.path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&b.path),
-                ),
-                size_bytes: b.stamp.size,
-                directory: b.stamp.directory,
+            .map(|b| {
+                (
+                    fold_windows_path(&b.path),
+                    TaggedPathEntry {
+                        path: escape_display(&b.path),
+                        display_name: escape_display(
+                            Path::new(&b.path)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&b.path),
+                        ),
+                        size_bytes: b.stamp.size,
+                        directory: b.stamp.directory,
+                    },
+                )
             })
             .collect();
-        entries.sort_by_key(|e| fold_windows_path(&e.path));
-        let total_matched = entries.len();
-        let items: Vec<TaggedPathEntry> = entries.into_iter().skip(offset).take(limit).collect();
-        let next_offset = (offset + items.len() < total_matched).then_some(offset + items.len());
+        matched.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let total_matched = matched.len();
+        let items: Vec<TaggedPathEntry> = matched
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|(_, entry)| entry)
+            .collect();
+        let next_offset = (offset.saturating_add(items.len()) < total_matched)
+            .then_some(offset.saturating_add(items.len()));
         Ok(SearchByTagResponse {
             tag: escape_display(&tag.name),
             total_matched,
@@ -1326,6 +1388,7 @@ mod tests {
         requests: Rc<RefCell<Vec<IpcRequest>>>,
         rows: Vec<SearchResultRow>,
         exclusions: Vec<(String, String, Vec<String>)>,
+        error_exclusion_ids: Vec<String>,
         offline: bool,
     }
 
@@ -1361,6 +1424,12 @@ mod tests {
                     id,
                     exclusions: None,
                 } => {
+                    if self.error_exclusion_ids.contains(&id) {
+                        return Ok(IpcResponse::Error {
+                            code: ffinder_ipc::IpcErrorCode::InvalidQuery,
+                            message: "custom rules cannot be edited".into(),
+                        });
+                    }
                     let rules = self
                         .exclusions
                         .iter()
@@ -1818,5 +1887,145 @@ mod tests {
             .code,
             ApiErrorCode::PermissionDenied
         );
+    }
+
+    #[test]
+    fn review_regressions_exclusions_binary_budget_pagination_and_bidi_snippet() {
+        // H1: errored/custom FolderExclusions fails closed and skips candidates under that root.
+        let mut files = HashMap::new();
+        files.insert(
+            fold_windows_path(r"C:\Custom\secret.txt"),
+            b"token".to_vec(),
+        );
+        files.insert(fold_windows_path(r"C:\Clean\ok.txt"), b"token".to_vec());
+        let idx = MockIndex {
+            exclusions: vec![
+                ("r1".into(), r"C:\Custom".into(), vec![]),
+                ("r2".into(), r"C:\Clean".into(), vec![]),
+            ],
+            error_exclusion_ids: vec!["r1".into()],
+            ..Default::default()
+        };
+        let host = MockHost {
+            files,
+            tags: TagCatalog::default(),
+            private_prefix: r"C:\PRIVATE".into(),
+        };
+        let policy = ApiPolicy {
+            allow_content: true,
+            ..Default::default()
+        };
+        let mut api = ReadOnlyApi::new(idx, host, policy);
+        let resp = api
+            .search_content(
+                SearchContentRequest {
+                    needle: "token".into(),
+                    case_sensitive: None,
+                    paths: Some(vec![
+                        r"C:\Custom\secret.txt".into(),
+                        r"C:\Clean\ok.txt".into(),
+                    ]),
+                    query: None,
+                    max_files: Some(10),
+                    max_hits: Some(10),
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(resp.skipped_excluded, 1);
+        assert_eq!(resp.searched_files, 1);
+        assert_eq!(resp.hits.len(), 1);
+        assert_eq!(resp.hits[0].path, r"C:\Clean\ok.txt");
+        assert!(!resp.warnings.is_empty());
+
+        // M1: binary \0 plain-text file counts toward total byte budget and is not double-counted.
+        let mut bfiles = HashMap::new();
+        bfiles.insert(fold_windows_path(r"C:\Clean\bin.txt"), vec![0u8; 64]);
+        bfiles.insert(fold_windows_path(r"C:\Clean\after.txt"), b"token".to_vec());
+        let host2 = MockHost {
+            files: bfiles,
+            tags: TagCatalog::default(),
+            private_prefix: r"C:\PRIVATE".into(),
+        };
+        let policy2 = ApiPolicy {
+            allow_content: true,
+            max_content_total_bytes: 64,
+            ..Default::default()
+        };
+        let mut api2 = ReadOnlyApi::new(MockIndex::default(), host2, policy2);
+        let bresp = api2
+            .search_content(
+                SearchContentRequest {
+                    needle: "token".into(),
+                    case_sensitive: None,
+                    paths: Some(vec![
+                        r"C:\Clean\bin.txt".into(),
+                        r"C:\Clean\after.txt".into(),
+                    ]),
+                    query: None,
+                    max_files: None,
+                    max_hits: None,
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(bresp.bytes_read, 64);
+        assert_eq!(bresp.searched_files, 0);
+        assert_eq!(bresp.skipped_files, 1);
+        assert!(bresp.truncated);
+
+        // M4: unscoped private-data row does not stall pagination.
+        let p_idx = MockIndex {
+            rows: vec![
+                row(1, r"C:\PRIVATE\secret.db"),
+                row(2, r"C:\Work\one.txt"),
+                row(3, r"C:\Work\two.txt"),
+            ],
+            ..Default::default()
+        };
+        let p_host = MockHost {
+            files: HashMap::new(),
+            tags: TagCatalog::default(),
+            private_prefix: r"C:\PRIVATE".into(),
+        };
+        let mut p_api = ReadOnlyApi::new(p_idx, p_host, ApiPolicy::default());
+        let page1 = p_api
+            .search_files(SearchFilesRequest {
+                query: "txt".into(),
+                limit: Some(1),
+                offset: Some(0),
+                sort: None,
+                descending: None,
+            })
+            .unwrap();
+        assert_eq!(page1.items.len(), 1);
+        assert_eq!(page1.items[0].path, r"C:\Work\one.txt");
+        assert_eq!(page1.next_offset, Some(1));
+        assert!(!page1.truncated);
+        let page2 = p_api
+            .search_files(SearchFilesRequest {
+                query: "txt".into(),
+                limit: Some(1),
+                offset: Some(1),
+                sort: None,
+                descending: None,
+            })
+            .unwrap();
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.items[0].path, r"C:\Work\two.txt");
+        assert_eq!(page2.next_offset, None);
+
+        // L1: long line with BiDi prefix keeps snippet centered on match.
+        let line = format!(
+            "{}{} NEEDLE_HERE {}",
+            "\u{202E}".repeat(40),
+            "a".repeat(200),
+            "z".repeat(200)
+        );
+        let scan =
+            content::search_plain_reader(line.as_bytes(), "needle_here", false, 4096, 10, 80)
+                .unwrap();
+        assert_eq!(scan.hits.len(), 1);
+        assert!(scan.hits[0].1.contains("NEEDLE_HERE"));
     }
 }

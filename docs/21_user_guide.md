@@ -307,7 +307,7 @@ ffinder mcp [--root <dir>]... [--allow-content] [--allow-archives] [--allow-tags
   - `--allow-content` enables `search_content` (literal search, 1–256 B needle, default max 200 files / 100 hits / 64 MiB total, `4 MiB` plain text / `8 MiB` docs via Low-IL `extract-worker`, 240-char BiDi-escaped snippets).
   - `--allow-archives` enables `inspect_archive` (read-only single-disk `.zip`/`.jar` listing via Low-IL streaming worker; never extracts).
   - `--allow-tags` enables `list_tags` and `search_by_tag` (read-only `FFTAG\0\x01` bindings; also unlocks `tag:` in `search_files`).
-- **Path scoping (`--root`)**: repeatable flag restricting all search, content, archive, and tag outputs to local non-reparse NTFS directories outside `%LOCALAPPDATA%\FFinder` and `%LOCALAPPDATA%\Programs\FFinder`. Invalid roots exit with code `2` and empty `stdout`.
+- **Path scoping (`--root`)**: repeatable flag restricting all search, content, archive, and tag outputs to local non-reparse NTFS directories outside `%LOCALAPPDATA%\FFinder` and `%LOCALAPPDATA%\Programs\FFinder` (ancestors of those folders such as `C:\`, `C:\Users`, `C:\Users\<name>`, `AppData`, and `AppData\Local` are also rejected as `--root` and hidden from index results). Invalid roots exit with code `2` and empty `stdout`.
 
 Example client configuration (Claude Desktop, Cursor, VS Code, or Antigravity):
 

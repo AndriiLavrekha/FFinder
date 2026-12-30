@@ -270,7 +270,7 @@ pub(crate) fn item(path: &Path, access: u32, stage: bool) -> Result<Item, String
     })
 }
 
-pub(super) fn unique(file: &File) -> Result<(), String> {
+pub(crate) fn unique(file: &File) -> Result<(), String> {
     let mut info = FILE_STANDARD_INFO::default();
     // SAFETY: info is a correctly sized buffer for FileStandardInfo.
     let ok = unsafe {

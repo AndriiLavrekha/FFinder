@@ -228,6 +228,10 @@ impl FileActions for WindowsFileActions {
         checked::stamp(file)
     }
 
+    fn write_new_report(&self, destination: &str, bytes: &[u8]) -> Result<(), String> {
+        copy::write_new_file(std::path::Path::new(destination), bytes)
+    }
+
     fn copy(&self, paths: &[String]) -> Result<(), String> {
         let text = wide(&paths.join("\r\n"));
         let files = drop_files(paths);

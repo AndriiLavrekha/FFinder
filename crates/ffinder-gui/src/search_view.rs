@@ -198,6 +198,7 @@ pub(super) enum RowRequest {
     Locks,
     Tags,
     Content,
+    Compare,
     Pin,
     Action(GuiResultAction),
     Copy,
@@ -261,6 +262,7 @@ pub(super) const ROW_ACTIONS: &[(&str, &str, &str, RowRequest)] = &[
         "",
         RowRequest::Content,
     ),
+    (icon::COPY, "Compare…", "", RowRequest::Compare),
     (
         icon::OPEN,
         "Open",
@@ -306,6 +308,7 @@ pub(super) fn row_menu(ui: &mut egui::Ui, menu: &RowMenu, request: &mut Option<R
             RowRequest::Locks => menu.result && menu.files && !menu.folder && !menu.several,
             RowRequest::Tags => menu.files,
             RowRequest::Content => menu.files,
+            RowRequest::Compare => menu.files,
             RowRequest::Copy | RowRequest::Recycle => menu.files,
             RowRequest::Preview => !menu.folder && !menu.several,
             RowRequest::Space => menu.folder && !menu.several && menu.result,
@@ -976,6 +979,10 @@ impl FFinderGuiApp {
             RowRequest::Content => {
                 let paths = self.active_scope().unwrap_or_default();
                 self.open_content_search(paths, String::new());
+            }
+            RowRequest::Compare => {
+                let paths = self.active_scope().unwrap_or_default();
+                self.open_compare(paths.first().cloned(), paths.get(1).cloned());
             }
         }
     }

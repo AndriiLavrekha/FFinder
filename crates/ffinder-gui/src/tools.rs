@@ -129,7 +129,7 @@ impl Palette {
         let n = self.paths.len();
         if matches!(
             action,
-            Shelf | Tags | Content | Changes(ChangeKind::Undo | ChangeKind::Finish)
+            Shelf | Tags | Content | Compare | Changes(ChangeKind::Undo | ChangeKind::Finish)
         ) {
             return (!shell).then_some("Needs Windows file actions");
         }
@@ -573,6 +573,7 @@ impl FFinderGuiApp {
                     RowRequest::Shelf
                         | RowRequest::Tags
                         | RowRequest::Content
+                        | RowRequest::Compare
                         | RowRequest::Changes(ChangeKind::Undo | ChangeKind::Finish)
                 ) && !palette.paths.is_empty()
                     && (palette.generation != self.state.result_generation

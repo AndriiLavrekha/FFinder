@@ -9,6 +9,7 @@ mod activity;
 mod candidates;
 mod change_plan;
 pub use change_plan::*;
+mod compare;
 mod content;
 mod duplicates;
 mod explorer;
@@ -2170,6 +2171,7 @@ pub struct FFinderGuiApp {
     recycle: Option<actions::Recycle>,
     tags: tags::TagState,
     content: content::ContentState,
+    compare: compare::CompareState,
 }
 
 impl FFinderGuiApp {
@@ -2263,6 +2265,7 @@ impl FFinderGuiApp {
             recycle: None,
             tags: tags::TagState::default(),
             content: content::ContentState::default(),
+            compare: compare::CompareState::default(),
         }
     }
 
@@ -2678,6 +2681,7 @@ impl FFinderGuiApp {
         self.drive_locks(ctx);
         self.drive_tags(ctx);
         self.drive_content(ctx);
+        self.drive_compare(ctx);
         self.drive_preview(ctx);
         self.drive_recycle(ctx);
         self.drive_space(ctx);

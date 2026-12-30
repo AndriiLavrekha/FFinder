@@ -89,6 +89,11 @@ pub trait FileActions: Send + Sync {
     fn stamp_open(&self, _file: &std::fs::File) -> Result<FileStamp, String> {
         Err("Verified file inspection is unavailable.".into())
     }
+    /// Writes a new UTF-8 report through A4 exclusive staging without replacing
+    /// an existing file.
+    fn write_new_report(&self, _destination: &str, _bytes: &[u8]) -> Result<(), String> {
+        Err("Report export is unavailable.".into())
+    }
     /// Puts the files and their paths on the clipboard.
     fn copy(&self, paths: &[String]) -> Result<(), String>;
     /// Drags the files until the mouse button is released. Returns at once.
@@ -387,6 +392,10 @@ impl FFinderGuiApp {
             }
             RowRequest::Content => {
                 self.open_content_search(vec![path.to_owned()], String::new());
+                Ok(())
+            }
+            RowRequest::Compare => {
+                self.open_compare(Some(path.to_owned()), None);
                 Ok(())
             }
         };

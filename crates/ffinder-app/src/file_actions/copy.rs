@@ -189,10 +189,77 @@ pub(super) fn copy_file(
     Ok(())
 }
 
+/// Writes bounded report bytes through an exclusive staging file and publishes
+/// without replacement (A4). Never overwrites an occupied destination.
+pub(super) fn write_new_file(destination: &Path, bytes: &[u8]) -> Result<(), String> {
+    const MAX_REPORT_BYTES: usize = 16 * 1024 * 1024;
+    if bytes.len() > MAX_REPORT_BYTES {
+        return Err("Report exceeds the 16 MiB size limit.".into());
+    }
+    checked::user_path(destination, false)?;
+    let parent = destination.parent().ok_or("Missing destination folder.")?;
+    let _pinned = checked::pin_directory(parent)?;
+    if checked::occupant(destination)?.is_some() {
+        return Err("Destination already exists. Choose a new file name.".into());
+    }
+    let stage_path = parent.join(format!(".ffinder-{:032x}.tmp", guid()?));
+    checked::path_text(&stage_path)?;
+    let mut stage = OpenOptions::new()
+        .write(true)
+        .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
+        .share_mode(0)
+        .create_new(true)
+        .open(&stage_path)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        stage.write_all(bytes).map_err(|e| e.to_string())?;
+        stage.sync_all().map_err(|e| e.to_string())?;
+        checked::publish(&stage, destination, false)
+    })();
+    if let Err(error) = result {
+        let dispose = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: stage is the original exclusive staging handle, with DELETE access.
+        let removed = unsafe {
+            SetFileInformationByHandle(
+                stage.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const dispose).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        if removed == 0 {
+            return Err(format!(
+                "{error} {} at {}.",
+                last_error("Could not remove the temporary report"),
+                stage_path.display()
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn write_new_file_refuses_occupied_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("report.json");
+        write_new_file(&dest, br#"{"ok":true}"#).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), br#"{"ok":true}"#);
+        assert!(write_new_file(&dest, b"overwrite").is_err());
+        assert_eq!(fs::read(&dest).unwrap(), br#"{"ok":true}"#);
+        assert!(
+            fs::read_dir(root.path()).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
+    }
 
     #[test]
     fn streams_are_rejected_and_late_conflicts_preserve_both_files() {

@@ -343,6 +343,7 @@ impl FFinderGuiApp {
             || self.locks.is_some()
             || self.tags.is_open()
             || self.content.is_open()
+            || self.compare.is_open()
     }
 
     pub(super) fn toggle_pin(&mut self, path: &str) {

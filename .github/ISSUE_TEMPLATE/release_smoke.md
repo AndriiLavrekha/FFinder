@@ -16,9 +16,9 @@ assignees: ""
 
 ## Smoke Checks
 
-- [ ] Extracted portable ZIP.
+- [ ] Installed the MSI, or extracted the portable ZIP.
 - [ ] Ran `bin\ffinder.exe status --output human`.
-- [ ] Ran `bin\ffinder-gui.exe`.
+- [ ] Opened `bin\ffinder.exe` and searched for a known file.
 - [ ] Confirmed service-unavailable messaging is actionable when no service is running.
 - [ ] Confirmed package contains license, notice, security model, and known limitations.
 - [ ] Confirmed release notes list unsigned/MSI status.

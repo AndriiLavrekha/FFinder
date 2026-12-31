@@ -10,17 +10,15 @@ assignees: ""
 
 Describe the problem in one or two sentences.
 
-## Version And Artifact
+## Version
 
-- FFinder version:
-- Artifact: portable ZIP / source build / other
-- Signing status from `RELEASE-METADATA.txt`:
+- FFinder version (Settings → Updates):
+- Installed with: PowerShell script / MSI / portable ZIP / own build
 
 ## Environment
 
 - Windows version:
-- Filesystem or folder root type:
-- Running service/dev server:
+- Drive: internal / external / network share, and NTFS or other:
 
 ## Steps To Reproduce
 
@@ -38,12 +36,11 @@ What happened instead?
 
 ## Diagnostics
 
-Paste relevant CLI output from:
+If it helps, add the output of these commands. Run them in the `bin` folder of FFinder:
 
 ```powershell
-ffinder status --output json
-ffinder volumes --output json
-ffinder folders --output json
+.\ffinder.exe status
+.\ffinder.exe folders
 ```
 
-Avoid posting sensitive full path lists unless they are necessary and scrubbed.
+**Remove private paths, names and account IDs first.** Issues are public. Report security problems [privately](https://github.com/AndriiLavrekha/FFinder/security/advisories/new) instead.

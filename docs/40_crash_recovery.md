@@ -29,6 +29,6 @@ rustup run stable cargo test --locked --release -p ffinder-app --test crash_reco
 
 ## Limits
 
-These tests simulate process failure and write errors. They do not establish power-loss durability, behavior on a physically full volume, secure deletion, or isolation across Windows accounts. A failed operation can leave private metadata on disk. Keep the internal `.ffinder-clear-pending` and `.ffidx.invalid` markers intact. Follow [cleanup troubleshooting](23_troubleshooting.md#cache-cleanup-failed) before downgrading because older builds may ignore recovery markers.
+These tests simulate process failure and write errors. They do not establish power-loss durability, behavior on a physically full volume, secure deletion, or isolation across Windows accounts. A failed operation can leave private metadata on disk. Keep the internal `.ffinder-clear-pending` and `.ffidx.invalid` markers intact. Follow [cleanup troubleshooting](23_troubleshooting.md#clearing-the-saved-index-fails) before downgrading because older builds may ignore recovery markers.
 
 Release still requires independent security review, clean-machine and two-account checks, extended endurance testing and trusted signing.

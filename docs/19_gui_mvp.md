@@ -1,8 +1,8 @@
-# GUI MVP Reference
+# Window Reference
 
-Status: Phase 07 implemented MVP client, hosted by the unified shell
+How the search window behaves in detail, for contributors and testers. For daily use, read the [user guide](21_user_guide.md).
 
-The GUI is a local Windows desktop client for the FFinder service inside the unified `ffinder.exe`. It is an unprivileged IPC client: status, search, paging, cancellation, and service errors go through the same project-owned named-pipe protocol used by the CLI.
+The window is part of `ffinder.exe` and talks to the background service over the same named-pipe protocol as the command line. It never reads the index files. The [file tools](21_user_guide.md#file-tools) are different: they work on files directly, under the user's account.
 
 ## Run
 
@@ -14,7 +14,7 @@ ffinder gui    # plain window without a tray (compatibility/diagnostics)
 
 The GUI uses the current Windows account’s private named pipe. If the background process is missing, start `ffinder tray` under the same account.
 
-See `docs/35_unified_app_shell.md` for tray menu behavior, hide-on-close, single instance, and shutdown authorization.
+See the [unified shell](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/35_unified_app_shell.md) for the icon's menu, hiding, the single instance and who may stop the service.
 
 ## Search
 
@@ -47,7 +47,7 @@ Select a column heading to sort by it, and again to reverse the order. Size and 
 
 The Settings and Index status pages show indexed volumes, folder roots, service health, current generation, client SID, dirty/replaying volumes, stale/offline folder roots, rebuild-required state, and service-unavailable state.
 
-`rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization or expose privileged mutation controls in this phase.
+`rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization. An indexed folder that is not offline is always reported as `stale` and shown as **Checking for changes**, because the service does not promise that the last moment is included.
 
 ## Connection State And Root Advisories
 
@@ -71,7 +71,7 @@ The status bar shows the number of locations and any offline count. Click it for
 
 ## Shortcut from Any Program
 
-Ctrl+Alt+F opens the window, or hides it if it is in use. The tray registers the keys with Windows, see [ADR 0005](adr/0005-tray-session-and-shutdown-boundary.md). Settings records new keys, turns the shortcut off and reports keys that another program holds. The standalone GUI has no shortcut. Opening the window selects the old query, so that typing replaces it.
+Ctrl+Alt+F opens the window, or hides it if it is in use. The tray registers the keys with Windows, see [ADR 0005](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0005-tray-session-and-shutdown-boundary.md). Settings records new keys, turns the shortcut off and reports keys that another program holds. The standalone GUI has no shortcut. Opening the window selects the old query, so that typing replaces it.
 
 ## Keyboard-First Result Actions
 
@@ -82,6 +82,9 @@ Results can be driven entirely from the keyboard:
 | `Down` / `Up` | Move the highlight; clamps at the ends rather than wrapping |
 | `Enter` | Open the highlighted result |
 | `Ctrl+Enter` | Open the containing folder |
+| `Space` | Preview the highlighted result |
+| `F2` | Rename the selected files |
+| `Ctrl+K` | Open Tools |
 | `Shift+Up` / `Shift+Down` | Select a range |
 | `Ctrl+C` | Copy the selected files and their paths |
 | `Ctrl+Shift+C` | Copy the selected paths as text |
@@ -110,9 +113,8 @@ Profile files use the project-owned versioned `FFINDER-USER-PROFILE` text format
 
 The GUI explains that processes under the same account can see indexed metadata. Search does not recheck file permissions for each result.
 
-## Current Limits
+## Current limits
 
-- Production service installation is not part of Phase 07.
-- History capture remains disabled by default; the GUI does not automatically record searches or runs.
-- Shell extension and installer integration are deferred.
-- Content/property indexing and ACL-aware enterprise filtering are not MVP claims.
+- Searches are not recorded. The window keeps the last 200 opened files unless this is turned off.
+- Results are not filtered by file permissions.
+- See the [known limitations](26_known_limitations.md) for the rest.

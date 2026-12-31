@@ -1,43 +1,30 @@
 # Repository Guidelines
 
-## Project Structure & Module Organization
+FFinder is a Windows file search program in Rust. Releases are public. Read `project-progress/Progress.md` for the current state, and [CONTRIBUTING.md](CONTRIBUTING.md) for the rules that apply to everyone.
 
-This repository is currently a Phase 0 project shell for an independent Windows file indexer. The active design content lives in `docs/`, and the initial Rust workspace lives under `crates/`:
+## Structure
 
-- `docs/README.md` summarizes the design pack.
-- `docs/00_project_statement.md` through `docs/10_sources_and_research_map.md` cover scope, architecture, roadmap, testing, security, backlog, and research.
-- `crates/core-model/` contains foundational identity/model types.
-- `crates/ffinder-cli/` contains the placeholder CLI entry point.
+- `crates/` holds the Rust workspace. [docs/README.md](docs/README.md#how-the-code-is-organized) lists each crate.
+- `docs/` holds the documents. The index separates current documents from historical ones. Do not update the historical ones.
+- `docs/adr/` holds the architecture decisions.
+- `installer/` and `scripts/` build, check, package and sign releases.
 
-The proposed future layout in `docs/03_architecture_design.md` expands the Rust workspace with modules such as `winfs-usn`, `index-store`, `query-parser`, `query-engine`, `daemon`, `ipc`, and `gui`.
+## Commands
 
-## Build, Test, and Development Commands
+- `.\scripts\verify-rust.ps1` runs the format check, Clippy and all tests with the rustup toolchain. Run nothing else beside it.
+- `cargo test -p ffinder-query-engine parses_quoted_phrase_query` runs one test.
+- `.\scripts\test-release-packaging.ps1` checks the ZIP and MSI. Run it after changes to packaging, packaged documents, workflows or issue templates.
 
-- `cargo fmt --all` - format the workspace.
-- `cargo clippy --workspace --all-targets` - run Rust lint checks.
-- `cargo test --workspace` - run unit and integration tests.
-- `cargo run -p ffinder-cli` - run the current placeholder CLI.
+## Style
 
-Document any new command in the relevant docs file when adding tooling.
+- Rust: standard `rustfmt`, explicit error types at Windows and pipe boundaries, tests named by behavior such as `replays_rename_after_restart`.
+- Documents: plain words, short paragraphs, relative links, and the exact labels of the window in bold. Mark what is not tested.
+- Commits: short and imperative, such as `Add query parser design notes`.
+- Pull requests: summary, checks that ran, linked issue, and a screenshot with invented files if the window changed.
 
-## Coding Style & Naming Conventions
+## Security and clean-room
 
-For Markdown, use clear headings, short paragraphs, fenced code blocks with language tags, and relative links when referencing repository files. Keep design claims labeled when they are assumptions or inferences, matching the existing docs style.
-
-For future Rust code, use standard `rustfmt` formatting, `snake_case` for functions and modules, `PascalCase` for types, and explicit error types for Windows API and IPC boundaries.
-
-## Testing Guidelines
-
-Follow `docs/06_testing_and_quality_strategy.md`. Planned coverage includes unit tests, parser golden tests, property tests, Windows filesystem integration tests, IPC/service tests, benchmarks, fuzzing, migration tests, and manual release checks.
-
-Name tests by behavior, for example `parses_quoted_phrase_query` or `replays_rename_after_restart`.
-
-## Commit & Pull Request Guidelines
-
-This repository has no commit history yet, so no existing convention is established. Use concise, imperative commit subjects, for example `Add query parser design notes`.
-
-Pull requests should include a short summary, files changed, validation performed, linked issues if any, and screenshots only when UI work is added.
-
-## Security & Clean-Room Guidance
-
-Do not copy proprietary names, UI assets, documentation wording, database formats, or private protocol behavior from other tools. Use public Windows APIs, original docs, original examples, and the security guidance in `docs/07_security_privacy_legal.md`.
+- Only the service role reads the index. Clients ask it over the named pipe.
+- New unsafe code needs an ADR first, see `docs/16_unsafe_code_policy.md`.
+- Never commit secrets, private paths or the update key.
+- Do not copy names, assets, texts, formats or private protocols of other products, see `docs/17_clean_room_policy.md`.

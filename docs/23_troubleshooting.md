@@ -1,106 +1,103 @@
-# FFinder Troubleshooting Guide
+# FFinder Troubleshooting
 
-Status: pre-alpha troubleshooting guide
+Find your problem below. If nothing helps, [report it](https://github.com/AndriiLavrekha/FFinder/issues) with your FFinder version and Windows version.
 
-## Service Unavailable
+| Problem | Go to |
+| --- | --- |
+| The window says that the service is unavailable | [Service unavailable](#service-unavailable) |
+| I cannot find the icon, or FFinder does not stop | [Icon, window and exit](#icon-window-and-exit) |
+| A file is missing, or an old one is still listed | [Missing or old results](#missing-or-old-results) |
+| A folder is offline or `stale` | [A folder is offline or stale](#a-folder-is-offline-or-stale) |
+| The shortcut does nothing | [Keyboard shortcut](#keyboard-shortcut) |
+| A search is refused | [Invalid query](#invalid-query) |
+| FFinder refuses to change files or to update | [Interrupted file change](#interrupted-file-change) |
+| An update fails | [Updates](#updates) |
+| Saved files cannot be cleared | [Clearing the saved index fails](#clearing-the-saved-index-fails) |
+| Windows warns about the program | [Windows warning](#windows-warning) |
 
-Symptom:
+The commands below run in the `bin` folder of FFinder. For an installed copy, that is `%LOCALAPPDATA%\Programs\FFinder\bin`.
 
-```text
-status=error
-code=service_unavailable
+## Service unavailable
+
+The "service" is FFinder's background program. The window connects again by itself, first after a second and later at most every 30 seconds. If that does not help:
+
+1. Right-click the FFinder icon near the clock and choose **Start service** or **Refresh connection**.
+2. Choose **Exit FFinder** and open it again.
+3. Run `.\ffinder.exe status`. The command line must run under the same Windows account as FFinder. Exit code 3 with `code=service_unavailable` means that nothing answers.
+
+If a start reports that `LOCALAPPDATA` is missing, your Windows profile has a problem. FFinder does not use a shared folder instead.
+
+If this began after an upgrade, an older copy may still be running. Exit it, run `.\ffinder.exe admin shutdown` from the older copy, then start the new one.
+
+## Icon, window and exit
+
+- **No icon.** Look for a blue magnifier with an F under **Show hidden icons**. Opening FFinder again also brings back the window. The command `ffinder gui` opens a window without an icon.
+- **The icon is gone after Explorer restarted.** FFinder tries three times to put it back. If that fails, the window offers **Exit FFinder**. Exit and open it again.
+- **FFinder keeps running after I close the window.** That is intended. **Exit FFinder** in the icon's menu stops the window and the background program.
+- **FFinder does not exit.** It refuses while it changes files. Let the change finish, then exit.
+
+## Missing or old results
+
+1. Open **Index status**. Check that the folder is listed and not offline, and that nothing was left out.
+2. Check the exclusions of the place in Settings, and that indexing is not paused.
+3. Wait a moment. On a large, busy drive, changes can take a few seconds. During a full scan they wait until it ends.
+4. Select **Rescan** next to the place, or **Rescan all**.
+
+FFinder sees only what your account can open. It does not list files in folders that Windows refuses to show it.
+
+From the command line, `.\ffinder.exe folders rebuild <id> --force` reads one place again. `.\ffinder.exe folders` shows the IDs.
+
+## A folder is offline or stale
+
+`offline` means that the folder cannot be reached. Connect the drive or network share under the same drive letter or path, then select **Refresh**. A mapped network drive must be available to your own Windows account.
+
+`stale` is the normal state on the command line for every folder that is not offline. The window calls it **Checking for changes**. It means that FFinder watches the folder but does not promise that every change of the last moment is included. For this reason, `diagnostics repair-plan` suggests a rescan for each of them. You need one only if results are wrong.
+
+## Keyboard shortcut
+
+The shortcut works only while the FFinder icon is near the clock. **Settings → Keyboard shortcut** says if another program uses the same keys. Choose others there.
+
+## Invalid query
+
+The command line ends with exit code 4 if it cannot read the search.
+
+- Known terms are `ext:`, `type:`, `size:`, `modified:`, `path:`, `in:`, `within:` and `regex:`. Any other word before a colon is refused. Put the text in quotes to search for it as it is.
+- `tag:` and `content:` work in the window only.
+- Start with one word and add terms one at a time.
+
+## Permission denied
+
+Exit code 6 means that the background program refused the request. Use the Windows account that started FFinder, and do not mix a normal and an administrator window.
+
+## Interrupted file change
+
+After a crash or power cut during a rename, move or copy, FFinder refuses further changes, the Recycle Bin and updates. Search still works. Open **Tools → Review recovery…** and finish the change or restore the originals.
+
+If a file was replaced or deleted in the meantime, FFinder cannot restore it. **Export and acknowledge…** saves the record with the names, so that you can sort it out by hand, and lets FFinder continue.
+
+A copy that was cut off can leave a `.ffinder-*.tmp` file in the destination folder. You can delete it.
+
+## Updates
+
+- **FFinder finds no update.** Checks use `curl.exe` from Windows, which ignores the Windows proxy settings. On such a network, download the new version from [Releases](https://github.com/AndriiLavrekha/FFinder/releases/latest).
+- **There is no Install button.** Only a copy installed with the MSI can update itself.
+- **The update fails.** The old version stays. Close all FFinder windows and commands, also `ffinder mcp` in an AI client, and try again. The log is `%LOCALAPPDATA%\FFinder\updates\install.log`.
+
+## Clearing the saved index fails
+
+Another program may have a file open, for example a backup. Close it and try the same button in **Settings → Faster start** again. FFinder also continues an unfinished cleanup at its next start.
+
+Do not delete the marker files in that folder yourself. They stop old results from coming back. Names and paths can stay on the disk until the cleanup succeeds.
+
+## Windows warning
+
+Windows may warn because the program has no Windows code-signing certificate. Download it only from the [project's releases](https://github.com/AndriiLavrekha/FFinder/releases) and [verify the download](21_user_guide.md#verify-a-download).
+
+## Collect information for a report
+
+```powershell
+.\ffinder.exe diagnostics collect --output json
+.\ffinder.exe diagnostics bundle .\ffinder-support
 ```
 
-Meaning: the CLI or GUI could not reach the FFinder IPC endpoint.
-
-Actions:
-
-- Start `ffinder tray` under your own Windows account. Use the same account for the CLI and GUI.
-- The HUD shows a "Service unavailable" banner and retries automatically with backoff; it reconnects on its own once the service is back.
-- Use `ffinder status --output human` to check whether the CLI can connect.
-- Use `ffinder diagnostics collect --output json` when the service is reachable but the failing subsystem is unclear.
-- Use `ffinder diagnostics repair-plan --output json` to convert dirty/stale state into recommended operator actions. This command is read-only and does not execute repairs.
-- Use `ffinder diagnostics bundle <output-dir> --output json` when you need a support artifact containing the manifest and service-state snapshot.
-- Add `--include-log <log-file>` only for explicit local logs you choose to share. Included logs are copied under `logs/` and each log file is capped at 1 MiB.
-- If startup reports missing LOCALAPPDATA, check the Windows user profile. The service refuses to fall back to a shared directory.
-
-## Tray Icon Or Shutdown Problems
-
-- Look for the blue magnifier with an F under **Show hidden icons**. Run `ffinder.exe` again to show the existing search window. The explicit `gui` command has no tray.
-- Closing the search window is not an exit: the window hides and the tray plus service keep running. Use the tray's "Exit tray" to end the tray (the service keeps running by design).
-- Right-click the tray icon and choose **Diagnostics** to refresh service status and review folder coverage. If a folder is offline, reconnect it before rebuilding.
-- If a new build cannot negotiate with an older service, exit the previous tray, run the previous executable's `admin shutdown`, then relaunch the new executable. Use the same Windows account.
-
-If Windows temporarily removes the tray icon, FFinder retries registration three times after the taskbar returns. If recovery fails, the search window offers **Exit tray**. Exit and reopen the app. A service command reporting that another host owns the endpoint usually means an instance is already available. Check `ffinder status` under the same account.
-
-A control request waits up to three seconds for a response after connecting. Search responses have a 60-second transport deadline. Rebuild, reconciliation and removal allow five minutes. After a timeout, refresh status before repeating a change because server work may still complete.
-
-## Rebuild Required
-
-Symptom: status or GUI diagnostics report a stale or rebuild-required volume.
-
-Meaning: the service detected a journal mismatch, truncated range, corrupt snapshot, or another condition that requires a rebuild before freshness can be trusted.
-
-Actions:
-
-- Inspect `ffinder status --output json`.
-- Run `ffinder diagnostics repair-plan --output human` to see the recommended explicit operator action.
-- Run `ffinder rebuild <target> --force` only when intentionally requesting rebuild work.
-- Treat rebuild as an explicit operator action; the service still makes the authorization decision.
-
-## Folder Root Offline Or Stale
-
-Symptom: `ffinder folders` reports `freshness=offline` or `freshness=stale`.
-
-Meaning:
-
-- `offline` means the configured folder root is not currently available.
-- `stale` means the service has state for the root but freshness is not current.
-
-Actions:
-
-- Confirm the path is reachable.
-- Reconnect removable or network storage.
-- For removable drives, verify the drive letter or mount path is the same path that was configured as the folder root.
-- For network shares, confirm the same Windows user context that runs the service can access the share; mapped drive letters may not exist for a service account.
-- Run `ffinder folders rebuild <id> --force --output human` after reconnecting a root when you want an explicit rescan.
-- Use `ffinder diagnostics collect --output json` to view volume freshness and folder-root state together.
-- Use `ffinder diagnostics bundle <output-dir>` to save that state for later review. Add `--include-log <log-file>` only when a specific log file is needed.
-- Treat `stale` as an honest limitation for folder fallback roots. Watcher events and reconciliation can recover indexed rows, but pre-alpha builds do not claim journal-like freshness for network or removable locations.
-
-## Invalid Query
-
-Symptom: `ffinder search` exits with code `4`.
-
-Actions:
-
-- Check field spelling and quoting.
-- Start with a simple literal query and add filters one at a time.
-- Use `--output json` for stable machine-readable diagnostics.
-
-## Permission Denied
-
-Symptom: CLI exits with code `6`.
-
-Meaning: the service rejected the request as unauthorized or not explicitly confirmed.
-
-Actions:
-
-- Confirm the current user is allowed to perform the requested operation.
-- Remember search and administrative actions are separate authorization surfaces.
-
-## Cache cleanup failed
-
-A program holding a snapshot open can delay deletion. Close the program holding the file, free space if needed, and retry the same cache action in Settings. Restart FFinder to resume recorded cleanup. Check the cache setting again. Clear cache allows a later scan to rebuild snapshots. Choose Disable and clear to keep them off.
-
-Leave the recovery markers in place. Indexed names and paths can remain on disk until deletion succeeds. If the original operation could not record its intent, retry it even after restarting.
-
-## Returning to Preview 10 or 11
-
-Preview 12 upgrades enabled cache policies so earlier builds cannot restore snapshots during interrupted cleanup. For a planned downgrade, use **Disable and clear** in Preview 12 first. Confirm it succeeds, exit FFinder completely, then start the older version. Caching stays off until explicitly enabled.
-
-If you already downgraded and see a cache recovery warning, search can still rebuild from folders. Cache controls and folder removal may be unavailable. Exit the older build and complete Disable and clear in Preview 12. Keep the policy file and recovery markers intact.
-
-## Unsigned Artifact Warning
-
-Windows may warn when running unsigned preview binaries. Verify `SHA256SUMS.txt` and use only artifacts from the project release page or local builds you created yourself.
+Add a log with `--include-log <file>`, up to 1 MiB each. **Read the result before you share it.** It can contain folder paths and the ID of your Windows account.

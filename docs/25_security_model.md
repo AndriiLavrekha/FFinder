@@ -1,8 +1,14 @@
 # FFinder Security Model
 
-Status: pre-alpha security model
+This page explains what FFinder protects, and what it does not. It describes FFinder 0.8.0, an early preview for personal use on a trusted PC. It is not built for company-wide deployment.
 
-FFinder is a local Windows file metadata search project. The current MVP boundary is designed for trusted local preview use, not enterprise deployment.
+**In short**
+
+- FFinder works under your Windows account and keeps everything on your PC.
+- Any program under your account can ask FFinder for indexed names and paths.
+- The index, settings, tags and histories are not encrypted.
+- File contents are read only when you ask, or by an AI client that you allowed.
+- FFinder contacts the internet only for update checks and updates that you allow.
 
 ## Local metadata visibility
 
@@ -16,45 +22,37 @@ This policy does not isolate applications within an account or protect against p
 
 Older machine services are outside this policy. No shared configuration is migrated or removed automatically.
 
-## Updates And Distribution
+## Updates and distribution
 
-Current private previews are unsigned portable ZIPs. A signed candidate requires an approved publisher certificate, a trusted timestamp and verification of the extracted executable. Every public artifact must include SHA-256 checksums.
+The program and the installer have no Windows code-signing certificate, so Windows may warn about them. Every release has SHA-256 checksums. The MSI also has a detached signature made with the project's offline update key. FFinder checks that signature before it installs an update, and [you can check it too](21_user_guide.md#verify-a-download). The ZIP has checksums only, which do not prove who published it.
 
-Future public alpha requirements:
+The PowerShell install script compares the installer with the checksum in the same release. It does not check the signature.
 
-- verified signatures on the executable and any installer before public distribution;
-- clear unsigned labels when signing is unavailable;
-- release notes with known limitations;
-- no telemetry unless a future decision explicitly approves it;
-- no remote API enabled by default.
+FFinder has no telemetry and no remote API.
 
 ### Update notice
 
-FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded unless the user chooses to install, or turns on automatic installation separately. Updates must carry a valid signature from the project's offline key for that exact version. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](adr/0007-update-notice-and-release-signing.md).
+FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded unless the user chooses to install, or turns on automatic installation separately. Updates must carry a valid signature from the project's offline key for that exact version. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0007-update-notice-and-release-signing.md).
 
-## Local Profile Data
+## Settings file and opened files
 
-Phase 10 introduces project-owned local profile formats for optional search/run history, saved filters, bookmarks, and file-list export/import. Search and run history can reveal sensitive paths and search intent, so callers must preserve a clear history-disabled mode when wiring this model into automatic GUI persistence.
-
-The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. Reporting that path does not create the file, read the file, or enable automatic history capture.
+The settings file `%LOCALAPPDATA%\FFinder\profile.ffprofile` holds preferences, saved searches, pins and bookmarks. The window does not record searches. The `profile record-search` command does, but only in a file that you name.
 
 The GUI uses an absolute local application-data directory for automatic profile storage. Relative default profile locations are rejected on Windows. CLI profile commands and custom GUI profile operations use the selected path. Keep profile files in a private location.
 
 Since 0.6.0, the profile also holds the paths of the last 200 files that the user opened with FFinder, so that they come first in later searches. The window sends them with a search to the service of the same account, which does not store them. **Settings → Opened files** turns this off and clears the list. The file is not encrypted.
 
-The profile data model is local-only and does not grant index access. GUI and CLI clients must continue using service-side IPC authorization for search, rebuild, and administrative operations.
-
 ## File tools
 
 File tools run in the window under the user's account, never in the background service. They read or change files only after an explicit action, refuse to overwrite and recheck each file's identity before a change. Collections, tags and recovery records are in `%LOCALAPPDATA%\FFinder\Tools`. They contain full paths and are not encrypted.
 
-Documents, pictures, archives and shortcuts are parsed in a separate `extract-worker` process with low integrity, one process, a memory limit and a deadline. It cannot write to the user's normal files. It is not isolated from the network and can read what the account can read. See [ADR 0015](adr/0015-isolated-extraction-and-local-search.md).
+Documents, pictures, archives and shortcuts are parsed in a separate `extract-worker` process with low integrity, one process, a memory limit and a deadline. It cannot write to the user's normal files. It is not isolated from the network and can read what the account can read. See [ADR 0015](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0015-isolated-extraction-and-local-search.md).
 
 ## AI clients and the local API
 
 `ffinder mcp` is a read-only server over standard input and output. It opens no port, starts only when a client runs it and does not start the background service. Without options, the client can search every indexed name and path. `--root` limits it to chosen folders. File contents, archive listings and tags each need a separate switch. FFinder's own data folders are always excluded.
 
-FFinder does not control what the client does with the results. A client that uses an online model can send names, paths and text to its provider. Grant the smallest folder that works. See [ADR 0018](adr/0018-read-only-api-and-mcp-server.md).
+FFinder does not control what the client does with the results. A client that uses an online model can send names, paths and text to its provider. Grant the smallest folder that works. See [ADR 0018](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0018-read-only-api-and-mcp-server.md).
 
 ## Persistent search data
 
@@ -66,8 +64,8 @@ A blocked deletion can leave metadata on disk. A recorded clear or disable preve
 
 ## Diagnostics
 
-The combined diagnostics report and support bundle include configured paths and the client SID. Review them before sharing. Diagnostic bundles require explicit user action and must document what data is included before export.
+Diagnostics reports and support bundles include the configured paths and the ID of the Windows account. FFinder creates them only when you ask. Check them before you share them.
 
-## Shell Integration
+## Explorer
 
-The GUI passes absolute filesystem paths as arguments to the Windows Explorer executable in the Windows system root. It does not construct command strings. The optional Explorer context-menu extension remains unimplemented. See [ADR 0004](adr/0004-shell-integration-security.md).
+The GUI passes absolute filesystem paths as arguments to the Windows Explorer executable in the Windows system root. It does not construct command strings. The optional **Search with FFinder** entry in the folder menu starts `ffinder.exe` with the folder as an argument. It is a per-user registry entry, and FFinder loads no code into Explorer. See [ADR 0004](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0004-shell-integration-security.md).

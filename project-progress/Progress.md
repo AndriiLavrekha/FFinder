@@ -1,10 +1,10 @@
 ---
 runtime_updated: 2026-12-31
 gate_implementation: passed
-checkpoint_at: 2026-12-30T23:21:15Z
+checkpoint_at: 2026-12-31T09:11:26Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: 188983f672e4206612e01bb8f68542d279ad20e4
+base_commit: 6a1e48ba7a138279c08ad5978861051e21bf09e6
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Published 0.8.0. The publisher signed the installer in their own window. Source, tag and release are public.
+Rewrote README, user guide and the other current documents after checking labels, commands and limits against the code. Added screenshots with invented files. Pushed to public `main`.
 
 ## Next Action
 
-Choose the next work from Remaining Work. Physical window checks and a second Windows account come first.
+Choose from Remaining Work. Two small product faults were found: an indexed folder always shows "Checking for changes" and never "Up to date", and `ffinder --version` does not exist.
 
 ## Remaining Work
 

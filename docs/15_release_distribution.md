@@ -1,48 +1,77 @@
-# Release and Distribution Plan
+# Release and Distribution
 
-> Current preview scope supersedes the older installed-service design below. Only the private per-user ZIP ships. See [the security model](25_security_model.md) and [the release checklist](24_alpha_release_checklist.md).
+How FFinder is built, signed and published. Work through the [release checklist](24_alpha_release_checklist.md) at the same time.
 
-Status: accepted baseline
+## What a release contains
 
-FFinder will be hosted as a public GitHub repository and distributed through GitHub Releases.
+Releases are on [GitHub](https://github.com/AndriiLavrekha/FFinder/releases). A release has five files:
 
-## Release Channels
+| File | Purpose |
+| --- | --- |
+| `FFinder-<version>-windows-x64.msi` | Installer for the current account. The install script and the update in FFinder use it |
+| `FFinder-<version>-windows-x64.msi.minisig` | Signature of the installer, made with the update key |
+| `FFinder-<version>-windows-x64.zip` | Portable copy |
+| `SHA256SUMS.txt` | Checksums of the MSI, the ZIP and the metadata |
+| `RELEASE-METADATA.txt` | Version, signing state and checksum of the program |
 
-### Source
+**The updater and the install script depend on these exact names.**
 
-The GitHub repository is the source of truth. Users and contributors can build manually from source after the Rust workspace exists.
+Users run the install script `scripts/install.ps1` from `main`, so a change to it reaches them at once.
 
-Expected future source build flow:
+## Publish a release
+
+1. Write `docs/<version>.md` and update README, user guide and known limitations. Commit.
+2. Run the checks, one after the other:
+
+   ```powershell
+   .\scripts\verify-rust.ps1
+   .\scripts\test-release-packaging.ps1
+   ```
+
+3. Build. The version is a plain `x.y.z`:
+
+   ```powershell
+   .\scripts\package-release.ps1 -Version 0.8.0 -ReleaseMsi -OutputDir artifacts/0.8.0
+   ```
+
+4. Test the packaged program, not only the source build.
+5. Sign the installer. minisign asks for the password of the key:
+
+   ```powershell
+   .\scripts\sign-release.ps1 -Version 0.8.0 -Directory artifacts/0.8.0
+   ```
+
+6. Push the commit that was built, and tag it `v0.8.0`.
+7. Create a draft release with the five files and the text of the release notes. Download the files and compare them.
+8. Publish it as the latest release. Download the files again without an account and check them.
+
+After step 8, copies with automatic updates install the new version. If something is wrong, mark the previous release as latest. That stops further updates, but does not bring back the old version on PCs that already updated.
+
+GitHub Actions is switched off for the public repository, so the checks do not run there by themselves. Run them on your PC.
+
+## Test packages
+
+`package-release.ps1 -Version <version>-preview -NoMsi` builds only a ZIP and marks it as a private preview. `-SkipBuild -TestMsi` builds an MSI for database checks. Do not publish either.
+
+## Update key
+
+The update key is separate from Windows code signing, see [ADR 0007](adr/0007-update-notice-and-release-signing.md). It was created once:
 
 ```powershell
-git clone https://github.com/AndriiLavrekha/FFinder.git
-cd FFinder
-cargo build --release
-cargo test --workspace
+minisign -G -E -p assets/update-key.pub -s "$HOME\.minisign\ffinder.key"
 ```
 
-The repository owner is `AndriiLavrekha`.
+Keep the password strong and an offline backup of the key. The private key must never enter this repository or GitHub. If it is lost, users must install one release by hand.
 
-### Windows binaries
+## Windows code signing (not in use yet)
 
-The private preview ships one portable x64 ZIP containing the unified executable, runtime libraries and documentation. No machine service or MSI is offered. The WiX database fixture remains a developer check.
-
-```powershell
-.\scripts\test-release-packaging.ps1
-.\scripts\package-release.ps1 -Version 0.0.0-private-preview.7 -NoMsi
-```
-
-The version must be a numeric three-part version with an optional prerelease or build suffix. The script validates it before constructing staging paths. It builds with Cargo.lock, writes the executable SHA-256 and signature status into RELEASE-METADATA.txt and records checksums for both the ZIP and the external metadata.
-
-## Signing and trust
-
-The private build is unsigned. An official release requires an approved signing identity. Sign and timestamp the final executable in the publisher's secure signing environment, then stage the already signed executable with a separately approved certificate thumbprint. Keep private keys out of this repository, command arguments and release artifacts.
+The program and the MSI have no Windows certificate. The scripts are ready for one. Sign and timestamp the program in the publisher's secure environment, then package the signed program:
 
 ```powershell
 .\scripts\package-release.ps1 -Version $version -Official -SkipBuild -TargetDir $signedBinaryDirectory -ExpectedSignerThumbprint $approvedThumbprint
 ```
 
-This gate checks Windows trust, an embedded Authenticode signature, an exact signer thumbprint and a timestamp certificate on the source, staged and extracted executable. It checks the bundled Microsoft runtime signatures after extraction. The official path rejects test installers and requires a pre-signed input. Default output is marked private-preview. The gate never signs a file. The thumbprint identifies the certificate. Artifact hashes use SHA-256. Verify again after extraction. A checksum distributed alongside a ZIP does not establish publisher identity.
+This checks Windows trust, the exact signer, the timestamp and the Microsoft runtime files, before and after packing. It never signs a file itself. Keep private keys out of this repository, command lines and release files.
 
 ### Publisher handoff
 
@@ -57,50 +86,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamp failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
 ```
 
-SignTool's `/sha1` identifies the certificate by thumbprint. The file and timestamp digests use SHA-256. Run the official packaging command above with the reviewed version. Recheck the resulting ZIP on a clean Windows system, record the new hashes and repeat the application smoke tests. MSI fixtures remain excluded from public release.
-
-## GitHub Release Automation
-
-The release workflow stages preview artifacts for manual review with read-only repository permissions. The version is passed as data and validated by the packaging script. No signing key, automatic publication or installer upload is configured. Keep the public release on hold until [the checklist](24_alpha_release_checklist.md) is satisfied.
-
-## Publishing an update
-
-The update key is separate from Windows code signing. Create it once with [minisign](https://jedisct1.github.io/minisign/), choose a strong password and keep an offline backup. The private key must never enter this repository or GitHub. If it is lost, users must install one release by hand.
-
-```powershell
-minisign -G -E -p assets/update-key.pub -s "$HOME\.minisign\ffinder.key"
-```
-
-For each release, use a plain `x.y.z` version:
-
-```powershell
-.\scripts\package-release.ps1 -Version 0.4.1 -ReleaseMsi
-.\scripts\sign-release.ps1 -Version 0.4.1
-```
-
-Publish the MSI, its `.minisig` file, the ZIP, `SHA256SUMS.txt` and `RELEASE-METADATA.txt` under the tag `v0.4.1` and mark it as the latest release. The updater depends on these exact names.
+SignTool's `/sha1` identifies the certificate by thumbprint. The file and timestamp digests use SHA-256. Run the official packaging command above with the reviewed version. Recheck the resulting ZIP on a clean Windows system, record the new hashes and repeat the application smoke tests.
 
 ## Versioning
 
 The packaging script builds the version into the executable. When building separately for `-SkipBuild`, set the `FFINDER_VERSION` environment variable to the same version first. A mismatch is rejected. The app tells users about a release only when GitHub marks it as the latest release and its tag is a semantic version such as `v0.4.0`.
 
-Use semantic versioning once public releases begin.
+Versions follow semantic versioning. Before 1.0, a new minor version can change stored data or the protocol. The release notes say so.
 
-Before the first stable release, use `0.x.y` versions:
-
-- `0.1.0`: first proof-of-concept release, if useful;
-- `0.2.0`: persistent index and query prototype;
-- `0.3.0`: service/IPC prototype;
-- `0.4.0`: GUI/CLI MVP preview;
-- `1.0.0`: only after install, indexing, query, update replay, crash recovery, and security warnings are reliable.
-
-## Release Gate
-
-Do not publish a public alpha unless:
-
-- release notes list known limitations;
-- checksums are attached;
-- license and notice files are included;
-- no Everything/Voidtools assets, docs, branding, or compatibility claims are present;
-- remote API and content indexing are disabled or absent;
-- MVP metadata visibility warning is shown by installer or first-run flow.
+The MSI needs its own number. For the final release `x.y.z` its third part is `256 × z + 255`, so 0.8.0 becomes `0.8.255`. See [installer readiness](45_installer_readiness.md).

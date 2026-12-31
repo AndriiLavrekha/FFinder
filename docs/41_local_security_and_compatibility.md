@@ -6,7 +6,7 @@ December 22, 2026 · Windows x64 · unsigned private Preview 12
 
 Preview 10 ignores recovery markers. Preview 12 writes a version 2 enabled policy before cleanup or restoration so earlier hosts skip the cache. Automatic and explicit policies retain their separate meanings. Disabled policies stay compatible. Unknown policies prevent reading, deletion and replacement.
 
-**Before returning to Preview 10 or 11**, use Disable and clear in Preview 12 and confirm success. See [troubleshooting](23_troubleshooting.md#returning-to-preview-10-or-11).
+**Before returning to Preview 10 or 11**, use Disable and clear in Preview 12 and confirm success. See [troubleshooting](22_admin_guide.md#upgrade-and-rollback).
 
 The following packaged checks passed separately with Previews 10 and 11 in redirected temporary profiles.
 

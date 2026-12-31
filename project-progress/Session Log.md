@@ -161,3 +161,10 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 ## 2026-12-31 09:51 0.8.0 upgrade confirmed
 
 - The user updated their installed copy to 0.8.0 and reported that it worked. Details such as kept settings were not reported separately.
+
+## 2026-12-31 10:11 Documentation rewrite
+
+- Rewrote README, user guide, troubleshooting, administration, CLI reference, limitations, security, contributing, release process, checklist and the index. Historical reports only got repaired links or a note.
+- Fixed false statements: a `name:` example that fails, missing watchers, no MSI, an `ffinder-gui.exe`, wrong menu labels, no supported release.
+- The screenshots come from the real window code with an isolated profile, a private pipe and invented files.
+- All links resolve and the packaging test passed. No code changed. The 0.8.0 packages still hold the older documents.

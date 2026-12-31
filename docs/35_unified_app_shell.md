@@ -1,6 +1,6 @@
 # Unified Application Shell
 
-> Current preview scope supersedes the older installed-service design below. Only the private per-user ZIP ships. See [the security model](25_security_model.md) and [the release checklist](24_alpha_release_checklist.md).
+> Releases use the per-user mode only, called *portable* below, also for the installed copy. The machine service is disabled: `ffinder admin service install` and `start` refuse to run. See [the security model](25_security_model.md).
 
 FFinder ships one primary executable, `ffinder.exe`, which contains every
 role of the application. The design is specified in

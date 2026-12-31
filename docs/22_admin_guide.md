@@ -1,53 +1,96 @@
-# FFinder per-user administration
+# FFinder Administration
 
-Extract the ZIP to a directory controlled by the account using FFinder. Start `bin\ffinder.exe tray` without elevation. This version does not install or start a machine service. Existing installations are left untouched. If an earlier service is still running, it retains its previous access policy. Arrange to stop it separately before testing privacy.
+This page is for people who install, upgrade, back up or remove copies of FFinder. For daily use, read the [user guide](21_user_guide.md).
+
+FFinder works per Windows account. It installs no machine service, needs no administrator rights and shares nothing between accounts. `ffinder admin service install` and `start` are disabled. `stop` and `uninstall` remain, to remove a service of a very old build. They need an administrator.
+
+## Where FFinder keeps things
+
+Unless the table says otherwise, the files are in `%LOCALAPPDATA%\FFinder`.
+
+| What | Where |
+| --- | --- |
+| Installed program | `%LOCALAPPDATA%\Programs\FFinder` |
+| Indexed places and exclusions | `folder-roots.ffroots` |
+| Saved index | `folder-roots.ffroots.cache` |
+| Choice to save the index | `folder-roots.ffroots.cache-policy` |
+| Times of the last complete scans | `folder-roots.ffroots.health` |
+| File changes, if turned on | `folder-roots.ffroots.changes` |
+| Preferences, saved searches, pins and opened files | `profile.ffprofile` |
+| Folder sizes, if turned on | `profile.sizes` |
+| Update choice and installer log | `updates.txt` and `updates\install.log` |
+| Collections, tags, launcher choice and recovery records | `Tools` folder |
+
+None of these files are encrypted. Most contain names and paths, so leave them out of shared backups and support files.
+
+Keep `folder-roots.ffroots.cache-policy` when you back up or restore the settings. Without it, FFinder forgets that saving was turned off.
+
+A `.lock` file can remain after FFinder ends. It does no harm and you do not need to delete it.
+
+## Install
+
+There are three ways. All of them are for the current account only.
+
+| Way | Starts at sign-in | Updates itself |
+| --- | --- | --- |
+| [PowerShell script](../README.md#install) | Yes, in the background | Yes, if allowed |
+| MSI | Only if turned on | Yes, if allowed |
+| Portable ZIP | Only if turned on | No |
+
+An upgrade keeps the choice you made. Do not put a portable copy in `%LOCALAPPDATA%\Programs\FFinder`, which belongs to the installer.
+
+Only one copy can run at a time. An installed and a portable copy have separate settings for sign-in and for Explorer, but share the index and preferences of the account.
 
 ## Startup and shutdown
 
-Use **Settings → Startup at Windows sign-in** to [choose whether to open search, start in the background or stay off](21_user_guide.md#start-ffinder-with-windows). From the extracted folder, use `bin\ffinder.exe admin startup status` to check the current user's sign-in setting. Use `admin startup enable` for background startup or `admin startup disable` to turn it off. Exit the tray and use `bin\ffinder.exe admin shutdown` to stop a remaining background process. Use the same Windows account throughout.
+Use **Settings → Startup at Windows sign-in**, or these commands in the `bin` folder:
 
-## Installer readiness
+```powershell
+.\ffinder.exe admin startup status
+.\ffinder.exe admin startup enable    # in the background
+.\ffinder.exe admin startup disable
+.\ffinder.exe admin shutdown          # stops the background program
+```
 
-The MSI installs under `%LOCALAPPDATA%\Programs\FFinder` and creates a Start menu shortcut. A manual MSI installation leaves the optional startup and Explorer features off. The PowerShell script enables startup on a fresh install and preserves existing choices on upgrade. The MSI owns its own sign-in and Explorer commands and removes them on uninstall. A portable copy registers separately. Disable its commands before moving or deleting it.
+`shutdown` works only under the account that started FFinder. Exit the icon near the clock first, or it starts the background program again.
 
-Version 0.7.0 uses IPC version 9. Upgrade the UI and background program together. File activity is stored beside the default folder configuration in `folder-roots.ffroots.changes`. Folder trends are in `profile.sizes`. The two options are independent and store unencrypted paths under the Windows profile. They require a local profile. Clear both in Settings before uninstalling if you do not want them retained.
+If FFinder reports that the sign-in setting does not match, close it and repair the installation with the original MSI. A repair also restores a missing program file.
 
-The default MSI application directory is reserved for installed copies. Keep portable copies elsewhere. If the registration marker disagrees with that path, startup management stops and requests repair. The installed app checks that the actual sign-in command matches the Windows Installer feature state. If startup reports a mismatch, close FFinder and repair the installed package with its trusted original installer. Check startup status again. Repair can restore a missing application file and the per-user sign-in command. If the installer package is locked, release the lock and retry. Close the tray and background process before upgrades to avoid deferred file replacement. Real installation and removal still require clean-machine verification.
+## Saved index
 
-For a portable upgrade, first exit the tray and shut down the old host. Extract the new ZIP to a separate directory. Keep the previous ZIP and a backup of your profile until search, exclusions and settings are verified. If you enabled login startup, disable it before removing the old directory and re-enable it from the new location. Follow the [cache downgrade guidance](23_troubleshooting.md#returning-to-preview-10-or-11) before returning to older previews.
+Use **Settings → Faster start**. To change it from the command line, exit FFinder first:
 
-## Settings and migration
+```powershell
+.\ffinder.exe admin cache status
+.\ffinder.exe admin cache clear      # delete, but keep saving on
+.\ffinder.exe admin cache disable    # delete and stop saving
+.\ffinder.exe admin cache enable
+```
 
-The background process stores folder roots in `%LOCALAPPDATA%\FFinder\folder-roots.ffroots`. The GUI stores preferences in `profile.ffprofile` in the same directory. Check permissions before using a redirected profile. Do not copy a shared root list into a user profile automatically. Review each path in Settings.
+These commands work on the default settings of the account. If FFinder cannot read the choice, stop it, move the damaged files to a private folder and set the choice again before you start it.
 
-The optional `folder-roots.ffroots.health` file beside the root configuration stores last-successful scan summaries. Each record contains a root position, UTC time, entry count and duration. It contains no paths, queries or root names. Changing or restoring a configuration may invalidate the summary. If recovery history is unavailable, stop the application and move the checkpoint aside before restarting. The next complete scan recreates it. A custom root configuration reserves the corresponding `.health` sibling path.
+## Upgrade and rollback
 
-The host reserves its per-user pipe and opens a sibling `.lock` file with exclusive sharing before reading settings. An empty lock file can remain after shutdown. The open handle determines ownership. If another host is active, reconnect or shut it down normally. Deleting a lock file is unnecessary.
+**Installed copy.** Use the update in FFinder, run the PowerShell script again, or open the new MSI. Settings, saved searches and the index are kept.
 
-### Snapshot storage and privacy
+**Portable copy:**
 
-For the default local profile, cached search data is under `%LOCALAPPDATA%\FFinder\folder-roots.ffroots.cache`. The durable setting is in its sibling `folder-roots.ffroots.cache-policy`. Keep that policy file when backing up or restoring the configuration. Deleting the disposable directory alone never enables caching after opt-out. Exclude the cache directory from support bundles and shared backups.
+1. Exit FFinder. If it starts at sign-in, turn that off.
+2. Copy `%LOCALAPPDATA%\FFinder` to a private place. Keep the old folder too.
+3. [Verify](21_user_guide.md#verify-a-download) the new ZIP and extract it to a new folder.
+4. Start it. Check a search, your places and your settings. Turn sign-in on again if you want it.
+5. Delete the old folder when all is well.
 
-Settings controls the running service. The command-line alternative is `bin\ffinder.exe admin cache status` or, after closing the tray and stopping the host, `admin cache enable`, `admin cache clear`, or `admin cache disable`. Disable clears saved indexes. These commands apply to the default configuration.
+**To go back,** finish or restore any [interrupted file change](23_troubleshooting.md#interrupted-file-change) first, because older versions cannot. Then exit FFinder, restore the copy of the settings and start the old version. Before you go back to a version without the setting **Faster start**, choose **Disable and clear**.
 
-If the policy is unreadable, stop FFinder and inspect both paths. Preserve unrelated files. Move damaged data to a private location and choose the desired cache setting before restarting. A rollback to a version without cache controls leaves the new files behind. Disable and clear before rolling back if you do not want them retained.
+The window and the background program must be the same version. Version 0.8.0 uses protocol 9, like 0.7.0.
 
-### Upgrade and rollback
+## Remove
 
-1. Record the current version and whether login startup is enabled. Exit the tray and use the old executable's `admin shutdown` to stop the background process. Check that the old service no longer answers `status`.
-2. Back up the user profile and root configuration to a user-private location. Keep the existing portable folder. Extract the new ZIP separately and verify its checksum.
-3. Open the new executable. Check one known filename, file size, UTC date, the tray icon and the root list. If the executable moved, update login startup with the new executable only if previously enabled.
-4. If search, startup or settings fail, exit the new tray and stop its service. Restore the matching profile and root list, move the optional health checkpoint aside, then start the prior build. Recheck the same filename and restore the old startup path if needed.
+1. Finish any interrupted file change.
+2. Turn off **File changes** and **Folder sizes** if you used them, and choose **Disable and clear** under **Faster start**.
+3. **Installed copy:** uninstall it in **Windows Settings → Apps → Installed apps**. This also removes its sign-in and Explorer entries.
+   **Portable copy:** turn off sign-in and the Explorer option, exit FFinder and delete the folder.
+4. Your settings stay in `%LOCALAPPDATA%\FFinder`. Delete that folder if you do not need them, your tags or your collections any more.
 
-Removing an extracted folder leaves profile data intact. Disable login startup before removing the application.
-
-## Release Review
-
-Before publishing a public alpha, review:
-
-- package contents include license and notice files;
-- release notes list known limitations;
-- unsigned artifacts are clearly labeled;
-- checksums are attached;
-- telemetry remains absent;
-- service/IPC/security limitations are explicit.
+Deleting files is ordinary deletion. It does not erase them from backups.

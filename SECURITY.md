@@ -1,29 +1,28 @@
 # Security Policy
 
-FFinder is pre-release and not yet suitable for production or enterprise deployment.
+FFinder is an early preview. It is made for personal use on a trusted PC, not for production or company-wide use.
 
-## Supported Versions
+## Supported versions
 
-No released versions are currently supported. Security handling will formalize before public alpha.
+Only the [latest release](https://github.com/AndriiLavrekha/FFinder/releases/latest) gets security fixes.
 
-## Reporting Security Issues
+## Report a vulnerability
 
-Report issues privately through GitHub private vulnerability reporting or GitHub Security Advisories when those repository features are enabled. If private reporting is unavailable, contact the project owner privately before public disclosure.
+Please report it privately with [GitHub's report form](https://github.com/AndriiLavrekha/FFinder/security/advisories/new). Do not open a public issue.
 
-Do not disclose security issues publicly until the project has had a reasonable chance to assess and respond.
+Tell us the FFinder version, the Windows version, the steps and what an attacker could do. Remove private paths and names first. Please give the project a reasonable time to fix the problem before you publish it.
 
-## Current Windows preview
+## What to know before you use FFinder
 
-- FFinder indexes selected locations for the current Windows account. The background process can start before setup. New locations are added when you confirm the selection or explicitly add folders.
-- Any process running as that user can search indexed metadata, change locations or request shutdown. Run FFinder without elevation. The preview has no separate administrator role for folder management.
-- FFinder does not recheck file permissions on each result. A file name or path can remain visible until the next scan. Keep sensitive locations excluded and review the cache location in Settings.
-- Cached names and paths inherit directory permissions. Use **Disable and clear** to stop persistence and request deletion. Check cleanup errors before assuming deletion succeeded.
-- Support bundles can include folder paths and the account SID. Review them before sharing. There is no remote search API, content indexing or telemetry in this preview.
-- Update checks are off until you turn them on. A check asks GitHub for the latest version, and sends no file names, searches or identifiers. GitHub can see your IP address. Installing updates needs a separate choice, and FFinder installs only files signed with the project's update key.
+- FFinder indexes the places that you choose, for the current Windows account. Run it without administrator rights.
+- Any program under the same account can search the indexed names, change the places or stop FFinder.
+- FFinder does not check file permissions for each result. A name can stay visible until the next scan. Exclude places whose names are private.
+- The index, settings, tags and histories are not encrypted. **Disable and clear** under **Settings → Faster start** stops saving the index and deletes it. Check that no error is shown.
+- File contents are read only for a preview or tool that you start, or by an AI client that you allowed. They are never put in the index.
+- `ffinder mcp` is read-only and opens no network port. The AI client can send what it receives to its provider.
+- There is no remote access and no telemetry.
+- Update checks are off until you allow them. A check sends no file names, searches or identifiers, but GitHub can see your IP address. Installing updates is a separate choice, and FFinder installs only files signed with the project's update key.
+- The program has no Windows code-signing certificate. [Verify your download](docs/21_user_guide.md#verify-a-download).
+- Support bundles can contain folder paths and the ID of your Windows account. Check them before you share them.
 
-## Security Design References
-
-- `docs/07_security_privacy_legal.md`
-- `docs/12_phase_0_review.md`
-- `docs/13_decision_log.md`
-- `docs/16_unsafe_code_policy.md`
+The [security model](docs/25_security_model.md) has the details. Contributors should also read the [unsafe code policy](docs/16_unsafe_code_policy.md).

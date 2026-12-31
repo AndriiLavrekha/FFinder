@@ -1,6 +1,6 @@
 # Remaining Work
 
-Status: active handoff inventory after the unified application shell implementation (see `docs/35_unified_app_shell.md`)
+> **Historical.** Written after the unified shell was built, before the first public release. For the current state, see the [known limitations](26_known_limitations.md) and [Progress.md](../project-progress/Progress.md).
 
 This document lists work that is still open after the current verified checkpoints. It separates implementable engineering work from manual release validation and explicitly deferred future-phase work.
 

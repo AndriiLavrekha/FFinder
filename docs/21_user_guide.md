@@ -1,91 +1,62 @@
 # FFinder User Guide
 
-Status: pre-alpha packaging guide
+This guide describes FFinder 0.8.0. FFinder is an early preview, so read the [known limitations](26_known_limitations.md) before you rely on it.
 
-FFinder is a local Windows file metadata search project. Current builds are preview artifacts for testing the CLI, GUI, IPC, and metadata-indexing boundaries. They are not production or enterprise releases.
+- **Start:** [Install and open](#install-and-open) · [Choose what to index](#choose-drives-and-exclusions) · [Start with Windows](#start-ffinder-with-windows)
+- **Search:** [Search](#search) · [Results and keyboard](#results-and-keyboard-shortcuts) · [Tabs and saved searches](#tabs-filters-and-saved-searches) · [Explorer](#search-from-explorer)
+- **Work with files:** [Disk space](#disk-space) · [File tools](#file-tools) · [Compact launcher](#compact-launcher) · [AI clients](#mcp-server--local-read-only-api)
+- **Look after it:** [Index status](#index-status-and-rescans) · [Faster start](#faster-start) · [History](#history-and-opened-files) · [Updates](#updates) · [Settings file](#settings-file) · [Diagnostics](#diagnostics) · [Verify a download](#verify-a-download)
 
-## Before starting
+## Install and open
 
-Use a standard Windows account. Each account gets separate search settings in `%LOCALAPPDATA%\FFinder`. This version ignores older machine-wide settings in `%ProgramData%`. Review and add the folders you want in Settings. It leaves any older installation and its data untouched.
+The [README](../README.md#install) explains the installer. Use a standard Windows account and do not run FFinder as administrator. Each Windows account has its own index and settings in `%LOCALAPPDATA%\FFinder`.
 
-## Portable ZIP
+To use the portable ZIP, extract all of it to a local folder and open `bin\ffinder.exe`. Keep the files next to the program where they are.
 
-The portable package (no installer) contains:
+FFinder has two parts: the window, and a background program that indexes your files.
 
-- `bin/ffinder.exe` — the single unified executable: CLI, tray + search window, and the background service role (see `docs/35_unified_app_shell.md`);
-- the required MSVC runtime DLLs beside the executable;
-- license, notice, security, release notes, and operational documentation.
+- **Closing the window hides it.** Indexing goes on.
+- **To open it again,** click the blue magnifier with an F near the clock, or press **Ctrl+Alt+F**. Windows may put the icon under **Show hidden icons**.
+- **To stop FFinder,** right-click the icon and choose **Exit FFinder**. This stops the background program too.
 
-### Launch and tray controls
-
-1. Extract the entire ZIP to a local folder and open `bin\ffinder.exe`. The app opens search and starts or reconnects to your background process.
-2. Review the locations and exclusions in setup, then choose **Start indexing**. Search results show file size, the modification and creation time in your time zone, and type. Folders show a dash for size.
-3. Close the window to hide it. Click the blue folder with a magnifying glass in the taskbar notification area to reopen search. Windows may put it behind **Show hidden icons**. Opening the executable again restores the same window and results.
-4. Right-click the icon for **Index status**, **Refresh connection**, service controls or **Exit FFinder**. Exiting FFinder also stops the background indexer.
-
-For quiet startup, run `.\bin\ffinder.exe tray`. The explicit `gui` command opens a standalone window without a tray.
+The icon's menu also has **Index status**, **Refresh connection**, **Restart service** and **Shut down server**. The "service" and "server" are the background program.
 
 ### Start FFinder with Windows
 
-In **Settings → Startup at Windows sign-in**, choose what happens each time you sign in to this account, including after a restart.
+In **Settings → Startup at Windows sign-in**, choose what happens each time you sign in to this account:
 
 - **Open the search window** starts FFinder and shows search.
-- **Run in the background** starts indexing and puts the FFinder icon near the clock. Click it to open search.
-- **Off** leaves FFinder closed until you start it yourself.
+- **Run in the background** starts indexing and shows only the icon near the clock.
+- **Off** leaves FFinder closed until you start it.
 
-The change takes effect at your next sign-in. It leaves the current session running. If you use the portable ZIP, choose **Off** before moving or deleting it. You can turn startup back on from the new location.
+The change applies from your next sign-in. If you use the portable ZIP, choose **Off** before you move or delete it, and turn it on again from the new place.
 
 ## Choose drives and exclusions
 
-The first time you open the search window with no saved locations, FFinder offers setup. Installing or starting the background service alone does not enroll drives. Use **Settings → Add drives or folders** to return to setup. Existing profiles keep their saved locations.
+FFinder asks what to index when you open it for the first time. To come back later, select **Settings → Add drives or folders**.
 
-1. Review the checked local fixed drives. Removable drives start unchecked. Windows may classify an external SSD as fixed. Selections use drive letters, so a different disk mounted under the same letter can be scanned later.
-2. To index only specific folders on a drive, uncheck the drive and drop the folders on the window, or paste full paths, one per line. For example, enter `C:\Users\Sam\Documents` and `D:\Photos` on separate lines. Avoid overlapping paths, including locations already added.
-3. Review the exclusions. The initial list skips `$Recycle.Bin` and `System Volume Information`. Delete either line to include accessible entries. Each rule applies to every new location in this batch.
+1. **Drives.** Fixed drives are selected and removable drives are not. Windows may call an external SSD a fixed drive. FFinder remembers the drive letter, so another disk with the same letter is indexed too.
+2. **Folders.** To index only some folders, clear the drive and drop the folders on the window. You can also paste full paths such as `D:\Photos`, one per line. Do not add a folder that is already inside another one.
+3. **Exclusions.** The list starts with `$Recycle.Bin` and `System Volume Information`. The rules apply to every place you add now.
+4. Select **Start indexing**. You can search at once. **Found so far** counts the files until the first scan ends.
 
 | Rule | What FFinder skips |
 | --- | --- |
-| `Private` | Files or folders named Private at any depth |
-| `*.tmp` | Names ending in .tmp |
-| `Users\Shared` | Relative paths starting with Users\Shared, including Users\SharedOld |
+| `Private` | Files or folders named Private, at any depth |
+| `*.tmp` | Names that end in .tmp |
+| `Users\Shared` | Paths that start with Users\Shared, which includes Users\SharedOld |
 
-Rules ignore case on Windows. Use relative folders. To change existing rules, select **Exclusions** beside a location in Settings and choose **Save exclusions**. Its old results disappear until FFinder rebuilds that location. If another operation is finishing, wait for it and retry. The editor leaves custom rules it cannot display unchanged.
+Upper and lower case do not matter. To change the rules later, select **Exclusions** next to a place in Settings. Its results disappear until FFinder has read it again.
 
-To reduce background work, choose **Pause for 15 min**, **Pause for 1 hour** or **Pause until resumed**. You can still search while paused. Results can be out of date until FFinder catches up. Select **Resume indexing** to continue early.
+**Remove** in Settings stops indexing a place. It never deletes your files.
 
-4. Choose **Start indexing**. You can search while the background process scans. Choose **Back to settings** to leave without adding locations.
+To let the PC rest, go to **Settings** and choose **Pause for 15 min**, **Pause for 1 hour** or **Pause until resumed**. Search still works, but results can be out of date until you select **Resume indexing** or the time is over.
 
-Check **Index status** for offline or partial coverage. FFinder indexes names and metadata visible to your account. Access restrictions, scan limits and the shared memory budget can prevent full coverage. Review the [coverage limits](20_folder_indexing_fallback.md) before adding large drives. Earlier previews use case-sensitive exclusions. Avoid downgrading with sensitive exclusions in place.
+FFinder reads only what your account can open. One place can hold up to 20 million entries and 64 folder levels, and all places share a memory limit. **Index status** tells you if something was left out.
 
-## Search from Explorer
+## Search
 
-Turn on the option under **Settings → File Explorer**. Right-click a folder and select **Search with FFinder**. On Windows 11 it may be under **Show more options**. Type after the folder filter. FFinder searches indexed files only. Add the location through Settings if needed. If FFinder is already running, your other search stays open in its own window. Disable the option before deleting or moving a portable copy.
-
-## Browse all indexed files
-
-After choosing your locations, leave the search box empty. **All files** shows indexed files across all locations in ascending full-path order, ignoring case. The first request loads 100 files. Scroll down for more, scroll back up or drag the scrollbar to jump. The number below the list counts the available files, not just the page on screen. Folder rows are omitted. Use `type:folder` to find folders.
-
-During the first scan, **Found so far** shows a running count and up to the first 100 paths discovered so far. The order can change as earlier paths are found. Once a folder finishes, the full published list becomes scrollable. Further folders join as their scans finish. Existing results remain available during rebuilds. Check **Index status** for offline or partial coverage.
-
-Type to filter immediately. Clear the query to return to the beginning of the file list. Install the matching app and background process together. Close the older tray and stop its server before upgrading.
-
-## Tabs, filters and saved searches
-
-Choose **New tab** or press **Ctrl+T**. Each tab keeps its search and sort order while the window is running. Use **Ctrl+Tab** to switch and **Ctrl+W** to close a tab.
-
-Choose **Filters** and combine extensions, file type, a folder, a size range in whole MB or dates. **Apply filters** adds the terms to your search. You can edit or remove those terms directly.
-
-Choose **Saved** and give the current search a name. A smart folder runs the search again whenever you open it. For example, save `type:document modified:week` to find documents modified in the last seven days. Right-click a result to pin or unpin it. **Saved** lists pinned files and folders along with smart folders.
-
-## Searching
-
-The CLI search command is:
-
-```powershell
-.\bin\ffinder.exe search "src ext:rs" --limit 50 --output human
-```
-
-When no folders are configured, select **Choose drives and folders** to open setup. Once a folder is indexed, start typing a filename or path. Results update automatically as you type. Add a filter such as `ext:pdf` to narrow the results. The **?** button shows examples to try:
+Type part of a name or folder. Results change as you type, and several words must all match. If the box is empty, you see all files, sorted by folder.
 
 | Type | To find |
 | --- | --- |
@@ -94,248 +65,271 @@ When no folders are configured, select **Choose drives and folders** to open set
 | `report -draft` | Names and folders without a word |
 | `ext:pdf,docx` | Some file types |
 | `type:folder` | Folders. Also `file`, `document`, `picture`, `video`, `audio`, `archive`, `app` and `code` |
-| `size:>100MB` | Larger files and folders. Units are B, KB, MB, GB and TB; 1 KB is 1000 bytes |
+| `size:>100MB` | Larger files and folders. Units are B, KB, MB, GB and TB. 1 KB is 1000 bytes |
 | `size:big` | At least 100 MB. Also `huge` for 1 GB, and `empty` |
 | `modified:week` | Changed in the last 7 days. Also `today`, `yesterday`, `month` for 30 days and `year` for 365 |
-| `modified:>=2026-01-01` | Files changed since a date |
+| `modified:>=2026-01-01` | Files changed since a date (UTC) |
 | `path:projects` | Files inside folders with this name |
 | `in:"C:/Projects"` | Directly inside this folder |
 | `within:"C:/Projects"` | Anywhere inside this folder |
+| `tag:invoices` | Files with one of your [tags](#tags) |
+| `content:"payment due"` | Text inside files. FFinder [asks first](#search-file-contents) |
+| `regex:^report-[0-9]+` | A pattern for names and folders, up to 128 bytes |
 
-Everyday words work too. Type `report last week` or `big videos`, and FFinder offers the filter as a button below the search box. It does not apply it on its own, because the words can also be part of a name.
+The **?** button shows examples. The buttons under the search box, such as **Pictures**, add the matching `type:` term.
 
-The buttons under the search box, such as **Pictures**, add the matching `type:` term. Save a search under **Settings → Saved searches**.
+**Everyday words.** Type `report last week` or `big videos`, and FFinder offers the filter as a button. It does not apply it by itself, because the words can also be part of a name.
 
-To see what fills a drive, select the pie chart button next to the search box. It lists your drives, then the largest folders and files as bars. Select a folder to look inside, or a name in the path above to go back. **Backspace** goes up one folder and **Escape** returns to the search. In the results, right-click a folder and select **Show what fills it**.
+**Typos.** If nothing matches, FFinder looks for a word that is one typo away: `reprot` finds `report`. A line above the results says which words it used. Text in quotes is never corrected.
 
-Select **Map** instead of **Bars** to see everything at once. Every file is a rectangle inside its folders, and a larger rectangle means more space. Colors show the file types. Point at a rectangle for its size and path, select a folder name to look inside, double-click a file to open it, or right-click for more actions. Very small files are left out. FFinder remembers which of the two you chose.
+**Order.** The best match comes first. That means names equal to your words, then names that start with them, then the rest. Files in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own. Files that you opened from FFinder before come first if their name matches. Select a column heading to sort by it, and **Sort → Best match** to go back.
 
-**Find duplicates** on the same page looks for files of at least 1 MB with exactly the same contents in the folder that you see, or in all locations. FFinder compares files of the same size byte by byte, so large folders can take a while. Folders of Windows and of programs, such as `AppData`, are left out unless you start inside one. Select the copies that you do not need, or **Select all but the oldest copy**, and move them to the Recycle Bin. One copy always stays. Leaving the page stops the search.
+**Live results.** Leave a search open to follow changes. The list refreshes when the index changes and keeps your selected file if it is still there.
 
-In a list of folders, the **Size** column shows the total size of all indexed files inside each one. Excluded and unreadable files do not count, and a file with several names counts once for each name.
+## Results and keyboard shortcuts
 
-The best match comes first: names that are exactly your words, then names that start with them, then names with your words at the start of a word, then the rest. Files whose folder matches but not their name come last. Similar names in `AppData`, `Windows`, `node_modules` and folders that start with a dot come after your own files. Of equally good matches, the newest is first. Select a column heading to sort by it instead, and **Sort → Best match** to go back. Searches and the file list each remember their order. The CLI keeps path order.
+Double-click a result to open it, or right-click it for all actions.
 
-Files that you opened before come first when their name matches. FFinder remembers the last 200 in your settings file on this PC. Turn this off or clear the list under **Settings → Opened files**.
+| Key | Action |
+| --- | --- |
+| **Ctrl+Alt+F** | Open or hide FFinder from any program |
+| **Down** / **Up** | Select a result |
+| **Enter** | Go to the best match. Again: open it |
+| **Ctrl+Enter** | Show the file in its folder |
+| **Space** | Preview the file. **Up** and **Down** go on to others |
+| **Ctrl+C** | Copy the files. In a text field you get their paths |
+| **Ctrl+Shift+C** | Copy the path as text |
+| **F2** | Rename |
+| **Delete** | Move to the Recycle Bin, after a question |
+| **Ctrl+K** | Open **Tools** |
+| **Ctrl+T**, **Ctrl+Tab**, **Ctrl+W** | New tab, next tab, close tab |
+| **Escape** | Back to the search box. Again: clear it |
 
-If nothing matches, FFinder looks for a word that is one typo away: `reprot` finds `report`. A line above the results tells you which words it used. Text in quotes is never corrected.
+Hold **Ctrl** to select several results, or **Shift** to select a range. You can drag them into a folder, an email or a chat. FFinder copies them and never moves them.
 
-**Enter** goes to the best match, and a second **Enter** opens it. **Stop** cancels a pending or running search. Clearing the field restores the path-sorted file list. Double-click a result to open it. Right-click it to show it in its folder or copy its path or name. The same actions are at the bottom right. Scroll to load further matches. A change to the index can restart the list at the first page.
+**Preview** shows the start of a text file, a picture, the list of files in a ZIP or JAR, or text from PDF, Office and OpenDocument files up to 8 MiB. Files that are only online are not downloaded.
 
-Leave a search open to follow file changes. Once indexing catches up, the results refresh automatically, including searches that initially found nothing. Refresh starts at the first page and keeps your selected file highlighted if it is still there. A search interrupted by a lost connection can resume when the service returns.
+**Recycle Bin.** FFinder never deletes a file for good. If Windows cannot put a file in the Recycle Bin, for example on a network share, it stays where it is.
 
-Regex matching is available for filename/path metadata through an explicit `regex:` query term:
+**Columns.** Right-click a column heading to choose columns, and drag its edge to change the width. In a narrow window, each result takes two lines instead. For a folder, **Size** is the total of all indexed files inside.
 
-```powershell
-.\bin\ffinder.exe search "regex:^report-[0-9]+\.txt$ type:file" --timeout-ms 1000 --output json
-```
+**The shortcut.** Change **Ctrl+Alt+F** or turn it off in **Settings → Keyboard shortcut**, which also says if another program uses the same keys. It works while the FFinder icon is near the clock. On keyboards with AltGr, AltGr+F counts as Ctrl+Alt+F.
 
-Regex patterns are capped at 128 bytes, parsed before evaluation, and remain cancellable through timeout or Ctrl+C. Regex mode does not search file contents.
+## Tabs, filters and saved searches
 
-### Keyboard Shortcuts
+- **Tabs.** Each tab keeps its own search and order while FFinder runs.
+- **Filters** combines file type, extensions, folder, size and dates, and adds the terms to your search. You can edit them there.
+- **Saved** keeps the current search under a name and runs it again when you open it. For example, save `type:document modified:week` for the documents of the last seven days. It also lists files and folders that you pinned with **Pin or unpin** in the right-click menu.
 
-Press **Ctrl+Alt+F** in any program to open FFinder, and again to hide it. Type right away to replace the last search. Change the keys or turn the shortcut off in **Settings → Keyboard shortcut**, which also says if another program already uses them. The shortcut works while the FFinder tray icon is running. On keyboards with AltGr, AltGr+F counts as Ctrl+Alt+F.
+## Search from Explorer
 
-Press **Down** or **Up** in the search box to select a result. The counter shows your position. With the results selected, **Enter** opens the file, **Ctrl+Enter** opens its containing folder, **Ctrl+C** copies the file and **Ctrl+Shift+C** copies its path. Press **Escape** to return to the search box, and again to clear it. Editing the query clears the selection.
+Turn this on under **Settings → File Explorer**. Then right-click a folder and choose **Search with FFinder**. On Windows 11 it may be under **Show more options**. FFinder finds only files in places that you indexed. Turn the option off before you move or delete a portable copy.
 
-Hold **Ctrl** and click to choose several results, or **Shift** to choose a range. Then:
+## Disk space
 
-- Drag them into a folder, an email or a chat. FFinder copies the files and never moves them.
-- Press **Ctrl+C** and paste them somewhere else. In a text field you get their paths.
-- Press **Delete** to move them to the Recycle Bin. FFinder asks first and never deletes files for good. Files that Windows cannot put in the Recycle Bin, for example on a network share, stay where they are.
+Select the pie chart button next to the search box, or right-click a folder and choose **Show what fills it**.
 
-Press **Space** on a selected result to look into the file without opening it. You see the start of a text file, or a picture if Windows has one for this type, as for photos, videos and many PDF files. **Up** and **Down** go on to other results, and **Space** closes the preview. Files that are only online are not downloaded.
+- **Bars** lists the largest folders and files. Select a folder to look inside. **Backspace** goes up one folder.
+- **Map** shows every file as a rectangle inside its folders. Larger means more space, and colors show the type. Point at one for its size and path, and double-click it to open the file.
+- **Review files** runs ready-made searches, for example for older downloads.
+- **Where did my disk space go?** compares folder sizes over time. It needs [folder sizes](#history-and-opened-files) turned on.
 
-When your chosen columns do not fit, FFinder shows two lines per result and a **Sort** menu. Widen the window, drag columns narrower or hide some to restore the table. Right-click a column heading to choose columns. The **Type** column shows what a file is, such as `Document (PDF)`, and sorting by it keeps equal types together.
+### Find duplicates
 
-Hiding the search window keeps your results and highlight; reopening it from
-the tray puts the caret back in the search box.
+**Find duplicates** compares files of the same size byte by byte, in the folder you see or in all places. It starts at 1 MB, and you can change that. Folders of Windows and of programs are left out unless you start inside one. Select the copies you do not need, or **Select all but the oldest copy**. One copy always stays, and FFinder compares the files again just before it moves anything to the Recycle Bin.
 
-## Faster start
+### Cleanup suggestions
 
-FFinder saves filenames, paths, file sizes, modification and creation times, file types and search lookup data for faster restarts. It never saves file contents in the index. Only a preview or a [file tool](#file-tools) that you start, or an AI client that you allowed with `--allow-content`, reads them. The standard local Windows profile has caching on by default. Custom configuration paths and redirected profiles require explicit opt-in. The exact location appears in **Settings → Faster start**.
+**Cleanup suggestions…** has six lists. Check each file before you remove it.
 
-- **Clear saved files** removes saved indexes. If caching remains on, FFinder saves them again later, within about 30 minutes or after the next full scan.
-- **Disable and clear** removes those files and remembers the opt-out. Search continues in memory.
-- **Turn on** turns saving back on and queues fresh scans.
+| List | What it finds | What you can do |
+| --- | --- | --- |
+| Empty folders | Folders with nothing in them | Show in Explorer |
+| Broken shortcuts | Shortcuts to a missing file on a fixed drive | Recycle the shortcut |
+| Large temporary files | 100 MB or more | Recycle |
+| Old installers | 90 days or older | Recycle |
+| Older downloads | 90 days or older, in the Downloads folder you enter | Recycle |
+| Build directories | `target`, `bin` and `obj` in the project folders you enter | Show in Explorer |
 
-The controls leave your files, configured folders, saved filters and preferences intact. If a scan is running, wait for it to finish and try again. If you want to opt out before opening the new build for the first time, stop earlier versions, then run `.\bin\ffinder.exe admin cache disable` from the extracted directory.
+### Similar photos
 
-After a start, FFinder shows the saved results and then checks what changed since. Until that check or a full scan finishes, results can include old names. Open Index status to see each folder’s status. If the cache is missing or damaged, FFinder scans the folder again.
+**Similar photos…** groups pictures that look alike. Move the slider to be stricter or looser. Nothing is selected for you, and one picture of each group must stay. The match is an estimate, so look at the pictures first.
 
-## Folder Roots
+## File tools
 
-Folder fallback state can be inspected with:
+Select results and press **Ctrl+K**, or choose **Tools**. Type to find an action. If nothing is selected, some tools ask what to work on: the shelf, a folder or the current search.
 
-```powershell
-.\bin\ffinder.exe folders --output human
-```
+Three rules apply to all tools:
 
-In **Settings**, choose **Add drives or folders** and enter an absolute path such as `C:\Projects`. Use **Rescan** to scan a folder again or **Remove** to stop indexing it. Removing a folder from FFinder leaves your files on disk intact. An invalid path retained from an older configuration can be removed and re-added with an absolute path.
+- They read or change files only after you start them.
+- They never overwrite a file.
+- They check each file again just before they change it. If it was replaced in the meantime, they stop.
 
-### Rescan every location
+### File shelf
 
-Choose **Settings → Rescan all** to force a fresh scan of all saved drives and folders. FFinder checks the current location list and scans each location in turn, using your saved exclusions. Keep FFinder running until the summary appears. You can search or hide the window in the tray while it works.
+The shelf collects files from several tabs. Use **Add to shelf** in the right-click menu, then reorder, drag or copy them, or save the list as a collection. Clearing the shelf never touches the files.
 
-Each successful scan replaces that location’s results, drops deleted paths, updates metadata and refreshes the saved index when caching is enabled. An empty location loses its old snapshot. Rescanning leaves your files and settings intact. **Clear saved files** only removes the saved indexes.
+### Rename, move and copy
 
-Review warnings for inaccessible folders, offline drives and cache failures. A failed scan can leave previous results in place. Correct the problem and use **Rescan** beside that folder to retry.
+**Rename…**, **Move to…** and **Copy to…** show every new name before anything happens. Rename can find and replace text, add a prefix, a date or numbers, and change upper and lower case.
 
-Select the number of locations in the status bar to see scan progress, offline folders, and the UTC time, count and duration of the last complete scan. **Refresh** requests current information. Search uses the previous index until the replacement is ready.
+- **Undo last rename…** takes the last rename back. If one of the files was edited since, it refuses the whole undo.
+- **Review recovery…** appears in Tools for a change that was interrupted, for example by a power cut. Finish it or restore the originals. Until you decide, FFinder refuses other changes and updates.
+- **Copy to…** leaves out what your exclusions leave out, and shows how many items that is.
+- **Use current query** works on all results of the search, up to 1,000. FFinder must have finished indexing.
 
-A folder can contribute up to 20,000,000 entries and 64 directory levels. Many different names and the combined size of all folders can reach the memory budget earlier. If coverage is partial, reduce the number or size of the folders. If a scan fails, check folder permissions and retry. A missing folder can have no results until it comes back online. Date filters use the UTC modification date. Press **Stop** to cancel a running search.
+### What's using this file?
 
-If a folder is offline, reconnect it and refresh. Other folders remain searchable. A completed scan can still be marked stale when recent changes have yet to be verified.
+This lists the programs that keep one file open, as far as Windows knows them. It sees only programs in your own Windows session. An empty list does not prove that the file is free.
 
-## Diagnostics
+### Tags
 
-Use the CLI diagnostics command for a combined read-only service-health snapshot:
+**Tags…** gives files your own labels. The files are not changed. Search with `tag:name` or `tag:"two words"`. Tags follow a file that you rename or move in FFinder. If another program moved it, open **Missing items** and choose **Relink**.
 
-```powershell
-.\bin\ffinder.exe diagnostics collect --output json
-```
+### Search file contents
 
-This reports service health, volume freshness, dirty reasons, folder-root state, generation, and client SID. The output and support bundle can identify your Windows account and include full folder paths. Review and redact personal information before sharing either one.
+**Search file contents…** looks for exact text in the files you choose. You can also type `content:"text"` in the search box and press **Enter**. FFinder shows which files it would read and waits for **Start**.
 
-To print a read-only repair plan:
+It reads plain text files and PDF, Word, PowerPoint, Excel and OpenDocument files. What you typed and what was found are forgotten when you close the dialog. Many PDFs cannot be read, and only the first slide of a PowerPoint file is. See [the limits](26_known_limitations.md#file-tools).
 
-```powershell
-.\bin\ffinder.exe diagnostics repair-plan --output json
-```
+### Compare
 
-The plan recommends operator actions from service status, such as rebuilding a volume or rescanning a stale folder root. It does not execute the action.
+**Compare…** shows the differences between two files or two folders.
 
-To write a minimal support bundle:
+- For folders it first compares size and date. Files of equal size are marked **Unverified** until you select **Verify bytes**.
+- You can copy what is missing to either side. A different file gets a new name next to the old one.
+- **Export JSON report** saves the result without full paths.
 
-```powershell
-.\bin\ffinder.exe diagnostics bundle .\ffinder-support-bundle --output json
-```
+### ZIP and JAR files
 
-The bundle contains `FFINDER-DIAGNOSTICS.txt` and `service-state.json`. Add explicit logs only when you choose the file:
+**Inspect archive…** lists and searches the names inside a ZIP or JAR, tests it, and extracts the files that are listed to a new folder. **Create ZIP…** packs the selected files. Files that came from the internet keep that mark when you extract them.
 
-```powershell
-.\bin\ffinder.exe diagnostics bundle .\ffinder-support-bundle --include-log .\ffinder-service.log --output json
-```
+### Convert pictures
 
-Each included log must be a regular file no larger than 1 MiB. The command does not repair indexes, include search results, discover logs automatically, read local profile files, or enable telemetry.
+**Convert images / PDF…** turns PNG into JPEG or WebP, JPEG into PNG or WebP, or up to 64 pictures into one PDF. The result is a new file, and FFinder opens it once to check it.
 
-## Update checks
+### Limits
 
-FFinder asks once whether it may check GitHub for new versions. Nothing is requested before you agree. When a newer version is available, choose **View release** to open its page, **Skip this version** to hide it, or **Later** to be reminded after the next daily check. Checks run while the window is open.
+| Tool | Limit |
+| --- | --- |
+| Rename, move, copy | 1,000 items at once. Rename and move: single files on one local NTFS drive |
+| File contents | Text files up to 32 MiB and documents up to 8 MiB each. 1 GiB, 10,000 files and 1,000 hits in all |
+| Compare | Text up to 2 MiB and 20,000 lines per side. Byte check up to 4 GiB |
+| Similar photos | 2,000 pictures |
+| Archives | Under 4 GiB and up to 4,096 files. No password, split or ZIP64 archives |
+| Pictures to PDF | 64 pictures, 24 MiB in all |
+| Tags | 512 tags on 10,000 files |
 
-Change this under **Settings → Updates**. **Check now** asks GitHub once and also shows a version you skipped. Prereleases are not announced.
+## Compact launcher
 
-When FFinder is in the tray, a Windows notification announces each new version once. Select it to open the window with the update options. It waits while a full-screen program runs or the screen is locked. Windows can hide it during Do not disturb.
+The launcher is a small version of the search. To use it, go to **Settings → Keyboard shortcut** and change **Shortcut opens:** to **Compact launcher**. Your shortcut then opens it instead of the full search.
 
-A copy installed with the MSI can also install updates. Choose **Install and restart** in the notice, or turn on **Install updates automatically** in Settings. Automatic updates install after you close the window, and FFinder restarts in the tray. FFinder installs only files signed with the project's update key. If an update fails, the previous version stays and FFinder shows the reason. The installer log is in `%LOCALAPPDATA%\FFinder\updates\install.log`.
+It finds files, installed apps, FFinder's tools and pages of Windows Settings. Type `=` first to calculate, for example `=(12 + 8) * 3` or `=5 GB in MiB`. Calculations stay on your PC and are not saved.
 
-## Local Profile Data
+Programs, scripts and unknown files are shown in their folder instead of being started.
 
-Phase 10 adds a project-owned data boundary for optional local history, saved filters, bookmarks, and file-list export/import. The CLI can read and write explicit local profile files:
+## MCP server & local read-only API
 
-```powershell
-.\bin\ffinder.exe profile default-path --output json
-.\bin\ffinder.exe profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
-.\bin\ffinder.exe profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
-.\bin\ffinder.exe profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
-.\bin\ffinder.exe profile show .\profile.ffprofile --output json
-```
+`ffinder mcp` lets an AI client that you set up search your index. MCP is a standard way to connect such clients to tools. The server cannot change files, opens no network port and runs only while the client runs it.
 
-The default profile path policy is `%LOCALAPPDATA%\FFinder\profile.ffprofile`. Reporting that path does not create the file or enable automatic history capture.
+> **The client may send what it receives to its provider.** That can include file names, folders and text. Give it the smallest folder that works.
 
-File-list export/import uses a separate project-owned text format:
-
-```powershell
-.\bin\ffinder.exe file-list export .\files.fflist --source manual "D:\depot\FFinder\Cargo.toml" --output json
-.\bin\ffinder.exe file-list import .\files.fflist --output json
-```
-
-These commands operate on explicit local files only. The GUI Settings view also uses the same profile format. At startup, the tray/HUD and plain GUI resolve `%LOCALAPPDATA%\FFinder\profile.ffprofile` when no profile path has been chosen; if that file exists it is loaded. The visible Settings path remains editable for a different local profile.
-
-The GUI saves presentation preferences, saved searches and pins in your profile. You can turn off ranking by previously opened files and clear the list in **Settings → Opened files**. File activity and folder sizes have separate opt-ins. Changing the profile path does not change those settings.
-
-Profiles written by current builds use `FFINDER-USER-PROFILE\t2`. Existing version 1 profiles load with deterministic GUI defaults (Search panel, default visible columns and widths, no saved sort or geometry, and history disabled unless the v1 profile enabled it); they are upgraded when next saved. Invalid or unsupported profiles are left unchanged and reported in Settings rather than replacing the active GUI preferences.
-
-To reset GUI preferences, exit the tray or plain GUI, delete `%LOCALAPPDATA%\FFinder\profile.ffprofile`, then start FFinder again. To recover a custom profile, select its path in Settings and use **Load** after correcting or restoring it. Resetting this local file does not stop the service, alter indexed roots, or delete the index.
-
-## Alpha Issue Triage
-
-Phase 10 includes a local alpha feedback triage helper:
-
-```powershell
-.\bin\ffinder.exe alpha-triage summarize --issue A-1 correctness critical "query returns stale deleted rows" --issue A-2 ux medium "diagnostics label is unclear" --output json
-```
-
-Use this to summarize issue counts by `correctness`, `performance`, `ux`, `packaging`, and `feature`. The command reports whether high-priority correctness, performance, or packaging issues block a V1 candidate. It does not fetch remote issues or write local issue state.
-
-## V1 Regression Check
-
-Phase 10 includes a local deterministic regression check:
-
-```powershell
-.\bin\ffinder.exe v1-regression check --output json
-```
-
-This checks query/regex operation-count budgets and project-owned profile/file-list format roundtrips. It does not contact the service, run live filesystem tests, execute repairs, or replace full release verification.
-
-## File Tools
-
-Press **Ctrl+K** (or open **Tools**) to act on selected results without widening the scope. When no result is selected, compatible tools open a **Choose scope** picker offering your shelf (respecting the focused shelf item, if any) or a validated local folder path for **Copy to…**.
-
-- **File shelf**: collect files across tabs, reorder or remove references, drag or copy files, and explicitly save local collections in `%LOCALAPPDATA%\FFinder\Tools`. Clearing the shelf never deletes originals.
-- **What's using this file?**: lists current-session apps reported by Windows Restart Manager for one local file. Use **Cancel** to abort waiting; **Refresh** stays disabled until the previous Windows call finishes. Zero results do not prove a file is unlocked.
-- **Rename… / Move to… / Copy to…**: review every output before applying. **Copy to…** applies editable index exclusions for covering indexed roots, skips excluded subtrees before descending, shows excluded counts, and asks for explicit acknowledgement if exclusions could not be loaded. **Use current query** runs through the IPC 9 candidate collector and requires fresh, ready volumes, verified service continuity, and `<= 1,000` items before authorizing writes. **Undo last rename…** and interrupted-change recovery use protected per-user records.
-- **Tags…**: assign color-optional local tags in `%LOCALAPPDATA%\FFinder\Tools\tags` without modifying filenames or NTFS streams. Bindings verify file volume, file ID, and creation time. Use `tag:name` or `tag:"two words"` in Search (never sent to the indexing service). Rename updates ID-bound **Tagged searches** automatically; deleted tags block evaluation until repaired. Use **Missing items** to relink or forget unresolved bindings.
-- **Search file contents…**: literal, explicit-**Start** text search over selected files or scoped `content:"..."` queries (pressing **Enter** opens scope review; debounced typing never opens the modal or reads files). Plain text files (UTF-8 and BOM-marked UTF-16 LE/BE) stream incrementally up to 32 MiB/file (1 GiB/job, max 2 concurrent readers, 10,000 candidates, 1,000 hits, 4 KiB snippets). Supported documents (`pdf`, `docx`, `pptx`, `xlsx`, `odt`, `ods`, `odp`, up to 8 MiB) run in a Low-IL restricted `extract-worker` child (5 s deadline, 128 MiB Job Object memory limit). Queries, document text, and snippets are cleared on close and never saved to the profile or index.
-- **Compare…**: compare an ordered pair of files or folders directly on disk with **Swap**, status filters, bounded text diff (2 MiB/side, 20,000 lines/side, 2M steps), chunked byte verification (4 GiB/job cap), directional no-overwrite copy (new sibling name required for **Different** rows), and UTF-8 JSON report export (relative paths and labels only; refuses to overwrite an existing file).
-- **Cleanup suggestions…** (under **Disk space**): six separate cards (empty folders, broken shortcuts, large temporary files >= 100 MB, installers >= 90 days, older downloads >= 90 days in an explicit Downloads root, and `target`/`bin`/`obj` build directories inside explicit project roots). Empty folders and build directories are strictly **Reveal-only**. Broken shortcuts are inspected passively inside the Low-IL worker (fixed local drives only, zero COM/network/icon resolution); only the `.lnk` file itself is eligible. Selected regular files move to the Recycle Bin one at a time after Cancel-focused confirmation and live revalidation against identity, active rule, and covering index exclusions.
-- **Similar photos…** (under **Disk space**): orientation-corrected `9×8` dHash review inside the Low-IL worker (`<= 2,000` candidates, `<= 1,999,000` comparisons, session-only fingerprints, at most 32 cached `256×256` RGBA thumbnails = `8 MiB` cleared on close). Uses non-chaining frozen representative grouping with an in-memory `0..=12` slider, zero preselection, and a mandatory unselected keeper before single-file Recycle Bin moves. Scores are estimates, never certainty.
-- **Inspect archive…**: streaming single-disk ZIP and read-only JAR inspector, literal **Find member names** search (control and BiDi overrides escaped visibly; row identity is `(FileStamp, ordinal)` so repeated names stay distinct), **Test integrity** (counts only, unsigned checksums do not prove authenticity), reviewed no-overwrite **Create ZIP…** (`120 s` deadline, manifest + CRC32 verification before publish), and reviewed **Extract listed members** (host-validated relative paths, `:Zone.Identifier:$DATA` origin propagation, identity-verified private staging, atomic no-replace publish, ownership-checked handle cleanup). Keeps the 8 MiB passive preview independent.
-- **Convert…**: built-in isolated still-image conversions (**PNG → JPEG** with quality and white matte, **PNG → WebP**, **JPEG → PNG**, **JPEG → WebP**) and **Images → One PDF** (1 to 64 ordered images, `24 MiB` batch cap) running inside the Low-IL worker with independent output re-decode/verification, `:Zone.Identifier:$DATA` origin propagation (preserving the highest `ZoneId` across PDF inputs), and atomic no-replace publication. Optional external converters and handoff apps (FFmpeg, ImageMagick/HEIC, WinMerge, 7-Zip) stay disabled and hidden until installed, allowlisted, pinned by SHA-256, and verified against confinement requirements.
-- **Quick launcher** (optional): under **Settings → Shortcut**, change **Shortcut opens:** from **Full search (default)** to **Compact launcher** (stored separately in `%LOCALAPPDATA%\FFinder\Tools\launcher`, leaving the 0.7.0 `profile.ffprofile` schema untouched). Press your global shortcut to toggle the compact modal with local file/folder hits (max 8 per group, ordinary queries only), recent files when enabled in your profile (rechecked on show and activation), verified zero-argument Start menu apps from trusted Windows install roots, a closed list of built-in **Windows Settings** pages, and FFinder tool commands. Leading `=` expressions (up to 256 bytes, 16 nesting levels, `+ - * /`, unary `-`, parentheses, and case-sensitive single `value unit in unit` conversions across `B, kB, MB, GB, KiB, MiB, GiB, mm, cm, m, km, g, kg`) evaluate strictly locally and never enter IPC, app lookup, recents, or history. Executables, scripts, shortcuts, unknown file types, and disguised `MZ`-header files default to **Reveal** instead of opening directly.
-
-## MCP Server & Local Read-Only API
-
-FFinder includes a strictly **read-only** `stdio` MCP server (`ffinder mcp`) backed by a shared `#![forbid(unsafe_code)]` Rust facade (`ffinder-api` / `ffinder-mcp`). It never mutates files, never opens a TCP port, never auto-spawns the background service, and never sends opened-file ranking history (`preferred: []`). Existing `ffinder ... --output json` CLI commands stay unchanged.
-
-```text
-ffinder mcp [--root <dir>]... [--allow-content] [--allow-archives] [--allow-tags] [--pipe <segment>]
-```
-
-- **Default tools** (always enabled): `index_status`, `list_roots`, `search_files`.
-- **Opt-in tools** (omitted from `tools/list` and rejected on direct call unless enabled):
-  - `--allow-content` enables `search_content` (literal search, 1–256 B needle, default max 200 files / 100 hits / 64 MiB total, `4 MiB` plain text / `8 MiB` docs via Low-IL `extract-worker`, 240-char BiDi-escaped snippets).
-  - `--allow-archives` enables `inspect_archive` (read-only single-disk `.zip`/`.jar` listing via Low-IL streaming worker; never extracts).
-  - `--allow-tags` enables `list_tags` and `search_by_tag` (read-only `FFTAG\0\x01` bindings; also unlocks `tag:` in `search_files`).
-- **Path scoping (`--root`)**: repeatable flag restricting all search, content, archive, and tag outputs to local non-reparse NTFS directories outside `%LOCALAPPDATA%\FFinder` and `%LOCALAPPDATA%\Programs\FFinder` (ancestors of those folders such as `C:\`, `C:\Users`, `C:\Users\<name>`, `AppData`, and `AppData\Local` are also rejected as `--root` and hidden from index results). Invalid roots exit with code `2` and empty `stdout`.
-
-Example client configuration (Claude Desktop, Cursor, VS Code, or Antigravity):
+Start FFinder, then add this to the configuration of your client:
 
 ```json
 {
   "mcpServers": {
     "ffinder": {
-      "command": "C:\\Path\\To\\ffinder.exe",
-      "args": [
-        "mcp",
-        "--root",
-        "C:\\Users\\You\\Projects",
-        "--allow-content"
-      ]
+      "command": "C:\\Users\\You\\AppData\\Local\\Programs\\FFinder\\bin\\ffinder.exe",
+      "args": ["mcp", "--root", "C:\\Users\\You\\Projects"]
     }
   }
 }
 ```
 
-Start FFinder first so the background service is running for `index_status`, `list_roots`, and `search_files`. Diagnostics and `--help` go to `stderr` so `stdout` carries strictly newline-delimited JSON-RPC 2.0 messages.
+| Option | What the client gets |
+| --- | --- |
+| none | `index_status`, `list_roots` and `search_files` for every indexed place |
+| `--root <dir>` | Only this folder. Repeat it for more folders. It must be on a local NTFS drive |
+| `--allow-content` | `search_content`: exact text in up to 200 files per request |
+| `--allow-archives` | `inspect_archive`: the names inside ZIP and JAR files |
+| `--allow-tags` | `list_tags` and `search_by_tag` |
 
-## Checksums
+FFinder's own data folders are always left out. A `--root` that contains them, such as `C:\` or your user folder, is refused with exit code 2. Help and error messages go to `stderr`. See [ADR 0018](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0018-read-only-api-and-mcp-server.md) for the design.
 
-Every package should ship with `SHA256SUMS.txt`. Verify the portable ZIP before use:
+## Index status and rescans
+
+Select the number of locations at the bottom of the window to open **Index status**. It shows for each place when it was last read completely, and warns if a folder is offline or was left out. **Checking for changes** is the normal state: FFinder keeps watching the place.
+
+- **A folder is offline.** Connect the drive again and select **Refresh**. Other places stay searchable.
+- **A few results are wrong.** Select **Rescan** next to the place in Settings.
+- **Everything looks wrong.** Select **Rescan all**. Keep FFinder running until the summary appears. You can go on searching.
+
+A failed scan can leave the old results in place. Solve the problem that FFinder names, then select **Rescan** again.
+
+## Faster start
+
+FFinder saves the index, so that search is ready soon after a start. It holds names, folders, sizes, dates and types, but no file contents. It is not encrypted. **Settings → Faster start** shows where it is.
+
+- **Clear saved files** deletes the saved index. FFinder saves it again later.
+- **Disable and clear** deletes it and stops saving. Search still works, but each start reads the drives again.
+- **Turn on** starts saving again.
+
+These buttons leave your files, places and settings alone. After a start, FFinder shows the saved results first and then checks what changed, so old names can appear for a moment.
+
+## History and opened files
+
+- **Opened files** remembers the last 200 files that you opened with FFinder, to show them first. It is on. Turn it off or clear it under **Settings → Opened files**.
+- **File changes** keeps new, changed, renamed and deleted files for up to 7 days. It is off.
+- **Folder sizes** measures large folders every hour and keeps the sizes for 30 days. It is off.
+
+All three stay on this PC and are not encrypted. Turning **File changes** or **Folder sizes** off deletes its history. Your searches are not recorded.
+
+## Updates
+
+FFinder asks once whether it may look for new versions on GitHub. It contacts nobody before you agree. Change this under **Settings → Updates**, or select **Check now**.
+
+- **Installed copy:** choose **Install and restart** when a new version is found. You can also turn on **Install updates automatically**. They are then installed after you close the window.
+- **Portable copy:** download the new ZIP. See [how to upgrade a portable copy](22_admin_guide.md#upgrade-and-rollback).
+
+FFinder installs only files signed with the project's update key. If an update fails, the old version stays and FFinder shows the reason. The log is `%LOCALAPPDATA%\FFinder\updates\install.log`.
+
+## Settings file
+
+Your preferences, saved searches and pins are in `%LOCALAPPDATA%\FFinder\profile.ffprofile`. To use another file, enter its path under **Settings → Advanced** and select **Load**. FFinder leaves a file that it cannot read unchanged and tells you so.
+
+To reset the preferences, exit FFinder, delete this file and start FFinder again. Your places and the index stay.
+
+You can also read and write such files, and lists of files, from the [command line](18_cli_reference.md#profiles-and-file-lists).
+
+## Diagnostics
+
+These commands help when something is wrong. They change nothing in the index. Run them in the `bin` folder of FFinder.
 
 ```powershell
-Get-FileHash .\FFinder-<version>-windows-x64.zip -Algorithm SHA256
+.\ffinder.exe status
+.\ffinder.exe diagnostics collect --output json
+.\ffinder.exe diagnostics repair-plan --output human
+.\ffinder.exe diagnostics bundle .\ffinder-support --include-log .\my.log
+```
+
+`repair-plan` only suggests what to do. It suggests a rescan for every place that it calls `stale`, which [is the normal state](23_troubleshooting.md#a-folder-is-offline-or-stale). `bundle` writes the state of the background program to a folder, with the logs that you name, up to 1 MiB each.
+
+**Check the files before you share them.** They can contain folder paths and the ID of your Windows account. See [troubleshooting](23_troubleshooting.md) for common problems.
+
+## Verify a download
+
+Each release has a `SHA256SUMS.txt`. This check finds a damaged download:
+
+```powershell
+Get-FileHash .\FFinder-0.8.0-windows-x64.msi -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-The hash from `Get-FileHash` should match the corresponding line in `SHA256SUMS.txt`.
+The two values for the file must be equal. To check that the installer comes from this project, use [minisign](https://jedisct1.github.io/minisign/) with the [update key](https://github.com/AndriiLavrekha/FFinder/blob/main/assets/update-key.pub) and the `.minisig` file of the release:
+
+```powershell
+minisign -V -p update-key.pub -m FFinder-0.8.0-windows-x64.msi
+```
+
+The answer must be `Signature and comment signature verified`, and the comment must name the version you downloaded. Only the MSI is signed this way. The ZIP has checksums only.

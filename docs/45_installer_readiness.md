@@ -57,4 +57,4 @@ powershell.exe -NoProfile -File scripts/inspect-msi-database.ps1 -MsiPath $msi -
 
 ## Remaining gates
 
-Follow the [installed release checks](24_alpha_release_checklist.md#installed-release-checks) on a disposable clean system. In particular verify live upgrades, same-version maintenance, blocked downgrades, rollback on failure, locked binaries, uninstall and reinstall. Startup registration is owned by the app. A manually enabled login entry may survive uninstall. The installer remains withheld pending this check, independent review, account isolation, signing and endurance evidence.
+Follow the [installed release checks](24_alpha_release_checklist.md#installer) on a disposable clean system. In particular verify live upgrades, same-version maintenance, blocked downgrades, rollback on failure, locked binaries, uninstall and reinstall. Startup registration is owned by the app. A manually enabled login entry may survive uninstall. The installer remains withheld pending this check, independent review, account isolation, signing and endurance evidence.

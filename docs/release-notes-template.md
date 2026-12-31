@@ -1,47 +1,17 @@
-# FFinder <version> Release Notes
+# FFinder <version>
 
-Status: draft template
+<!-- Write for people who use FFinder. Use the exact labels of the window in bold. See 0.8.0.md for an example. This text becomes the description of the GitHub release, so use full links. -->
 
-## Summary
+## <What people can do now>
 
-Describe the release in one short paragraph. State whether this is a portable preview, public alpha, or another release class.
+- What it does, where to find it, and what it does not touch.
 
-## Artifacts
+## Known limits
 
-- `FFinder-<version>-windows-x64.zip`
-- `SHA256SUMS.txt`
-- `RELEASE-METADATA.txt`
+- The limits that matter most for this release, and what was not checked by hand. See all [known limitations](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/26_known_limitations.md).
 
-MSI installer status: not built unless explicitly listed here.
+## Upgrading
 
-Signing status: unsigned unless explicitly listed here.
+- What is kept, the protocol version, and what to do before going back to the last version.
 
-## Verification
-
-- `scripts/test-release-packaging.ps1`
-- `scripts/verify-rust.ps1`
-- Manual checksum verification
-- Manual portable run smoke
-
-## Known Limitations
-
-Summarize the current entries from `docs/26_known_limitations.md`.
-
-## Security Notes
-
-- Local metadata indexing can expose filenames and paths.
-- ACL-aware search is not an MVP claim.
-- No telemetry is collected.
-- No remote API is enabled by default.
-
-## Upgrade Notes
-
-Document any config, snapshot, or schema compatibility concerns. If there is no installer, state that portable upgrades are manual extraction/replacement.
-
-## Manual Release Review
-
-- [ ] Artifact hashes match `SHA256SUMS.txt`.
-- [ ] Artifact contents include license and notice files.
-- [ ] Release notes list unsigned/MSI status.
-- [ ] Known limitations are current.
-- [ ] Draft release reviewed before publishing.
+This is a Windows x64 preview. The Windows executable has no Authenticode publisher certificate. Before installing, verify the release checksums and the MSI's detached minisign signature with the [FFinder update key](https://github.com/AndriiLavrekha/FFinder/blob/main/assets/update-key.pub).

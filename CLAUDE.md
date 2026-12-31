@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-FFinder is an independent, open-source Windows file indexing/search project (not affiliated with Voidtools/Everything/Microsoft). Rust, edition 2024, Windows-first, NTFS-first, filename/path search only, local machine only. Currently pre-alpha: unified app shell, GUI MVP, IPC/service-core contracts, NTFS/USN and folder-fallback foundations, and MSI + portable ZIP release packaging exist; production hardening is ongoing.
+FFinder is an independent, open-source Windows file indexing/search project (not affiliated with Voidtools/Everything/Microsoft). Rust, edition 2024, Windows-first, NTFS-first, local machine only. The index holds names and paths, never file contents. Public releases exist (early preview, per-user MSI and portable ZIP); see `project-progress/Progress.md` for the current one.
 
 ## Build, Test, Lint
 
@@ -37,8 +37,8 @@ Run `.\scripts\test-release-packaging.ps1` after changing packaging scripts, rel
 Building a release package locally:
 
 ```powershell
-.\scripts\package-release.ps1 -Version 0.4.0-preview        # builds ZIP + MSI (WiX v5 required)
-.\scripts\package-release.ps1 -Version 0.4.0-preview -NoMsi  # ZIP only
+.\scripts\package-release.ps1 -Version 0.8.0 -ReleaseMsi       # release ZIP + MSI (WiX v5 required)
+.\scripts\package-release.ps1 -Version 0.8.0-preview -NoMsi  # ZIP only
 ```
 
 Service-role smoke tests live in `scripts/test-scm-smoke.ps1` / `scripts/invoke-scm-smoke.ps1` (SCM install/start/stop/uninstall lifecycle); these mutate real Windows service state, so treat them as manual/CI-only, not routine dev-loop commands.
@@ -55,6 +55,8 @@ There is one shipped executable, `ffinder.exe` (crate `ffinder-app`, see `crates
 - `AppRole::Tray` (Windows-only) → `ffinder_app::tray_app::run_tray_app` (tray shell, single-instance guard, startup registration)
 - `AppRole::Gui` → `ffinder_gui::run_gui_app` (egui/eframe GUI, talks to the service over IPC)
 - `AppRole::Admin` → `ffinder_app::run_admin_command` (service install/uninstall/start/stop, startup enable/disable, shutdown-over-pipe)
+- `AppRole::Mcp` → read-only stdio MCP server (`ffinder-mcp` over `ffinder-api`)
+- `AppRole::Worker` → isolated `extract-worker` that parses documents, pictures and archives
 - `AppRole::Cli` → `ffinder_cli::run` (scriptable CLI client)
 
 When changing role-dispatch behavior, `crates/ffinder-app/src/main.rs` and `crates/ffinder-app/src/lib.rs` (role parsing) are the entry points to read first; the design is recorded in `docs/35_unified_app_shell.md`.
@@ -76,6 +78,7 @@ The core architectural boundary (see `docs/03_architecture_design.md`) is: a pri
 - `ffinder-app` — the unified `ffinder.exe` binary: role dispatch, tray shell (`tray.rs`, `tray_app.rs`, `tray_shell.rs`), single-instance guard, startup registration (Run key).
 - `ffinder-gui` — egui/eframe GUI library, hosted by the unified binary, talks to the service over `ipc`.
 - `ffinder-cli` — scriptable CLI client library.
+- `ffinder-api`, `ffinder-mcp` — read-only local API and the stdio MCP server behind `ffinder mcp` (ADR 0018).
 - `user-profile` — local user-profile data boundary (history, bookmarks, saved filters, file-list import/export).
 - `alpha-triage`, `v1-regression`, `v2-advanced` — gate/scaffolding crates for pre-alpha triage, deterministic V1 regression baselines, and V2 advanced-capability opt-in gating.
 
@@ -85,11 +88,13 @@ The WiX v5 fixture in installer/Package.wxs targets the current user only. The p
 
 ## Unsafe code policy
 
-Unsafe Rust is restricted to three narrow boundary crates, each governed by an ADR (`docs/16_unsafe_code_policy.md`, `docs/adr/`):
+Unsafe Rust is restricted to narrow boundaries, each governed by an ADR. `docs/16_unsafe_code_policy.md` has the full list. The main ones:
 
 - `winfs-usn` (volume handles, USN journal queries) — ADR 0001
 - `ffinder-service-host` (SCM adapter) — ADR 0002
 - `daemon` (Windows folder watcher adapter) — ADR 0003
+- `ipc` (named pipe ownership checks) — ADR 0006
+- `ffinder-app` (tray, file actions, extraction worker) — ADRs 0005, 0012, 0013, 0015
 
 Rules: new unsafe code needs an ADR first; it must stay out of application orchestration, GUI, and CLI code; every unsafe block needs a nearby safety comment; raw Windows structs must convert to project-owned safe types before crossing crate boundaries; buffer length/alignment/version/pointer validity must be checked before parsing; binary parsers need fuzz or fixture tests.
 

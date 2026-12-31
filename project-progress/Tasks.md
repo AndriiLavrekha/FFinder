@@ -11,7 +11,8 @@ updated: 2026-12-29
 - [x] Commit and push the rewritten documentation.
 - [x] Let a healthy folder show "Up to date".
 - [x] Add `ffinder --version`.
-- [ ] Sign, push, tag and publish 0.8.1.
+- [x] Sign, push, tag and publish 0.8.1.
+- [ ] Confirm the upgrade of an installed copy to 0.8.1.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

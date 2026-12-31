@@ -176,3 +176,11 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - `ffinder --version` and `-V` print the version. An unknown command lists all commands.
 - Clippy, 885 tests (15 ignored) and the packaging test passed. The unit test fails without the watcher rule and without the fix. The host test uses a real folder and watcher.
 - Building all tests with every processor thread ran out of memory while linking (LNK1102). `-j 4` works.
+
+## 2026-12-31 13:32 Release 0.8.1
+
+- The publisher signed the MSI in their own window. The signature matches the update key.
+- The five draft files equaled the local build. After publishing, downloads without an account passed checksums and signature, and the public ZIP passed the smoke test.
+- The window was checked off-screen with invented folders: **Up to date**, **Partly indexed** and **Offline** appear as intended.
+- The check behind **Use current query** ran against the real service. It accepted a complete folder and refused with a partly readable one. The button itself was not clicked.
+- Not tested: updating an installed 0.8.0.

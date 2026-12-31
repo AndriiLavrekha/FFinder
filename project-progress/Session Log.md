@@ -157,3 +157,7 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - The publisher signed the MSI. Pushed `188983f` to public `main`, tagged `v0.8.0` and published five files as the latest release.
 - Draft files matched the local build. Public downloads passed the checksums and the update signature.
 - The upgrade of an installed copy is still to be confirmed by the user.
+
+## 2026-12-31 09:51 0.8.0 upgrade confirmed
+
+- The user updated their installed copy to 0.8.0 and reported that it worked. Details such as kept settings were not reported separately.

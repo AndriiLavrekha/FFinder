@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0). Public `main` and the tag `v0.8.0` point to `188983f`. All five public files were downloaded without an account. Checksums and the update signature match. The upgrade of an installed 0.7.0 copy is not confirmed yet.
+0.8.0 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0). Public `main` and the tag `v0.8.0` point to `188983f`. All five public files were downloaded without an account. Checksums and the update signature match. The user updated their installed copy and reported that it worked.
 
 ## Current State
 
@@ -57,7 +57,7 @@ Published 0.8.0. The publisher signed the installer in their own window. Source,
 
 ## Next Action
 
-User: update an installed copy from inside FFinder, then check the version, settings, saved searches and the new Tools menu. Record the result here. If the update fails, read `%LOCALAPPDATA%\FFinder\updates\install.log`.
+Choose the next work from Remaining Work. Physical window checks and a second Windows account come first.
 
 ## Remaining Work
 
@@ -69,7 +69,7 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-None. Not tested: the upgrade from 0.7.0, physical window checks and a second Windows account.
+None. Not tested: physical window checks and a second Windows account.
 
 ## Deployment
 

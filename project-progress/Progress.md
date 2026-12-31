@@ -2,10 +2,10 @@
 runtime_updated: 2026-12-31
 gate_implementation: passed
 checkpoint_at: 2026-12-30T23:21:15Z
-worktree_dirty: true
+worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: bc7e5543bd9cb7693392fb595481ac4b5ebfd188
-gate_deploy: not-started
+base_commit: 188983f672e4206612e01bb8f68542d279ad20e4
+gate_deploy: passed
 gate_review: passed
 gate_tests: passing
 session_id: f3ed9894-5ad8-4efe-a139-123c9e0c63ba
@@ -19,9 +19,9 @@ provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-31
-last_milestone: 0.8.0 release candidate built and unsigned
+last_milestone: 0.8.0 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.7.0
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,11 +30,11 @@ commit_progress: true
 
 ## Resume Snapshot
 
-A 0.8.0 candidate is built in `artifacts/0.8.0` (ZIP, MSI, checksums, metadata). It is unsigned, not pushed and not published. [Release notes](../docs/0.8.0.md), README, security model and guide are updated. All 882 tests, Clippy, formatting, packaging and MSI checks passed. The packaged program passed a live test of indexing, search and `ffinder mcp` in an isolated profile. The public release is still 0.7.0. If any source or packaged document changes, build again before signing.
+0.8.0 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0). Public `main` and the tag `v0.8.0` point to `188983f`. All five public files were downloaded without an account. Checksums and the update signature match. The upgrade of an installed 0.7.0 copy is not confirmed yet.
 
 ## Current State
 
-Release 0.7.0 is public. New since 0.5.1:
+Release 0.8.0 is public. New since 0.5.1:
 
 - Several results can be copied, dragged and recycled ([ADR 0012](../docs/adr/0012-file-actions-boundary.md)).
 - Space previews a file, and duplicates are compared byte by byte ([ADR 0013](../docs/adr/0013-reading-file-contents-on-request.md)). Code: `preview.rs` and `duplicates.rs` in `crates/ffinder-gui/src`.
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Prepared 0.8.0. The live test showed that `ffinder mcp` reported version 0.0.0; fixed with a test. The security model did not mention the file tools or AI clients; added.
+Published 0.8.0. The publisher signed the installer in their own window. Source, tag and release are public.
 
 ## Next Action
 
-User: try the window from the ZIP, then run `scripts/sign-release.ps1 -Version 0.8.0 -Directory artifacts/0.8.0`. After approval, push the source to public `main`, tag `v0.8.0` and publish the five files as the latest release.
+User: update an installed copy from inside FFinder, then check the version, settings, saved searches and the new Tools menu. Record the result here. If the update fails, read `%LOCALAPPDATA%\FFinder\updates\install.log`.
 
 ## Remaining Work
 
@@ -69,11 +69,11 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-The signature needs the publisher's key password. Physical window checks, a live upgrade from 0.7.0 and a second Windows account are not tested.
+None. Not tested: the upgrade from 0.7.0, physical window checks and a second Windows account.
 
 ## Deployment
 
-Published v0.7.0 as the latest release on 26 December 2026.
+Published v0.8.0 as the latest release on 31 December 2026.
 
 ## Completion Criteria
 

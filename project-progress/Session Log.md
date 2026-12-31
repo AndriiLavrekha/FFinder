@@ -151,3 +151,9 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - `ffinder mcp` reported version 0.0.0 in the packaged program. It now uses `FFINDER_VERSION`, checked by `mcp_stdio`.
 - 882 tests passed, 15 ignored. `live_edits_scan_watch_remove_and_reuse_a_root_without_restart` failed once with a pipe `FrameTimeout` while a release build ran beside it. It passed in the full rerun and three repeats. Do not build while the service tests run.
 - Built `artifacts/0.8.0`. MSI SHA-256 `f1245af1937d9d76553a286eb7576896c2d7088e75f378347d35cf04accebbee`. No signature, push, tag or release.
+
+## 2026-12-31 09:43 0.8.0 published
+
+- The publisher signed the MSI. Pushed `188983f` to public `main`, tagged `v0.8.0` and published five files as the latest release.
+- Draft files matched the local build. Public downloads passed the checksums and the update signature.
+- The upgrade of an installed copy is still to be confirmed by the user.

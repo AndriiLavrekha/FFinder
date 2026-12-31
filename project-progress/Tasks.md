@@ -6,8 +6,9 @@ updated: 2026-12-29
 # Tasks
 
 - [x] Prepare the 0.8.0 notes, documentation and unsigned packages.
-- [ ] Sign, push, tag and publish 0.8.0 after approval.
-- [ ] Before a 0.8.0 release: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
+- [x] Sign, push, tag and publish 0.8.0.
+- [ ] Confirm the upgrade of an installed 0.7.0 copy to 0.8.0.
+- [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 
 

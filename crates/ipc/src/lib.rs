@@ -441,6 +441,36 @@ impl FolderRootStatus {
             detail: Some(detail.into()),
         }
     }
+
+    /// `Stale` alone says too little: a partly readable drive stays so for good.
+    fn scan_pending(&self) -> bool {
+        self.freshness == FolderRootFreshness::Stale
+            && self.detail.as_deref().is_some_and(|detail| {
+                detail.split(" | ").any(|part| {
+                    matches!(
+                        part,
+                        "scanning" | "scan queued" | "configured; scan required"
+                    ) || part.ends_with("; reconciliation required")
+                })
+            })
+    }
+}
+
+/// Names the folders that are not fully scanned, so that an empty answer is
+/// not read as "no such file".
+#[must_use]
+pub fn scan_notice<'a>(roots: impl IntoIterator<Item = &'a FolderRootStatus>) -> Option<String> {
+    let paths: Vec<_> = roots
+        .into_iter()
+        .filter(|root| root.scan_pending())
+        .map(|root| root.path.as_str())
+        .collect();
+    (!paths.is_empty()).then(|| {
+        format!(
+            "scan not finished for {}; matches there can be missing",
+            paths.join(", ")
+        )
+    })
 }
 
 impl VolumeStatus {

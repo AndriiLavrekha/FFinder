@@ -945,6 +945,7 @@ fn search_no_results_uses_stable_exit_code() {
             next_offset: None,
             corrected: None,
         }),
+        Ok(IpcResponse::FolderRoots { roots: vec![] }),
     ]);
 
     let outcome = run_with_ipc(["ffinder", "search", "missing"], unused_scan, &mut client);
@@ -952,6 +953,40 @@ fn search_no_results_uses_stable_exit_code() {
     assert_eq!(outcome.exit_code, EXIT_NO_RESULTS);
     assert!(outcome.stdout.is_empty());
     assert!(outcome.stderr.contains("status=no_results\n"));
+}
+
+#[test]
+fn search_no_results_names_a_folder_that_is_not_fully_scanned() {
+    let search = |detail: &str| {
+        let mut client = FakeClient::new(vec![
+            negotiated_response(),
+            Ok(IpcResponse::Search {
+                generation: SnapshotGeneration::new(5),
+                rows: vec![],
+                next_offset: None,
+                corrected: None,
+            }),
+            Ok(IpcResponse::FolderRoots {
+                roots: vec![FolderRootStatus::stale("c", "C:\\", detail)],
+            }),
+        ]);
+        let args = ["ffinder", "search", "missing", "--output", "json"];
+        let outcome = run_with_ipc(args, unused_scan, &mut client);
+        assert_eq!(outcome.exit_code, EXIT_NO_RESULTS);
+        outcome.stderr
+    };
+
+    assert_eq!(
+        search("configured; scan required | scanning"),
+        concat!(
+            "{\"status\":\"no_results\",\"code\":\"no_results\",\"message\":\"no search results; ",
+            "scan not finished for C:\\\\; matches there can be missing\"}\n"
+        )
+    );
+    assert_eq!(
+        search("partial coverage: some entries were inaccessible"),
+        "{\"status\":\"no_results\",\"code\":\"no_results\",\"message\":\"no search results\"}\n"
+    );
 }
 
 #[test]
@@ -1181,6 +1216,7 @@ fn sent_search_query(args: &[&str]) -> Option<String> {
             next_offset: None,
             corrected: None,
         }),
+        Ok(IpcResponse::FolderRoots { roots: vec![] }),
     ]);
     let args = ["ffinder", "search"].iter().chain(args).copied();
     run_with_ipc(args, unused_scan, &mut client);

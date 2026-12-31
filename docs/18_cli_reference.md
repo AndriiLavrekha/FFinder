@@ -78,7 +78,7 @@ ffinder scan <drive-root>
 | 2 | usage | Invalid command, missing argument, unsupported output mode, or missing `--force` for rebuild. |
 | 3 | service_unavailable | The background program does not answer. |
 | 4 | invalid_query | Query syntax, page limit, or request-size error reported by the service. |
-| 5 | no_results | Search completed successfully but returned no rows. |
+| 5 | no_results | Search completed successfully but returned no rows. If a place is still being read, `message` names it. |
 | 6 | permission_denied | The background program rejected the request as unauthorized or not explicitly confirmed. |
 | 7 | cancelled | Search was cancelled or the cancellation request failed. |
 
@@ -127,7 +127,7 @@ The [search terms](21_user_guide.md#search) are the same as in the window, with 
 
 **Patterns.** `regex:<pattern>` works on names and paths, ignores case and holds up to 128 bytes. It does not search file contents.
 
-**Dates.** `modified:` compares the date in UTC.
+**Dates.** `modified:` compares the date in local time.
 
 ## Service Unavailable
 

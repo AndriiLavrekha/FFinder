@@ -45,7 +45,7 @@ pub fn list_tools(policy: &ApiPolicy) -> Vec<Value> {
         }),
         json!({
             "name": "search_files",
-            "description": "Fast read-only filename/path metadata search using FFinder's local index (supports ext:, type:, size:, modified:, path:, within:, quotes, and -exclude). Never sends opened-file history.",
+            "description": "Fast read-only filename/path metadata search using FFinder's local index (supports ext:, type:, size:, modified:, path:, within:, quotes, and -exclude). Never sends opened-file history. If stale_warning is set, the index is not complete: do not conclude that a file does not exist.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -83,7 +83,7 @@ pub fn list_tools(policy: &ApiPolicy) -> Vec<Value> {
     if policy.allow_content {
         tools.push(json!({
             "name": "search_content",
-            "description": "Bounded read-only literal content search across explicit paths or a metadata query. Plain text streams UTF-8/UTF-16; supported documents run in FFinder's Low-IL worker.",
+            "description": "Bounded read-only literal content search across explicit paths or a metadata query. Plain text streams UTF-8/UTF-16; supported documents run in FFinder's Low-IL worker. Read warnings: files can be missing while the index is not complete.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

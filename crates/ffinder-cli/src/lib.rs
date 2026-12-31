@@ -12,7 +12,7 @@ use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, CancelRequest, ClientIdentity, FolderRootFreshness, FolderRootStatus,
     IpcErrorCode, IpcRequest, IpcResponse, NamedPipeName, NamedPipeTransport, PageSpec,
     PipeTransportError, PipeTransportErrorCode, RebuildRequest, SearchRequest, ServiceHealth,
-    StatusResponse, VolumeFreshness, VolumeStatus,
+    StatusResponse, VolumeFreshness, VolumeStatus, scan_notice,
 };
 use ffinder_query_engine::SearchResultRow;
 use ffinder_query_engine::SearchResultSource;
@@ -1205,7 +1205,11 @@ fn run_search<C: CliIpcClient>(
             ..
         }) => {
             if rows.is_empty() {
-                return no_results_outcome(output);
+                let notice = match client.send(IpcRequest::FolderRoots) {
+                    Ok(IpcResponse::FolderRoots { roots }) => scan_notice(&roots),
+                    _ => None,
+                };
+                return no_results_outcome(output, notice);
             }
             CliOutcome {
                 exit_code: EXIT_SUCCESS,
@@ -2585,16 +2589,20 @@ fn service_error_outcome(error: CliServiceError, output: OutputMode) -> CliOutco
     }
 }
 
-fn no_results_outcome(output: OutputMode) -> CliOutcome {
+fn no_results_outcome(output: OutputMode, notice: Option<String>) -> CliOutcome {
+    let mut message = "no search results".to_owned();
+    if let Some(notice) = notice {
+        message = format!("{message}; {notice}");
+    }
     CliOutcome {
         exit_code: EXIT_NO_RESULTS,
         stdout: String::new(),
         stderr: match output {
-            OutputMode::Json => {
-                "{\"status\":\"no_results\",\"code\":\"no_results\",\"message\":\"no search results\"}\n"
-                    .to_owned()
-            }
-            _ => "status=no_results\nmessage=no search results\n".to_owned(),
+            OutputMode::Json => format!(
+                "{{\"status\":\"no_results\",\"code\":\"no_results\",\"message\":{}}}\n",
+                json_string(&message)
+            ),
+            _ => format!("status=no_results\nmessage={message}\n"),
         },
     }
 }

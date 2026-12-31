@@ -40,7 +40,7 @@ If this began after an upgrade, an older copy may still be running. Exit it, run
 
 1. Open **Index status**. Check that the folder is listed and not offline, and that nothing was left out.
 2. Check the exclusions of the place in Settings, and that indexing is not paused.
-3. Wait a moment. On a large, busy drive, changes can take a few seconds. During a full scan they wait until it ends.
+3. Wait a moment. The first scan of a large drive can take several minutes, and a search can miss its files until then. Later, changes can take a few seconds. During a full scan they wait until it ends.
 4. Select **Rescan** next to the place, or **Rescan all**.
 
 FFinder sees only what your account can open. It does not list files in folders that Windows refuses to show it.

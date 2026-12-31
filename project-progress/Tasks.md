@@ -12,9 +12,12 @@ updated: 2026-12-31
 - [x] Let a healthy folder show "Up to date".
 - [x] Add `ffinder --version`.
 - [x] Sign, push, tag and publish 0.8.1.
-- [ ] Confirm the upgrade of an installed copy from 0.8.0 to 0.8.2.
+- [x] Confirm the upgrade of an installed copy from 0.8.0 to 0.8.2.
 - [x] Test the MCP server with a real index and a real client, and fix the empty results.
 - [x] Sign, push, tag and publish 0.8.2.
+- [x] Warn while a drive in scope is still being scanned: `search_files`, `search_content` with a `query`, and the command line (`no_results`, exit 5). Use the scan state, not `stale`: a partly readable drive stays `stale` for good and would always warn.
+- [x] Return a date in `created_yyyymmdd`, as the name says.
+- [ ] Sign, push, tag and publish 0.8.3.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

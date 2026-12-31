@@ -4,7 +4,7 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: 0ca46e0
+base_commit: eea9356
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.2 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2). The tag `v0.8.2` points to `0ca46e0`, the commit that was built. It makes file search through `ffinder mcp` work, which returned nothing in 0.8.0 and 0.8.1. All five public files were downloaded without an account. Checksums and the update signature match, and the public ZIP passed the corrected smoke test. The installed copy of the user was still 0.8.0 at that time.
+0.8.2 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2). The tag `v0.8.2` points to `0ca46e0`, the commit that was built. The user's installed 0.8.0 was updated to 0.8.2 by FFinder's own updater, and its program file equals the release. `ffinder mcp` was tested there with the real index and with Claude Code: all answers were correct once the drive was scanned. Two faults were found and are not fixed: search replies do not warn while a drive is still being scanned, and `created_yyyymmdd` holds a Unix time.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Tested the MCP server with a real index and with Claude Code, fixed the empty results, and signed and published 0.8.2.
+Tested the installed 0.8.2 after its update: MCP and command line with the real index, 51 checks on invented files, and five questions with Claude Code. No code changed.
 
 ## Next Action
 
-User: update the installed 0.8.0 to 0.8.2 inside FFinder and report the result. Then connect FFinder to Claude Code, if the user names a folder, or choose from Remaining Work.
+Ask the user whether to fix the two MCP faults in `crates/ffinder-api/src/lib.rs`: `stale_warning` ignores folder states, and `created_yyyymmdd` returns Unix seconds. Then connect FFinder to Claude Code, if the user names a folder, or choose from Remaining Work.
 
 ## Remaining Work
 

@@ -27,7 +27,7 @@ use ffinder_core_model::ItemKind;
 use ffinder_folder_index::{FolderRule, parse_exclusions, path_matches_exclusions};
 use ffinder_ipc::{
     CURRENT_PROTOCOL_VERSION, FolderRootFreshness, FolderRootStatus, IpcRequest, IpcResponse,
-    PageSpec, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness,
+    PageSpec, SearchRequest, ServiceHealth, StatusResponse, VolumeFreshness, scan_notice,
 };
 use ffinder_query_engine::{
     ClientQuerySplit, SearchResultRow, SortField, SortOrder, parse_query, split_client_query,
@@ -445,11 +445,13 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         }
     }
 
-    fn stale_warning(status: &StatusResponse) -> Option<String> {
+    fn stale_warning(&mut self) -> Result<Option<String>, ApiError> {
+        let status = self.fetch_status()?;
+        let roots = self.fetch_folder_roots()?;
         let mut parts = Vec::new();
         match status.health {
-            ServiceHealth::Starting => parts.push("index is still starting or scanning"),
-            ServiceHealth::RebuildRequired => parts.push("index requires rebuild"),
+            ServiceHealth::Starting => parts.push("index is still starting or scanning".to_owned()),
+            ServiceHealth::RebuildRequired => parts.push("index requires rebuild".to_owned()),
             ServiceHealth::Ready => {}
         }
         if status
@@ -457,22 +459,22 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             .iter()
             .any(|v| v.freshness != VolumeFreshness::Fresh)
         {
-            parts.push("one or more volumes are replaying or stale");
+            parts.push("one or more volumes are replaying or stale".to_owned());
         }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("; "))
-        }
+        let visible = roots.iter().filter(|root| self.root_visible(root));
+        parts.extend(scan_notice(visible).map(|notice| escape_display(&notice)));
+        Ok((!parts.is_empty()).then(|| parts.join("; ")))
+    }
+
+    fn root_visible(&self, root: &FolderRootStatus) -> bool {
+        self.policy.root_overlaps_scope(&root.path)
+            && !self.host.is_private_data(Path::new(&root.path))
     }
 
     fn map_roots(&self, roots: &[FolderRootStatus]) -> Vec<FolderRootInfo> {
         roots
             .iter()
-            .filter(|r| {
-                self.policy.root_overlaps_scope(&r.path)
-                    && !self.host.is_private_data(Path::new(&r.path))
-            })
+            .filter(|r| self.root_visible(r))
             .map(|r| FolderRootInfo {
                 id: r.id.clone(),
                 path: escape_display(&r.path),
@@ -572,7 +574,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 .to_owned(),
                 Some(m.size_bytes),
                 (m.modified_yyyymmdd > 0).then_some(m.modified_yyyymmdd),
-                (m.times.created > 0).then_some(m.times.created),
+                m.times.created_yyyymmdd(),
             ),
             None => ("unknown".into(), None, None, None),
         };
@@ -628,8 +630,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             }
         };
         let tag_filter = self.resolve_tag_filter(&tag_clauses)?;
-        let status = self.fetch_status()?;
-        let stale_warning = Self::stale_warning(&status);
+        let stale_warning = self.stale_warning()?;
         if let Some(allowed_set) = &tag_filter
             && meta_query.trim().is_empty()
         {
@@ -854,8 +855,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         let tag_filter = tag_loaded.map(|(_, set)| set);
         let meta_query = self.scoped_query(meta_query)?;
 
-        let status = self.fetch_status()?;
-        let stale_warning = Self::stale_warning(&status);
+        let stale_warning = self.stale_warning()?;
 
         // Authoritative post-IPC scoping: never trust query text alone for containment.
         let filtering = !self.policy.allowed_roots.is_empty() || tag_filter.is_some();
@@ -1410,6 +1410,7 @@ mod tests {
     struct MockIndex {
         requests: Rc<RefCell<Vec<IpcRequest>>>,
         rows: Vec<SearchResultRow>,
+        roots: Vec<FolderRootStatus>,
         exclusions: Vec<(String, String, Vec<String>)>,
         error_exclusion_ids: Vec<String>,
         offline: bool,
@@ -1441,6 +1442,7 @@ mod tests {
                         .exclusions
                         .iter()
                         .map(|(id, path, _)| FolderRootStatus::fresh(id.clone(), path.clone()))
+                        .chain(self.roots.clone())
                         .collect(),
                 }),
                 IpcRequest::FolderExclusions {
@@ -1647,6 +1649,80 @@ mod tests {
         assert!(reqs.borrow().iter().any(|r| matches!(
             r, IpcRequest::Search(s) if s.query == r#"ok OR escape OR other within:"C:\Proj""#
         )));
+    }
+
+    #[test]
+    fn searches_warn_while_a_folder_in_scope_is_not_fully_scanned() {
+        const ONLINE: &str = "watcher reported root online; reconciliation required | scanning";
+        const PARTIAL: &str = "partial coverage: some entries were inaccessible";
+        const WARNING: &str = r"scan not finished for C:\; matches there can be missing";
+        for (c, d, expected) in [
+            (ONLINE, PARTIAL, Some(WARNING)),
+            // A drive that is never readable in full must not warn for good.
+            (PARTIAL, PARTIAL, None),
+            // Folders outside the root do not matter and are not named.
+            (PARTIAL, ONLINE, None),
+        ] {
+            let idx = MockIndex {
+                roots: vec![
+                    FolderRootStatus::stale("c", r"C:\", c),
+                    FolderRootStatus::stale("d", r"D:\", d),
+                ],
+                ..Default::default()
+            };
+            let host = MockHost {
+                files: HashMap::new(),
+                tags: TagCatalog::default(),
+                private_prefix: r"C:\PRIVATE".into(),
+            };
+            let policy = ApiPolicy {
+                allowed_roots: vec![r"C:\W".into()],
+                allow_content: true,
+                ..Default::default()
+            };
+            let mut api = ReadOnlyApi::new(idx, host, policy);
+            let files = api
+                .search_files(SearchFilesRequest {
+                    query: "plan".into(),
+                    limit: None,
+                    offset: None,
+                    sort: None,
+                    descending: None,
+                })
+                .unwrap();
+            assert!(files.items.is_empty());
+            assert_eq!(files.stale_warning.as_deref(), expected);
+            let content = api
+                .search_content(
+                    SearchContentRequest {
+                        needle: "token".into(),
+                        case_sensitive: None,
+                        paths: None,
+                        query: Some("plan".into()),
+                        max_files: None,
+                        max_hits: None,
+                    },
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            assert_eq!(content.warnings.first().map(String::as_str), expected);
+        }
+    }
+
+    #[test]
+    fn both_file_dates_are_local_days() {
+        // Noon in UTC is the same day in nearly every time zone.
+        let times = ffinder_query_engine::FileTimes {
+            modified: 0,
+            created: 1_797_854_400,
+        };
+        let entry = ReadOnlyApi::<MockIndex, MockHost>::row_to_entry(
+            &row(1, r"C:\W\a.txt").with_times(times),
+        );
+        assert_eq!(entry.modified_yyyymmdd, Some(20261230));
+        assert_eq!(entry.created_yyyymmdd, Some(20261221));
+        let unknown = ReadOnlyApi::<MockIndex, MockHost>::row_to_entry(&row(1, r"C:\W\a.txt"));
+        assert_eq!(unknown.created_yyyymmdd, None);
     }
 
     #[test]

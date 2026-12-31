@@ -202,3 +202,13 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - The publisher signed the MSI in their own window. The signature matches the update key.
 - The five draft files equaled the local build. After publishing, downloads without an account passed checksums and signature, and the public ZIP passed the smoke test.
 - Not tested: updating an installed copy to 0.8.2, and tag tools with real tags through MCP.
+
+## 2026-12-31 22:33 Installed 0.8.2 tested
+
+- FFinder's own updater replaced the installed 0.8.0 with 0.8.2 at 22:22 (Windows Installer log, one product left). The program file equals the release.
+- After the restart, `C:\` was scanned for about seven minutes, partly while other tests ran. Until then, searches there returned nothing through MCP and the command line. `search_files` gave no warning: `stale_warning` looks at the service and volumes, not at folder states. `index_status` and `list_roots` do show the scan.
+- After the scan: 19 of 19 `Cargo.toml` files, the right line in `scope.rs`, 24 ZIP entries, and paths outside the root refused. A root written with `/` gives the same rows. Claude Code answered all five questions correctly. During the scan it could answer one.
+- All 51 checks on invented folders passed with the same program file and a private service.
+- `created_yyyymmdd` returns Unix seconds (19 of 19 rows). `modified_yyyymmdd` is a date.
+- `C:\` now has a saved index of 287 MB. Whether the next start is faster was not tested.
+- The user has no tags, so tag tools with real tags are still not tested.

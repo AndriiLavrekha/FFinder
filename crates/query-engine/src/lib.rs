@@ -714,6 +714,19 @@ pub struct FileTimes {
     pub created: u32,
 }
 
+impl FileTimes {
+    /// The local day of creation, in the form of `modified_yyyymmdd`.
+    #[must_use]
+    pub fn created_yyyymmdd(self) -> Option<u32> {
+        if self.created == 0 {
+            return None;
+        }
+        let created = chrono::DateTime::from_timestamp(self.created.into(), 0)?;
+        let day = created.with_timezone(&chrono::Local).format("%Y%m%d");
+        day.to_string().parse().ok()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchDocument {
     item_id: ItemId,

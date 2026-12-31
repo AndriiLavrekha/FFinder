@@ -875,6 +875,31 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_is_announced_until_the_folder_was_read() {
+        let (dir, service) = location();
+        let mut work = Work::new(&service).unwrap();
+        let notice = |work: &Work| scan_notice(&work.reported_roots(&service));
+        let expected = Some(format!(
+            "scan not finished for {}; matches there can be missing",
+            dir.path().display()
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for _ in 0..2 {
+            assert_eq!(notice(&work), expected);
+            work.poll(&service);
+            assert!(work.scanning());
+            assert_eq!(notice(&work), expected);
+            while work.running() {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+                work.poll(&service);
+            }
+            assert_eq!(notice(&work), None);
+            service.queue_folder_scan("files".into());
+        }
+    }
+
+    #[test]
     fn a_folder_is_fresh_only_when_scanned_watched_and_without_open_work() {
         let (dir, service) = location();
         let mut work = Work::new(&service).unwrap();
@@ -1430,6 +1455,8 @@ mod tests {
         step(&service, &mut work);
         assert_eq!(names(&service), ["old.txt"]);
         assert!(detail(&service).contains("partial coverage"));
+        // It never gets better than this, so it must not look unfinished.
+        assert_eq!(scan_notice(&work.reported_roots(&service)), None);
         let scanned_at = work.full_scans["files"].state.scanned_at;
         drop((service, work));
 

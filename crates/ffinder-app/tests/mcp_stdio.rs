@@ -363,6 +363,8 @@ mod windows_tests {
             if found["total_returned"] != 0 || std::time::Instant::now() > deadline {
                 break found;
             }
+            // Before the first scan ends, nothing is found. The client must know why.
+            assert!(found["stale_warning"].is_string(), "{found}");
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         assert_eq!(found["items"][0]["path"], wanted, "{found}");
@@ -380,6 +382,13 @@ mod windows_tests {
         let all = tool("search_files", json!({"query": ""}));
         assert!(all.to_string().contains("plan.txt"), "{all}");
         assert!(!all.to_string().contains("other"), "{all}");
+        while tool("search_files", json!({"query": "plan"}))["stale_warning"].is_string() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the warning never ends"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
 
         drop(stdin);
         assert!(child.wait().unwrap().success());

@@ -194,3 +194,11 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Claude Code as the client: with the installed server no answer to four of five questions, with the fixed one all five correct.
 - Clippy and 888 tests (15 ignored) passed. The packaging test was not run.
 - The installed copy is 0.8.0. The update to 0.8.1 has not happened yet.
+
+## 2026-12-31 15:45 Release 0.8.2
+
+- The packages were built from `0ca46e0`. The packaged program passed the packaging test, the corrected smoke test, all 51 MCP checks on invented folders and the five questions with Claude Code.
+- The corrected smoke test looks at the results only, not at the repeated query. It fails on the public 0.8.1.
+- The publisher signed the MSI in their own window. The signature matches the update key.
+- The five draft files equaled the local build. After publishing, downloads without an account passed checksums and signature, and the public ZIP passed the smoke test.
+- Not tested: updating an installed copy to 0.8.2, and tag tools with real tags through MCP.

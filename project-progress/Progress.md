@@ -1,10 +1,10 @@
 ---
 runtime_updated: 2026-12-31
 gate_implementation: passed
-checkpoint_at: 2026-12-31T13:54:04Z
+checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: cf404bba6e05cc62aea8ab8e76281eb4524470fc
+base_commit: 0ca46e0
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -19,9 +19,9 @@ provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2026-12-31
-last_milestone: 0.8.1 signed and published
+last_milestone: 0.8.2 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.1
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.1 is public and marked as latest, but **file search through `ffinder mcp` returns nothing in 0.8.0 and 0.8.1**. The index answers with `/`, and the scope check dropped every such row. It is fixed and committed with four related faults, not released yet. All 888 tests and clippy pass. Claude Code answered five questions about this repository through the fixed server, and none through the installed one. The installed copy is still 0.8.0: its `ffinder.exe` is identical to the released file.
+0.8.2 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2). The tag `v0.8.2` points to `0ca46e0`, the commit that was built. It makes file search through `ffinder mcp` work, which returned nothing in 0.8.0 and 0.8.1. All five public files were downloaded without an account. Checksums and the update signature match, and the public ZIP passed the corrected smoke test. The installed copy of the user was still 0.8.0 at that time.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Tested the MCP server and the JSON command line with the real index, with invented folders and with Claude Code as the client. Fixed what failed.
+Tested the MCP server with a real index and with Claude Code, fixed the empty results, and signed and published 0.8.2.
 
 ## Next Action
 
-0.8.2 is being prepared: the fix and the notes are committed. Still to do: packages, signature by the user, publishing. Then the user updates the installed copy, which is still 0.8.0.
+User: update the installed 0.8.0 to 0.8.2 inside FFinder and report the result. Then connect FFinder to Claude Code, if the user names a folder, or choose from Remaining Work.
 
 ## Remaining Work
 
@@ -69,11 +69,11 @@ Phase 21 automatic file list and local qualification.
 
 ## Blockers
 
-None. Signing needs the user. Not tested: tag tools with real tags through MCP, physical window checks and a second Windows account.
+None. Not tested: tag tools with real tags through MCP, physical window checks and a second Windows account.
 
 ## Deployment
 
-Published v0.8.1 as the latest release on 31 December 2026.
+Published v0.8.2 as the latest release on 31 December 2026.
 
 ## Completion Criteria
 

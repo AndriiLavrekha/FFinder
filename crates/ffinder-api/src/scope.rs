@@ -131,18 +131,17 @@ impl ApiPolicy {
 }
 
 /// Validates and normalizes a local Windows drive path (`C:\...`). Rejects
-/// empty paths, relative paths, UNC paths (`\\`), `/` separators, `..` / `.`
-/// components, NUL/control characters, and alternate data stream colons.
-/// Trims trailing `\` except for drive roots like `C:\`.
+/// empty paths, relative paths, UNC paths (`\\`), `..` / `.` components,
+/// NUL/control characters, and alternate data stream colons. Turns `/`, which
+/// the index and many clients use, into `\`. Trims trailing `\` except for
+/// drive roots like `C:\`.
 pub fn normalize_local_root(raw: &str) -> Result<String, String> {
+    let raw = raw.replace('/', r"\");
     if raw.is_empty() {
         return Err("Path must not be empty.".into());
     }
     if raw.starts_with(r"\\") {
         return Err("UNC and device paths are not supported.".into());
-    }
-    if raw.contains('/') {
-        return Err("Use backslash separators for local Windows paths.".into());
     }
     if raw.chars().any(char::is_control) {
         return Err("Path must not contain control characters.".into());

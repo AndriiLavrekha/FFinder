@@ -221,8 +221,11 @@ impl LocalToolHost for WindowsLocalToolHost {
     }
 
     fn is_private_data(&self, path: &Path) -> bool {
+        // `in_private_data` also refuses the folders above, such as `C:\`. That
+        // is right for a `--root`, but here it would hide a whole drive. No
+        // real item is named `?`, so only what is inside is left.
         // Fail closed if FFinder's private data directory cannot be resolved.
-        checked::in_private_data(path).unwrap_or(true)
+        checked::in_private_data(&path.join("?")).unwrap_or(true)
     }
 }
 
@@ -279,5 +282,23 @@ pub fn run_mcp_role(args: &[String]) -> i32 {
             eprintln!("ffinder mcp: stdio error: {err}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_private_data_is_hidden_and_not_the_drive_that_holds_it() {
+        let host = WindowsLocalToolHost;
+        let data = dirs::data_local_dir().unwrap();
+        for hidden in [data.join("FFinder"), data.join(r"ffinder\x.db")] {
+            assert!(host.is_private_data(&hidden), "{hidden:?}");
+        }
+        for shown in data.ancestors() {
+            assert!(!host.is_private_data(shown), "{shown:?}");
+        }
+        assert!(!host.is_private_data(&data.join("FFinder2")));
     }
 }

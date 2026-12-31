@@ -395,17 +395,18 @@ mod tests {
                     id,
                     exclusions: vec![],
                 }),
-                IpcRequest::Search(_) => {
-                    Ok(IpcResponse::Search {
-                        generation: SnapshotGeneration::new(3),
-                        rows: vec![
-                            SearchResultRow::new(ItemId::new(1), r"C:\Proj\hello.rs")
-                                .with_metadata(ItemKind::File, 42, 20261230),
-                        ],
-                        next_offset: None,
-                        corrected: None,
-                    })
-                }
+                IpcRequest::Search(_) => Ok(IpcResponse::Search {
+                    generation: SnapshotGeneration::new(3),
+                    rows: vec![
+                        SearchResultRow::new(ItemId::new(1), "C:/Proj/hello.rs").with_metadata(
+                            ItemKind::File,
+                            42,
+                            20261230,
+                        ),
+                    ],
+                    next_offset: None,
+                    corrected: None,
+                }),
                 _ => Err(ApiError::new(ApiErrorCode::PermissionDenied, "denied")),
             }
         }

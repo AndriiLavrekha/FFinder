@@ -1,6 +1,6 @@
 # Known Limitations
 
-This page lists what FFinder 0.8.1 cannot do, or does only in part. FFinder is an early preview.
+This page lists what FFinder 0.8.2 cannot do, or does only in part. FFinder is an early preview.
 
 **The most important ones**
 
@@ -21,7 +21,7 @@ The rest of this page has the details. Some of it is technical.
 - Dragging from the shelf, pasting in Explorer, and the shortcut in compact mode on a high-DPI screen.
 - The compact launcher with real Start menu apps and Settings pages.
 - Recovery after a real power cut, and a document reader that Windows cannot stop.
-- `ffinder mcp` in Claude Desktop, Cursor or VS Code. Automated tests cover the protocol.
+- `ffinder mcp` in Claude Desktop, Cursor or VS Code. It was tried in Claude Code, but not with real tags.
 
 ## Indexing and freshness
 
@@ -59,7 +59,7 @@ The [user guide](21_user_guide.md#limits) has a table of the size limits.
 - **AI clients (`ffinder mcp`)**:
   - The background program must already run. The server does not start it.
   - Files with more than one name (hard links), as in some `node_modules` folders, are left out of content searches and archive listings.
-  - A request looks at the first 2,000 matches. If more exist, the answer says `truncated: true`. Narrow it with `within:` or `path:`.
+  - A request looks at the first 2,000 matches. If more exist, the answer says `truncated: true`. Narrow it with `within:` or `path:`. With one `--root`, only matches in that folder count. With several, matches elsewhere count too.
   - A folder whose exclusions cannot be read is left out, with a warning.
   - A request that is running cannot be cancelled.
 

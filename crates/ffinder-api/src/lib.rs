@@ -532,17 +532,35 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         })
     }
 
+    /// The index separates folders with `/`. Scope checks, tags and the paths
+    /// that a client sends back use `\`.
+    fn native_path(row: &SearchResultRow) -> String {
+        row.path().replace('/', r"\")
+    }
+
+    /// One call looks only at the first matches, so a single root is also part
+    /// of the query. `path_permitted` still decides about every row.
+    fn scoped_query(&self, query: String) -> Result<String, ApiError> {
+        match self.policy.allowed_roots.as_slice() {
+            [root] => Ok(format!("{query} within:\"{root}\"")),
+            _ if query.trim().is_empty() => {
+                Err(ApiError::invalid_argument("query must not be empty."))
+            }
+            _ => Ok(query),
+        }
+    }
+
     fn path_permitted(&self, path: &str) -> bool {
         self.policy.path_allowed(path) && !self.host.is_private_data(Path::new(path))
     }
 
     fn row_to_entry(row: &SearchResultRow) -> FileEntry {
-        let path_str = row.path();
+        let path = Self::native_path(row);
         let display_name = escape_display(
-            Path::new(path_str)
+            Path::new(&path)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or(path_str),
+                .unwrap_or(&path),
         );
         let (kind, size_bytes, modified_yyyymmdd, created_yyyymmdd) = match row.metadata() {
             Some(m) => (
@@ -559,7 +577,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             None => ("unknown".into(), None, None, None),
         };
         FileEntry {
-            path: escape_display(path_str),
+            path: escape_display(&path),
             display_name,
             kind,
             size_bytes,
@@ -568,11 +586,12 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         }
     }
 
+    /// Also returns whether matches were left unread.
     fn search_raw_paths(
         &mut self,
         query: String,
         limit: usize,
-    ) -> Result<(Vec<String>, Option<String>), ApiError> {
+    ) -> Result<(Vec<String>, bool, Option<String>), ApiError> {
         let split = split_client_query(&query);
         let (meta_query, tag_clauses) = match split {
             ClientQuerySplit::Ordinary => {
@@ -625,8 +644,9 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             paths.sort_by_key(|a| fold_windows_path(a));
             paths.dedup_by(|a, b| fold_windows_path(a) == fold_windows_path(b));
             paths.truncate(limit);
-            return Ok((paths, stale_warning));
+            return Ok((paths, false, stale_warning));
         }
+        let meta_query = self.scoped_query(meta_query)?;
         let mut out = Vec::new();
         let mut raw_offset = 0usize;
         for _ in 0..MAX_SCOPE_SCAN_PAGES {
@@ -651,26 +671,26 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 return Err(ApiError::internal("Unexpected search response."));
             };
             for row in rows {
-                let p = row.path();
-                if !self.path_permitted(p) {
+                let p = Self::native_path(&row);
+                if !self.path_permitted(&p) {
                     continue;
                 }
                 if let Some(allowed_set) = &tag_filter
-                    && !allowed_set.contains(&fold_windows_path(p))
+                    && !allowed_set.contains(&fold_windows_path(&p))
                 {
                     continue;
                 }
-                out.push(p.to_owned());
+                out.push(p);
                 if out.len() >= limit {
-                    return Ok((out, stale_warning));
+                    return Ok((out, false, stale_warning));
                 }
             }
             match raw_next {
                 Some(next) if next > raw_offset => raw_offset = next,
-                _ => break,
+                _ => return Ok((out, false, stale_warning)),
             }
         }
-        Ok((out, stale_warning))
+        Ok((out, true, stale_warning))
     }
 
     fn resolve_tag_filter(
@@ -832,6 +852,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             });
         }
         let tag_filter = tag_loaded.map(|(_, set)| set);
+        let meta_query = self.scoped_query(meta_query)?;
 
         let status = self.fetch_status()?;
         let stale_warning = Self::stale_warning(&status);
@@ -877,12 +898,12 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             generation = Some(page_gen.get());
             corrected |= page_corrected.is_some();
             for row in &rows {
-                let p = row.path();
-                if !self.path_permitted(p) {
+                let p = Self::native_path(row);
+                if !self.path_permitted(&p) {
                     continue;
                 }
                 if let Some(allowed_set) = &tag_filter
-                    && !allowed_set.contains(&fold_windows_path(p))
+                    && !allowed_set.contains(&fold_windows_path(&p))
                 {
                     continue;
                 }
@@ -1021,6 +1042,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         let max_hits = self.policy.effective_content_hits(req.max_hits);
         let case_sensitive = req.case_sensitive.unwrap_or(false);
         let mut warnings = Vec::new();
+        let mut truncated = false;
 
         let candidates: Vec<String> = match (req.paths, req.query) {
             (Some(paths), None) => {
@@ -1036,7 +1058,9 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 paths
             }
             (None, Some(query)) => {
-                let (paths, stale_warning) = self.search_raw_paths(query, max_files)?;
+                // One more than needed, so that the loop below can tell that files are left.
+                let (paths, unread, stale_warning) = self.search_raw_paths(query, max_files + 1)?;
+                truncated = unread;
                 if let Some(w) = stale_warning {
                     warnings.push(w);
                 }
@@ -1063,7 +1087,6 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
         let mut skipped_files = 0usize;
         let mut skipped_excluded = 0usize;
         let mut bytes_read = 0u64;
-        let mut truncated = false;
         let mut hits = Vec::new();
         let mut seen = HashSet::new();
         let plain_cap = self
@@ -1566,8 +1589,13 @@ mod tests {
         }
     }
 
+    /// A row as the service sends it, with `/`.
     fn row(id: u64, path: &str) -> SearchResultRow {
-        SearchResultRow::new(ItemId::new(id), path).with_metadata(ItemKind::File, 12, 20261230)
+        SearchResultRow::new(ItemId::new(id), path.replace('\\', "/")).with_metadata(
+            ItemKind::File,
+            12,
+            20261230,
+        )
     }
 
     #[test]
@@ -1576,7 +1604,9 @@ mod tests {
         assert!(normalize_local_root(r"\\server\share\a").is_err());
         assert!(normalize_local_root(r"C:\Proj\..\Secret").is_err());
         assert!(normalize_local_root(r"C:\Proj\file.txt:stream").is_err());
-        assert!(normalize_local_root(r"C:/Proj").is_err());
+        assert_eq!(normalize_local_root("C:/Proj/a").unwrap(), r"C:\Proj\a");
+        assert!(normalize_local_root("//server/share/a").is_err());
+        assert!(normalize_local_root("C:/Proj/../Secret").is_err());
         assert!(path_within_root(r"C:\Proj\a.txt", r"C:\Proj"));
         assert!(!path_within_root(r"C:\Projects\a.txt", r"C:\Proj"));
         assert!(path_within_root(r"C:\anything.txt", r"C:\"));
@@ -1613,6 +1643,50 @@ mod tests {
             .unwrap();
         assert_eq!(resp.items.len(), 1);
         assert_eq!(resp.items[0].path, r"C:\Proj\ok.rs");
+        assert_eq!(resp.items[0].display_name, "ok.rs");
+        assert!(reqs.borrow().iter().any(|r| matches!(
+            r, IpcRequest::Search(s) if s.query == r#"ok OR escape OR other within:"C:\Proj""#
+        )));
+    }
+
+    #[test]
+    fn content_search_by_query_says_when_files_are_left() {
+        let host = MockHost {
+            files: [r"C:\W\a.txt", r"C:\W\b.txt"]
+                .map(|p| (fold_windows_path(p), b"token".to_vec()))
+                .into(),
+            tags: TagCatalog::default(),
+            private_prefix: r"C:\PRIVATE".into(),
+        };
+        let idx = MockIndex {
+            rows: vec![row(1, r"C:\W\a.txt"), row(2, r"C:\W\b.txt")],
+            ..Default::default()
+        };
+        let policy = ApiPolicy {
+            allow_content: true,
+            ..Default::default()
+        };
+        let mut api = ReadOnlyApi::new(idx, host, policy);
+        let mut search = |query: &str, max_files| {
+            api.search_content(
+                SearchContentRequest {
+                    needle: "token".into(),
+                    case_sensitive: None,
+                    paths: None,
+                    query: Some(query.into()),
+                    max_files: Some(max_files),
+                    max_hits: None,
+                },
+                &AtomicBool::new(false),
+            )
+        };
+        for (max_files, truncated) in [(1, true), (2, false)] {
+            let found = search("txt", max_files).unwrap();
+            assert_eq!((found.hits.len(), found.truncated), (max_files, truncated));
+        }
+        // Without a root, an empty query would mean every file.
+        let empty = search(" ", 2).unwrap_err();
+        assert_eq!(empty.code, ApiErrorCode::InvalidArgument);
     }
 
     #[test]

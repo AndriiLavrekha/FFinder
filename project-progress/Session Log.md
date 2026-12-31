@@ -184,3 +184,13 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - The window was checked off-screen with invented folders: **Up to date**, **Partly indexed** and **Offline** appear as intended.
 - The check behind **Use current query** ran against the real service. It accepted a complete folder and refused with a partly readable one. The button itself was not clicked.
 - Not tested: updating an installed 0.8.0.
+
+## 2026-12-31 14:53 MCP server tested with a real client
+
+- `search_files`, and `search_content` with a `query`, never returned anything from a real index in 0.8.0 and 0.8.1. The service answers with `/`, and `normalize_local_root` refused that. The unit tests used invented rows with `\`. The smoke test before both releases only looked for the search word in the reply, and the reply repeats the query.
+- Fixed: `/` is accepted and turned into `\`. With one `--root`, the query also gets `within:`, because a call looks at only the first 2,000 matches. A drive that holds FFinder's private data is listed again. `search_content` says when files are left. An empty query lists the root, or is refused with a clear message if there is no single root.
+- New end-to-end test with a real private service and 2,100 files outside the root. It failed before the fix. API rows in the unit tests now look like those of the service.
+- Checked with the installed 0.8.0 service: three drives listed, results in 25 to 300 ms. All tools but tags were checked on invented folders, including Unicode names, UTF-16, a Word file, exclusions, paths outside the root and a stopped service. The user has no tags, so tag results come from unit tests only.
+- Claude Code as the client: with the installed server no answer to four of five questions, with the fixed one all five correct.
+- Clippy and 888 tests (15 ignored) passed. The packaging test was not run.
+- The installed copy is 0.8.0. The update to 0.8.1 has not happened yet.

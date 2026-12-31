@@ -1,9 +1,14 @@
 //! Real child-process integration test for `ffinder.exe mcp` over stdio pipes.
 //! Uses strictly disposable temp fixtures; never touches real user files,
-//! `%LOCALAPPDATA%\FFinder`, or any background service.
+//! `%LOCALAPPDATA%\FFinder`, or the user's own background service.
+
+#[cfg(windows)]
+mod common;
 
 #[cfg(windows)]
 mod windows_tests {
+    use super::common::Host;
+    use ffinder_ipc::{IpcRequest, IpcResponse, NamedPipeName};
     use serde_json::{Value, json};
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -316,5 +321,68 @@ mod windows_tests {
         drop(stdin);
         let status = child.wait().unwrap();
         assert_eq!(status.code(), Some(0));
+    }
+
+    /// Invented rows once hid that the real service answers with `/`, so
+    /// every result was dropped.
+    #[test]
+    fn a_real_index_answers_through_mcp_within_the_root() {
+        let profile = tempfile::tempdir().unwrap();
+        let base = strip_verbatim(profile.path());
+        let (root, other) = (format!(r"{base}\work\notes"), format!(r"{base}\work\other"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let wanted = format!(r"{root}\plan.txt");
+        fs::write(&wanted, "blue marker").unwrap();
+        // More matches outside the root than one call looks at.
+        for i in 0..2_100 {
+            fs::write(format!(r"{other}\{i}.txt"), "").unwrap();
+        }
+        let pipe = NamedPipeName::new(format!("ffinder-mcp-{}", std::process::id())).unwrap();
+        let host = Host::start(profile.path(), &pipe);
+        let reply = host.request(IpcRequest::FolderSetup {
+            paths: vec![format!(r"{base}\work")],
+            exclusions: vec![],
+        });
+        assert!(!matches!(reply, IpcResponse::Error { .. }), "{reply:?}");
+
+        let (mut child, mut stdin, mut stdout) =
+            spawn_mcp(&["--root", &root, "--allow-content", "--pipe", pipe.segment()]);
+        let mut tool = |name: &str, arguments: Value| {
+            let reply = call(
+                &mut stdin,
+                &mut stdout,
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+            );
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            reply["result"]["structuredContent"].clone()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let found = loop {
+            let found = tool("search_files", json!({"query": "ext:txt"}));
+            if found["total_returned"] != 0 || std::time::Instant::now() > deadline {
+                break found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_eq!(found["items"][0]["path"], wanted, "{found}");
+        assert_eq!(found["total_returned"], 1);
+        assert_eq!(found["truncated"], false);
+
+        let content = tool(
+            "search_content",
+            json!({"needle": "blue marker", "query": "ext:txt"}),
+        );
+        assert_eq!(content["hits"][0]["path"], wanted, "{content}");
+        assert_eq!(content["truncated"], false);
+
+        // An empty query lists the root, as in the window.
+        let all = tool("search_files", json!({"query": ""}));
+        assert!(all.to_string().contains("plan.txt"), "{all}");
+        assert!(!all.to_string().contains("other"), "{all}");
+
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        host.shutdown();
     }
 }

@@ -1,6 +1,6 @@
 ---
 project: FFinder
-updated: 2026-12-29
+updated: 2026-12-31
 ---
 
 # Tasks
@@ -13,6 +13,8 @@ updated: 2026-12-29
 - [x] Add `ffinder --version`.
 - [x] Sign, push, tag and publish 0.8.1.
 - [ ] Confirm the upgrade of an installed copy to 0.8.1.
+- [x] Test the MCP server with a real index and a real client, and fix the empty results.
+- [ ] Commit the MCP fix and release it as 0.8.2, if the user agrees.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

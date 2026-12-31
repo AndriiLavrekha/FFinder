@@ -9,8 +9,9 @@ updated: 2026-12-29
 - [x] Sign, push, tag and publish 0.8.0.
 - [x] Confirm the upgrade of an installed copy to 0.8.0 (reported by the user).
 - [x] Commit and push the rewritten documentation.
-- [ ] Let a healthy folder show "Up to date" (`FolderRootFreshness::Fresh` is never set).
-- [ ] Add `ffinder --version`.
+- [x] Let a healthy folder show "Up to date".
+- [x] Add `ffinder --version`.
+- [ ] Sign, push, tag and publish 0.8.1.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

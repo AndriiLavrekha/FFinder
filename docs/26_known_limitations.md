@@ -1,6 +1,6 @@
 # Known Limitations
 
-This page lists what FFinder 0.8.0 cannot do, or does only in part. FFinder is an early preview.
+This page lists what FFinder 0.8.1 cannot do, or does only in part. FFinder is an early preview.
 
 **The most important ones**
 
@@ -25,7 +25,7 @@ The rest of this page has the details. Some of it is technical.
 
 ## Indexing and freshness
 
-- An indexed folder is always shown as **Checking for changes**, or `stale` on the command line, even if nothing is missing.
+- A whole drive usually stays **Partly indexed**, or `stale` on the command line, because Windows protects some system folders. **Use current query** in the file tools then refuses to work, also if only one of several places is affected.
 - The service role watches configured folder roots with thread-hosted watchers. A file or folder that is created, changed, renamed or deleted is rechecked and published on its own, without scanning the rest of the root. A new or moved folder is read with everything inside it. On a large, busy drive, such a recheck waits nine times as long as the last one took, so rechecks use at most a tenth of the time and results can be a few seconds behind. When more than 8,192 paths wait, the deepest ones are grouped and their folders are read instead. About every five minutes, FFinder checks for missed changes. On drives with a change journal it reads the Windows change journal and lists only the folders that changed. A full scan replaces this check once a day, or when the journal cannot tell. Drives without a journal get a routine full scan about every 30 minutes. A start loads the saved index and reads the change journal the same way. It needs a full scan if saving is off, if the drive has no journal, if the journal no longer reaches back to the last saved position, or if the last full scan is more than a day old. Saved results are searchable meanwhile. FFinder saves that position about every 30 minutes, and a busy system drive can keep only a few hours of changes.
 - Changes wait while any full scan is running or queued. Changed rows are listed after a root's other rows in typed search until its next full scan. With the disk cache enabled, a deleted name can stay in the cache file until the next full scan that finds changes.
 - When a change cannot be applied safely, that one root gets a full scan. On a drive without a change journal, this covers watcher overflow, offline and online transitions and more than 16,384 waiting events. On a drive with a change journal, FFinder first asks the journal about such a change. On every drive it covers more than 8,192 waiting changes that have no common folder below the root, possible Windows short names such as `LONGFI~1.TXT` directly in the root, names that differ only by case, roots with include rules, and read errors other than denied access. When one changed path or a journal that no longer reaches back asks for such a scan, it can wait up to nine times as long as the last scan took, and at least five minutes after a failed scan. Other changes still go through. Changes to paths that Windows does not let FFinder read are skipped.

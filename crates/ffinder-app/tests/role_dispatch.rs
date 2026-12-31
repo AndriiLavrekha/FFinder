@@ -50,6 +50,23 @@ fn unknown_first_argument_falls_through_to_cli_with_full_args() {
 }
 
 #[test]
+fn version_flag_prints_the_version_and_nothing_else() {
+    for flag in ["--version", "-V"] {
+        assert_eq!(parse_role(&args(&["ffinder.exe", flag])), AppRole::Version);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ffinder"))
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("ffinder {}\n", ffinder_app::VERSION)
+        );
+    }
+}
+
+#[test]
 fn opening_the_executable_starts_the_tray_and_shows_search() {
     let full = args(&["ffinder.exe"]);
     assert_eq!(parse_role(&full), AppRole::Tray);

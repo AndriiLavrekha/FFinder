@@ -1,6 +1,6 @@
 # FFinder Troubleshooting
 
-Find your problem below. If nothing helps, [report it](https://github.com/AndriiLavrekha/FFinder/issues) with your FFinder version and Windows version.
+Find your problem below. If nothing helps, [report it](https://github.com/AndriiLavrekha/FFinder/issues) with your FFinder version and Windows version. `.\ffinder.exe --version` in the `bin` folder shows the first.
 
 | Problem | Go to |
 | --- | --- |
@@ -51,7 +51,10 @@ From the command line, `.\ffinder.exe folders rebuild <id> --force` reads one pl
 
 `offline` means that the folder cannot be reached. Connect the drive or network share under the same drive letter or path, then select **Refresh**. A mapped network drive must be available to your own Windows account.
 
-`stale` is the normal state on the command line for every folder that is not offline. The window calls it **Checking for changes**. It means that FFinder watches the folder but does not promise that every change of the last moment is included. For this reason, `diagnostics repair-plan` suggests a rescan for each of them. You need one only if results are wrong.
+`stale` on the command line means that FFinder cannot promise a complete list. The window says why:
+
+- **Checking for changes:** a scan or check is running or waiting. Wait a moment and select **Refresh**. If it stays, FFinder cannot watch this place, as on some network shares, and checks it regularly instead.
+- **Partly indexed:** some folders could not be read, or a limit was reached. A whole drive usually stays so, because Windows protects some system folders. A rescan does not change that, although `diagnostics repair-plan` suggests one.
 
 ## Keyboard shortcut
 

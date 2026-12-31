@@ -217,7 +217,7 @@ mod windows_tests {
         assert_eq!(init["result"]["serverInfo"]["name"], "ffinder");
         assert_eq!(
             init["result"]["serverInfo"]["version"],
-            option_env!("FFINDER_VERSION").unwrap_or("0.0.0-dev")
+            ffinder_app::VERSION
         );
 
         // Notification emits no reply.

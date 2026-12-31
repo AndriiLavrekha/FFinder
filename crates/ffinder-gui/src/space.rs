@@ -187,7 +187,7 @@ pub(super) fn incomplete(root: &FolderRootStatus) -> bool {
     let mut parts = root.detail.as_deref().unwrap_or_default().split(" | ");
     let complete = match root.freshness {
         FolderRootFreshness::Offline => false,
-        FolderRootFreshness::Fresh => parts.next().is_some_and(str::is_empty),
+        FolderRootFreshness::Fresh => true,
         FolderRootFreshness::Stale => matches!(
             parts.next(),
             Some(
@@ -196,7 +196,7 @@ pub(super) fn incomplete(root: &FolderRootStatus) -> bool {
             )
         ),
     };
-    !complete || parts.any(|part| !part.starts_with("last complete scan "))
+    !complete || parts.any(|part| !part.is_empty() && !part.starts_with("last complete scan "))
 }
 
 impl Space {
@@ -903,6 +903,12 @@ mod tests {
             assert!(incomplete(&status(warning)));
         }
         assert!(incomplete(&FolderRootStatus::offline("root", "C:/", base)));
+        let mut fresh = FolderRootStatus::fresh("root", "C:/");
+        assert!(!incomplete(&fresh));
+        fresh.detail = Some("last complete scan 2026-12-26 16:00:00 UTC".into());
+        assert!(!incomplete(&fresh));
+        fresh.detail = Some("Cache recovery failed.".into());
+        assert!(incomplete(&fresh));
     }
 
     #[test]

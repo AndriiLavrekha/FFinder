@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.0 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0). Public `main` and the tag `v0.8.0` point to `188983f`. All five public files were downloaded without an account. Checksums and the update signature match. The user updated their installed copy and reported that it worked.
+0.8.0 is public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.0). 0.8.1 is finished and tested on the local branch, but not signed, pushed, tagged or published. It lets a completely scanned and watched folder show **Up to date**, shows **Partly indexed** for places that cannot be read completely, makes **Use current query** work and adds `ffinder --version`. See the [notes](../docs/0.8.1.md).
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Rewrote README, user guide and the other current documents after checking labels, commands and limits against the code. Added screenshots with invented files. Pushed to public `main`.
+Fixed the folder status and added the version flag, each with tests. Clippy, 885 tests and the packaging test passed.
 
 ## Next Action
 
-Choose from Remaining Work. Two small product faults were found: an indexed folder always shows "Checking for changes" and never "Up to date", and `ffinder --version` does not exist.
+User: sign the MSI in `artifacts/0.8.1` with `scripts/sign-release.ps1 -Version 0.8.1 -Directory artifacts/0.8.1`. Then push `main` and the tag `v0.8.1` on the commit that was built, and publish as described in [the release process](../docs/15_release_distribution.md).
 
 ## Remaining Work
 

@@ -1131,5 +1131,45 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("1,000"), "{err}");
+
+        // Only a location that is up to date lets a query stand for its files.
+        struct TrackedClient;
+        impl GuiIpcClient for TrackedClient {
+            fn send(&mut self, request: IpcRequest) -> Result<IpcResponse, GuiServiceError> {
+                UntrackedClient.send(request)
+            }
+            fn send_tracked(
+                &mut self,
+                request: IpcRequest,
+            ) -> Result<(IpcResponse, Option<ffinder_ipc::ServerIdentity>), GuiServiceError>
+            {
+                let server = ffinder_ipc::ServerIdentity {
+                    pid: 1,
+                    start_time: 10,
+                };
+                Ok((self.send(request)?, Some(server)))
+            }
+        }
+        let collect = |root| {
+            collect_write_authorized_query(
+                &mut TrackedClient,
+                "ext:txt",
+                None,
+                Vec::new(),
+                vec![root],
+                &[],
+                Some(ServiceHealth::Ready),
+                &std::sync::atomic::AtomicBool::new(false),
+                today,
+            )
+        };
+        assert_eq!(
+            collect(FolderRootStatus::fresh("d", "C:/d")).unwrap(),
+            [r"C:\d\a.txt"]
+        );
+        for detail in ["partial coverage", "scan queued"] {
+            let err = collect(FolderRootStatus::stale("d", "C:/d", detail)).unwrap_err();
+            assert!(err.contains("incomplete"), "{err}");
+        }
     }
 }

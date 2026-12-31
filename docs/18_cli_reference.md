@@ -14,6 +14,7 @@ With no arguments, `ffinder` opens search and shows its icon near the clock. `ff
 ffinder service [--pipe <segment>] [--folder-root-config <path>] [--request-limit <n>]
 ffinder tray
 ffinder gui
+ffinder --version
 ffinder mcp [--root <dir>]... [--allow-content] [--allow-archives] [--allow-tags] [--pipe <segment>]
 ffinder admin shutdown [--pipe <segment>]
 ffinder admin service uninstall
@@ -146,7 +147,7 @@ Scripts should check the exit code or `code`, not the message.
 
 The background program makes the change and decides whether it is allowed. The commands never edit its files.
 
-A place is `offline` or `stale`. `stale` is the normal state, see [troubleshooting](23_troubleshooting.md#a-folder-is-offline-or-stale).
+A place is `fresh`, `stale` or `offline`. See [troubleshooting](23_troubleshooting.md#a-folder-is-offline-or-stale) for what they mean. A whole drive usually stays `stale`, because Windows protects some of its folders.
 
 ## Diagnostics
 

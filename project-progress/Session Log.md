@@ -168,3 +168,11 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Fixed false statements: a `name:` example that fails, missing watchers, no MSI, an `ffinder-gui.exe`, wrong menu labels, no supported release.
 - The screenshots come from the real window code with an isolated profile, a private pipe and invented files.
 - All links resolve and the packaging test passed. No code changed. The 0.8.0 packages still hold the older documents.
+
+## 2026-12-31 12:58 Folder status and 0.8.1
+
+- Every folder was reported as `stale`, so the window never said "Up to date" and **Use current query** always refused. `ServiceCore::is_current` now reports `fresh` after a complete scan, with a working watcher and without open scans or checks for missed changes. Without a watcher it stays `stale`.
+- Whole drives end with partial coverage for a standard account. The window calls that **Partly indexed**. **Use current query** still refuses there, on purpose.
+- `ffinder --version` and `-V` print the version. An unknown command lists all commands.
+- Clippy, 885 tests (15 ignored) and the packaging test passed. The unit test fails without the watcher rule and without the fix. The host test uses a real folder and watcher.
+- Building all tests with every processor thread ran out of memory while linking (LNK1102). `-j 4` works.

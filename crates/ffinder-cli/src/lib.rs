@@ -427,7 +427,7 @@ where
         Some("v1-regression") => parse_v1_regression_args(&args[2..]),
         Some("profile") => parse_profile_args(&args[2..]),
         Some("file-list") => parse_file_list_args(&args[2..]),
-        _ => Err(CliError::usage(scan_usage())),
+        _ => Err(CliError::usage(general_usage())),
     }
 }
 
@@ -2872,7 +2872,7 @@ fn scan_usage() -> &'static str {
 }
 
 fn general_usage() -> &'static str {
-    "usage: ffinder <scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|v1-regression|profile|file-list> [options]"
+    "usage: ffinder <--version|scan|status|volumes|folders|search|rebuild|diagnostics|alpha-triage|v1-regression|profile|file-list> [options]"
 }
 
 fn folders_usage() -> &'static str {

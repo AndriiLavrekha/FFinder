@@ -30,6 +30,12 @@ mod updater;
 
 use ffinder_gui::{StartupHandler, StartupMode};
 
+/// The release that this program was built as.
+pub const VERSION: &str = match option_env!("FFINDER_VERSION") {
+    Some(version) => version,
+    None => "0.0.0-dev",
+};
+
 /// Shell actions for the window, where this system has them.
 #[must_use]
 pub fn file_actions() -> Option<std::sync::Arc<dyn ffinder_gui::FileActions>> {
@@ -53,6 +59,8 @@ pub enum AppRole {
     Worker,
     /// Read-only stdio MCP server role (`mcp` + optional policy flags).
     Mcp(Vec<String>),
+    /// Print the version and exit.
+    Version,
     /// Existing CLI verbs; payload is the full unmodified argument list.
     Cli(Vec<String>),
 }
@@ -66,6 +74,7 @@ pub fn parse_role(args: &[String]) -> AppRole {
         Some("admin") => AppRole::Admin(args[2..].to_vec()),
         Some("extract-worker") if args.len() == 2 => AppRole::Worker,
         Some("mcp") => AppRole::Mcp(args[2..].to_vec()),
+        Some("--version" | "-V") if args.len() == 2 => AppRole::Version,
         _ => AppRole::Cli(args.to_vec()),
     }
 }

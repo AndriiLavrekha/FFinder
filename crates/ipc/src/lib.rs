@@ -1,7 +1,7 @@
 //! IPC protocol and service-core boundaries for FFinder.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
@@ -659,6 +659,8 @@ pub struct ServiceCore {
     pending_checks: RefCell<BTreeMap<String, Option<Duration>>>,
     indexing: Cell<IndexingStatus>,
     registrations: RefCell<BTreeMap<String, indexing::Registration>>,
+    /// Folders whose watcher is known to report changes.
+    watched: RefCell<BTreeSet<String>>,
     folder_roots: RefCell<Vec<FolderRootStatus>>,
     folder_root_config: Option<RefCell<ServiceFolderRootConfig>>,
     shutdown_policy: RefCell<ShutdownPolicy>,
@@ -823,6 +825,7 @@ impl ServiceCore {
             pending_checks: RefCell::new(BTreeMap::new()),
             indexing: Cell::new(IndexingStatus::Running),
             registrations: RefCell::default(),
+            watched: RefCell::default(),
             folder_root_config: None,
             shutdown_policy: RefCell::new(ShutdownPolicy::Deny),
             shutdown_requested: Cell::new(false),
@@ -1013,7 +1016,7 @@ impl ServiceCore {
             IpcRequest::Cancel(_) => cancellation_not_found(),
             IpcRequest::Rebuild(request) => self.handle_rebuild(request),
             IpcRequest::FolderRoots => IpcResponse::FolderRoots {
-                roots: self.reported_roots(),
+                roots: self.reported_roots(|_| false),
             },
             IpcRequest::FolderSetup { paths, exclusions } => self.setup_folders(paths, exclusions),
             IpcRequest::FolderRootAdd { id, path } => self.handle_folder_root_add(id, path),
@@ -1339,6 +1342,17 @@ impl ServiceCore {
             };
         };
         let path = config.root_path().to_string_lossy().to_string();
+        match kind {
+            FolderRootWatchEventKind::Offline => {
+                // A registration from before must not count afterwards.
+                self.poll_registrations();
+                self.watched.borrow_mut().remove(&id);
+            }
+            FolderRootWatchEventKind::Online => {
+                self.watched.borrow_mut().insert(id.clone());
+            }
+            _ => {}
+        }
         let root = match kind {
             FolderRootWatchEventKind::Offline => {
                 FolderRootStatus::offline(id, path, "watcher reported folder root unavailable")
@@ -1439,6 +1453,15 @@ impl ServiceCore {
             roots.push(root);
         }
     }
+}
+
+/// Status details are notes separated by " | ".
+fn add_detail(root: &mut FolderRootStatus, note: &str) {
+    let detail = root.detail.get_or_insert_default();
+    if !detail.is_empty() {
+        detail.push_str(" | ");
+    }
+    detail.push_str(note);
 }
 
 fn folder_root_status_from_scan_report(

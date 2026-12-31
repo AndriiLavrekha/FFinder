@@ -12,7 +12,7 @@ Describe the problem in one or two sentences.
 
 ## Version
 
-- FFinder version (Settings → Updates):
+- FFinder version (`.\ffinder.exe --version`):
 - Installed with: PowerShell script / MSI / portable ZIP / own build
 
 ## Environment

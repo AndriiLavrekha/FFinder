@@ -19,6 +19,22 @@ fn detail_text(part: &str) -> &str {
     }
 }
 
+/// What the window calls the state of a location.
+fn freshness_text(root: &FolderRootStatus) -> &'static str {
+    let detail = root.detail.as_deref().unwrap_or_default();
+    let working = |part| matches!(part, "scanning" | "scan queued");
+    match root.freshness {
+        FolderRootFreshness::Offline => "Offline",
+        FolderRootFreshness::Fresh => "Up to date",
+        FolderRootFreshness::Stale
+            if detail.starts_with("partial coverage") && !detail.split(" | ").any(working) =>
+        {
+            "Partly indexed"
+        }
+        FolderRootFreshness::Stale => "Checking for changes",
+    }
+}
+
 fn is_drive(path: &str) -> bool {
     path.trim_end_matches(['/', '\\']).ends_with(':')
 }
@@ -488,13 +504,13 @@ impl FFinderGuiApp {
             }
             for root in &self.state.folder_roots {
                 ui.separator();
-                let (color, text) = match root.freshness {
-                    FolderRootFreshness::Offline => (colors.warning, "Offline"),
-                    FolderRootFreshness::Stale => (colors.accent, "Checking for changes"),
-                    FolderRootFreshness::Fresh => (colors.good, "Up to date"),
+                let color = match root.freshness {
+                    FolderRootFreshness::Offline => colors.warning,
+                    FolderRootFreshness::Stale => colors.accent,
+                    FolderRootFreshness::Fresh => colors.good,
                 };
                 location_row(ui, &root.path, |ui| {
-                    theme::status(ui, color, text);
+                    theme::status(ui, color, freshness_text(root));
                 });
                 let offline = root.freshness == FolderRootFreshness::Offline;
                 for part in root.detail.iter().flat_map(|detail| detail.split(" | ")) {
@@ -512,5 +528,28 @@ impl FFinderGuiApp {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partly_readable_drive_is_not_shown_as_checking_forever() {
+        let partial = "partial coverage: some entries were inaccessible";
+        let stale = |detail: String| freshness_text(&FolderRootStatus::stale("c", "C:/", detail));
+        assert_eq!(
+            stale(format!("{partial} | last complete scan")),
+            "Partly indexed"
+        );
+        for work in ["scanning", "scan queued"] {
+            assert_eq!(stale(format!("{partial} | {work}")), "Checking for changes");
+        }
+        assert_eq!(stale("scan queued".into()), "Checking for changes");
+        assert_eq!(
+            freshness_text(&FolderRootStatus::fresh("c", "C:/")),
+            "Up to date"
+        );
     }
 }

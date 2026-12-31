@@ -53,6 +53,7 @@ fn main() {
             eprintln!("ffinder mcp: the MCP role is only available on Windows");
             std::process::exit(1);
         }
+        AppRole::Version => println!("ffinder {}", ffinder_app::VERSION),
         AppRole::Cli(full_args) => {
             let outcome = ffinder_cli::run(full_args);
             if !outcome.stdout.is_empty() {

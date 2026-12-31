@@ -1,6 +1,6 @@
 # FFinder Security Model
 
-This page explains what FFinder protects, and what it does not. It describes FFinder 0.8.0, an early preview for personal use on a trusted PC. It is not built for company-wide deployment.
+This page explains what FFinder protects, and what it does not. It describes FFinder 0.8.1, an early preview for personal use on a trusted PC. It is not built for company-wide deployment.
 
 **In short**
 

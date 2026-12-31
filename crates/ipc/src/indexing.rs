@@ -5,6 +5,7 @@ use ffinder_index_store::folder_cache::StagedFolder;
 use ffinder_query_engine::{SavedState, snapshot_key};
 
 const RECONCILED: &str = "reconciliation completed; stale until watcher baseline is active";
+const REBUILT: &str = "recursive scan completed; stale until reconciliation";
 const PARTIAL: &str =
     "partial coverage: some entries were inaccessible or a scan limit was reached";
 
@@ -310,7 +311,7 @@ impl IndexJob {
                 message: "folder scan failed; previous results retained".into(),
             })?;
             let detail = if self.action == IndexAction::Rebuild {
-                "recursive scan completed; stale until reconciliation"
+                REBUILT
             } else {
                 RECONCILED
             };
@@ -374,6 +375,7 @@ pub(super) struct Registration {
 
 impl ServiceCore {
     pub fn await_folder_watcher(&self, id: String, registered: std::sync::mpsc::Receiver<()>) {
+        self.watched.borrow_mut().remove(&id);
         self.registrations.borrow_mut().insert(
             id,
             Registration {
@@ -386,7 +388,11 @@ impl ServiceCore {
 
     pub(super) fn poll_registrations(&self) {
         self.registrations.borrow_mut().retain(|id, registration| {
-            match registration.registered.try_recv() {
+            let result = registration.registered.try_recv();
+            if result.is_ok() {
+                self.watched.borrow_mut().insert(id.clone());
+            }
+            match result {
                 Ok(()) if !registration.fallback => false,
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
                 _ => {
@@ -397,6 +403,20 @@ impl ServiceCore {
                 }
             }
         });
+    }
+
+    /// Whether the last scan was complete, a watcher reports later changes and
+    /// none of them is known to be missing. Changed paths that wait for their
+    /// recheck do not count, because a drive in use always has some.
+    pub(super) fn is_current(&self, root: &FolderRootStatus) -> bool {
+        let id = &root.id;
+        root.detail
+            .as_deref()
+            .and_then(|detail| detail.split(" | ").next())
+            .is_some_and(|scan| scan == RECONCILED || scan == REBUILT)
+            && self.watched.borrow().contains(id)
+            && !self.pending_scans.borrow().contains(id)
+            && self.pending_checks.borrow().get(id) != Some(&None)
     }
 
     pub(super) fn waiting_for_watcher(&self, id: &str, now: std::time::Instant) -> bool {

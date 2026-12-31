@@ -1,6 +1,6 @@
 # FFinder User Guide
 
-This guide describes FFinder 0.8.0. FFinder is an early preview, so read the [known limitations](26_known_limitations.md) before you rely on it.
+This guide describes FFinder 0.8.1. FFinder is an early preview, so read the [known limitations](26_known_limitations.md) before you rely on it.
 
 - **Start:** [Install and open](#install-and-open) · [Choose what to index](#choose-drives-and-exclusions) · [Start with Windows](#start-ffinder-with-windows)
 - **Search:** [Search](#search) · [Results and keyboard](#results-and-keyboard-shortcuts) · [Tabs and saved searches](#tabs-filters-and-saved-searches) · [Explorer](#search-from-explorer)
@@ -176,7 +176,7 @@ The shelf collects files from several tabs. Use **Add to shelf** in the right-cl
 - **Undo last rename…** takes the last rename back. If one of the files was edited since, it refuses the whole undo.
 - **Review recovery…** appears in Tools for a change that was interrupted, for example by a power cut. Finish it or restore the originals. Until you decide, FFinder refuses other changes and updates.
 - **Copy to…** leaves out what your exclusions leave out, and shows how many items that is.
-- **Use current query** works on all results of the search, up to 1,000. FFinder must have finished indexing.
+- **Use current query** works on all results of the search, up to 1,000. Every place must be **Up to date**, so that no file is left out. If a place is **Partly indexed**, as whole drives usually are, select the files instead.
 
 ### What's using this file?
 
@@ -259,7 +259,14 @@ FFinder's own data folders are always left out. A `--root` that contains them, s
 
 ## Index status and rescans
 
-Select the number of locations at the bottom of the window to open **Index status**. It shows for each place when it was last read completely, and warns if a folder is offline or was left out. **Checking for changes** is the normal state: FFinder keeps watching the place.
+Select the number of locations at the bottom of the window to open **Index status**. It shows for each place when it was last read completely, and warns if a folder is offline or was left out.
+
+- **Up to date:** everything was read, and FFinder watches for changes.
+- **Checking for changes:** a scan or check is running or waiting, or changes cannot be watched at the moment.
+- **Partly indexed:** some folders could not be read, or a limit was reached. This is normal for a whole drive, because Windows protects some system folders. Your own files can be found.
+- **Offline:** the place cannot be reached.
+
+What you can do:
 
 - **A folder is offline.** Connect the drive again and select **Refresh**. Other places stay searchable.
 - **A few results are wrong.** Select **Rescan** next to the place in Settings.
@@ -313,7 +320,7 @@ These commands help when something is wrong. They change nothing in the index. R
 .\ffinder.exe diagnostics bundle .\ffinder-support --include-log .\my.log
 ```
 
-`repair-plan` only suggests what to do. It suggests a rescan for every place that it calls `stale`, which [is the normal state](23_troubleshooting.md#a-folder-is-offline-or-stale). `bundle` writes the state of the background program to a folder, with the logs that you name, up to 1 MiB each.
+`repair-plan` only suggests what to do. It suggests a rescan for every place that it calls `stale`. A whole drive [usually stays so](23_troubleshooting.md#a-folder-is-offline-or-stale), and a rescan does not change that. `bundle` writes the state of the background program to a folder, with the logs that you name, up to 1 MiB each.
 
 **Check the files before you share them.** They can contain folder paths and the ID of your Windows account. See [troubleshooting](23_troubleshooting.md) for common problems.
 
@@ -322,14 +329,14 @@ These commands help when something is wrong. They change nothing in the index. R
 Each release has a `SHA256SUMS.txt`. This check finds a damaged download:
 
 ```powershell
-Get-FileHash .\FFinder-0.8.0-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\FFinder-0.8.1-windows-x64.msi -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
 The two values for the file must be equal. To check that the installer comes from this project, use [minisign](https://jedisct1.github.io/minisign/) with the [update key](https://github.com/AndriiLavrekha/FFinder/blob/main/assets/update-key.pub) and the `.minisig` file of the release:
 
 ```powershell
-minisign -V -p update-key.pub -m FFinder-0.8.0-windows-x64.msi
+minisign -V -p update-key.pub -m FFinder-0.8.1-windows-x64.msi
 ```
 
 The answer must be `Signature and comment signature verified`, and the comment must name the version you downloaded. Only the MSI is signed this way. The ZIP has checksums only.

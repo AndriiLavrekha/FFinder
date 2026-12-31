@@ -30,12 +30,13 @@ Rules reject empty values, NUL bytes, absolute paths, and parent-directory trave
 
 ## Freshness
 
-The command line reports one of two states for a root:
+The service reports one of three states for a root:
 
-- `stale`: the normal state. The root is indexed and watched, but FFinder does not promise that the last moment is included.
+- `fresh`: the last scan was complete, the watcher is known to report changes, and no scan or check for missed changes is waiting or running. Single changes that the watcher just reported can still take a moment.
+- `stale`: anything else that is reachable. Examples are a saved index that is not checked yet, a running scan, paused indexing, a root without a working watcher, and a scan that could not read everything.
 - `offline`: the path cannot be reached or is not a folder.
 
-The protocol also has `fresh`. No current code reports it for a folder root.
+The service works this out for each request (`ServiceCore::is_current`). It is not stored.
 
 ## CLI
 
@@ -48,7 +49,7 @@ ffinder folders rebuild <id> --force [--output human|json|csv]
 
 Root management commands go through the service IPC boundary and do not edit the config store directly. ServiceCore supports both in-memory roots for tests/dev hosts and file-backed mutation through the project-owned `ffinder-folder-roots-v1` config text. Newly added roots are reported as `stale` with `configured; scan required`; the request returns before any recursive scan. The service stages and syncs a sibling file, then atomically replaces the config before publishing the edit. A failed save leaves the prior in-memory settings in effect.
 
-`folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. The root is still reported as `stale`, see [Freshness](#freshness).
+`folders rebuild <id> --force` explicitly runs the recursive folder scanner for one configured root, replaces that root's indexed rows in the service search generation, and returns the new generation plus indexed entry count. See [Freshness](#freshness) for the state that it reports.
 
 The autonomous host starts directory watchers in the background. It loads the saved index of each root first and then checks it with the change journal. A root without a usable saved index or journal gets a full scan, see [ADR 0011](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0011-saved-index-with-journal-position.md). A catch-up check follows once the first Windows read is armed. Unavailable roots retry on their own workers. Retiring a root signals its old worker to release its handles without waiting on the request loop. A blocked OS open can outlive host shutdown in a process that stays running.
 

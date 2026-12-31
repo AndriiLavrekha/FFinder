@@ -744,12 +744,14 @@ fn file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan() 
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let detail = || {
-        let IpcResponse::FolderRoots { roots } = send(IpcRequest::FolderRoots) else {
+    let status = || {
+        let IpcResponse::FolderRoots { mut roots } = send(IpcRequest::FolderRoots) else {
             panic!("expected roots")
         };
-        roots[0].detail.clone().unwrap_or_default()
+        roots.remove(0)
     };
+    let detail = || status().detail.unwrap_or_default();
+    let fresh = || status().freshness == ffinder_ipc::FolderRootFreshness::Fresh;
     let idle = || {
         let detail = detail();
         detail.contains("last complete scan") && !detail.contains("| scan")
@@ -762,6 +764,7 @@ fn file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan() 
     std::fs::write(root.join("second.txt"), "2").unwrap();
     wait_until("catch-up scan", &mut || visible("second") && idle());
 
+    wait_until("up to date", &mut || fresh());
     let scanned = detail();
     std::fs::rename(root.join("second.txt"), root.join("third.txt")).unwrap();
     wait_until("rename", &mut || visible("third") && !visible("second"));
@@ -811,6 +814,13 @@ fn file_and_folder_edits_are_published_by_the_wake_signal_without_a_full_scan() 
         scanned,
         "folder changes must not start a full scan"
     );
+
+    // A folder that is gone is not up to date.
+    assert!(fresh());
+    wait_until("folder removed", &mut || {
+        std::fs::remove_dir_all(&root).is_ok()
+    });
+    wait_until("not up to date", &mut || !fresh());
 
     stop.signal();
     server.join().unwrap();

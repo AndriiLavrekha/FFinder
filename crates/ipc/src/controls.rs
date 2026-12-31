@@ -80,16 +80,26 @@ impl ServiceCore {
             .is_some_and(|root| root.allows_history_path(path, cache))
     }
 
-    pub(super) fn reported_roots(&self) -> Vec<FolderRootStatus> {
+    /// The status of each folder now. `busy` names folders that the caller
+    /// knows to be behind.
+    pub(super) fn reported_roots(&self, busy: impl Fn(&str) -> bool) -> Vec<FolderRootStatus> {
         let mut roots = self.folder_roots.borrow().clone();
+        for root in &mut roots {
+            if self.is_current(root) && !busy(&root.id) {
+                root.freshness = FolderRootFreshness::Fresh;
+                // Keep notes such as a failed save, without the scan result.
+                root.detail = root
+                    .detail
+                    .take()
+                    .and_then(|detail| Some(detail.split_once(" | ")?.1.to_owned()));
+            }
+        }
         if self.paused_at(indexing::unix_seconds()) {
             for root in &mut roots {
                 if root.freshness != FolderRootFreshness::Offline {
                     root.freshness = FolderRootFreshness::Stale;
                 }
-                root.detail
-                    .get_or_insert_default()
-                    .push_str(" | Indexing paused. Results may be out of date.");
+                add_detail(root, "Indexing paused. Results may be out of date.");
             }
         }
         roots

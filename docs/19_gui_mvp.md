@@ -47,7 +47,7 @@ Select a column heading to sort by it, and again to reverse the order. Size and 
 
 The Settings and Index status pages show indexed volumes, folder roots, service health, current generation, client SID, dirty/replaying volumes, stale/offline folder roots, rebuild-required state, and service-unavailable state.
 
-`rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization. An indexed folder that is not offline is always reported as `stale` and shown as **Checking for changes**, because the service does not promise that the last moment is included.
+`rebuild_required`, `dirty`, and `replaying` freshness are visible warnings. The GUI does not bypass service authorization. A folder root is shown as **Up to date** (`fresh`), **Checking for changes** (`stale`), **Partly indexed** (`stale` with partial coverage) or **Offline**. See [Folder indexing](20_folder_indexing_fallback.md#freshness).
 
 ## Connection State And Root Advisories
 

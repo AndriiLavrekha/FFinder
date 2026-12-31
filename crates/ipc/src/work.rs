@@ -217,6 +217,52 @@ impl Work {
             .is_some_and(|scan| matches!(scan.kind, ScanKind::Full | ScanKind::Restore))
     }
 
+    /// The status of each folder with what this scheduler knows about it.
+    fn reported_roots(&self, service: &ServiceCore) -> Vec<FolderRootStatus> {
+        let scanning = |id: &str| self.scanning() && self.scan.as_ref().is_some_and(|s| s.id == id);
+        let mut roots = service.reported_roots(|id| scanning(id) || self.postponed.contains(id));
+        for root in &mut roots {
+            if scanning(&root.id) {
+                add_detail(root, "scanning");
+            }
+            if service.pending_scans.borrow().contains(&root.id) {
+                add_detail(root, "scan queued");
+            }
+            if let Some(record) = self.history.records.get(&root.id)
+                && let Some(at) = chrono::DateTime::from_timestamp(record.at as i64, 0)
+            {
+                let noun = if record.count == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                };
+                add_detail(
+                    root,
+                    &format!(
+                        "last complete scan {} UTC, {} {noun} in {}ms",
+                        at.format("%Y-%m-%d %H:%M:%S"),
+                        record.count,
+                        record.millis
+                    ),
+                );
+            }
+            if service
+                .folder_root_config
+                .as_ref()
+                .is_some_and(|c| c.borrow().cache_error)
+            {
+                add_detail(
+                    root,
+                    "Cache recovery failed. Inspect the cache directory before removing folders.",
+                );
+            }
+            if self.history.unavailable {
+                add_detail(root, "saved scan history unavailable");
+            }
+        }
+        roots
+    }
+
     pub fn dispatch(
         &mut self,
         service: &ServiceCore,
@@ -244,43 +290,7 @@ impl Work {
                 reply.send(response)
             }
             IpcRequest::FolderRoots => {
-                let mut roots = service.reported_roots();
-                for root in &mut roots {
-                    let detail = root.detail.get_or_insert_with(String::new);
-                    if self.scan.as_ref().is_some_and(|s| {
-                        matches!(s.kind, ScanKind::Full | ScanKind::Restore) && s.id == root.id
-                    }) {
-                        detail.push_str(" | scanning");
-                    }
-                    if service.pending_scans.borrow().contains(&root.id) {
-                        detail.push_str(" | scan queued");
-                    }
-                    if let Some(record) = self.history.records.get(&root.id)
-                        && let Some(at) = chrono::DateTime::from_timestamp(record.at as i64, 0)
-                    {
-                        detail.push_str(&format!(
-                            " | last complete scan {} UTC, {} {} in {}ms",
-                            at.format("%Y-%m-%d %H:%M:%S"),
-                            record.count,
-                            if record.count == 1 {
-                                "entry"
-                            } else {
-                                "entries"
-                            },
-                            record.millis
-                        ));
-                    }
-                    if service
-                        .folder_root_config
-                        .as_ref()
-                        .is_some_and(|c| c.borrow().cache_error)
-                    {
-                        detail.push_str(" | Cache recovery failed. Inspect the cache directory before removing folders.");
-                    }
-                    if self.history.unavailable {
-                        detail.push_str(" | saved scan history unavailable");
-                    }
-                }
+                let roots = self.reported_roots(service);
                 reply.send(IpcResponse::FolderRoots { roots })
             }
             IpcRequest::Search(request) => {
@@ -597,6 +607,16 @@ impl Work {
                     .record(service, &scan.id, *indexed_entries, scan.started.elapsed());
             }
             if let Some(reply) = scan.reply {
+                let mut response = response;
+                if let IpcResponse::FolderRootReconciled { root, .. }
+                | IpcResponse::FolderRootRebuilt { root, .. } = &mut response
+                    && let Some(now) = self
+                        .reported_roots(service)
+                        .into_iter()
+                        .find(|now| now.id == root.id)
+                {
+                    *root = now;
+                }
                 let _ = reply.send(response);
             }
         }
@@ -852,6 +872,85 @@ mod tests {
         service.queue_folder_check("files".into(), None);
         work.poll(&service);
         assert_eq!(work.scan.as_ref().unwrap().kind, ScanKind::Full);
+    }
+
+    #[test]
+    fn a_folder_is_fresh_only_when_scanned_watched_and_without_open_work() {
+        let (dir, service) = location();
+        let mut work = Work::new(&service).unwrap();
+        let settle = |work: &mut Work| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                work.poll(&service);
+                if !work.running() {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+        };
+        let fresh = |work: &Work| {
+            let root = work.reported_roots(&service).remove(0);
+            assert_eq!(
+                root.freshness == FolderRootFreshness::Fresh,
+                !root.detail.unwrap_or_default().contains("stale")
+            );
+            root.freshness == FolderRootFreshness::Fresh
+        };
+        let event = |kind| {
+            service.handle_request(
+                ClientIdentity::service(),
+                IpcRequest::FolderRootWatchEvent {
+                    id: "files".into(),
+                    kind,
+                    path: String::new(),
+                },
+            );
+        };
+
+        // Scanned, but nothing watches it yet.
+        settle(&mut work);
+        assert!(!fresh(&work));
+        let (ready, registered) = std::sync::mpsc::channel();
+        service.await_folder_watcher("files".into(), registered);
+        ready.send(()).unwrap();
+        settle(&mut work);
+        assert!(fresh(&work));
+
+        // A routine check is no doubt, missed changes are.
+        service.queue_folder_check("files".into(), Some(Duration::MAX));
+        assert!(fresh(&work));
+        service.queue_folder_check("files".into(), None);
+        assert!(!fresh(&work));
+        settle(&mut work);
+        assert!(fresh(&work));
+        service.queue_folder_scan("files".into());
+        assert!(!fresh(&work));
+        work.poll(&service);
+        assert!(work.scanning() && !fresh(&work));
+        settle(&mut work);
+        assert!(fresh(&work));
+        work.postponed.insert("files".into());
+        assert!(!fresh(&work));
+        work.postponed.clear();
+
+        // Without a watcher, a new scan proves nothing about later changes.
+        event(FolderRootWatchEventKind::Offline);
+        service.queue_folder_scan("files".into());
+        settle(&mut work);
+        assert!(!fresh(&work));
+        event(FolderRootWatchEventKind::Online);
+        service.queue_folder_check("files".into(), None);
+        settle(&mut work);
+        assert!(fresh(&work));
+
+        // A watcher that ends without a signal does not count.
+        let (ready, registered) = std::sync::mpsc::channel::<()>();
+        service.await_folder_watcher("files".into(), registered);
+        drop(ready);
+        settle(&mut work);
+        assert!(!fresh(&work));
+        drop(dir);
     }
 
     #[test]

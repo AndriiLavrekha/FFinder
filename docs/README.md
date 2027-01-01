@@ -12,7 +12,7 @@ New here? Start with the [project page](../README.md) or the [user guide](21_use
 | [Command line reference](18_cli_reference.md) | Commands, output formats and exit codes |
 | [Administration](22_admin_guide.md) | Installation, files, backup, upgrade and removal |
 | [Security model](25_security_model.md) | What FFinder protects, and what it does not |
-| Release notes | [0.8.5](0.8.5.md) · [0.8.4](0.8.4.md) · [0.8.3](0.8.3.md) · [0.8.2](0.8.2.md) · [0.8.1](0.8.1.md) · [0.8.0](0.8.0.md) · [0.7.0](0.7.0.md) · [older releases](https://github.com/AndriiLavrekha/FFinder/releases) |
+| Release notes | [0.8.6](0.8.6.md) · [0.8.5](0.8.5.md) · [0.8.4](0.8.4.md) · [0.8.3](0.8.3.md) · [0.8.2](0.8.2.md) · [0.8.1](0.8.1.md) · [0.8.0](0.8.0.md) · [0.7.0](0.7.0.md) · [older releases](https://github.com/AndriiLavrekha/FFinder/releases) |
 
 ## Change FFinder
 

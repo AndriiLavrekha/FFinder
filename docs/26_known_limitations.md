@@ -1,6 +1,6 @@
 # Known Limitations
 
-This page lists what FFinder 0.8.5 cannot do, or does only in part. FFinder is an early preview.
+This page lists what FFinder 0.8.6 cannot do, or does only in part. FFinder is an early preview.
 
 **The most important ones**
 

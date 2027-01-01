@@ -164,7 +164,7 @@ See the [security model](docs/25_security_model.md). To report a vulnerability, 
 
 ## What is new
 
-The latest release is described in the [0.8.5 release notes](docs/0.8.5.md). Earlier: [0.8.4](docs/0.8.4.md), [0.8.3](docs/0.8.3.md), [0.8.2](docs/0.8.2.md), [0.8.1](docs/0.8.1.md), [0.8.0](docs/0.8.0.md), [0.7.0](docs/0.7.0.md) and [all releases](https://github.com/AndriiLavrekha/FFinder/releases).
+The latest release is described in the [0.8.6 release notes](docs/0.8.6.md). Earlier: [0.8.5](docs/0.8.5.md), [0.8.4](docs/0.8.4.md), [0.8.3](docs/0.8.3.md), [0.8.2](docs/0.8.2.md), [0.8.1](docs/0.8.1.md), [0.8.0](docs/0.8.0.md), [0.7.0](docs/0.7.0.md) and [all releases](https://github.com/AndriiLavrekha/FFinder/releases).
 
 ## Documentation
 

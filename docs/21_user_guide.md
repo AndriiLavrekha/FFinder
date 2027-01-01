@@ -296,7 +296,7 @@ All three stay on this PC and are not encrypted. Turning **File changes** or **F
 
 ## Updates
 
-FFinder asks once whether it may look for new versions on GitHub. It contacts nobody before you agree. Change this under **Settings → Updates**, or select **Check now**.
+FFinder asks once whether it may look for new versions on GitHub. It contacts nobody before you agree. After that, it checks each time FFinder starts, also when it starts with Windows, and once a day while it keeps running. Without a connection at the start, it tries again up to four times, a minute apart. Change this under **Settings → Updates**, or select **Check now**.
 
 - **Installed copy:** choose **Install and restart** when a new version is found. You can also turn on **Install updates automatically**. They are then installed after you close the window.
 - **Portable copy:** download the new ZIP. See [how to upgrade a portable copy](22_admin_guide.md#upgrade-and-rollback).

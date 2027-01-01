@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.5 is public and latest. The tag `v0.8.5` points to `ae75c7e`. It works like 0.8.4, but the program has no folder paths of the build PC any more. The user signed it, and the public downloads were checked. 0.8.4 brought the fix for the ZIP and conversion tools and the README with 17 recordings.
+0.8.5 is public and latest. The tag `v0.8.5` points to `ae75c7e`. It works like 0.8.4, but the program has no folder paths of the build PC any more. The user signed it, and the public downloads were checked. 0.8.4 brought the fix for the ZIP and conversion tools and the README with 17 recordings. After the release, the update check was changed to run at every start. This is committed locally only.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Published 0.8.4 with the new README, and 0.8.5 without folder paths of the build PC.
+Published 0.8.4 and 0.8.5, then made the update check run at every start.
 
 ## Next Action
 
-Let the user update the installed copy from 0.8.4 to 0.8.5, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
+Ask whether to release the check at every start as 0.8.6. Let the user update the installed copy from 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
 
 ## Remaining Work
 

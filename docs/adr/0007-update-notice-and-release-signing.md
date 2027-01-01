@@ -1,6 +1,6 @@
 # ADR 0007: Update Notice And Release Signing
 
-Status: accepted, 2026-12-23. Updated the same day to include installing updates.
+Status: accepted, 2026-12-23. Updated the same day to include installing updates, and on 2027-01-01 to check at each start instead of only once a day.
 
 ## Context
 
@@ -11,7 +11,7 @@ FFinder made no network requests before this decision. Users asked to learn abou
 ### Update notice
 
 - The GUI may ask GitHub for the latest release version only after the user agrees. The setting is off until then and can be changed in Settings. **Check now** is a single request made on demand.
-- Automatic checks run at most once a day, while FFinder is running, also in the tray. Failed attempts count.
+- Automatic checks run at each start of FFinder and then once a day while it is running, also in the tray. If the check at the start fails, it is repeated up to four times, a minute apart, because the network is often not ready right after Windows starts. After that, failed attempts count as the check of the day.
 - A Windows notification announces each new version once, as soon as Windows accepts notifications. It is not shown while the user is in the FFinder window, or while automatic installation handles the version. Selecting it opens the window.
 - The request is one HTTPS `HEAD` to `https://github.com/AndriiLavrekha/FFinder/releases/latest`. FFinder reads the version from the redirect and does not follow it. It sends no version, identifier, path or query. GitHub still sees the IP address and the time.
 - FFinder runs `curl.exe` from the Windows system directory with a fixed argument list. This keeps TLS and certificate checks in a component that Windows updates, and adds no HTTP library or unsafe code.

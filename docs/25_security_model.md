@@ -32,7 +32,7 @@ FFinder has no telemetry and no remote API.
 
 ### Update notice
 
-FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, at most once a day automatically. It contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded unless the user chooses to install, or turns on automatic installation separately. Updates must carry a valid signature from the project's offline key for that exact version. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0007-update-notice-and-release-signing.md).
+FFinder makes no network request unless the user turns on update checks or selects **Check now**. A check is one HTTPS request to the project's GitHub releases page, made automatically at each start of FFinder and once a day while it runs. A failed check at the start is repeated up to four times, a minute apart. The request contains no file names, searches, version or identifiers. GitHub can see the IP address. Nothing is downloaded unless the user chooses to install, or turns on automatic installation separately. Updates must carry a valid signature from the project's offline key for that exact version. The choice is stored in `%LOCALAPPDATA%\FFinder\updates.txt`. See [ADR 0007](https://github.com/AndriiLavrekha/FFinder/blob/main/docs/adr/0007-update-notice-and-release-signing.md).
 
 ## Settings file and opened files
 

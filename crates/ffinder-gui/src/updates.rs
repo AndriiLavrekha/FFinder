@@ -11,6 +11,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 const REPOSITORY: &str = "https://github.com/AndriiLavrekha/FFinder";
 const HEADER: &str = "FFINDER-UPDATES\t1";
 const DAY: u64 = 86_400;
+/// The network is often not ready when FFinder starts with Windows.
+const START_TRIES: u8 = 5;
+const RETRY: u64 = 60;
 
 /// Installs a release. The host provides it only when it can update itself.
 pub trait UpdateInstaller: Send + Sync {
@@ -108,6 +111,8 @@ pub(super) struct Updates {
     tried: Option<Version>,
     result: Option<String>,
     exit: bool,
+    /// Tries left for the check at this start.
+    start_tries: u8,
 }
 
 impl Updates {
@@ -138,6 +143,7 @@ impl Updates {
             tried: None,
             result: None,
             exit: false,
+            start_tries: START_TRIES,
         };
         updates.reload();
         updates
@@ -292,10 +298,15 @@ impl Updates {
     }
 
     fn is_due(&self, now: u64) -> bool {
+        let wait = match self.start_tries {
+            START_TRIES => 0,
+            0 => DAY,
+            _ => RETRY,
+        };
         self.saved.enabled == Some(true)
             && now
                 .checked_sub(self.saved.last_check)
-                .is_none_or(|elapsed| elapsed >= DAY)
+                .is_none_or(|elapsed| elapsed >= wait)
     }
 
     pub(super) fn check_if_due(&mut self, now: u64, ctx: &egui::Context) {
@@ -316,7 +327,7 @@ impl Updates {
     }
 
     fn start(&mut self, now: u64, include_skipped: bool, ctx: &egui::Context) {
-        // Record the attempt first, so failures and restarts cannot repeat it.
+        // Record the attempt first, so a failure cannot repeat it in a loop.
         if !self.change(|saved| {
             saved.last_check = now;
             if include_skipped {
@@ -325,6 +336,7 @@ impl Updates {
         }) {
             return;
         }
+        self.start_tries = self.start_tries.saturating_sub(1);
         let (sender, receiver) = mpsc::channel();
         let (repository, ctx) = (self.repository.clone(), ctx.clone());
         self.pending = Some(receiver);
@@ -347,6 +359,7 @@ impl Updates {
         self.tried = None;
         match answer {
             Ok(latest) => {
+                self.start_tries = 0;
                 let saved = self.change(|saved| {
                     saved.available =
                         latest.filter(|version| saved.skipped.as_ref() != Some(version));
@@ -417,8 +430,10 @@ impl Updates {
         } else if self.saved.enabled.is_none() {
             theme::callout(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::strong("Check GitHub for new versions?"));
-                    if ui.button("Yes, check daily").clicked() {
+                    ui.label(theme::strong(
+                        "Check GitHub for new versions at every start and once a day?",
+                    ));
+                    if ui.button("Yes, check").clicked() {
                         self.set_enabled(true);
                     }
                     if ui.button("No thanks").clicked() {
@@ -447,7 +462,10 @@ impl Updates {
         ui.label(format!("Installed version {current}"));
         let mut enabled = self.saved.enabled == Some(true);
         if ui
-            .checkbox(&mut enabled, "Check GitHub for new versions once a day")
+            .checkbox(
+                &mut enabled,
+                "Check GitHub for new versions at every start and once a day",
+            )
             .changed()
         {
             self.set_enabled(enabled);
@@ -665,14 +683,14 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_requested_until_the_user_agrees_and_then_once_a_day() {
+    fn nothing_is_requested_until_the_user_agrees_and_then_at_each_start_and_once_a_day() {
         let directory = tempfile::tempdir().unwrap();
         let (repository, requests) = github("v1.1.0");
         let ctx = egui::Context::default();
         let mut app = updates(&repository, directory.path());
         app.check_if_due(NOW, &ctx);
         assert!(app.pending.is_none());
-        assert_eq!(labels(&mut app), ["No thanks", "Yes, check daily"]);
+        assert_eq!(labels(&mut app), ["No thanks", "Yes, check"]);
 
         app.set_enabled(true);
         app.check_if_due(NOW, &ctx);
@@ -685,21 +703,47 @@ mod tests {
         assert!(app.pending.is_none());
         assert_eq!(
             labels_of(|ui| app.render_settings(ui)),
-            ["Check GitHub for new versions once a day", "Check now"]
+            [
+                "Check GitHub for new versions at every start and once a day",
+                "Check now"
+            ]
         );
 
-        // A restart keeps both the choice and the notice.
+        // A restart keeps both the choice and the notice, and checks once more.
         let mut app = updates(&repository, directory.path());
         assert_eq!(app.saved.available, Version::parse("1.1.0").ok());
         app.check_if_due(NOW + 1, &ctx);
+        finish(&mut app);
+        app.check_if_due(NOW + DAY, &ctx);
         assert!(app.pending.is_none());
 
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1);
+        assert_eq!(requests.len(), 2);
         let request = requests[0].to_lowercase();
         assert!(request.starts_with("head /owner/app/releases/latest http/1.1\r\n"));
         assert!(!request.contains("1.0.0"), "{request}");
         assert!(!request.contains("cookie"), "{request}");
+    }
+
+    #[test]
+    fn a_failed_check_at_start_is_repeated_a_few_times() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        // Nothing answers, as before the network is ready.
+        let mut app = updates("http://127.0.0.1:9", directory.path());
+        app.set_enabled(true);
+        for attempt in 0..5 {
+            let now = NOW + attempt * 60;
+            app.check_if_due(now, &ctx);
+            assert!(app.pending.is_some(), "attempt {attempt}");
+            finish(&mut app);
+            app.check_if_due(now + 59, &ctx);
+            assert!(app.pending.is_none());
+        }
+        app.check_if_due(NOW + 4 * 60 + DAY - 1, &ctx);
+        assert!(app.pending.is_none());
+        app.check_if_due(NOW + 4 * 60 + DAY, &ctx);
+        assert!(app.pending.is_some());
     }
 
     #[test]
@@ -741,6 +785,7 @@ mod tests {
         assert_eq!(second.saved.enabled, Some(false));
 
         // Switching off and on does not reset the daily limit.
+        first.start_tries = 0;
         first.change(|saved| saved.last_check = NOW);
         first.set_enabled(false);
         first.set_enabled(true);

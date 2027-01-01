@@ -279,3 +279,9 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Built from `ae75c7e`. Clippy, 896 tests (15 ignored), the packaging test, the smoke test, 53 checks on invented files and the relative-folder checks through MCP passed. The ZIP and the MSI do not contain the user name of the build PC.
 - The user signed the MSI. Draft and public files were identical to the local files. Checksums, signature and smoke test of the public files are correct, and `releases/latest` shows 0.8.5.
 - Not tested: the update of an installed copy, and ZIP and conversion by hand in the packaged program.
+
+## 2027-01-01 18:30 Update check at every start
+
+- Before, FFinder checked once a day, also counted across restarts. Now each start checks once, and a running FFinder checks once a day. A failed check at the start is repeated up to four times, a minute apart. The consent, the request and its data are the same. ADR 0007, the guide and the security page are updated.
+- Two tests failed first for the expected reason. Not tested: a real start with Windows.
+- 897 tests passed (15 ignored) and clippy is clean. In the first run, six tests in `autonomous_runtime.rs` failed because their private service could not be reached yet (Windows error 2). That code was not changed, and the group passed twice afterwards. The cause was not found.

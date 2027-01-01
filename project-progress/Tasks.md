@@ -26,6 +26,8 @@ updated: 2026-12-31
 - [x] Sign, push, tag and publish 0.8.5.
 - [x] Confirm the upgrade of an installed copy from 0.8.3 to 0.8.4 (the installed program reports 0.8.4).
 - [ ] Confirm the upgrade of an installed copy from 0.8.4 to 0.8.5.
+- [x] Check for a new version at every start, with a few tries while the network is not ready.
+- [ ] Release the check at every start (0.8.6).
 - [x] Remove the build PC's folder paths from `ffinder.exe`. They contain the Windows user name of the publisher, also in all releases from 0.4.0 to 0.8.4. Done in the build script, in effect from the next release.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 

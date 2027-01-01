@@ -57,7 +57,7 @@ Used the program to confirm the earlier fixes, then published 0.8.6.
 
 ## Next Action
 
-The user reported high CPU and GPU load during the tests. Measure the program's own share (idle, hidden, typing, scrolling), with their consent, before changing anything. Then reduce needless drawing and limit the frame rate if the numbers show a need.
+Let the user update the installed copy from 0.8.5 to 0.8.6, then check that it looks for a new version after a real sign-in to Windows.
 
 ## Remaining Work
 

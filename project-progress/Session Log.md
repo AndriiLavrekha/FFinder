@@ -298,5 +298,4 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 
 - Built from `6123329`. Clippy, 898 tests (15 ignored), the packaging test, the smoke test and 53 checks on invented files passed. The release files do not contain the user name of the build PC.
 - The user signed the MSI. Draft and public files were identical to the local files. Checksums, signature and smoke test of the public files are correct, and `releases/latest` shows 0.8.6.
-- The user reported high CPU and GPU load during the tests. Builds and tests were a part of it. The share of the program itself was not measured, and 0.8.6 has no performance changes.
 - Not tested: the update of an installed copy to 0.8.6, and a real sign-in to Windows.

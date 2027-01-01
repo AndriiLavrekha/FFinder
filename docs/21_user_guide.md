@@ -1,6 +1,6 @@
 # FFinder User Guide
 
-This guide describes FFinder 0.8.4. FFinder is an early preview, so read the [known limitations](26_known_limitations.md) before you rely on it.
+This guide describes FFinder 0.8.5. FFinder is an early preview, so read the [known limitations](26_known_limitations.md) before you rely on it.
 
 - **Start:** [Install and open](#install-and-open) · [Choose what to index](#choose-drives-and-exclusions) · [Start with Windows](#start-ffinder-with-windows)
 - **Search:** [Search](#search) · [Results and keyboard](#results-and-keyboard-shortcuts) · [Tabs and saved searches](#tabs-filters-and-saved-searches) · [Explorer](#search-from-explorer)
@@ -331,14 +331,14 @@ These commands help when something is wrong. They change nothing in the index. R
 Each release has a `SHA256SUMS.txt`. This check finds a damaged download:
 
 ```powershell
-Get-FileHash .\FFinder-0.8.4-windows-x64.msi -Algorithm SHA256
+Get-FileHash .\FFinder-0.8.5-windows-x64.msi -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
 The two values for the file must be equal. To check that the installer comes from this project, use [minisign](https://jedisct1.github.io/minisign/) with the [update key](https://github.com/AndriiLavrekha/FFinder/blob/main/assets/update-key.pub) and the `.minisig` file of the release:
 
 ```powershell
-minisign -V -p update-key.pub -m FFinder-0.8.4-windows-x64.msi
+minisign -V -p update-key.pub -m FFinder-0.8.5-windows-x64.msi
 ```
 
 The answer must be `Signature and comment signature verified`, and the comment must name the version you downloaded. Only the MSI is signed this way. The ZIP has checksums only.

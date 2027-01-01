@@ -73,7 +73,7 @@ None. Not tested: tag tools with real tags through MCP, physical window checks a
 
 ## Deployment
 
-Published v0.8.3 as the latest release on 1 January 2027.
+Published v0.8.4 as the latest release on 1 January 2027.
 
 ## Completion Criteria
 

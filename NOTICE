@@ -11,3 +11,6 @@ otherwise noted. Contributors must not copy proprietary assets, private
 protocols, private database formats, installer text, screenshots, icons, or
 documentation wording from other products.
 
+The program contains third-party libraries and fonts. Their licenses are in
+THIRD-PARTY-LICENSES.txt and RUST-LIBRARY-LICENSES.html in every package.
+

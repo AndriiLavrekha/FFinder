@@ -45,7 +45,7 @@ pub fn list_tools(policy: &ApiPolicy) -> Vec<Value> {
         }),
         json!({
             "name": "search_files",
-            "description": "Fast read-only filename/path metadata search using FFinder's local index (supports ext:, type:, size:, modified:, path:, within:, quotes, and -exclude). Never sends opened-file history. If stale_warning is set, the index is not complete: do not conclude that a file does not exist.",
+            "description": "Fast read-only filename/path metadata search using FFinder's local index (supports ext:, type:, size:, modified:, path:, within:, quotes, and -exclude). within: needs a full folder path such as C:/Projects; path: matches part of a path. Never sends opened-file history. If stale_warning is set, the index is not complete: do not conclude that a file does not exist.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -205,6 +205,8 @@ foreach ($docFile in @(
 
 Copy-RequiredFile -Source (Join-Path $repoRoot "docs/release-notes-template.md") -Destination (Join-Path $packageRoot "RELEASE-NOTES-TEMPLATE.md")
 
+& (Join-Path $PSScriptRoot "write-third-party-licenses.ps1") -OutputDir $packageRoot
+
 # ---- Per-user MSI, for releases or as a local database fixture ----
 # Built from the fully staged package root before the ZIP is compressed and
 # before the metadata file is written into the package.

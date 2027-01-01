@@ -65,6 +65,7 @@ The shortcut works only while the FFinder icon is near the clock. **Settings →
 The command line ends with exit code 4 if it cannot read the search.
 
 - Known terms are `ext:`, `type:`, `size:`, `modified:`, `path:`, `in:`, `within:` and `regex:`. Any other word before a colon is refused. Put the text in quotes to search for it as it is.
+- `in:` and `within:` need a full folder path, such as `within:"C:/Projects"`. For part of a path, use `path:`.
 - `tag:` and `content:` work in the window only.
 - Start with one word and add terms one at a time.
 

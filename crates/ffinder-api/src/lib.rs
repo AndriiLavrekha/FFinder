@@ -599,7 +599,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             ClientQuerySplit::Ordinary => {
                 if !query.trim().is_empty() {
                     parse_query(&query).map_err(|d| {
-                        ApiError::invalid_argument(format!("Invalid query: {:?}", d.kind()))
+                        ApiError::invalid_argument(format!("Invalid query: {}", d.kind()))
                     })?;
                 }
                 (query, Vec::new())
@@ -617,7 +617,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 }
                 if !local.metadata_query.trim().is_empty() {
                     parse_query(&local.metadata_query).map_err(|d| {
-                        ApiError::invalid_argument(format!("Invalid query: {:?}", d.kind()))
+                        ApiError::invalid_argument(format!("Invalid query: {}", d.kind()))
                     })?;
                 }
                 (
@@ -736,7 +736,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
             ClientQuerySplit::Ordinary => {
                 if !req.query.trim().is_empty() {
                     parse_query(&req.query).map_err(|d| {
-                        ApiError::invalid_argument(format!("Invalid query: {:?}", d.kind()))
+                        ApiError::invalid_argument(format!("Invalid query: {}", d.kind()))
                     })?;
                 }
                 (req.query.clone(), Vec::new())
@@ -754,7 +754,7 @@ impl<C: IndexClient, H: LocalToolHost> ReadOnlyApi<C, H> {
                 }
                 if !local.metadata_query.trim().is_empty() {
                     parse_query(&local.metadata_query).map_err(|d| {
-                        ApiError::invalid_argument(format!("Invalid query: {:?}", d.kind()))
+                        ApiError::invalid_argument(format!("Invalid query: {}", d.kind()))
                     })?;
                 }
                 (
@@ -1649,6 +1649,32 @@ mod tests {
         assert!(reqs.borrow().iter().any(|r| matches!(
             r, IpcRequest::Search(s) if s.query == r#"ok OR escape OR other within:"C:\Proj""#
         )));
+    }
+
+    #[test]
+    fn a_relative_folder_is_refused_with_a_reason() {
+        let host = MockHost {
+            files: HashMap::new(),
+            tags: TagCatalog::default(),
+            private_prefix: r"C:\PRIVATE".into(),
+        };
+        let policy = ApiPolicy {
+            allowed_roots: vec![r"C:\W".into()],
+            allow_content: true,
+            ..Default::default()
+        };
+        let mut api = ReadOnlyApi::new(MockIndex::default(), host, policy);
+        let error = api
+            .search_files(SearchFilesRequest {
+                query: "Cargo.toml within:crates".into(),
+                limit: None,
+                offset: None,
+                sort: None,
+                descending: None,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ApiErrorCode::InvalidArgument);
+        assert!(error.message.contains("full folder path"), "{error:?}");
     }
 
     #[test]

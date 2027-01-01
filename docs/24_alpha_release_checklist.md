@@ -10,7 +10,7 @@ Use this list before you publish a release. The commands are in [Release and dis
 - [ ] `scripts/package-release.ps1 -Version <version> -ReleaseMsi` ran on the final commit. Any later change to code or packaged documents needs a new build.
 - [ ] `SHA256SUMS.txt` matches the ZIP, the MSI and `RELEASE-METADATA.txt`.
 - [ ] `RELEASE-METADATA.txt` names the right version, `access=per-user`, `msi-purpose=release` and the signing state.
-- [ ] The ZIP holds `bin/ffinder.exe` as its only program, the runtime DLLs, the licenses, `NOTICE`, `SECURITY.md` and the documents.
+- [ ] The ZIP holds `bin/ffinder.exe` as its only program, the runtime DLLs, the licenses, `THIRD-PARTY-LICENSES.txt`, `RUST-LIBRARY-LICENSES.html`, `NOTICE`, `SECURITY.md` and the documents.
 
 ## Sign and publish
 

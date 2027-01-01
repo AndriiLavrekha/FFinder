@@ -1118,7 +1118,7 @@ impl ServiceCore {
             .transpose()
             .map_err(|diagnostic| IpcResponse::Error {
                 code: IpcErrorCode::InvalidQuery,
-                message: format!("invalid query: {:?}", diagnostic.kind()),
+                message: format!("invalid query: {}", diagnostic.kind()),
             })?;
         Ok(SearchJob {
             engine,

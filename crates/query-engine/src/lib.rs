@@ -30,7 +30,7 @@ use std::ops::Not;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration};
+use ffinder_core_model::{ItemId, ItemKind, SnapshotGeneration, is_absolute_filesystem_path};
 use regex::{Regex, RegexBuilder};
 
 const MAX_QUERY_BYTES: usize = 4096;
@@ -287,7 +287,20 @@ pub enum QueryDiagnosticKind {
     UnknownField,
     EmptyFieldValue,
     InvalidFieldValue,
+    /// `in:` or `within:` without a drive or share, which could never match.
+    RelativeFolder,
     MissingNegatedTerm,
+}
+
+impl std::fmt::Display for QueryDiagnosticKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RelativeFolder => f.write_str(
+                "in: and within: need a full folder path, such as C:/Projects. To match part of a path, use path:",
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -545,6 +558,11 @@ fn parse_field(
     match field_name {
         "ext" => Ok(FieldPredicate::extension(raw_value.trim_start_matches('.'))),
         "path" => Ok(FieldPredicate::path(raw_value)),
+        "in" | "within" if !is_full_folder_path(raw_value) => Err(QueryDiagnostic::new(
+            QueryDiagnosticKind::RelativeFolder,
+            token.start,
+            token.end,
+        )),
         "in" => Ok(FieldPredicate::In(raw_value.to_owned())),
         "within" => Ok(FieldPredicate::Within(raw_value.to_owned())),
         "type" => match raw_value {
@@ -565,6 +583,12 @@ fn parse_field(
             .ok_or_else(|| invalid_field_value(token)),
         _ => unreachable!("field name already validated"),
     }
+}
+
+/// A drive without a slash, such as `C:`, stands for the whole drive.
+fn is_full_folder_path(raw: &str) -> bool {
+    let folder = format!("{}\\", raw.trim_end_matches(['/', '\\']));
+    is_absolute_filesystem_path(std::path::Path::new(&folder))
 }
 
 /// Words for `size:` and the smallest size that they stand for.
@@ -1750,8 +1774,6 @@ mod plain_filters {
         assert_eq!(search("in:c:\\work"), work);
         assert_eq!(search("in:\"C:/Work/\""), work);
         assert_eq!(search("in:C:/"), ["C:/top.txt"]);
-        assert!(search("in:Work").is_empty());
-        assert!(search("within:Work").is_empty());
         let mut everything = search("path:c:/");
         everything.retain(|path| path.starts_with("C:/Work/"));
         assert!(everything.len() > work.len());

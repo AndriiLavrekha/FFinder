@@ -274,3 +274,30 @@ fn split_local_terms_preserves_metadata_spans() {
         r#"report "my week" modified:2026-12-24..2026-12-30 -modified:2026-12-30..2026-12-30"#
     );
 }
+
+#[test]
+fn folder_filters_need_a_full_path() {
+    for query in [
+        "in:Work",
+        "within:Work",
+        "-within:Work",
+        "within:./Work",
+        "within:/Work",
+        "within:C:Work",
+        "a within:\"My Work\"",
+    ] {
+        let error = parse_query(query).expect_err(query);
+        assert_eq!(error.kind(), QueryDiagnosticKind::RelativeFolder, "{query}");
+        assert!(error.kind().to_string().contains("full folder path"));
+    }
+    for query in [
+        "in:C:",
+        "within:c:/",
+        "within:C:\\Work",
+        "within:\"C:/My Work/\"",
+        "within:\\\\server\\share",
+        "within://server/share/Work",
+    ] {
+        assert!(parse_query(query).is_ok(), "{query}");
+    }
+}

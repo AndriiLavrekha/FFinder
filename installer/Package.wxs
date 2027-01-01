@@ -54,6 +54,8 @@
         <File Source="$(StagingDir)\LICENSE-MIT" />
         <File Source="$(StagingDir)\LICENSE-APACHE" />
         <File Source="$(StagingDir)\NOTICE" />
+        <File Source="$(StagingDir)\THIRD-PARTY-LICENSES.txt" />
+        <File Source="$(StagingDir)\RUST-LIBRARY-LICENSES.html" />
         <File Source="$(StagingDir)\SECURITY.md" />
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\FFinder\Installer" Name="Notices"

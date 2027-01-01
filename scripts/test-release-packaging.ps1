@@ -146,6 +146,11 @@ try {
     Assert-FileExists (Join-Path $packageRoot "LICENSE-MIT")
     Assert-FileExists (Join-Path $packageRoot "LICENSE-APACHE")
     Assert-FileExists (Join-Path $packageRoot "NOTICE")
+    Assert-FileExists (Join-Path $packageRoot "RUST-LIBRARY-LICENSES.html")
+    $thirdParty = Get-Content -LiteralPath (Join-Path $packageRoot "THIRD-PARTY-LICENSES.txt") -Raw
+    foreach ($needed in 'egui 0.', 'serde_derive 1.', 'SIL OPEN FONT LICENSE', 'UBUNTU FONT LICENCE', 'BITSTREAM VERA LICENSE', 'Mozilla Public License', 'UNICODE LICENSE V3', 'The Chromium Authors', 'END OF TERMS AND CONDITIONS') {
+        Assert-True ($thirdParty.Contains($needed)) "Third-party licenses miss: $needed"
+    }
     Assert-FileExists (Join-Path $packageRoot "SECURITY.md")
     Assert-FileExists (Join-Path $packageRoot "docs/21_user_guide.md")
     Assert-FileExists (Join-Path $packageRoot "docs/22_admin_guide.md")

@@ -34,6 +34,8 @@ Users run the install script `scripts/install.ps1` from `main`, so a change to i
    .\scripts\package-release.ps1 -Version 0.8.0 -ReleaseMsi -OutputDir artifacts/0.8.0
    ```
 
+   This also collects the licenses of all libraries and fonts in the program. It stops if a library has no license text. Then add the text to `installer/licenses`.
+
 4. Test the packaged program, not only the source build.
 5. Sign the installer. minisign asks for the password of the key:
 

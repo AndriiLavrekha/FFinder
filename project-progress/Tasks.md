@@ -22,7 +22,9 @@ updated: 2026-12-31
 - [x] Restore the official Apache-2.0 text, and add pull request steps, contribution license and templates.
 - [x] Ship the license notices of the Rust libraries and the built-in fonts in the MSI and ZIP.
 - [x] Say why a relative folder in `in:` or `within:` finds nothing. Only full paths work.
-- [ ] Sign, push, tag and publish 0.8.4.
+- [x] Rebuild 0.8.4 with `e509020`, sign again, push, tag and publish.
+- [ ] Confirm the upgrade of an installed copy from 0.8.3 to 0.8.4.
+- [ ] Remove the build PC's folder paths from `ffinder.exe`. They contain the Windows user name of the publisher, also in the earlier releases 0.8.2 and 0.8.3.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

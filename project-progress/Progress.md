@@ -4,12 +4,12 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: 9db6fb7
+base_commit: b0f0052
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
 session_id: f3ed9894-5ad8-4efe-a139-123c9e0c63ba
-handoff: clean
+handoff: interrupted
 project: FFinder
 progress_schema_version: 1
 status: active
@@ -19,9 +19,9 @@ provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2027-01-01
-last_milestone: 0.8.3 signed and published
+last_milestone: 0.8.4 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.3
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.4
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.3 is public, latest and the user's installed version. Its update from 0.8.2, MCP server and command line were tested with the real index. After the release, the license files, contributing guide and GitHub templates were corrected on `main`. They reach the downloads with the next release. Found and not fixed: the downloads have no license notices of the Rust libraries and fonts, and `within:` with a relative folder returns nothing without a reason.
+0.8.4 is public and latest: `main` and the tag `v0.8.4` point to `b0f0052`. It was rebuilt with the fix for the ZIP and conversion tools (`e509020`) and signed again by the user. The README with 17 recordings is online. Public downloads, signature and the README page on GitHub were checked. The first signed 0.8.4 build without the fix is only in the ignored folder `artifacts/0.8.4-unfixed` and was never published.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Tested the installed 0.8.3 and corrected the license files, contributing guide and GitHub templates.
+Rebuilt, tested and published 0.8.4 together with the new README.
 
 ## Next Action
 
-Ask the user whether to add the third-party license notices to the MSI and ZIP, explain a relative `within:`, and prepare 0.8.4.
+Let the user update the installed copy from 0.8.3 to 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
 
 ## Remaining Work
 

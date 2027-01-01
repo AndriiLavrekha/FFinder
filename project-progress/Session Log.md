@@ -244,3 +244,26 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - `LICENSE-APACHE` missed several phrases and the appendix since the first commit. It is now the official text.
 - `LICENSE` was removed from the repository and the packages, because GitHub did not recognize the license with it. The packaging test passed.
 - The program contains 193 Rust libraries, and the packages have no notices for them. Many of the licenses ask for one, and so do the built-in fonts.
+
+## 2027-01-01 09:55 0.8.4 prepared
+
+- `scripts/write-third-party-licenses.ps1` writes the license texts of 193 libraries and the fonts into every package, and copies the file that Rust ships for its standard library. It stops if a library has no license text and its license asks for one.
+- The query parser refuses a relative folder in `in:` and `within:` (`RelativeFolder`). MCP returns an error, and the command line ends with 4 instead of 5.
+- Both new tests failed first for the expected reason. Clippy, 894 tests (15 ignored) and the packaging test passed.
+- Packaged program: smoke test, 53 checks on invented files, relative folders through MCP, and five questions with Claude Code passed. The MSI holds exactly the staged files.
+- Not tested: the new message in the real window, exit code 4 for a relative folder with a real 0.8.4 service, and the update from 0.8.3 to 0.8.4.
+
+## 2027-01-01 11:00 README recordings, ZIP and conversion fix
+
+- The signature and the three checksums of the 0.8.4 files were correct.
+- README shows each feature with a looping GIF (`assets/demo-*.gif`, 6.2 MB in total) of the real window with invented files, a private service and a private profile. The command line and AI client previews are drawn from real output. Three old screenshots were removed.
+- Found while recording: `open_archives` and `open_conversion` kept the forward slashes of the index, and `checked::item` refuses them. Convert, Create ZIP, inspect, test and extract failed for every file from a search, also in 0.8.3. Both new tests failed first. 896 tests passed (15 ignored), clippy for the window crate and the packaging test passed.
+- The recordings with ZIP and PDF output show the fixed code working. The signed 0.8.4 files do not have the fix.
+
+## 2027-01-01 16:05 0.8.4 published
+
+- Rebuilt from `b0f0052`. Against the first 0.8.4 build, only `ffinder.exe`, README and metadata differ. Clippy for the workspace, 896 tests (15 ignored) and the packaging test passed. The packaged program passed the smoke test, 53 checks on invented files and the relative-folder checks through MCP.
+- The user signed the new MSI. The draft files were identical to the local files. Downloads without an account passed checksums, signature and the smoke test, and `releases/latest` shows 0.8.4.
+- README on GitHub: no broken picture, no broken link inside the page.
+- `ffinder.exe` contains folder paths of the build PC with the Windows user name. 0.8.2 and 0.8.3 have them too.
+- Not tested: ZIP and conversion by hand in the packaged program, the update from 0.8.3 to 0.8.4, and exit code 4 with a real 0.8.4 service.

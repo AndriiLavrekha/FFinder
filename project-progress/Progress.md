@@ -57,7 +57,7 @@ Published 0.8.4 and 0.8.5, then made the update check run at every start.
 
 ## Next Action
 
-Ask whether to release the check at every start as 0.8.6. Let the user update the installed copy from 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
+Ask whether to release the check at every start as 0.8.6. All earlier fixes were confirmed in the real window on 2027-01-01, see the session log.
 
 ## Remaining Work
 

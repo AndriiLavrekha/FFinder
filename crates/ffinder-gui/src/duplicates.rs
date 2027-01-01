@@ -662,13 +662,13 @@ impl FFinderGuiApp {
         } else {
             let count = count_text(found.groups.len());
             format!(
-                "{count} files have copies. Estimated recoverable space is {}.",
+                "Files with copies: {count}. Estimated recoverable space is {}.",
                 size_text(extra)
             )
         };
         if found.skipped > 0 {
             let count = count_text(found.skipped);
-            summary += &format!(" {count} files could not be read or are only online.");
+            summary += &format!(" Files that could not be read or are only online: {count}.");
         }
         if duplicates.limited {
             let count = count_text(MAX_FILES);

@@ -196,6 +196,8 @@ impl ArchiveState {
         if let Some((_, cancel, _)) = self.write_job.take() {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.issue = None;
+        self.notice = None;
     }
 }
 
@@ -210,8 +212,6 @@ impl FFinderGuiApp {
         self.archives.containers = paths.iter().map(|p| windows_path(p)).collect();
         self.archives.result = None;
         self.archives.verify_report = None;
-        self.archives.issue = None;
-        self.archives.notice = None;
     }
 
     pub(super) fn drive_archives(&mut self, ctx: &egui::Context) {
@@ -755,6 +755,18 @@ mod tests {
         }));
         app.open_archives(vec!["C:/a/one.zip".into()]);
         assert_eq!(app.archives.containers, [r"C:\a\one.zip"]);
+    }
+
+    /// A refused second "Create ZIP" still showed that the first one worked.
+    #[test]
+    fn a_new_operation_clears_the_result_of_the_previous_one() {
+        let mut state = ArchiveState {
+            notice: Some("Created verified archive with 2 file(s).".into()),
+            issue: Some("old problem".into()),
+            ..Default::default()
+        };
+        state.cancel_jobs();
+        assert_eq!((state.notice, state.issue), (None, None));
     }
 
     #[test]

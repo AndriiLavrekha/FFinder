@@ -285,3 +285,11 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Before, FFinder checked once a day, also counted across restarts. Now each start checks once, and a running FFinder checks once a day. A failed check at the start is repeated up to four times, a minute apart. The consent, the request and its data are the same. ADR 0007, the guide and the security page are updated.
 - Two tests failed first for the expected reason. Not tested: a real start with Windows.
 - 897 tests passed (15 ignored) and clippy is clean. In the first run, six tests in `autonomous_runtime.rs` failed because their private service could not be reached yet (Windows error 2). That code was not changed, and the group passed twice afterwards. The cause was not found.
+
+## 2027-01-01 21:45 Used the program to check the fixes
+
+- The installed copy is 0.8.5 and equals the release. Read-only checks with the real index passed: command line, exit code 4 for `within:Projects`, no false scan warning, dates, MCP, and five of five questions with Claude Code.
+- An isolated copy of the current source (own pipe, own instance name, own profile) was used through its real window on invented files. Results were checked on disk with other programs. Passed: create, inspect, test and extract ZIP files, a damaged ZIP, all four picture conversions tested (JPEG to PNG, PNG to JPEG, PNG to WebP, two pictures to PDF), rename and undo, copy, move, Recycle Bin, tags, contents (also Word), compare, locks, duplicates, similar photos, cleanup, filters, preview, live changes, hide and reopen, and a killed background service.
+- Update check at start: passed with a check seconds before, without network (a new try after 60 seconds), turned off, before consent, **Later** and **Skip this version**. It found the real 0.8.5.
+- Two flaws fixed: a refused **Create ZIP** still showed the success message of the previous one, and "1 files have copies". 898 tests passed (15 ignored).
+- Not tested: a real sign-in to Windows, the tray menu, the installer and the in-app update of this build, the compact launcher, and the two flaws again in the window.

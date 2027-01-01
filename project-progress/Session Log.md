@@ -267,3 +267,9 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - README on GitHub: no broken picture, no broken link inside the page.
 - `ffinder.exe` contains folder paths of the build PC with the Windows user name. 0.8.2 and 0.8.3 have them too.
 - Not tested: ZIP and conversion by hand in the packaged program, the update from 0.8.3 to 0.8.4, and exit code 4 with a real 0.8.4 service.
+
+## 2027-01-01 16:20 User name removed from future builds
+
+- All 850 places were source paths of Rust libraries below `.cargo`. `package-release.ps1` now maps that folder to `cargo` and refuses a program that contains the home folder of the builder. The new packaging check failed first, then passed.
+- A test build as 0.8.5 had no user name in the program, ZIP or MSI, and passed the smoke test and 53 checks on invented files. It was deleted and not published.
+- All 19 published releases, 0.4.0 to 0.8.4, contain the name (checked in the local packages).

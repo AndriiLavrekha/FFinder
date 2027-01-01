@@ -111,10 +111,16 @@ if (-not $SkipBuild) {
     # The update notice compares this version with the latest release.
     $previousVersion = $env:FFINDER_VERSION
     $env:FFINDER_VERSION = $Version
+    # Panic messages contain source paths of the libraries. Without this they
+    # would publish the user name of the person who builds the release.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+    $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$cargoHome=cargo"
     try {
         & rustup run stable cargo build --locked --release -p ffinder-app
     } finally {
         $env:FFINDER_VERSION = $previousVersion
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
@@ -125,6 +131,12 @@ $executable = Join-Path $TargetDir "ffinder.exe"
 $builtVersion = (Get-Item -LiteralPath $executable).VersionInfo.ProductVersion
 if ($builtVersion -and $builtVersion -ne $Version) {
     throw "The executable was built as version $builtVersion, not $Version. Set FFINDER_VERSION when building."
+}
+$executableText = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($executable))
+foreach ($privatePath in @($HOME, $HOME.Replace('\', '/'))) {
+    if ($executableText.IndexOf($privatePath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "The executable contains the path of the builder's home folder. Build it with this script, without SkipBuild."
+    }
 }
 $signature = Get-AuthenticodeSignature -LiteralPath $executable
 $signing = "unsigned"

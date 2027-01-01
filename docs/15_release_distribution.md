@@ -36,6 +36,8 @@ Users run the install script `scripts/install.ps1` from `main`, so a change to i
 
    This also collects the licenses of all libraries and fonts in the program. It stops if a library has no license text. Then add the text to `installer/licenses`.
 
+   The program must not contain the path of your home folder, because it shows your Windows user name. The script removes it from the library paths and stops if it still finds one.
+
 4. Test the packaged program, not only the source build.
 5. Sign the installer. minisign asks for the password of the key:
 

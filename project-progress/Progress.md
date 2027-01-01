@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.4 is public and latest: `main` and the tag `v0.8.4` point to `b0f0052`. It was rebuilt with the fix for the ZIP and conversion tools (`e509020`) and signed again by the user. The README with 17 recordings is online. Public downloads, signature and the README page on GitHub were checked. The first signed 0.8.4 build without the fix is only in the ignored folder `artifacts/0.8.4-unfixed` and was never published.
+0.8.4 is public and latest: `main` and the tag `v0.8.4` point to `b0f0052`. It was rebuilt with the fix for the ZIP and conversion tools (`e509020`) and signed again by the user. The README with 17 recordings is online. Public downloads, signature and the README page on GitHub were checked. The first signed 0.8.4 build without the fix is only in the ignored folder `artifacts/0.8.4-unfixed` and was never published. After the release, the build script was changed so that the program no longer contains the Windows user name of the publisher. It takes effect with the next release.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Rebuilt, tested and published 0.8.4 together with the new README.
+Published 0.8.4 with the new README, then removed the publisher's user name from future builds.
 
 ## Next Action
 
-Let the user update the installed copy from 0.8.3 to 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
+Let the user update the installed copy from 0.8.3 to 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line. Ask whether to release 0.8.5 for the removed user name or wait for more changes.
 
 ## Remaining Work
 

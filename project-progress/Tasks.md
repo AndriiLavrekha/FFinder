@@ -24,7 +24,7 @@ updated: 2026-12-31
 - [x] Say why a relative folder in `in:` or `within:` finds nothing. Only full paths work.
 - [x] Rebuild 0.8.4 with `e509020`, sign again, push, tag and publish.
 - [ ] Confirm the upgrade of an installed copy from 0.8.3 to 0.8.4.
-- [ ] Remove the build PC's folder paths from `ffinder.exe`. They contain the Windows user name of the publisher, also in the earlier releases 0.8.2 and 0.8.3.
+- [x] Remove the build PC's folder paths from `ffinder.exe`. They contain the Windows user name of the publisher, also in all releases from 0.4.0 to 0.8.4. Done in the build script, in effect from the next release.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

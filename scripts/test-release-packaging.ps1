@@ -66,6 +66,15 @@ try {
     } catch { $rejected = $_.Exception.Message -match "was built as version" }
     Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An executable built for another version must be rejected."
 
+    $privateTarget = Join-Path $tempRoot "private-path"
+    New-Item -ItemType Directory -Path $privateTarget -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $privateTarget "ffinder.exe") -Value "fake $($HOME.ToUpperInvariant())\.cargo\registry\lib.rs" -NoNewline
+    $rejected = $false
+    try {
+        & $packageScript -Version $Version -TargetDir $privateTarget -OutputDir $invalidOut -SkipBuild
+    } catch { $rejected = $_.Exception.Message -match "home folder" }
+    Assert-True ($rejected -and -not (Test-Path -LiteralPath $invalidOut)) "An executable that names the builder's home folder must be rejected."
+
     & $packageScript -Version $Version -TargetDir $fakeTarget -OutputDir $outDir -SkipBuild
     if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
         throw "package-release.ps1 exited with $LASTEXITCODE"

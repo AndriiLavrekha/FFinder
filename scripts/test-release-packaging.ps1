@@ -143,7 +143,6 @@ try {
         Assert-FileExists (Join-Path $packageRoot "bin/$runtimeFile")
     }
     Assert-FileExists (Join-Path $packageRoot "README.md")
-    Assert-FileExists (Join-Path $packageRoot "LICENSE")
     Assert-FileExists (Join-Path $packageRoot "LICENSE-MIT")
     Assert-FileExists (Join-Path $packageRoot "LICENSE-APACHE")
     Assert-FileExists (Join-Path $packageRoot "NOTICE")

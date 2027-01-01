@@ -41,4 +41,13 @@ Do not copy names, icons, screenshots, texts, file formats or private protocols 
 
 ## Pull requests
 
-Say what changed and why, which checks you ran, and whether security or stored data are affected. Add a screenshot if the window changed. Use invented files in it.
+1. Fork the repository and create a branch from `main`.
+2. Make one change per pull request, with its tests and documents.
+3. Run the checks above on your PC. GitHub Actions is switched off for this repository, so nothing runs them for you there.
+4. Open a pull request against `main` and fill in the template: what changed and why, which checks you ran, and whether security or stored data are affected. Add a screenshot if the window changed. Use invented files in it.
+
+The maintainer reviews every pull request before it is merged. Releases are built and signed by the maintainer, see [Release and distribution](docs/15_release_distribution.md).
+
+## License of contributions
+
+FFinder is available under the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license, at the user's option. Unless you say otherwise, any contribution that you intentionally submit to FFinder is under both licenses, without additional terms. Submit only work that you have the right to license this way.

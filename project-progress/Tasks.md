@@ -18,7 +18,10 @@ updated: 2026-12-31
 - [x] Warn while a drive in scope is still being scanned: `search_files`, `search_content` with a `query`, and the command line (`no_results`, exit 5). Use the scan state, not `stale`: a partly readable drive stays `stale` for good and would always warn.
 - [x] Return a date in `created_yyyymmdd`, as the name says.
 - [x] Sign, push, tag and publish 0.8.3.
-- [ ] Confirm the upgrade of an installed copy from 0.8.2 to 0.8.3.
+- [x] Confirm the upgrade of an installed copy from 0.8.2 to 0.8.3.
+- [x] Restore the official Apache-2.0 text, and add pull request steps, contribution license and templates.
+- [ ] Ship the license notices of the Rust libraries and the built-in fonts in the MSI and ZIP.
+- [ ] Say why a relative folder in `within:` finds nothing. Only full paths work.
 - [ ] Still open after 0.8.0: manual GUI and second-account checks, and the missing plan items listed in the milestone checkpoint.
 
 

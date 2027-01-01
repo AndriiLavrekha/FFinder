@@ -79,7 +79,7 @@ Rationale: This is the common permissive licensing posture in the Rust ecosystem
 
 Consequences:
 
-- Root license files are `LICENSE`, `LICENSE-MIT`, and `LICENSE-APACHE`.
+- Root license files are `LICENSE-MIT` and `LICENSE-APACHE`. There is no `LICENSE` file, because GitHub then does not recognize the license.
 - Source file headers are optional unless a future contribution policy requires them.
 - Third-party dependency review must reject dependencies that would force a stronger license on the core project without an explicit decision.
 

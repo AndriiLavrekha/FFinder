@@ -51,7 +51,6 @@
       </Component>
       <Component Id="Notices" Directory="INSTALLFOLDER" Guid="8F0E88B9-03B8-41BC-A60A-377CF9852E46">
         <File Source="$(StagingDir)\README.md" />
-        <File Id="LICENSE" Source="$(StagingDir)\LICENSE" />
         <File Source="$(StagingDir)\LICENSE-MIT" />
         <File Source="$(StagingDir)\LICENSE-APACHE" />
         <File Source="$(StagingDir)\NOTICE" />

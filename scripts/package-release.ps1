@@ -185,7 +185,7 @@ foreach ($runtimeFile in $msvcRuntimeFiles) {
     Copy-RequiredFile -Source (Join-Path $runtimeSystemDirectory $runtimeFile) -Destination (Join-Path $packageRoot "bin/$runtimeFile")
 }
 
-foreach ($rootFile in @("README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "SECURITY.md")) {
+foreach ($rootFile in @("README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "SECURITY.md")) {
     Copy-RequiredFile -Source (Join-Path $repoRoot $rootFile) -Destination (Join-Path $packageRoot $rootFile)
 }
 

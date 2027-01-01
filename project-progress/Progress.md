@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.3 is public and latest, built from `9db6fb7`. It makes MCP and command line searches say when a place is not fully scanned, and returns `created_yyyymmdd` as a date. The public downloads match the signed files. The user's installed version is still 0.8.2. FFinder is connected to the user's Claude Code (user configuration, names only, one folder).
+0.8.3 is public, latest and the user's installed version. Its update from 0.8.2, MCP server and command line were tested with the real index. After the release, the license files, contributing guide and GitHub templates were corrected on `main`. They reach the downloads with the next release. Found and not fixed: the downloads have no license notices of the Rust libraries and fonts, and `within:` with a relative folder returns nothing without a reason.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Published 0.8.3 and checked the public downloads, signature, checksums and ZIP.
+Tested the installed 0.8.3 and corrected the license files, contributing guide and GitHub templates.
 
 ## Next Action
 
-Ask the user to update the installed 0.8.2 to 0.8.3 (close Claude Code first, because it runs `ffinder mcp`) and to report the version. Then confirm the version and one MCP search.
+Ask the user whether to add the third-party license notices to the MSI and ZIP, explain a relative `within:`, and prepare 0.8.4.
 
 ## Remaining Work
 

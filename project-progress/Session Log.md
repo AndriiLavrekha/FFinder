@@ -234,3 +234,13 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - The `releases/latest` link, which the updater uses, still showed 0.8.2 for more than 30 seconds after publishing. It now shows 0.8.3.
 - GitHub Actions is still off.
 - Not tested: the update from 0.8.2 to 0.8.3.
+
+## 2027-01-01 09:10 Installed 0.8.3 tested, license and contribution files
+
+- The installed program is identical to the release. About a minute after its start, `C:\` was ready from the saved index.
+- While two other drives were read, MCP and the command line named them. The warning ended with each scan, and the scope on `C:\` had no false warning.
+- All 53 checks on invented files and the command line checks passed. Claude Code answered five of five questions.
+- `within:crates` returned nothing without a reason, because `within:` needs a full path.
+- `LICENSE-APACHE` missed several phrases and the appendix since the first commit. It is now the official text.
+- `LICENSE` was removed from the repository and the packages, because GitHub did not recognize the license with it. The packaging test passed.
+- The program contains 193 Rust libraries, and the packages have no notices for them. Many of the licenses ask for one, and so do the built-in fonts.

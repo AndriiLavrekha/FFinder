@@ -212,3 +212,25 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - `created_yyyymmdd` returns Unix seconds (19 of 19 rows). `modified_yyyymmdd` is a date.
 - `C:\` now has a saved index of 287 MB. Whether the next start is faster was not tested.
 - The user has no tags, so tag tools with real tags are still not tested.
+
+## 2027-01-01 00:54 Scan warning and 0.8.3 prepared
+
+- `scan_notice` in `ffinder-ipc` names every folder whose scan runs or waits. `search_files`, `search_content` with a `query` and the command line (`no_results`) use it. The scan state decides, because a partly readable drive stays `stale` for good.
+- `created_yyyymmdd` is a local date. The guides wrongly said that `modified:` uses UTC.
+- Five tests were written first and failed for the expected reason. One of them runs the MCP server against a real private service. Clippy, 892 tests (15 ignored) and the packaging test passed.
+- Packaged program: smoke test, 53 checks on invented folders and the five questions with Claude Code passed. During a first scan of `C:\Windows`, 0.8.2 gave 51 empty replies without a reason and 0.8.3 gave none. Query times are the same as in 0.8.2.
+- FFinder is in the user configuration of Claude Code with one `--root` and without content access. The saved entry was tested.
+- Not tested: the update from 0.8.2 to 0.8.3, and a running `ffinder mcp` during an update.
+
+## 2027-01-01 08:42 0.8.3 signed
+
+- The user signed the MSI. `minisign` accepts it with `assets/update-key.pub` (trusted comment `FFinder 0.8.3 windows-x64`), and all three checksums match.
+- Nothing was pushed or published. Publishing waits for the user.
+
+## 2027-01-01 09:05 0.8.3 published
+
+- `main` and the tag `v0.8.3` point to `9db6fb7`. The draft files were identical to the signed local files before publishing.
+- Downloaded without an account: checksums, signature and update key are correct, and the ZIP passes the smoke test. The notes and README pages show 0.8.3.
+- The `releases/latest` link, which the updater uses, still showed 0.8.2 for more than 30 seconds after publishing. It now shows 0.8.3.
+- GitHub Actions is still off.
+- Not tested: the update from 0.8.2 to 0.8.3.

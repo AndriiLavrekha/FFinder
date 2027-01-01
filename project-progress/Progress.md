@@ -4,7 +4,7 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: eea9356
+base_commit: 9db6fb7
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -18,10 +18,10 @@ agent_last_used: Claude Code
 provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
-updated: 2026-12-31
-last_milestone: 0.8.2 signed and published
+updated: 2027-01-01
+last_milestone: 0.8.3 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.3
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.2 is signed, public and marked as latest: [release](https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.2). The tag `v0.8.2` points to `0ca46e0`, the commit that was built. The user's installed 0.8.0 was updated to 0.8.2 by FFinder's own updater, and its program file equals the release. `ffinder mcp` was tested there with the real index and with Claude Code: all answers were correct once the drive was scanned. Two faults were found and are not fixed: search replies do not warn while a drive is still being scanned, and `created_yyyymmdd` holds a Unix time.
+0.8.3 is public and latest, built from `9db6fb7`. It makes MCP and command line searches say when a place is not fully scanned, and returns `created_yyyymmdd` as a date. The public downloads match the signed files. The user's installed version is still 0.8.2. FFinder is connected to the user's Claude Code (user configuration, names only, one folder).
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Tested the installed 0.8.2 after its update: MCP and command line with the real index, 51 checks on invented files, and five questions with Claude Code. No code changed.
+Published 0.8.3 and checked the public downloads, signature, checksums and ZIP.
 
 ## Next Action
 
-Ask the user whether to fix the two MCP faults in `crates/ffinder-api/src/lib.rs`: `stale_warning` ignores folder states, and `created_yyyymmdd` returns Unix seconds. Then connect FFinder to Claude Code, if the user names a folder, or choose from Remaining Work.
+Ask the user to update the installed 0.8.2 to 0.8.3 (close Claude Code first, because it runs `ffinder mcp`) and to report the version. Then confirm the version and one MCP search.
 
 ## Remaining Work
 
@@ -73,7 +73,7 @@ None. Not tested: tag tools with real tags through MCP, physical window checks a
 
 ## Deployment
 
-Published v0.8.2 as the latest release on 31 December 2026.
+Published v0.8.3 as the latest release on 1 January 2027.
 
 ## Completion Criteria
 

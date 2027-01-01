@@ -13,7 +13,7 @@ FFinder keeps an index of the names and folders on the drives you choose, so res
 
 > **Early preview.** Expect bugs, and read the [known limitations](docs/26_known_limitations.md) before you rely on it.
 
-[Install](#install) · [First steps](#first-steps) · [What it does](#what-it-does) · [Privacy](#privacy-and-safety) · [User guide](docs/21_user_guide.md) · [Report a problem](https://github.com/AndriiLavrekha/FFinder/issues)
+[Install](#install) · [First steps](#first-steps) · [Use it with an AI agent](#drive-full-ask-your-ai-agent) · [What it does](#what-it-does) · [Privacy](#privacy-and-safety) · [User guide](docs/21_user_guide.md) · [Report a problem](https://github.com/AndriiLavrekha/FFinder/issues)
 
 ## Install
 
@@ -39,6 +39,24 @@ To uninstall, open **Windows Settings → Apps → Installed apps**.
 4. Press **Ctrl+Alt+F** in any program to bring it back.
 
 To stop FFinder completely, right-click its icon and choose **Exit FFinder**. To choose what happens at sign-in, open **Settings → Startup at Windows sign-in**.
+
+## Drive full? Ask your AI agent
+
+An AI agent can use FFinder to see what fills your drive, without scanning it first. Connect it once. For Claude Code, run this in PowerShell:
+
+```powershell
+claude mcp add --scope user ffinder "$env:LOCALAPPDATA\Programs\FFinder\bin\ffinder.exe" mcp
+```
+
+For other clients, see the [setup guide](docs/21_user_guide.md#mcp-server--local-read-only-api). Then start a new session and ask:
+
+> My C: drive is full. Use the FFinder MCP tools to find what I can safely remove. Show me a list with sizes and reasons, and do not delete anything until I approve it.
+
+The agent asks FFinder for the largest folders and files, and sorts them into what is safe to remove, what you should decide, and what to leave alone. In one real cleanup, a drive went from 8 GB to 135 GB free. Most of it was old build files, caches and test copies.
+
+- **FFinder only reads.** It cannot delete anything through MCP. If you approve the list, the agent deletes with its own tools, so check the list first.
+- **Sizes and names do not prove that a file is safe to remove.** Ask the agent to check for unsaved work and running programs as well.
+- **The agent may send file names and folders to its provider.** This setup covers every place that FFinder indexes. To share less, [limit it to some folders](docs/21_user_guide.md#mcp-server--local-read-only-api).
 
 ## What it does
 

@@ -4,7 +4,7 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: ae75c7e
+base_commit: 6123329
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -19,9 +19,9 @@ provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2027-01-01
-last_milestone: 0.8.5 signed and published
+last_milestone: 0.8.6 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.5
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.6
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.5 is public and latest. The tag `v0.8.5` points to `ae75c7e`. It works like 0.8.4, but the program has no folder paths of the build PC any more. The user signed it, and the public downloads were checked. 0.8.4 brought the fix for the ZIP and conversion tools and the README with 17 recordings. After the release, the update check was changed to run at every start. This is committed locally only.
+0.8.6 is public and latest. The tag `v0.8.6` points to `6123329`. It checks for a new version at every start and clears old results in the archive window. The user signed it, and the public downloads were checked. All earlier fixes were confirmed in the real window before the release, see the session log.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Published 0.8.4 and 0.8.5, then made the update check run at every start.
+Used the program to confirm the earlier fixes, then published 0.8.6.
 
 ## Next Action
 
-Ask whether to release the check at every start as 0.8.6. All earlier fixes were confirmed in the real window on 2027-01-01, see the session log.
+The user reported high CPU and GPU load during the tests. Measure the program's own share (idle, hidden, typing, scrolling), with their consent, before changing anything. Then reduce needless drawing and limit the frame rate if the numbers show a need.
 
 ## Remaining Work
 
@@ -73,7 +73,7 @@ None. Not tested: tag tools with real tags through MCP, physical window checks a
 
 ## Deployment
 
-Published v0.8.5 as the latest release on 1 January 2027.
+Published v0.8.6 as the latest release on 1 January 2027.
 
 ## Completion Criteria
 

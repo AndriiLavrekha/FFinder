@@ -293,3 +293,10 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Update check at start: passed with a check seconds before, without network (a new try after 60 seconds), turned off, before consent, **Later** and **Skip this version**. It found the real 0.8.5.
 - Two flaws fixed: a refused **Create ZIP** still showed the success message of the previous one, and "1 files have copies". 898 tests passed (15 ignored).
 - Not tested: a real sign-in to Windows, the tray menu, the installer and the in-app update of this build, the compact launcher, and the two flaws again in the window.
+
+## 2027-01-01 21:55 0.8.6 published
+
+- Built from `6123329`. Clippy, 898 tests (15 ignored), the packaging test, the smoke test and 53 checks on invented files passed. The release files do not contain the user name of the build PC.
+- The user signed the MSI. Draft and public files were identical to the local files. Checksums, signature and smoke test of the public files are correct, and `releases/latest` shows 0.8.6.
+- The user reported high CPU and GPU load during the tests. Builds and tests were a part of it. The share of the program itself was not measured, and 0.8.6 has no performance changes.
+- Not tested: the update of an installed copy to 0.8.6, and a real sign-in to Windows.

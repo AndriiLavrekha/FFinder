@@ -7,23 +7,13 @@ Find files on Windows as you type.
 FFinder keeps an index of the names and folders on the drives you choose, so results appear while you type. It is free, open source and works on your PC only. It needs no account and sends no telemetry.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/screenshot-search-dark.png">
-  <img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/screenshot-search-light.png" alt="The FFinder window with the results of a search for report">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-search-dark.gif">
+  <img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-search-light.gif" alt="Typing report and lisbon in FFinder. The results change with every letter, and the misspelled word reprot still finds the reports.">
 </picture>
 
 > **Early preview.** Expect bugs, and read the [known limitations](docs/26_known_limitations.md) before you rely on it.
 
-[Install](#install) · [First steps](#first-steps) · [Search examples](#search-examples) · [Privacy](#privacy-and-safety) · [User guide](docs/21_user_guide.md) · [Report a problem](https://github.com/AndriiLavrekha/FFinder/issues)
-
-## What it does
-
-- **Search as you type.** The best match comes first. Small typos are corrected if nothing matches.
-- **Filter** by type, size, date or folder, with buttons or short terms such as `ext:pdf`.
-- **Preview** a picture or text file with **Space**, without opening it.
-- **See what fills a drive** as bars or a map, and find duplicate files.
-- **Work with the results.** Press **Ctrl+K** to rename, move, copy, compare, tag, pack or convert them. FFinder shows every change first and never overwrites a file.
-- **Look inside files** when you ask for it, including PDF and Office documents.
-- **Open it anywhere** with **Ctrl+Alt+F**, or use it from the [command line](docs/18_cli_reference.md).
+[Install](#install) · [First steps](#first-steps) · [What it does](#what-it-does) · [Privacy](#privacy-and-safety) · [User guide](docs/21_user_guide.md) · [Report a problem](https://github.com/AndriiLavrekha/FFinder/issues)
 
 ## Install
 
@@ -50,7 +40,20 @@ To uninstall, open **Windows Settings → Apps → Installed apps**.
 
 To stop FFinder completely, right-click its icon and choose **Exit FFinder**. To choose what happens at sign-in, open **Settings → Startup at Windows sign-in**.
 
-## Search examples
+## What it does
+
+The recordings show invented files.
+
+**Find:** [filters](#filter-the-results) · [preview](#preview-without-opening) · [quick launcher](#open-it-from-any-program)<br>
+**Free up space:** [disk map](#see-what-fills-a-drive) · [duplicates](#find-duplicates) · [similar photos](#find-similar-photos) · [cleanup](#get-cleanup-suggestions)<br>
+**Work with files:** [rename](#rename-many-files) · [search contents](#search-inside-files) · [compare](#compare-two-files-or-folders) · [tags](#tag-files) · [convert](#convert-pictures) · [ZIP](#pack-and-check-zip-files)<br>
+**Automate:** [command line](#use-the-command-line) · [AI clients](#connect-an-ai-client)
+
+### Filter the results
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-filters.gif" alt="Typing report last week. FFinder offers the filter Changed in the last 7 days. Selecting it and then Documents leaves three files. Then size:big lists large items.">
+
+Use the buttons under the search box, everyday words such as `last week`, or short terms:
 
 | Type | To find |
 | --- | --- |
@@ -62,13 +65,91 @@ To stop FFinder completely, right-click its icon and choose **Exit FFinder**. To
 | `modified:week` | Files changed in the last 7 days |
 | `within:"C:/Projects"` | Everything inside a folder |
 
-The **?** button in the window shows more. Everyday words such as `last week` or `big videos` work too: FFinder offers the matching filter. The [user guide](docs/21_user_guide.md#search) has the full list.
+The **?** button in the window shows more. The [user guide](docs/21_user_guide.md#search) has the full list.
 
-## See what fills a drive
+### Preview without opening
 
-<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/screenshot-space.png" alt="The disk space page as a map. Larger rectangles are larger files, and colors show the file types.">
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-preview.gif" alt="Pressing Space shows a photo. The Down key goes to the next photos. Then Space shows a text file.">
 
-Select the pie chart button next to the search box. From here you can also find duplicates, similar photos and files that may be worth cleaning up. Nothing goes to the Recycle Bin until you select it and confirm.
+Press **Space** to look at a picture or text file. The arrow keys go to the next one.
+
+### Open it from any program
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-launcher.gif" alt="The quick launcher finds the folder Lisbon, then converts 5 GB to MiB.">
+
+**Ctrl+Alt+F** brings up the search window from anywhere. If you prefer something smaller, the same keys can open this [compact launcher](docs/21_user_guide.md#compact-launcher), which also calculates and converts units.
+
+### See what fills a drive
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-space.gif" alt="The disk space page shows folders as bars, then as a map. Larger rectangles are larger files, and colors show the file types.">
+
+Select the pie chart button next to the search box.
+
+### Find duplicates
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-duplicates.gif" alt="Find duplicates lists three files that have copies. One button selects every copy except the oldest.">
+
+FFinder compares the contents, not only the names. Nothing goes to the Recycle Bin until you select it and confirm.
+
+### Find similar photos
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-similar.gif" alt="Scan photos finds two pairs of photos that look almost the same and shows them side by side.">
+
+This finds pictures that look alike but are not identical, such as several shots of one scene.
+
+### Get cleanup suggestions
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-cleanup.gif" alt="Cleanup suggestions lists three downloads that are older than 90 days, with their sizes.">
+
+Look through old downloads and installers, large temporary files, empty folders, broken shortcuts and build folders.
+
+### Rename many files
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-rename.gif" alt="Four photos are selected. Ctrl+K opens the tools. IMG_ is replaced with Lisbon_, every new name is shown, and then the files are renamed.">
+
+**Ctrl+K** opens the tools for the selected files. You see every new name before anything changes, and you can undo the last rename. Copying and moving work the same way. FFinder never overwrites a file.
+
+### Search inside files
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-contents.gif" alt="Searching four invoices for payment due finds the line in two PDF files and a text file.">
+
+Find text in the selected files, including PDF and Office documents. FFinder reads them only after you select **Start**.
+
+### Compare two files or folders
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-compare.gif" alt="Comparing two versions of settings.json shows the removed and added lines.">
+
+See which lines differ, or which files are missing on one side.
+
+### Tag files
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-tags.gif" alt="Three invoices get the tag to pay. The search tag:to pay then lists them.">
+
+Give files your own labels and search for them with `tag:`. The files themselves are not changed.
+
+### Convert pictures
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-convert.gif" alt="Two photos are combined into one PDF.">
+
+Turn PNG and JPEG pictures into another format, or combine them into one PDF. The originals stay as they are.
+
+### Pack and check ZIP files
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-archive.gif" alt="Two spreadsheets are packed into a new ZIP file.">
+
+Create a ZIP, search the names inside one, test it or extract files from it.
+
+### Use the command line
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-command-line.gif" alt="Three ffinder search commands in a terminal. They print matching paths and a JSON result.">
+
+`ffinder search` prints text, JSON, CSV or only paths. See the [command line reference](docs/18_cli_reference.md).
+
+### Connect an AI client
+
+<img src="https://raw.githubusercontent.com/AndriiLavrekha/FFinder/main/assets/demo-ai-client.gif" alt="The question is which invoices still have to be paid. The AI client searches the names and contents through FFinder and answers with the invoice numbers and dates.">
+
+`ffinder mcp` lets an AI client that you set up, such as Claude Code, search your files. It is off until you add it, and it can only read. The recording is redrawn from a real answer. [Set it up](docs/21_user_guide.md#mcp-server--local-read-only-api), and limit it to one folder with `--root`.
 
 ## Privacy and safety
 

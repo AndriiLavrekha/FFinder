@@ -57,7 +57,7 @@ Used the program to confirm the earlier fixes, then published 0.8.6.
 
 ## Next Action
 
-Let the user update the installed copy from 0.8.5 to 0.8.6, then check that it looks for a new version after a real sign-in to Windows.
+After the next restart of Windows, check that `last_check` in `updates.txt` is a few seconds after the start of FFinder. Otherwise nothing is open for 0.8.6.
 
 ## Remaining Work
 

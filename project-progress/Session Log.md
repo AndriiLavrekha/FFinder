@@ -299,3 +299,10 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - Built from `6123329`. Clippy, 898 tests (15 ignored), the packaging test, the smoke test and 53 checks on invented files passed. The release files do not contain the user name of the build PC.
 - The user signed the MSI. Draft and public files were identical to the local files. Checksums, signature and smoke test of the public files are correct, and `releases/latest` shows 0.8.6.
 - Not tested: the update of an installed copy to 0.8.6, and a real sign-in to Windows.
+
+## 2027-01-01 22:10 Installed 0.8.6 tested
+
+- FFinder's own updater installed 0.8.6. The program and its runtime files equal the release. Two seconds after the restart, it checked for a new version, although it had checked earlier the same day.
+- With the real index: command line, exit codes 4 and 5, MCP and the saved Claude Code connection work. No false scan warning. Claude Code answered five of five questions.
+- With the same program file and a private service, all 53 checks on invented files and the relative-folder checks passed.
+- Not tested: a start together with Windows, because the PC was not restarted.

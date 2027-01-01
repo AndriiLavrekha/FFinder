@@ -57,7 +57,7 @@ Published 0.8.4 with the new README, and 0.8.5 without folder paths of the build
 
 ## Next Action
 
-Let the user update the installed copy from 0.8.3 to 0.8.5, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
+Let the user update the installed copy from 0.8.4 to 0.8.5, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
 
 ## Remaining Work
 

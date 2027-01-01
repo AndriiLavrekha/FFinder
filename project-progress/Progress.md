@@ -4,7 +4,7 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: b0f0052
+base_commit: ae75c7e
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
@@ -19,9 +19,9 @@ provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
 updated: 2027-01-01
-last_milestone: 0.8.4 signed and published
+last_milestone: 0.8.5 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.4
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.5
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.4 is public and latest: `main` and the tag `v0.8.4` point to `b0f0052`. It was rebuilt with the fix for the ZIP and conversion tools (`e509020`) and signed again by the user. The README with 17 recordings is online. Public downloads, signature and the README page on GitHub were checked. The first signed 0.8.4 build without the fix is only in the ignored folder `artifacts/0.8.4-unfixed` and was never published. After the release, the build script was changed so that the program no longer contains the Windows user name of the publisher. It takes effect with the next release.
+0.8.5 is public and latest. The tag `v0.8.5` points to `ae75c7e`. It works like 0.8.4, but the program has no folder paths of the build PC any more. The user signed it, and the public downloads were checked. 0.8.4 brought the fix for the ZIP and conversion tools and the README with 17 recordings.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Published 0.8.4 with the new README, then removed the publisher's user name from future builds.
+Published 0.8.4 with the new README, and 0.8.5 without folder paths of the build PC.
 
 ## Next Action
 
-Let the user update the installed copy from 0.8.3 to 0.8.4, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line. Ask whether to release 0.8.5 for the removed user name or wait for more changes.
+Let the user update the installed copy from 0.8.3 to 0.8.5, then check it: **Create ZIP** and **Convert images / PDF** on files from a search, the message for `within:Projects` in the window, and exit code 4 on the command line.
 
 ## Remaining Work
 
@@ -73,7 +73,7 @@ None. Not tested: tag tools with real tags through MCP, physical window checks a
 
 ## Deployment
 
-Published v0.8.4 as the latest release on 1 January 2027.
+Published v0.8.5 as the latest release on 1 January 2027.
 
 ## Completion Criteria
 

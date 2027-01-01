@@ -273,3 +273,9 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - All 850 places were source paths of Rust libraries below `.cargo`. `package-release.ps1` now maps that folder to `cargo` and refuses a program that contains the home folder of the builder. The new packaging check failed first, then passed.
 - A test build as 0.8.5 had no user name in the program, ZIP or MSI, and passed the smoke test and 53 checks on invented files. It was deleted and not published.
 - All 19 published releases, 0.4.0 to 0.8.4, contain the name (checked in the local packages).
+
+## 2027-01-01 18:00 0.8.5 published
+
+- Built from `ae75c7e`. Clippy, 896 tests (15 ignored), the packaging test, the smoke test, 53 checks on invented files and the relative-folder checks through MCP passed. The ZIP and the MSI do not contain the user name of the build PC.
+- The user signed the MSI. Draft and public files were identical to the local files. Checksums, signature and smoke test of the public files are correct, and `releases/latest` shows 0.8.5.
+- Not tested: the update of an installed copy, and ZIP and conversion by hand in the packaged program.

@@ -207,7 +207,7 @@ impl FFinderGuiApp {
         }
         self.archives.cancel_jobs();
         self.archives.open = true;
-        self.archives.containers = paths;
+        self.archives.containers = paths.iter().map(|p| windows_path(p)).collect();
         self.archives.result = None;
         self.archives.verify_report = None;
         self.archives.issue = None;
@@ -738,6 +738,23 @@ mod tests {
         );
         assert!(empty.hits.is_empty());
         assert!(empty.container_errors.is_empty());
+    }
+
+    /// The index stores forward slashes, which the checked open refuses.
+    #[test]
+    fn archive_tools_get_windows_paths_from_a_search_selection() {
+        let mut app = FFinderGuiApp::with_state(
+            StartupErrorClient {
+                error: GuiServiceError::transport("offline"),
+            },
+            FFinderGuiState::new(),
+        );
+        app.file_actions = Some(Arc::new(FakeArchiveHost {
+            stamps: HashMap::new(),
+            listings: HashMap::new(),
+        }));
+        app.open_archives(vec!["C:/a/one.zip".into()]);
+        assert_eq!(app.archives.containers, [r"C:\a\one.zip"]);
     }
 
     #[test]

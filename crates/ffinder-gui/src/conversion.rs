@@ -121,7 +121,7 @@ impl FFinderGuiApp {
         }
         self.conversion.cancel_job();
         self.conversion.open = true;
-        self.conversion.inputs = inputs;
+        self.conversion.inputs = inputs.iter().map(|p| windows_path(p)).collect();
         self.conversion.preset = PresetChoice::PngToJpeg;
         self.conversion.quality = 88;
         self.conversion.matte = [255, 255, 255];
@@ -396,29 +396,44 @@ impl FFinderGuiApp {
 mod tests {
     use super::*;
 
+    struct DummyHost;
+    impl FileActions for DummyHost {
+        fn copy(&self, _: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+        fn drag(&self, _: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+        fn seen(&self, _: &str) -> Result<crate::Seen, String> {
+            Ok(None)
+        }
+        fn recycle(&self, _: &[(String, crate::Seen)]) -> Result<(), String> {
+            Ok(())
+        }
+        fn picture(&self, _: &str, _: u32) -> Result<crate::Picture, String> {
+            Err("none".into())
+        }
+        fn identity(&self, _: &std::fs::File) -> Option<(u64, [u8; 16])> {
+            None
+        }
+    }
+
+    /// The index stores forward slashes, which the checked open refuses.
+    #[test]
+    fn conversion_gets_windows_paths_from_a_search_selection() {
+        let mut app = FFinderGuiApp::with_state(
+            StartupErrorClient {
+                error: GuiServiceError::transport("offline"),
+            },
+            FFinderGuiState::new(),
+        );
+        app.file_actions = Some(Arc::new(DummyHost));
+        app.open_conversion(vec!["C:/p/one.png".into()]);
+        assert_eq!(app.conversion.inputs, [r"C:\p\one.png"]);
+    }
+
     #[test]
     fn conversion_dialog_fits_a_narrow_window() {
-        struct DummyHost;
-        impl FileActions for DummyHost {
-            fn copy(&self, _: &[String]) -> Result<(), String> {
-                Ok(())
-            }
-            fn drag(&self, _: &[String]) -> Result<(), String> {
-                Ok(())
-            }
-            fn seen(&self, _: &str) -> Result<crate::Seen, String> {
-                Ok(None)
-            }
-            fn recycle(&self, _: &[(String, crate::Seen)]) -> Result<(), String> {
-                Ok(())
-            }
-            fn picture(&self, _: &str, _: u32) -> Result<crate::Picture, String> {
-                Err("none".into())
-            }
-            fn identity(&self, _: &std::fs::File) -> Option<(u64, [u8; 16])> {
-                None
-            }
-        }
         for scale in [1.0, 1.5, 2.0] {
             let mut app = FFinderGuiApp::with_state(
                 StartupErrorClient {

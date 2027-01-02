@@ -120,7 +120,7 @@ fn profile_commands_update_local_profile_without_ipc() {
             "add-bookmark",
             &profile_arg,
             "Workspace",
-            "D:/depot/FFinder",
+            "D:/Projects/FFinder",
             "--output",
             "json",
         ],
@@ -156,7 +156,7 @@ fn profile_commands_update_local_profile_without_ipc() {
     );
     assert!(
         show.stdout
-            .contains("\"bookmarks\":[{\"name\":\"Workspace\",\"path\":\"D:/depot/FFinder\"}]")
+            .contains("\"bookmarks\":[{\"name\":\"Workspace\",\"path\":\"D:/Projects/FFinder\"}]")
     );
 
     let stored = std::fs::read_to_string(&profile_path).expect("profile text should be written");
@@ -212,7 +212,7 @@ fn file_list_commands_export_and_import_project_owned_rows_without_ipc() {
             &list_arg,
             "--source",
             "manual",
-            "D:/depot/FFinder/Cargo.toml",
+            "D:/Projects/FFinder/Cargo.toml",
             "C:/Windows/notepad.exe",
             "--output",
             "json",
@@ -241,7 +241,7 @@ fn file_list_commands_export_and_import_project_owned_rows_without_ipc() {
 
     let stored = std::fs::read_to_string(&list_path).expect("file list should be written");
     assert!(stored.starts_with("FFINDER-FILE-LIST\t1\n"));
-    assert!(stored.contains("file\tD:/depot/FFinder/Cargo.toml\tmanual\n"));
+    assert!(stored.contains("file\tD:/Projects/FFinder/Cargo.toml\tmanual\n"));
     let _ = std::fs::remove_file(list_path);
 }
 

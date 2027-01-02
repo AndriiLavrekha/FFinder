@@ -32,7 +32,7 @@ fn bookmarks_and_saved_filters_roundtrip_project_owned_text() {
     let mut profile = UserProfile::new(UserProfileSettings::history_enabled(10));
     profile.record_search("kind:rs path:src");
     profile.add_saved_filter(SavedFilter::new("Rust sources", "ext:rs path:src"));
-    profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
+    profile.add_bookmark(Bookmark::new("Workspace", "D:/Projects/FFinder"));
 
     let encoded = profile.to_project_text();
     assert!(encoded.starts_with("FFINDER-USER-PROFILE\t2\n"));
@@ -51,7 +51,7 @@ fn version_one_profile_migrates_to_default_gui_preferences() {
         "history_limit\t10\n",
         "search\trust sources\n",
         "filter\tRust\text:rs\n",
-        "bookmark\tWorkspace\tD:/depot/FFinder\n",
+        "bookmark\tWorkspace\tD:/Projects/FFinder\n",
     );
 
     let profile = UserProfile::from_project_text(version_one).expect("v1 profiles migrate");
@@ -187,7 +187,7 @@ fn version_two_rejects_invalid_gui_preference_values() {
 fn file_list_export_import_roundtrips_versioned_rows() {
     let export = FileListExport::new()
         .with_entry(FileListEntry::new(
-            "D:/depot/FFinder/Cargo.toml",
+            "D:/Projects/FFinder/Cargo.toml",
             "folder-root-1",
         ))
         .with_entry(FileListEntry::new("C:/Windows/notepad.exe", "volume:C"));

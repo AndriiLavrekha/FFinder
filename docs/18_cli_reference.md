@@ -107,9 +107,9 @@ ffinder v1-regression check --output json
 ffinder profile default-path --output json
 ffinder profile record-search .\profile.ffprofile "src ext:rs" --history-limit 20 --output json
 ffinder profile add-filter .\profile.ffprofile "Rust sources" "ext:rs path:src" --output json
-ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\depot\FFinder" --output json
+ffinder profile add-bookmark .\profile.ffprofile "Workspace" "D:\Projects\FFinder" --output json
 ffinder profile show .\profile.ffprofile --output json
-ffinder file-list export .\files.fflist --source manual "D:\depot\FFinder\Cargo.toml" --output json
+ffinder file-list export .\files.fflist --source manual "D:\Projects\FFinder\Cargo.toml" --output json
 ffinder file-list import .\files.fflist --output json
 ```
 

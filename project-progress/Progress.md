@@ -13,7 +13,7 @@ handoff: interrupted
 project: FFinder
 progress_schema_version: 1
 status: active
-path: C:/Users/user/orca/workspaces/FFinder/hearturchin
+path: .
 agent_last_used: Claude Code
 provider_last_used: claude-code
 model_last_used: claude-opus-5-6

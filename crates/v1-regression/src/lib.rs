@@ -95,9 +95,9 @@ fn budget_gate(name: &'static str, reports: Vec<QueryBenchmarkReport>) -> Regres
 fn profile_format_roundtrip_gate() -> RegressionGateReport {
     let mut profile = UserProfile::new(UserProfileSettings::history_enabled(4));
     profile.record_search("file ext:rs");
-    profile.record_run("D:/depot/FFinder/Cargo.toml");
+    profile.record_run("D:/Projects/FFinder/Cargo.toml");
     profile.add_saved_filter(SavedFilter::new("Rust sources", "ext:rs path:src"));
-    profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
+    profile.add_bookmark(Bookmark::new("Workspace", "D:/Projects/FFinder"));
 
     let encoded = profile.to_project_text();
     let decoded = UserProfile::from_project_text(&encoded);
@@ -110,8 +110,14 @@ fn profile_format_roundtrip_gate() -> RegressionGateReport {
 
 fn file_list_format_roundtrip_gate() -> RegressionGateReport {
     let export = FileListExport::new()
-        .with_entry(FileListEntry::new("D:/depot/FFinder/Cargo.toml", "manual"))
-        .with_entry(FileListEntry::new("D:/depot/FFinder/src/main.rs", "manual"));
+        .with_entry(FileListEntry::new(
+            "D:/Projects/FFinder/Cargo.toml",
+            "manual",
+        ))
+        .with_entry(FileListEntry::new(
+            "D:/Projects/FFinder/src/main.rs",
+            "manual",
+        ));
     let encoded = export.to_project_text();
     let decoded = FileListExport::from_project_text(&encoded);
     RegressionGateReport::new(

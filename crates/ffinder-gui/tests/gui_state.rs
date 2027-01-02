@@ -680,7 +680,7 @@ fn loads_local_profile_filters_and_bookmarks_without_ipc() {
     let profile_path = temp_gui_path("loads_local_profile_filters_and_bookmarks.profile");
     let mut profile = UserProfile::new(UserProfileSettings::history_enabled(10));
     profile.add_saved_filter(SavedFilter::new("Rust sources", "ext:rs path:src"));
-    profile.add_bookmark(Bookmark::new("Workspace", "D:/depot/FFinder"));
+    profile.add_bookmark(Bookmark::new("Workspace", "D:/Projects/FFinder"));
     std::fs::write(&profile_path, profile.to_project_text()).expect("profile writes");
 
     let mut state = FFinderGuiState::new();
@@ -694,7 +694,7 @@ fn loads_local_profile_filters_and_bookmarks_without_ipc() {
     assert_eq!(state.saved_filters()[0].name, "Rust sources");
     assert_eq!(state.saved_filters()[0].query, "ext:rs path:src");
     assert_eq!(state.bookmarks()[0].name, "Workspace");
-    assert_eq!(state.bookmarks()[0].path, "D:/depot/FFinder");
+    assert_eq!(state.bookmarks()[0].path, "D:/Projects/FFinder");
     let _ = std::fs::remove_file(profile_path);
 }
 
@@ -708,7 +708,7 @@ fn saves_current_search_filter_and_bookmark_to_explicit_profile_file() {
     state.set_search_text("ext:rs path:src");
 
     state.save_current_search_filter("Rust sources");
-    state.save_bookmark("Workspace", "D:/depot/FFinder");
+    state.save_bookmark("Workspace", "D:/Projects/FFinder");
 
     assert_eq!(state.profile_issue(), None);
     assert_eq!(state.saved_filters()[0].name, "Rust sources");
@@ -719,7 +719,7 @@ fn saves_current_search_filter_and_bookmark_to_explicit_profile_file() {
     assert_eq!(decoded.saved_filters()[0].name(), "Rust sources");
     assert_eq!(decoded.saved_filters()[0].query(), "ext:rs path:src");
     assert_eq!(decoded.bookmarks()[0].name(), "Workspace");
-    assert_eq!(decoded.bookmarks()[0].path(), "D:/depot/FFinder");
+    assert_eq!(decoded.bookmarks()[0].path(), "D:/Projects/FFinder");
     let _ = std::fs::remove_file(profile_path);
 }
 

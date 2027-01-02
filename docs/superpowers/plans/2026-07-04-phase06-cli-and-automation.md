@@ -4,7 +4,7 @@ Use this prompt to continue Phase 06 from `docs/implementation-phases/06-cli-and
 
 ## Prompt
 
-You are implementing Phase 06 for FFinder in `D:/depot/FFinder`. Treat `docs/implementation-phases/06-cli-and-automation.md` as the source of truth. Use TDD: write a focused failing test, verify the failure, implement the smallest production change, then rerun the focused test before moving to the next behavior. Use `rtk` for shell commands and run the project verification script before claiming completion.
+You are implementing Phase 06 for FFinder in `D:/Projects/FFinder`. Treat `docs/implementation-phases/06-cli-and-automation.md` as the source of truth. Use TDD: write a focused failing test, verify the failure, implement the smallest production change, then rerun the focused test before moving to the next behavior. Use `rtk` for shell commands and run the project verification script before claiming completion.
 
 Implement the CLI as a scriptable automation surface over the existing Phase 04/05 IPC contracts. Preserve the existing `scan` proof-of-concept command. Add `status`, `volumes`, `search`, and `rebuild` commands with stable output and stable exit codes. Keep privileged and authorization-sensitive behavior service-side; the CLI must use IPC/fake-IPC boundaries rather than bypassing service policy.
 

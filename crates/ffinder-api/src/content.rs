@@ -204,7 +204,7 @@ fn decode_text(raw: &[u8]) -> Option<(String, bool)> {
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> (String, bool) {
-    let odd = bytes.len() % 2 != 0;
+    let odd = !bytes.len().is_multiple_of(2);
     let mut units = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.chunks_exact(2) {
         let u = if little_endian {

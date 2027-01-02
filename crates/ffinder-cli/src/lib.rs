@@ -2068,12 +2068,12 @@ fn write_profile(profile_path: &str, profile: &UserProfile) -> Result<(), CliErr
 }
 
 fn write_text_file(path: &str, contents: &str) -> Result<(), CliError> {
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                CliError::internal(format!("create parent directory failed: {error}"))
-            })?;
-        }
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            CliError::internal(format!("create parent directory failed: {error}"))
+        })?;
     }
     fs::write(path, contents)
         .map_err(|error| CliError::internal(format!("write file failed: {error}")))

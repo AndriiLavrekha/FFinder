@@ -615,7 +615,7 @@ fn parse_usn_record_v3(bytes: &[u8]) -> Result<UsnRecord, UsnParseError> {
 }
 
 fn decode_utf16_name(bytes: &[u8]) -> Result<String, UsnParseError> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(UsnParseError::OddFileNameLength {
             length: bytes.len(),
         });

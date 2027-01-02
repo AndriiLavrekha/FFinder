@@ -2914,16 +2914,16 @@ pub fn choose_snapshot_for_recovery(
     last_known_good: Option<&SnapshotManifest>,
     expected_schema: SnapshotSchemaVersion,
 ) -> SnapshotRecoveryDecision {
-    if let Some(current) = current {
-        if current.validate(expected_schema).is_ok() {
-            return SnapshotRecoveryDecision::UseCurrent(current.generation());
-        }
+    if let Some(current) = current
+        && current.validate(expected_schema).is_ok()
+    {
+        return SnapshotRecoveryDecision::UseCurrent(current.generation());
     }
 
-    if let Some(last_known_good) = last_known_good {
-        if last_known_good.validate(expected_schema).is_ok() {
-            return SnapshotRecoveryDecision::UseLastKnownGood(last_known_good.generation());
-        }
+    if let Some(last_known_good) = last_known_good
+        && last_known_good.validate(expected_schema).is_ok()
+    {
+        return SnapshotRecoveryDecision::UseLastKnownGood(last_known_good.generation());
     }
 
     SnapshotRecoveryDecision::Rebuild
@@ -3018,13 +3018,13 @@ impl SnapshotCommitState {
             .validate(expected_schema)
             .map_err(SnapshotCommitError::InvalidManifest)?;
 
-        if let Some(current) = self.pointers.current() {
-            if manifest.generation() <= current {
-                return Err(SnapshotCommitError::GenerationNotNewer {
-                    candidate: manifest.generation(),
-                    current: Some(current),
-                });
-            }
+        if let Some(current) = self.pointers.current()
+            && manifest.generation() <= current
+        {
+            return Err(SnapshotCommitError::GenerationNotNewer {
+                candidate: manifest.generation(),
+                current: Some(current),
+            });
         }
 
         self.pointers.staged = Some(manifest.generation());
@@ -3208,13 +3208,13 @@ pub fn decide_commit_recovery(
     expected_schema: SnapshotSchemaVersion,
 ) -> CommitRecoveryDecision {
     let current = valid_manifest_generation(manifests.current(), expected_schema);
-    if let Some(pending) = valid_manifest_generation(manifests.pending(), expected_schema) {
-        if current.is_none_or(|current| pending > current) {
-            return CommitRecoveryDecision::CompletePending {
-                pending,
-                previous_current: current,
-            };
-        }
+    if let Some(pending) = valid_manifest_generation(manifests.pending(), expected_schema)
+        && current.is_none_or(|current| pending > current)
+    {
+        return CommitRecoveryDecision::CompletePending {
+            pending,
+            previous_current: current,
+        };
     }
 
     if let Some(current) = current {
@@ -3421,10 +3421,10 @@ pub fn validate_update_log_entries(
             return Err(UpdateLogValidationError::ZeroSequence);
         }
 
-        if let Some(previous) = previous {
-            if current <= previous {
-                return Err(UpdateLogValidationError::NonIncreasingSequence { previous, current });
-            }
+        if let Some(previous) = previous
+            && current <= previous
+        {
+            return Err(UpdateLogValidationError::NonIncreasingSequence { previous, current });
         }
         previous = Some(current);
     }
@@ -4068,12 +4068,11 @@ impl MutableSnapshotModel {
             return Err(JournalReplayError::JournalMismatch);
         }
 
-        if let Some(checkpoint) = &self.last_checkpoint {
-            if checkpoint.volume_key() != batch.target_checkpoint().volume_key()
-                || checkpoint.journal_id() != batch.target_checkpoint().journal_id()
-            {
-                return Err(JournalReplayError::JournalMismatch);
-            }
+        if let Some(checkpoint) = &self.last_checkpoint
+            && (checkpoint.volume_key() != batch.target_checkpoint().volume_key()
+                || checkpoint.journal_id() != batch.target_checkpoint().journal_id())
+        {
+            return Err(JournalReplayError::JournalMismatch);
         }
 
         Ok(())
@@ -4125,13 +4124,13 @@ impl MutableSnapshotModel {
 fn validate_journal_replay_batch(batch: &JournalReplayBatch) -> Result<(), JournalReplayError> {
     let mut previous = None;
     for record in batch.records() {
-        if let Some(previous) = previous {
-            if record.usn() <= previous {
-                return Err(JournalReplayError::NonMonotonicRecordUsn {
-                    previous,
-                    current: record.usn(),
-                });
-            }
+        if let Some(previous) = previous
+            && record.usn() <= previous
+        {
+            return Err(JournalReplayError::NonMonotonicRecordUsn {
+                previous,
+                current: record.usn(),
+            });
         }
         previous = Some(record.usn());
     }

@@ -567,13 +567,13 @@ impl SnapshotStore {
     ) -> Result<ObservedRecoveryInputs, SnapshotStoreError> {
         let current_snapshot = self.load_current_snapshot_segments(manifest, expected_schema)?;
         let checkpoint_file = self.read_checkpoint_file()?;
-        if let Some(checkpoint_file) = &checkpoint_file {
-            if checkpoint_file.durable_snapshot_generation() != current_snapshot.generation() {
-                return Err(SnapshotStoreError::CheckpointDurableSnapshotMismatch {
-                    current: current_snapshot.generation(),
-                    checkpoint_durable: checkpoint_file.durable_snapshot_generation(),
-                });
-            }
+        if let Some(checkpoint_file) = &checkpoint_file
+            && checkpoint_file.durable_snapshot_generation() != current_snapshot.generation()
+        {
+            return Err(SnapshotStoreError::CheckpointDurableSnapshotMismatch {
+                current: current_snapshot.generation(),
+                checkpoint_durable: checkpoint_file.durable_snapshot_generation(),
+            });
         }
 
         let update_log_entries = self.read_update_log_entries()?;

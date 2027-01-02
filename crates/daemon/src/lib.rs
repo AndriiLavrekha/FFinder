@@ -173,7 +173,7 @@ pub fn parse_file_notify_information(
         let file_name_length = read_u32_le(buffer, offset + 8) as usize;
         let name_start = offset + FILE_NOTIFY_INFORMATION_HEADER_BYTES;
         let name_end = name_start.saturating_add(file_name_length);
-        if file_name_length % 2 != 0 {
+        if !file_name_length.is_multiple_of(2) {
             return Err(FileNotifyParseError::OddFileNameLength {
                 offset,
                 file_name_length,
@@ -204,7 +204,7 @@ pub fn parse_file_notify_information(
             break;
         }
         let next_entry_offset_usize = next_entry_offset as usize;
-        if next_entry_offset_usize % 4 != 0
+        if !next_entry_offset_usize.is_multiple_of(4)
             || next_entry_offset_usize < FILE_NOTIFY_INFORMATION_HEADER_BYTES
             || offset.saturating_add(next_entry_offset_usize) >= buffer.len()
         {

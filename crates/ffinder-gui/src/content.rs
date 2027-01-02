@@ -488,7 +488,7 @@ fn decode_carry(
         },
         Encoding::Utf16Le | Encoding::Utf16Be => {
             let pair_count = carry.len() / 2;
-            if eof && carry.len() % 2 != 0 {
+            if eof && !carry.len().is_multiple_of(2) {
                 return Err(());
             }
             let mut out = String::new();

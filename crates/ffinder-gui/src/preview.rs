@@ -322,6 +322,21 @@ mod tests {
     }
 
     #[test]
+    fn archive_listing_survives_a_name_that_is_not_valid_utf8() {
+        let mut data = zip_data("caf\u{e9}.txt", "x");
+        for at in 0..data.len() - 1 {
+            if data[at..].starts_with("\u{e9}".as_bytes()) {
+                data[at..at + 2].copy_from_slice(&[0xff, 0xff]);
+            }
+        }
+        let Loaded::Text(text) = preview("names.zip", &data) else {
+            panic!("ZIP listing")
+        };
+        assert!(text.contains("1 archive entries"));
+        assert!(text.contains("caf") && text.contains(".txt"));
+    }
+
+    #[test]
     fn source_is_numbered_and_indentation_is_preserved() {
         let Loaded::Text(text) = preview("code.rs", b"fn run() {\n\twork();\n}\n") else {
             panic!("source")

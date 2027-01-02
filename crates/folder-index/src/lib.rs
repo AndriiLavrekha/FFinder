@@ -371,7 +371,10 @@ impl FolderScanCancellation {
         // Back off across all read-ahead workers. Keep making progress even
         // when clients issue a continuous stream of searches.
         if self.foreground.load(Ordering::Relaxed)
-            && self.steps.fetch_add(1, Ordering::Relaxed) % 128 == 0
+            && self
+                .steps
+                .fetch_add(1, Ordering::Relaxed)
+                .is_multiple_of(128)
         {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }

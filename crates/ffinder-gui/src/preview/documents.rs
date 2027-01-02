@@ -91,6 +91,7 @@ fn archive(data: &[u8], ext: &str) -> Option<String> {
     if matches!(ext, "zip" | "jar") {
         let mut out = format!("{count} archive entries\n\n");
         for name in archive.file_names().take(MAX_LISTED) {
+            let name = name.ok()?;
             if name.len() > 1024 {
                 return None;
             }

@@ -527,26 +527,20 @@ fn extract_office(ext: &str, data: &[u8]) -> DocumentExtraction {
         );
     }
     let has_extra_parts = match ext {
-        "pptx" => (0..archive.len()).any(|i| {
-            archive.name_for_index(i).is_some_and(|n| {
-                (n.starts_with("ppt/slides/slide") && n != "ppt/slides/slide1.xml")
-                    || n.starts_with("ppt/notesSlides/")
-                    || n.starts_with("ppt/comments/")
-            })
+        "pptx" => archive.file_names_raw().any(|n| {
+            (n.starts_with(b"ppt/slides/slide") && n != b"ppt/slides/slide1.xml")
+                || n.starts_with(b"ppt/notesSlides/")
+                || n.starts_with(b"ppt/comments/")
         }),
-        "docx" => (0..archive.len()).any(|i| {
-            archive.name_for_index(i).is_some_and(|n| {
-                n.starts_with("word/header")
-                    || n.starts_with("word/footer")
-                    || n.starts_with("word/comment")
-                    || n.starts_with("word/footnote")
-                    || n.starts_with("word/endnote")
-            })
+        "docx" => archive.file_names_raw().any(|n| {
+            n.starts_with(b"word/header")
+                || n.starts_with(b"word/footer")
+                || n.starts_with(b"word/comment")
+                || n.starts_with(b"word/footnote")
+                || n.starts_with(b"word/endnote")
         }),
         "xlsx" => true,
-        "odt" | "ods" | "odp" => {
-            (0..archive.len()).any(|i| archive.name_for_index(i) == Some("styles.xml"))
-        }
+        "odt" | "ods" | "odp" => archive.file_names_raw().any(|n| n == b"styles.xml"),
         _ => false,
     };
     let member = match archive.by_name(entry) {

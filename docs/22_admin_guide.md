@@ -83,7 +83,7 @@ These commands work on the default settings of the account. If FFinder cannot re
 
 **To go back,** finish or restore any [interrupted file change](23_troubleshooting.md#interrupted-file-change) first, because older versions cannot. Then exit FFinder, restore the copy of the settings and start the old version. Before you go back to a version without the setting **Faster start**, choose **Disable and clear**.
 
-The window and the background program must be the same version. Version 0.8.6 uses protocol 9, like all versions since 0.7.0.
+The window and the background program must be the same version. Version 0.8.7 uses protocol 9, like all versions since 0.7.0.
 
 ## Remove
 

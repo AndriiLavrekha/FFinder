@@ -182,7 +182,7 @@ See the [security model](docs/25_security_model.md). To report a vulnerability, 
 
 ## What is new
 
-The latest release is described in the [0.8.6 release notes](docs/0.8.6.md). Earlier: [0.8.5](docs/0.8.5.md), [0.8.4](docs/0.8.4.md), [0.8.3](docs/0.8.3.md), [0.8.2](docs/0.8.2.md), [0.8.1](docs/0.8.1.md), [0.8.0](docs/0.8.0.md), [0.7.0](docs/0.7.0.md) and [all releases](https://github.com/AndriiLavrekha/FFinder/releases).
+The latest release is described in the [0.8.7 release notes](docs/0.8.7.md). Earlier: [0.8.6](docs/0.8.6.md), [0.8.5](docs/0.8.5.md), [0.8.4](docs/0.8.4.md), [0.8.3](docs/0.8.3.md), [0.8.2](docs/0.8.2.md), [0.8.1](docs/0.8.1.md), [0.8.0](docs/0.8.0.md), [0.7.0](docs/0.7.0.md) and [all releases](https://github.com/AndriiLavrekha/FFinder/releases).
 
 ## Documentation
 
@@ -210,6 +210,6 @@ Exit an installed FFinder first, because only one copy can run per account. Befo
 
 ## License
 
-FFinder is available under the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license, at your option. The libraries and fonts in the program have their own licenses. Every download from 0.8.4 on lists them in `THIRD-PARTY-LICENSES.txt`.
+FFinder is available under the [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) license, at your option. The libraries and fonts in the program have their own licenses. Every download lists them in `THIRD-PARTY-LICENSES.txt`.
 
 FFinder is an independent project. It is not affiliated with, endorsed by, or sponsored by Voidtools, Everything, Microsoft, or any other file-search product vendor.

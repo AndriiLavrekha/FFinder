@@ -306,3 +306,12 @@ The earlier GUI run had 129 passes, one failure at 200% scale and one ignored te
 - With the real index: command line, exit codes 4 and 5, MCP and the saved Claude Code connection work. No false scan warning. Claude Code answered five of five questions.
 - With the same program file and a private service, all 53 checks on invented files and the relative-folder checks passed.
 - Not tested: a start together with Windows, because the PC was not restarted.
+
+## 2027-01-02 14:33 Audit and release 0.8.7
+
+- No secrets, email addresses or user names were found in the public Git history.
+- `zip` 7.3.0 to 9.10.1 and `quick-xml` 0.38.4 to 0.41.0. `cargo audit` reports no vulnerabilities and five unmaintained libraries; `chrono` and `ttf-parser` are in the Windows program. Trivy missed `quick-xml`, so use `cargo audit` before a release.
+- The workspace now needs Rust 1.89.
+- Removed on GitHub with the user's approval: 38 program files of 0.4.0 to 0.8.4 and 13 Actions packages. Dependabot alerts are on, with none open.
+- Verified: 899 tests, Clippy, packaging test, smoke test, 53 feature checks, same program in MSI and ZIP, valid signature, public downloads identical.
+- Not tested: an installed 0.8.7 and its window.

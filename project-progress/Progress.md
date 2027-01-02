@@ -4,12 +4,12 @@ gate_implementation: passed
 checkpoint_at: 2026-12-31T14:45:23Z
 worktree_dirty: false
 base_branch: release/0.4.0
-base_commit: 6123329
+base_commit: 19803b3
 gate_deploy: passed
 gate_review: passed
 gate_tests: passing
 session_id: f3ed9894-5ad8-4efe-a139-123c9e0c63ba
-handoff: interrupted
+handoff: clean
 project: FFinder
 progress_schema_version: 1
 status: active
@@ -18,10 +18,10 @@ agent_last_used: Claude Code
 provider_last_used: claude-code
 model_last_used: claude-opus-5-6
 effort_last_used: unknown
-updated: 2027-01-01
-last_milestone: 0.8.6 signed and published
+updated: 2027-01-02
+last_milestone: 0.8.7 signed and published
 deployed: true
-deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.6
+deployment_url: https://github.com/AndriiLavrekha/FFinder/releases/tag/v0.8.7
 sensitivity: normal
 commit_progress: true
 ---
@@ -30,7 +30,7 @@ commit_progress: true
 
 ## Resume Snapshot
 
-0.8.6 is public and latest. The tag `v0.8.6` points to `6123329`. It checks for a new version at every start and clears old results in the archive window. The user signed it, and the public downloads were checked. All earlier fixes were confirmed in the real window before the release, see the session log.
+0.8.7 is public and latest. The tag `v0.8.7` points to `19803b3`. It updates the ZIP and XML libraries, which had published vulnerabilities in functions that FFinder does not use. The program files of 0.4.0 to 0.8.4 were removed from GitHub because they contained the local user name; identical copies are in `artifacts/`.
 
 ## Current State
 
@@ -53,11 +53,11 @@ New in 0.6.3: the map has no grey areas, more file types and sizes in its labels
 
 ## Last Session
 
-Used the program to confirm the earlier fixes, then published 0.8.6.
+Checked the project for private data and known vulnerabilities, fixed the findings and published 0.8.7.
 
 ## Next Action
 
-After the next restart of Windows, check that `last_check` in `updates.txt` is a few seconds after the start of FFinder. Otherwise nothing is open for 0.8.6.
+After the next restart of Windows, check that `last_check` in `updates.txt` is a few seconds after the start of FFinder. Otherwise nothing is open for 0.8.7.
 
 ## Remaining Work
 
@@ -73,7 +73,7 @@ None. Not tested: tag tools with real tags through MCP, physical window checks a
 
 ## Deployment
 
-Published v0.8.6 as the latest release on 1 January 2027.
+Published v0.8.7 as the latest release on 2 January 2027.
 
 ## Completion Criteria
 
